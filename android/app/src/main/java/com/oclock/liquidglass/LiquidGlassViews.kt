@@ -1335,7 +1335,24 @@ class NowPlayingCardView(
     private val onAirPlay: () -> Unit
 ) : FrameLayout(context) {
     private val dens = resources.displayMetrics.density
-    private val glassHelper = LiquidGlassCardHelper(backdrop, perf, 26f, 20f, 15f, 1.48f, 0.27f)
+    // Standard frosted card glass (non-crystal) + fixed clock-quality white inner shadow (100% · 0.3 · 76° · 100% · #FFFFFF)
+    private val glassHelper = LiquidGlassCardHelper(
+        backdrop = backdrop,
+        perf = perf,
+        radiusDp = 26f,
+        bezelDp = 20f,
+        thickDp = 15f,
+        ior = 1.48f,
+        shadowInt = 0f,
+        innerShadow = 0f,
+        useBlurredBackdrop = false,
+        crystalGlassMode = false,
+        clockInnerOp = 1f,
+        clockInnerThick = 0.3f,
+        clockInnerAngleDeg = 76f,
+        clockInnerFade = 1f,
+        clockInnerColor = Color.WHITE
+    )
 
     private val artView: ImageView
     private val metaCol: LinearLayout
@@ -1501,6 +1518,7 @@ class NowPlayingCardView(
             ellipsize = TextUtils.TruncateAt.MARQUEE
             marqueeRepeatLimit = -1
             isSelected = true
+            setShadowLayer(4.5f * dens, 0f, 1.0f * dens, Color.argb(128, 0, 0, 0))
         }
         artistView = TextView(context).apply {
             text = currentTrack.artist
@@ -1508,6 +1526,7 @@ class NowPlayingCardView(
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
             isSingleLine = true
             ellipsize = TextUtils.TruncateAt.END
+            setShadowLayer(4.0f * dens, 0f, 0.9f * dens, Color.argb(118, 0, 0, 0))
         }
         metaCol.addView(titleView)
         metaCol.addView(artistView)
@@ -1609,6 +1628,7 @@ class NowPlayingCardView(
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
             fontFeatureSettings = "tnum"
+            setShadowLayer(3.5f * dens, 0f, 0.8f * dens, Color.argb(110, 0, 0, 0))
             layoutParams = LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
         }
         remTimeText = TextView(context).apply {
@@ -1618,6 +1638,7 @@ class NowPlayingCardView(
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
             fontFeatureSettings = "tnum"
             gravity = Gravity.END
+            setShadowLayer(3.5f * dens, 0f, 0.8f * dens, Color.argb(110, 0, 0, 0))
             layoutParams = LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
         }
         timeRow.addView(curTimeText)
@@ -1792,6 +1813,13 @@ class NowPlayingCardView(
         artistView.setTextColor(dim)
         curTimeText.setTextColor(dim)
         remTimeText.setTextColor(dim)
+        val titleShadow = if (ink == Color.WHITE) Color.argb(128, 0, 0, 0) else Color.TRANSPARENT
+        val subShadow = if (ink == Color.WHITE) Color.argb(118, 0, 0, 0) else Color.TRANSPARENT
+        val timeShadow = if (ink == Color.WHITE) Color.argb(110, 0, 0, 0) else Color.TRANSPARENT
+        titleView.setShadowLayer(4.5f * dens, 0f, 1.0f * dens, titleShadow)
+        artistView.setShadowLayer(4.0f * dens, 0f, 0.9f * dens, subShadow)
+        curTimeText.setShadowLayer(3.5f * dens, 0f, 0.8f * dens, timeShadow)
+        remTimeText.setShadowLayer(3.5f * dens, 0f, 0.8f * dens, timeShadow)
         eqBars.forEach { (it.background as? GradientDrawable)?.setColor(ink) }
         updateControlIcons()
         scrubBar.invalidate()

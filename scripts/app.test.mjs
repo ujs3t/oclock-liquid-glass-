@@ -449,6 +449,10 @@ test('pure native Kotlin Liquid Glass engine and UI parity stay intact', () => {
   assert.ok(notifKt.includes('clockInnerOp = 1f'));
   assert.ok(notifKt.includes('clockInnerThick = 0.3f'));
   assert.ok(notifKt.includes('clockInnerAngleDeg = 76f'));
+  assert.ok(viewsKt.includes('titleView.setShadowLayer'));
+  assert.ok(viewsKt.includes('artistView.setShadowLayer'));
+  assert.ok(notifKt.includes('titleText.setShadowLayer'));
+  assert.ok(notifKt.includes('timeText.setShadowLayer'));
 
   // Reference web checks still preserved
   assert.ok(html.includes('lg-glass-layer'));

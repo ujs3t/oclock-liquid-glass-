@@ -2288,12 +2288,14 @@ class NotificationCenterView(
                 typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
                 isSingleLine = true
                 ellipsize = TextUtils.TruncateAt.END
+                setShadowLayer(4.5f * dens, 0f, 1.0f * dens, Color.argb(128, 0, 0, 0))
             }
             bodyText = TextView(context).apply {
                 setTextColor(uiDim)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
                 maxLines = 2
                 ellipsize = TextUtils.TruncateAt.END
+                setShadowLayer(4.0f * dens, 0f, 0.9f * dens, Color.argb(118, 0, 0, 0))
             }
             meta.addView(titleText)
             meta.addView(bodyText)
@@ -2302,6 +2304,7 @@ class NotificationCenterView(
                 setTextColor(Color.argb(185, 255, 255, 255))
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
                 typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
+                setShadowLayer(3.5f * dens, 0f, 0.8f * dens, Color.argb(110, 0, 0, 0))
                 layoutParams = LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
                     gravity = Gravity.TOP
                     topMargin = (2f * dens).roundToInt()
@@ -2336,9 +2339,12 @@ class NotificationCenterView(
             titleText.setTextColor(ink)
             bodyText.setTextColor(dim)
             timeText.setTextColor(Color.argb(190, Color.red(ink), Color.green(ink), Color.blue(ink)))
-            val shadowCol = if (ink == Color.WHITE) Color.argb(64, 0, 0, 0) else Color.TRANSPARENT
-            titleText.setShadowLayer(4f * dens, 0f, 1f * dens, shadowCol)
-            bodyText.setShadowLayer(3.5f * dens, 0f, 1f * dens, shadowCol)
+            val titleShadow = if (ink == Color.WHITE) Color.argb(128, 0, 0, 0) else Color.TRANSPARENT
+            val bodyShadow = if (ink == Color.WHITE) Color.argb(118, 0, 0, 0) else Color.TRANSPARENT
+            val timeShadow = if (ink == Color.WHITE) Color.argb(110, 0, 0, 0) else Color.TRANSPARENT
+            titleText.setShadowLayer(4.5f * dens, 0f, 1.0f * dens, titleShadow)
+            bodyText.setShadowLayer(4.0f * dens, 0f, 0.9f * dens, bodyShadow)
+            timeText.setShadowLayer(3.5f * dens, 0f, 0.8f * dens, timeShadow)
             invalidate()
         }
 
