@@ -438,13 +438,18 @@ test('pure native Kotlin Liquid Glass engine and UI parity stay intact', () => {
   assert.ok(mainKt.includes('lastClockShaderLift'));
   assert.ok(mainKt.includes('needChromeShaderRefresh'));
 
-  // Fixed non-editable Glass preset on Flashlight & Camera buttons + clock-quality white inner shadow on Notification cards (without crystal Glass mode)
+  // Fixed non-editable crystal refraction on Flashlight & Camera buttons (no black undercut, clear refraction + light blur) & Volume Capsule
   assert.ok(shadersKt.includes('uCrystalMode'));
+  assert.ok(shadersKt.includes('uCrystalBlur'));
+  const cardAgslPart = shadersKt.split('CLOCK_AGSL')[0];
+  assert.ok(!cardAgslPart.includes('shadowUndercut'));
   assert.ok(shadersKt.includes('uClockInnerOp'));
   assert.ok(shadersKt.includes('uClockInnerThick'));
-  assert.ok(viewsKt.includes('crystalGlassTint'));
+  assert.ok(viewsKt.includes('crystalGlassTintDark'));
+  assert.ok(viewsKt.includes('crystalBlur = 0.22f'));
   assert.ok(viewsKt.includes('crystalGlassMode = true'));
   assert.ok(viewsKt.includes('clockInnerAngleDeg = 36f'));
+  assert.ok(viewsKt.includes('fun drawRect('));
   assert.ok(notifKt.includes('crystalGlassMode = false'));
   assert.ok(notifKt.includes('clockInnerOp = 1f'));
   assert.ok(notifKt.includes('clockInnerThick = 0.3f'));
@@ -453,6 +458,15 @@ test('pure native Kotlin Liquid Glass engine and UI parity stay intact', () => {
   assert.ok(viewsKt.includes('artistView.setShadowLayer'));
   assert.ok(notifKt.includes('titleText.setShadowLayer'));
   assert.ok(notifKt.includes('timeText.setShadowLayer'));
+
+  const volKt = readFileSync(ktDir + 'VolumeCapsuleView.kt', 'utf8');
+  assert.ok(volKt.includes('AudioManager.STREAM_MUSIC'));
+  assert.ok(volKt.includes('Choreographer'));
+  assert.ok(volKt.includes('rubberFrac'));
+  assert.ok(volKt.includes('glassHelper.drawRect'));
+  assert.ok(mainKt.includes('volumeCapsule = VolumeCapsuleView'));
+  assert.ok(mainKt.includes('KeyEvent.KEYCODE_VOLUME_UP'));
+  assert.ok(mainKt.includes('KeyEvent.KEYCODE_VOLUME_DOWN'));
 
   // Reference web checks still preserved
   assert.ok(html.includes('lg-glass-layer'));

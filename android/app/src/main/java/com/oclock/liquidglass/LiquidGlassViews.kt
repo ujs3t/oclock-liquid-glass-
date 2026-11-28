@@ -52,7 +52,8 @@ class LiquidGlassCardHelper(
     private val clockInnerThick: Float = 0.3f,
     private val clockInnerAngleDeg: Float = 76f,
     private val clockInnerFade: Float = 1f,
-    private val clockInnerColor: Int = Color.WHITE
+    private val clockInnerColor: Int = Color.WHITE,
+    private val crystalBlur: Float = 0.22f
 ) {
     private var shader: RuntimeShader? = if (Build.VERSION.SDK_INT >= 33) LiquidGlassShaders.createCardShader() else null
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
@@ -77,10 +78,44 @@ class LiquidGlassCardHelper(
         val topOff = drawTopOffsetPx.coerceIn(0f, max(0f, h - 4f))
         val effH = (h - topOff).coerceAtLeast(2f)
         val dens = view.resources.displayMetrics.density
-        val radPx = radiusDp * dens
-        val bzPx = bezelDp * dens
-        val thPx = thickOverride * dens
+        drawRect(
+            view = view,
+            canvas = canvas,
+            glassBgColor = glassBgColor,
+            localLeft = 0f,
+            localTop = topOff,
+            localW = w,
+            localH = effH,
+            radiusPx = radiusDp * dens,
+            originX = originX,
+            originY = originY + topOff,
+            shadowOverride = shadowOverride,
+            innerOverride = innerOverride,
+            bezelPxOverride = bezelDp * dens,
+            thickPxOverride = thickOverride * dens,
+            crystalBlurOverride = crystalBlur
+        )
+    }
 
+    fun drawRect(
+        view: View,
+        canvas: Canvas,
+        glassBgColor: Int,
+        localLeft: Float,
+        localTop: Float,
+        localW: Float,
+        localH: Float,
+        radiusPx: Float,
+        originX: Float,
+        originY: Float,
+        shadowOverride: Float = shadowInt,
+        innerOverride: Float = innerShadow,
+        bezelPxOverride: Float = bezelDp * view.resources.displayMetrics.density,
+        thickPxOverride: Float = thickDp * view.resources.displayMetrics.density,
+        crystalBlurOverride: Float = crystalBlur
+    ) {
+        if (localW <= 1f || localH <= 1f) return
+        val dens = view.resources.displayMetrics.density
         val isPreBlurred = useBlurredBackdrop && backdrop.blurredShader != null
         val shaderSrc = if (useBlurredBackdrop) {
             backdrop.blurredShader ?: backdrop.compositedShader ?: backdrop.wallShader
@@ -92,7 +127,7 @@ class LiquidGlassCardHelper(
             val sh = shader!!
             val blurSrc = backdrop.blurredShader ?: shaderSrc
             LiquidGlassShaders.configureCardShader(
-                sh, shaderSrc, originX, originY + topOff, w, effH, radPx, bzPx, thPx, ior,
+                sh, shaderSrc, originX, originY, localW, localH, radiusPx, bezelPxOverride, thickPxOverride, ior,
                 glassBgColor, shadowOverride, innerOverride,
                 preBlurred = isPreBlurred,
                 blurBackdrop = blurSrc,
@@ -102,28 +137,29 @@ class LiquidGlassCardHelper(
                 clockInnerThick = clockInnerThick,
                 clockInnerAngleDeg = clockInnerAngleDeg,
                 clockInnerFade = clockInnerFade,
-                clockInnerColor = clockInnerColor
+                clockInnerColor = clockInnerColor,
+                crystalBlur = crystalBlurOverride
             )
             paint.shader = sh
-            if (topOff > 0.1f) {
+            if (localLeft != 0f || localTop != 0f) {
                 canvas.save()
-                canvas.translate(0f, topOff)
-                canvas.drawRect(0f, 0f, w, effH, paint)
+                canvas.translate(localLeft, localTop)
+                canvas.drawRect(0f, 0f, localW, localH, paint)
                 canvas.restore()
             } else {
-                canvas.drawRect(0f, 0f, w, h, paint)
+                canvas.drawRect(0f, 0f, localW, localH, paint)
             }
             paint.shader = null
             perf.recordWork("cardsDraw", (SystemClock.elapsedRealtimeNanos() - t0) / 1_000_000.0)
         } else {
             val blurBmp = if (useBlurredBackdrop) backdrop.blurredBitmap else null
             val wall = blurBmp ?: backdrop.compositedBitmap ?: backdrop.wallBitmap ?: return
-            val fullRes = w <= 120f * dens && effH <= 120f * dens
-            val bw = max(16, if (fullRes) w.roundToInt() else (w / 2f).roundToInt())
-            val bh = max(16, if (fullRes) effH.roundToInt() else (effH / 2f).roundToInt())
+            val fullRes = localW <= 120f * dens && localH <= 120f * dens
+            val bw = max(16, if (fullRes) localW.roundToInt() else (localW / 2f).roundToInt())
+            val bh = max(16, if (fullRes) localH.roundToInt() else (localH / 2f).roundToInt())
             val cpuShadow = max(max(shadowOverride, innerOverride * 0.85f), clockInnerOp * 0.65f)
             val srcId = if (blurBmp != null) 2 else if (backdrop.compositedBitmap != null) 1 else 0
-            val key = "$srcId|${originX.roundToInt()}|${(originY + topOff).roundToInt()}|$bw|$bh|$glassBgColor|${(cpuShadow * 100).roundToInt()}|${(thickOverride * 10).roundToInt()}|${(backdrop.wallScaleX * 100).roundToInt()}"
+            val key = "$srcId|${originX.roundToInt()}|${originY.roundToInt()}|$bw|$bh|${radiusPx.roundToInt()}|$glassBgColor|${(cpuShadow * 100).roundToInt()}|${thickPxOverride.roundToInt()}|${(backdrop.wallScaleX * 100).roundToInt()}"
             var out = cpuBmp?.takeIf { it.width == bw && it.height == bh }
             if (out == null || cpuKey != key) {
                 if (out == null) {
@@ -145,13 +181,13 @@ class LiquidGlassCardHelper(
                     else -> backdrop.wallScaleY
                 }
                 NativeGlass.renderCardCpuFallback(
-                    wall, out, originX, originY + topOff, w, effH, radPx,
+                    wall, out, originX, originY, localW, localH, radiusPx,
                     wLeft, wTop, scX, scY,
-                    bzPx, thPx, ior, glassBgColor, cpuShadow
+                    bezelPxOverride, thickPxOverride, ior, glassBgColor, cpuShadow
                 )
                 cpuKey = key
             }
-            dstRect.set(0f, topOff, w, h)
+            dstRect.set(localLeft, localTop, localLeft + localW, localTop + localH)
             canvas.drawBitmap(out, null, dstRect, paint)
         }
     }
@@ -1082,24 +1118,26 @@ class ShortcutCircleButton(
     private val onHaptic: (String) -> Unit
 ) : View(context) {
     private val dens = resources.displayMetrics.density
-    // Fixed non-editable default "Glass" clock crystal settings: 8% tint · 45% Liquid Glass · 150% Refraction · 0% Bevel · 100% / 0.3 / 36° / 100% White Inner Shadow
-    private val crystalGlassTint = Color.argb(20, 255, 255, 255)
+    // Fixed non-editable crystal refraction optics: high clarity + light frosted bokeh + crisp white inner rim (zero black undercut)
+    private val crystalGlassTintDark = Color.argb(18, 255, 255, 255)
+    private val crystalGlassTintLight = Color.argb(26, 228, 236, 248)
     private val glassHelper = LiquidGlassCardHelper(
         backdrop = backdrop,
         perf = perf,
         radiusDp = 26f,
-        bezelDp = 13f,
-        thickDp = 16.25f,
-        ior = 1.50f,
+        bezelDp = 11.5f,
+        thickDp = 17.5f,
+        ior = 1.52f,
         shadowInt = 0f,
         innerShadow = 0f,
         useBlurredBackdrop = false,
         crystalGlassMode = true,
-        clockInnerOp = 1f,
-        clockInnerThick = 0.3f,
+        clockInnerOp = 0.96f,
+        clockInnerThick = 0.28f,
         clockInnerAngleDeg = 36f,
-        clockInnerFade = 1f,
-        clockInnerColor = Color.WHITE
+        clockInnerFade = 0.78f,
+        clockInnerColor = Color.WHITE,
+        crystalBlur = 0.22f
     )
     private val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -1206,7 +1244,8 @@ class ShortcutCircleButton(
         val parentV = parent as? View
         val ox = (parentV?.x ?: 0f) + x
         val oy = (parentV?.y ?: 0f) + y
-        glassHelper.draw(this, canvas, crystalGlassTint, ox, oy)
+        val tint = if (uiInk == Color.WHITE) crystalGlassTintDark else crystalGlassTintLight
+        glassHelper.draw(this, canvas, tint, ox, oy)
 
         val cx = width * 0.5f
         val cy = height * 0.5f

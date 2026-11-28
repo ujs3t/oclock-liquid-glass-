@@ -22,6 +22,7 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
+import android.media.AudioManager
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -41,6 +42,7 @@ import android.util.TypedValue
 import android.view.Choreographer
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.VelocityTracker
 import android.view.View
@@ -130,6 +132,7 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
     private lateinit var editorSheet: EditorSheetView
     private lateinit var harmonyAuraView: WallpaperHarmonyAuraView
     private lateinit var harmonyPillView: WallpaperHarmonyPill
+    private lateinit var volumeCapsule: VolumeCapsuleView
     private lateinit var toastView: TextView
 
     private lateinit var media: MediaController
@@ -287,11 +290,24 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
         }
     }
 
+    private val volumeReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent == null || !::volumeCapsule.isInitialized) return
+            val stream = intent.getIntExtra("android.media.EXTRA_VOLUME_STREAM_TYPE", -1)
+            if (stream != AudioManager.STREAM_MUSIC) return
+            val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+            val cur = intent.getIntExtra("android.media.EXTRA_VOLUME_STREAM_VALUE", am.getStreamVolume(AudioManager.STREAM_MUSIC))
+            val maxV = max(1, am.getStreamMaxVolume(AudioManager.STREAM_MUSIC))
+            volumeCapsule.onExternalVolumeChanged(cur, maxV)
+        }
+    }
+
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         val bootStartNs = SystemClock.elapsedRealtimeNanos()
         super.onCreate(savedInstanceState)
+        volumeControlStream = AudioManager.STREAM_MUSIC
 
         WindowCompat.setDecorFitsSystemWindows(window, false)
         window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
@@ -951,6 +967,18 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
         }
         phoneShell.addView(harmonyPillView)
 
+        volumeCapsule = VolumeCapsuleView(
+            context = this,
+            backdrop = backdrop,
+            perf = perf,
+            onHaptic = { k -> haptic(k) }
+        ).apply {
+            layoutParams = FrameLayout.LayoutParams(desiredWidthPx(), desiredHeightPx(), Gravity.TOP or Gravity.END).apply {
+                topMargin = (142f * dens).roundToInt()
+            }
+        }
+        phoneShell.addView(volumeCapsule)
+
         toastView = TextView(this).apply {
             layoutDirection = View.LAYOUT_DIRECTION_RTL
             visibility = View.GONE
@@ -1077,6 +1105,7 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
         (homeBar.layoutParams as FrameLayout.LayoutParams).bottomMargin = safeBottomPx + (7f * dens).roundToInt()
         (depthLoadingPill.layoutParams as FrameLayout.LayoutParams).bottomMargin = safeBottomPx + (102f * dens).roundToInt()
         (harmonyPillView.layoutParams as FrameLayout.LayoutParams).topMargin = safeTopPx + (42f * dens).roundToInt()
+        (volumeCapsule.layoutParams as FrameLayout.LayoutParams).topMargin = safeTopPx + (if (isShortLandscape) 24f else 128f).let { (it * dens).roundToInt() }
         (toastView.layoutParams as FrameLayout.LayoutParams).topMargin = safeTopPx + (52f * dens).roundToInt()
         passcodeOverlay.applySafeInsets(safeTopPx, safeBottomPx)
         musicLibraryOverlay.applySafeInsets(safeTopPx, safeBottomPx)
@@ -1845,6 +1874,9 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
                     if (::editorSheet.isInitialized && editorSheet.isOpen) {
                         editorSheet.refreshGlass()
                     }
+                    if (::volumeCapsule.isInitialized && volumeCapsule.isShowing) {
+                        volumeCapsule.invalidate()
+                    }
                 }
             }
         }
@@ -1867,6 +1899,7 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
         npCard.applyTheme(cols.uiInk, cols.uiDim, cols.glassBg)
         if (::notificationCenter.isInitialized) notificationCenter.applyTheme(cols.uiInk, cols.uiDim, cols.glassBg)
         if (::passcodeOverlay.isInitialized) passcodeOverlay.applyTheme(cols.uiInk)
+        if (::volumeCapsule.isInitialized) volumeCapsule.applyTheme(cols.isLight, cols.uiInk)
         dndPill.applyTheme(cols.uiInk, cols.glassBg)
         shLeft.uiInk = cols.uiInk; shLeft.glassBg = cols.glassBg; shLeft.invalidate()
         shRight.uiInk = cols.uiInk; shRight.glassBg = cols.glassBg; shRight.invalidate()
@@ -2281,6 +2314,7 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
         if (isPointInView(island, rawX, rawY, 6f * dens)) return false
         if (isPointInView(shLeft, rawX, rawY, 4f * dens)) return false
         if (isPointInView(shRight, rawX, rawY, 4f * dens)) return false
+        if (::volumeCapsule.isInitialized && volumeCapsule.containsScreenTouch(rawX, rawY)) return false
         if (cfg.music && npCard.isTouchInScrubBar(rawX, rawY)) return false
         if (cfg.notifications && ::notificationCenter.isInitialized &&
             notificationCenter.isPointInsideInteractiveDeck(rawX, rawY)
@@ -2309,6 +2343,12 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
         }
 
         override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+            if (ev.actionMasked == MotionEvent.ACTION_DOWN &&
+                ::volumeCapsule.isInitialized && volumeCapsule.isExpanded &&
+                !volumeCapsule.containsScreenTouch(ev.rawX, ev.rawY)
+            ) {
+                volumeCapsule.collapseToCompact()
+            }
             if (::passcodeOverlay.isInitialized && (passcodeOverlay.isOpen || passcodeProgress > 0.01f)) {
                 if (isWallOrClockPulling || pullY > 0.5f || pullAnimator?.isRunning == true) {
                     cancelActivePullForPasscode()
@@ -2550,6 +2590,33 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
         }
     }
 
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val code = event.keyCode
+        if (code == KeyEvent.KEYCODE_VOLUME_UP || code == KeyEvent.KEYCODE_VOLUME_DOWN) {
+            if (event.action == KeyEvent.ACTION_DOWN) {
+                val dir = if (code == KeyEvent.KEYCODE_VOLUME_UP) AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER
+                handleHardwareVolumeKey(dir)
+            }
+            return true
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    private fun handleHardwareVolumeKey(direction: Int) {
+        val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        val maxVol = max(1, am.getStreamMaxVolume(AudioManager.STREAM_MUSIC))
+        val prevVol = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+        try {
+            am.adjustStreamVolume(AudioManager.STREAM_MUSIC, direction, 0)
+        } catch (_: Throwable) {}
+        val curVol = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+        val hitEdge = (direction == AudioManager.ADJUST_RAISE && curVol == prevVol && curVol >= maxVol) ||
+            (direction == AudioManager.ADJUST_LOWER && curVol == prevVol && curVol <= 0)
+        if (::volumeCapsule.isInitialized) {
+            volumeCapsule.showFromHardwareKey(curVol, maxVol, direction, hitEdge)
+        }
+    }
+
     @Suppress("DEPRECATION")
     override fun onBackPressed() {
         handleBackNavigation()
@@ -2558,6 +2625,7 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
     private fun registerReceivers() {
         ContextCompat.registerReceiver(this, timeReceiver, IntentFilter(Intent.ACTION_TIME_TICK), ContextCompat.RECEIVER_NOT_EXPORTED)
         ContextCompat.registerReceiver(this, batteryReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED), ContextCompat.RECEIVER_NOT_EXPORTED)
+        ContextCompat.registerReceiver(this, volumeReceiver, IntentFilter("android.media.VOLUME_CHANGED_ACTION"), ContextCompat.RECEIVER_EXPORTED)
         try {
             val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
             val updateNet = {
@@ -3275,6 +3343,7 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
         }
         try { unregisterReceiver(timeReceiver) } catch (_: Throwable) {}
         try { unregisterReceiver(batteryReceiver) } catch (_: Throwable) {}
+        try { unregisterReceiver(volumeReceiver) } catch (_: Throwable) {}
         try {
             val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
             networkCallback?.let { cm?.unregisterNetworkCallback(it) }

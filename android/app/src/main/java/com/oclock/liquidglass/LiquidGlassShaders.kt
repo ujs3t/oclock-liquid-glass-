@@ -35,6 +35,7 @@ object LiquidGlassShaders {
         uniform float uClockInnerFade;
         uniform float2 uClockInnerDir;
         uniform float4 uClockInnerColor;
+        uniform float uCrystalBlur;
 
         float sdRoundBox(float2 p, float2 b, float r) {
             float2 q = abs(p) - b + r;
@@ -100,62 +101,36 @@ object LiquidGlassShaders {
 
             float3 col;
             if (uCrystalMode > 0.5) {
-                // Fixed default "Glass" Clock preset optics: 150% Refraction (2.85x Snell) + 45% Liquid Glass bokeh + 0% Bevel + 8% Tint
+                // Crystal Liquid Glass: sharp Snell curved bezel refraction + gentle frosted bokeh + zero dark inner shadow
                 float dens = max(1.0, uDensity);
-                float2 dispVec = -n * (disp * 1.50 * 2.85) - n * (8.5 * dens * smoothstep(0.0, 7.0 * dens, depthPx));
+                float2 dispVec = -n * (disp * 1.85) - n * (2.6 * dens * smoothstep(0.0, 8.0 * dens, depthPx));
                 float2 samplePos = uCardOrigin + fragCoord + dispVec;
-                float glassAmt = 0.45;
-                float spread = 4.6 * glassAmt;
-                float wC = mix(1.0, 0.44, glassAmt);
-                float wT = (1.0 - wC) * 0.25;
-                float2 prism = dispVec * 0.072;
-                float3 pR = uBackdrop.eval(samplePos + prism).rgb * wC
-                    + uBackdrop.eval(samplePos + prism + float2(spread, 0.0)).rgb * wT
-                    + uBackdrop.eval(samplePos + prism + float2(-spread, 0.0)).rgb * wT
-                    + uBackdrop.eval(samplePos + prism + float2(0.0, spread)).rgb * wT
-                    + uBackdrop.eval(samplePos + prism + float2(0.0, -spread)).rgb * wT;
-                float3 pG = uBackdrop.eval(samplePos).rgb * wC
-                    + uBackdrop.eval(samplePos + float2(spread, 0.0)).rgb * wT
-                    + uBackdrop.eval(samplePos + float2(-spread, 0.0)).rgb * wT
-                    + uBackdrop.eval(samplePos + float2(0.0, spread)).rgb * wT
-                    + uBackdrop.eval(samplePos + float2(0.0, -spread)).rgb * wT;
-                float3 pB = uBackdrop.eval(samplePos - prism).rgb * wC
-                    + uBackdrop.eval(samplePos - prism + float2(spread, 0.0)).rgb * wT
-                    + uBackdrop.eval(samplePos - prism + float2(-spread, 0.0)).rgb * wT
-                    + uBackdrop.eval(samplePos - prism + float2(0.0, spread)).rgb * wT
-                    + uBackdrop.eval(samplePos - prism + float2(0.0, -spread)).rgb * wT;
-                float3 sharpCol = float3(pR.r, pG.g, pB.b);
+                float2 prism = dispVec * 0.055;
+                float3 sharpCol = float3(
+                    uBackdrop.eval(samplePos + prism).r,
+                    uBackdrop.eval(samplePos).g,
+                    uBackdrop.eval(samplePos - prism).b
+                );
 
-                float2 blurPos = uCardOrigin + fragCoord + dispVec * 0.42;
-                float bRad = 22.0;
-                float3 blurCol = uBlurBackdrop.eval(blurPos).rgb * 0.28
-                    + uBlurBackdrop.eval(blurPos + float2(bRad, 0.0)).rgb * 0.11
-                    + uBlurBackdrop.eval(blurPos + float2(-bRad, 0.0)).rgb * 0.11
-                    + uBlurBackdrop.eval(blurPos + float2(0.0, bRad)).rgb * 0.11
-                    + uBlurBackdrop.eval(blurPos + float2(0.0, -bRad)).rgb * 0.11
-                    + uBlurBackdrop.eval(blurPos + float2(bRad * 0.72, bRad * 0.72)).rgb * 0.07
-                    + uBlurBackdrop.eval(blurPos + float2(-bRad * 0.72, bRad * 0.72)).rgb * 0.07
-                    + uBlurBackdrop.eval(blurPos + float2(bRad * 0.72, -bRad * 0.72)).rgb * 0.07
-                    + uBlurBackdrop.eval(blurPos + float2(-bRad * 0.72, -bRad * 0.72)).rgb * 0.07;
-                float bevelSpan = 3.0 * dens;
-                float interiorMask = smoothstep(bevelSpan * 0.16, max(2.0 * dens, bevelSpan * 0.78), depthPx);
-                float blurBlend = mix(0.20, 0.96, interiorMask) * mix(0.60, 1.0, glassAmt);
+                float baseFrost = clamp(uCrystalBlur, 0.0, 1.0);
+                float2 blurPos = uCardOrigin + fragCoord + dispVec * 0.45;
+                float bRad = mix(4.5, 11.5, baseFrost) * dens;
+                float3 blurCol = uBlurBackdrop.eval(blurPos).rgb * 0.36
+                    + uBlurBackdrop.eval(blurPos + float2(bRad, 0.0)).rgb * 0.16
+                    + uBlurBackdrop.eval(blurPos + float2(-bRad, 0.0)).rgb * 0.16
+                    + uBlurBackdrop.eval(blurPos + float2(0.0, bRad)).rgb * 0.16
+                    + uBlurBackdrop.eval(blurPos + float2(0.0, -bRad)).rgb * 0.16;
+                float interiorMask = smoothstep(1.5 * dens, 8.5 * dens, depthPx);
+                float blurBlend = mix(baseFrost * 0.35, baseFrost, interiorMask);
                 col = mix(sharpCol, blurCol, blurBlend);
 
                 float lum = dot(col, float3(0.2126, 0.7152, 0.0722));
-                col = clamp((lum + (col - lum) * mix(1.0, 1.24, glassAmt)) * mix(1.0, 1.06, glassAmt), 0.0, 1.0);
-                col = mix(col, max(col, float3(0.085, 0.095, 0.115)), 0.36);
+                col = clamp((lum + (col - lum) * 1.18) * 1.03, 0.0, 1.0);
+                float whiteGuard = smoothstep(0.84, 1.0, lum);
+                col = mix(col, float3(0.91, 0.94, 0.98), whiteGuard * 0.12);
                 float uvY = clamp(fragCoord.y / max(1.0, uCardSize.y), 0.0, 1.0);
-                float topGlow = pow(max(0.0001, 1.0 - clamp(uvY * 1.15, 0.0, 1.0)), 1.6) * 0.10;
+                float topGlow = pow(max(0.0001, 1.0 - clamp(uvY * 1.25, 0.0, 1.0)), 1.7) * 0.085;
                 col = mix(col, float3(1.0), topGlow);
-
-                float kLit = abs(dot(n, uClockInnerDir));
-                float upFace = clamp(-n.y * 0.68 - n.x * uClockInnerDir.x * 0.32, 0.0, 1.0);
-                float litStrength = clamp(kLit * 0.70 + upFace * 0.55, 0.0, 1.0);
-                float wallBand = max(0.0001, 1.0 - clamp(depthPx / max(1.0, bevelSpan * 1.05), 0.0, 1.0));
-                float outerDarkLip = max(0.0001, 1.0 - clamp(depthPx / max(1.0, 1.5 * dens), 0.0, 1.0));
-                float shadowUndercut = pow(wallBand, 1.45) * (1.0 - litStrength) * 0.42 + pow(outerDarkLip, 1.6) * (1.0 - litStrength * 0.65) * 0.24;
-                col *= (1.0 - shadowUndercut);
 
                 col = mix(col, uGlassBg.rgb, uGlassBg.a);
             } else {
@@ -202,11 +177,10 @@ object LiquidGlassShaders {
                 float dirTerm = mix(1.0, lit, fadeAmt);
                 float gMode = clamp(uCrystalMode, 0.0, 1.0);
                 float rimStrength = mix(mix(0.76, 0.96, gMode), 1.00, fillOp);
-                float glassBevelMod = mix(1.0, clamp(0.32 + 0.68 * clamp(-n.y * 0.68 - n.x * uClockInnerDir.x * 0.32 + k * 0.42, 0.0, 1.0), 0.25, 1.0), gMode * fadeAmt);
-                float rimA = clamp(dirTerm * decay * uClockInnerOp * rimStrength * glassBevelMod, 0.0, 0.96);
+                float rimA = clamp(dirTerm * decay * uClockInnerOp * rimStrength, 0.0, 0.94);
                 col = mix(col, uClockInnerColor.rgb, rimA);
                 if (fillOp > 0.12 || gMode > 0.01) {
-                    col = clamp(col + uClockInnerColor.rgb * (rimA * max(fillOp, gMode * 0.45) * 0.22), 0.0, 1.0);
+                    col = clamp(col + uClockInnerColor.rgb * (rimA * max(fillOp, gMode * 0.28) * 0.18), 0.0, 1.0);
                 }
             }
 
@@ -690,7 +664,8 @@ object LiquidGlassShaders {
         clockInnerThick: Float = 0.3f,
         clockInnerAngleDeg: Float = 76f,
         clockInnerFade: Float = 1f,
-        clockInnerColor: Int = Color.WHITE
+        clockInnerColor: Int = Color.WHITE,
+        crystalBlur: Float = 0.22f
     ) {
         shader.setInputShader("uBackdrop", backdrop)
         shader.setInputShader("uBlurBackdrop", blurBackdrop)
@@ -726,6 +701,7 @@ object LiquidGlassShaders {
             Color.blue(clockInnerColor) / 255f,
             Color.alpha(clockInnerColor) / 255f
         )
+        shader.setFloatUniform("uCrystalBlur", crystalBlur)
     }
 
     fun isGpuAgslAvailable(): Boolean = Build.VERSION.SDK_INT >= 33
