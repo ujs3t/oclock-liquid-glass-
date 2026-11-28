@@ -16,6 +16,7 @@ object LiquidGlassShaders {
     // Pure GPU card & pill Liquid Glass (Snell convex squircle + optical blur + Fresnel rim)
     private const val CARD_AGSL = """
         uniform shader uBackdrop;
+        uniform shader uBlurBackdrop;
         uniform float2 uCardOrigin;
         uniform float2 uCardSize;
         uniform float uRadius;
@@ -27,6 +28,13 @@ object LiquidGlassShaders {
         uniform float2 uLightDir;
         uniform float uInnerShadow;
         uniform float uPreBlurred;
+        uniform float uCrystalMode;
+        uniform float uDensity;
+        uniform float uClockInnerOp;
+        uniform float uClockInnerThick;
+        uniform float uClockInnerFade;
+        uniform float2 uClockInnerDir;
+        uniform float4 uClockInnerColor;
 
         float sdRoundBox(float2 p, float2 b, float r) {
             float2 q = abs(p) - b + r;
@@ -68,6 +76,7 @@ object LiquidGlassShaders {
                 ? sgn * normalize(qN)
                 : (qN.x > qN.y ? float2(sgn.x, 0.0) : float2(0.0, sgn.y));
 
+            float depthPx = max(0.0, -dd);
             float disp = 0.0;
             if (dd < 0.0 && -dd < uBezel) {
                 float u = clamp(-dd / max(1.0, uBezel), 0.0, 0.996);
@@ -89,28 +98,119 @@ object LiquidGlassShaders {
                 }
             }
 
-            float2 samplePos = uCardOrigin + fragCoord - n * disp;
             float3 col;
-            if (uPreBlurred > 0.5) {
-                // Backdrop is already 3-pass pre-blurred bokeh; single bilinear tap saves 80% texture bandwidth
-                col = uBackdrop.eval(samplePos).rgb;
+            if (uCrystalMode > 0.5) {
+                // Fixed default "Glass" Clock preset optics: 150% Refraction (2.85x Snell) + 45% Liquid Glass bokeh + 0% Bevel + 8% Tint
+                float dens = max(1.0, uDensity);
+                float2 dispVec = -n * (disp * 1.50 * 2.85) - n * (8.5 * dens * smoothstep(0.0, 7.0 * dens, depthPx));
+                float2 samplePos = uCardOrigin + fragCoord + dispVec;
+                float glassAmt = 0.45;
+                float spread = 4.6 * glassAmt;
+                float wC = mix(1.0, 0.44, glassAmt);
+                float wT = (1.0 - wC) * 0.25;
+                float2 prism = dispVec * 0.072;
+                float3 pR = uBackdrop.eval(samplePos + prism).rgb * wC
+                    + uBackdrop.eval(samplePos + prism + float2(spread, 0.0)).rgb * wT
+                    + uBackdrop.eval(samplePos + prism + float2(-spread, 0.0)).rgb * wT
+                    + uBackdrop.eval(samplePos + prism + float2(0.0, spread)).rgb * wT
+                    + uBackdrop.eval(samplePos + prism + float2(0.0, -spread)).rgb * wT;
+                float3 pG = uBackdrop.eval(samplePos).rgb * wC
+                    + uBackdrop.eval(samplePos + float2(spread, 0.0)).rgb * wT
+                    + uBackdrop.eval(samplePos + float2(-spread, 0.0)).rgb * wT
+                    + uBackdrop.eval(samplePos + float2(0.0, spread)).rgb * wT
+                    + uBackdrop.eval(samplePos + float2(0.0, -spread)).rgb * wT;
+                float3 pB = uBackdrop.eval(samplePos - prism).rgb * wC
+                    + uBackdrop.eval(samplePos - prism + float2(spread, 0.0)).rgb * wT
+                    + uBackdrop.eval(samplePos - prism + float2(-spread, 0.0)).rgb * wT
+                    + uBackdrop.eval(samplePos - prism + float2(0.0, spread)).rgb * wT
+                    + uBackdrop.eval(samplePos - prism + float2(0.0, -spread)).rgb * wT;
+                float3 sharpCol = float3(pR.r, pG.g, pB.b);
+
+                float2 blurPos = uCardOrigin + fragCoord + dispVec * 0.42;
+                float bRad = 22.0;
+                float3 blurCol = uBlurBackdrop.eval(blurPos).rgb * 0.28
+                    + uBlurBackdrop.eval(blurPos + float2(bRad, 0.0)).rgb * 0.11
+                    + uBlurBackdrop.eval(blurPos + float2(-bRad, 0.0)).rgb * 0.11
+                    + uBlurBackdrop.eval(blurPos + float2(0.0, bRad)).rgb * 0.11
+                    + uBlurBackdrop.eval(blurPos + float2(0.0, -bRad)).rgb * 0.11
+                    + uBlurBackdrop.eval(blurPos + float2(bRad * 0.72, bRad * 0.72)).rgb * 0.07
+                    + uBlurBackdrop.eval(blurPos + float2(-bRad * 0.72, bRad * 0.72)).rgb * 0.07
+                    + uBlurBackdrop.eval(blurPos + float2(bRad * 0.72, -bRad * 0.72)).rgb * 0.07
+                    + uBlurBackdrop.eval(blurPos + float2(-bRad * 0.72, -bRad * 0.72)).rgb * 0.07;
+                float bevelSpan = 3.0 * dens;
+                float interiorMask = smoothstep(bevelSpan * 0.16, max(2.0 * dens, bevelSpan * 0.78), depthPx);
+                float blurBlend = mix(0.20, 0.96, interiorMask) * mix(0.60, 1.0, glassAmt);
+                col = mix(sharpCol, blurCol, blurBlend);
+
+                float lum = dot(col, float3(0.2126, 0.7152, 0.0722));
+                col = clamp((lum + (col - lum) * mix(1.0, 1.24, glassAmt)) * mix(1.0, 1.06, glassAmt), 0.0, 1.0);
+                col = mix(col, max(col, float3(0.085, 0.095, 0.115)), 0.36);
+                float uvY = clamp(fragCoord.y / max(1.0, uCardSize.y), 0.0, 1.0);
+                float topGlow = pow(max(0.0001, 1.0 - clamp(uvY * 1.15, 0.0, 1.0)), 1.6) * 0.10;
+                col = mix(col, float3(1.0), topGlow);
+
+                float kLit = abs(dot(n, uClockInnerDir));
+                float upFace = clamp(-n.y * 0.68 - n.x * uClockInnerDir.x * 0.32, 0.0, 1.0);
+                float litStrength = clamp(kLit * 0.70 + upFace * 0.55, 0.0, 1.0);
+                float wallBand = max(0.0001, 1.0 - clamp(depthPx / max(1.0, bevelSpan * 1.05), 0.0, 1.0));
+                float outerDarkLip = max(0.0001, 1.0 - clamp(depthPx / max(1.0, 1.5 * dens), 0.0, 1.0));
+                float shadowUndercut = pow(wallBand, 1.45) * (1.0 - litStrength) * 0.42 + pow(outerDarkLip, 1.6) * (1.0 - litStrength * 0.65) * 0.24;
+                col *= (1.0 - shadowUndercut);
+
+                col = mix(col, uGlassBg.rgb, uGlassBg.a);
             } else {
-                // Subtle 5-tap frosted optical softening over sharp wallpaper
-                col = uBackdrop.eval(samplePos).rgb * 0.40
-                    + uBackdrop.eval(samplePos + float2(2.2, 2.2)).rgb * 0.15
-                    + uBackdrop.eval(samplePos + float2(-2.2, 2.2)).rgb * 0.15
-                    + uBackdrop.eval(samplePos + float2(2.2, -2.2)).rgb * 0.15
-                    + uBackdrop.eval(samplePos + float2(-2.2, -2.2)).rgb * 0.15;
+                float2 samplePos = uCardOrigin + fragCoord - n * disp;
+                if (uPreBlurred > 0.5) {
+                    // Backdrop is already 3-pass pre-blurred bokeh; single bilinear tap saves 80% texture bandwidth
+                    col = uBackdrop.eval(samplePos).rgb;
+                } else {
+                    // Subtle 5-tap frosted optical softening over sharp wallpaper
+                    col = uBackdrop.eval(samplePos).rgb * 0.40
+                        + uBackdrop.eval(samplePos + float2(2.2, 2.2)).rgb * 0.15
+                        + uBackdrop.eval(samplePos + float2(-2.2, 2.2)).rgb * 0.15
+                        + uBackdrop.eval(samplePos + float2(2.2, -2.2)).rgb * 0.15
+                        + uBackdrop.eval(samplePos + float2(-2.2, -2.2)).rgb * 0.15;
+                }
+
+                // saturate(1.15) contrast(1.06)
+                float lum = dot(col, float3(0.2126, 0.7152, 0.0722));
+                col = clamp((lum + (col - lum) * 1.15 - 0.5) * 1.06 + 0.5, 0.0, 1.0);
+
+                // glass-bg tint
+                col = mix(col, uGlassBg.rgb, uGlassBg.a);
             }
 
-            // saturate(1.15) contrast(1.06)
-            float lum = dot(col, float3(0.2126, 0.7152, 0.0722));
-            col = clamp((lum + (col - lum) * 1.15 - 0.5) * 1.06 + 0.5, 0.0, 1.0);
+            // Clock-quality unified white inner shadow (identical thickness, softness & 4x RGSS precision to Clock)
+            float dens = max(1.0, uDensity);
+            float fallLimit = uClockInnerThick > 0.01 ? max(0.75 * dens, (uClockInnerThick * 4.8 + 0.45) * dens) : 0.0;
+            if (uClockInnerOp > 0.001 && uClockInnerThick > 0.01 && depthPx < fallLimit + 0.75) {
+                float fillOp = clamp(uGlassBg.a, 0.0, 1.0);
+                float expDec = mix(2.40, 1.72, fillOp);
+                float decay;
+                if (nearEdge) {
+                    float dec0 = pow(max(0.0001, 1.0 - clamp(max(0.0, -d0) / fallLimit, 0.0, 1.0)), expDec) * m0;
+                    float dec1 = pow(max(0.0001, 1.0 - clamp(max(0.0, -d1) / fallLimit, 0.0, 1.0)), expDec) * m1;
+                    float dec2 = pow(max(0.0001, 1.0 - clamp(max(0.0, -d2) / fallLimit, 0.0, 1.0)), expDec) * m2;
+                    float dec3 = pow(max(0.0001, 1.0 - clamp(max(0.0, -d3) / fallLimit, 0.0, 1.0)), expDec) * m3;
+                    decay = (dec0 + dec1 + dec2 + dec3) / max(0.001, mSum);
+                } else {
+                    decay = pow(max(0.0001, 1.0 - clamp(depthPx / fallLimit, 0.0, 1.0)), expDec);
+                }
+                float fadeAmt = clamp(uClockInnerFade, 0.0, 1.0);
+                float k = abs(dot(n, uClockInnerDir));
+                float lit = pow(max(0.0001, clamp((k - 0.24) / 0.76, 0.0, 1.0)), 1.75);
+                float dirTerm = mix(1.0, lit, fadeAmt);
+                float gMode = clamp(uCrystalMode, 0.0, 1.0);
+                float rimStrength = mix(mix(0.76, 0.96, gMode), 1.00, fillOp);
+                float glassBevelMod = mix(1.0, clamp(0.32 + 0.68 * clamp(-n.y * 0.68 - n.x * uClockInnerDir.x * 0.32 + k * 0.42, 0.0, 1.0), 0.25, 1.0), gMode * fadeAmt);
+                float rimA = clamp(dirTerm * decay * uClockInnerOp * rimStrength * glassBevelMod, 0.0, 0.96);
+                col = mix(col, uClockInnerColor.rgb, rimA);
+                if (fillOp > 0.12 || gMode > 0.01) {
+                    col = clamp(col + uClockInnerColor.rgb * (rimA * max(fillOp, gMode * 0.45) * 0.22), 0.0, 1.0);
+                }
+            }
 
-            // glass-bg tint
-            col = mix(col, uGlassBg.rgb, uGlassBg.a);
-
-            // Silky white inner shadow ONLY (4x supersampled along outer edge, single fast path inside)
+            // Silky white inner shadow ONLY (legacy card inner shadow for sheet/controls when uClockInnerOp == 0)
             float innerSpan = clamp(uBezel * 0.095, 4.2, 9.5);
             if (uInnerShadow > 0.001 && -dd < innerSpan + 0.75) {
                 float fall;
@@ -582,9 +682,18 @@ object LiquidGlassShaders {
         glassBg: Int,
         shadowInt: Float,
         innerShadow: Float = 0f,
-        preBlurred: Boolean = false
+        preBlurred: Boolean = false,
+        blurBackdrop: BitmapShader = backdrop,
+        crystalMode: Boolean = false,
+        density: Float = 2f,
+        clockInnerOp: Float = 0f,
+        clockInnerThick: Float = 0.3f,
+        clockInnerAngleDeg: Float = 76f,
+        clockInnerFade: Float = 1f,
+        clockInnerColor: Int = Color.WHITE
     ) {
         shader.setInputShader("uBackdrop", backdrop)
+        shader.setInputShader("uBlurBackdrop", blurBackdrop)
         shader.setFloatUniform("uCardOrigin", cardX, cardY)
         shader.setFloatUniform("uCardSize", cardW, cardH)
         shader.setFloatUniform("uRadius", radiusPx)
@@ -603,6 +712,20 @@ object LiquidGlassShaders {
         shader.setFloatUniform("uLightDir", cos(rad).toFloat(), sin(rad).toFloat())
         shader.setFloatUniform("uInnerShadow", innerShadow)
         shader.setFloatUniform("uPreBlurred", if (preBlurred) 1f else 0f)
+        shader.setFloatUniform("uCrystalMode", if (crystalMode) 1f else 0f)
+        shader.setFloatUniform("uDensity", density)
+        shader.setFloatUniform("uClockInnerOp", clockInnerOp)
+        shader.setFloatUniform("uClockInnerThick", clockInnerThick)
+        shader.setFloatUniform("uClockInnerFade", clockInnerFade)
+        val innerRad = Math.toRadians(clockInnerAngleDeg.toDouble())
+        shader.setFloatUniform("uClockInnerDir", cos(innerRad).toFloat(), sin(innerRad).toFloat())
+        shader.setFloatUniform(
+            "uClockInnerColor",
+            Color.red(clockInnerColor) / 255f,
+            Color.green(clockInnerColor) / 255f,
+            Color.blue(clockInnerColor) / 255f,
+            Color.alpha(clockInnerColor) / 255f
+        )
     }
 
     fun isGpuAgslAvailable(): Boolean = Build.VERSION.SDK_INT >= 33

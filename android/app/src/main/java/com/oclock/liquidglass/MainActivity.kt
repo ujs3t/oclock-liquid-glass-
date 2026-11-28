@@ -1833,6 +1833,8 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
                     val curH = max(1, phoneShell.height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels)
                     backdrop.updateBlurredBackdrop(blurred, curW, curH, wallView.scaleX)
                     clockView.invalidate()
+                    shLeft.invalidate()
+                    shRight.invalidate()
                     if (::passcodeOverlay.isInitialized && passcodeOverlay.isOpen) {
                         passcodeOverlay.invalidate()
                         passcodeOverlay.invalidateAllKeys()

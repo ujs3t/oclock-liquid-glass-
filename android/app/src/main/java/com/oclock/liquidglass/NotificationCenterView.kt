@@ -2167,7 +2167,24 @@ class NotificationCenterView(
     ) : FrameLayout(context) {
 
         private val dens = resources.displayMetrics.density
-        private val glassHelper = LiquidGlassCardHelper(backdrop, perf, 24f, 20f, 16f, 1.48f, 0.30f, 0.0f)
+        // Standard frosted card glass (non-crystal) + fixed clock-quality white inner shadow (100% · 0.3 · 76° · 100% · #FFFFFF)
+        private val glassHelper = LiquidGlassCardHelper(
+            backdrop = backdrop,
+            perf = perf,
+            radiusDp = 24f,
+            bezelDp = 20f,
+            thickDp = 16f,
+            ior = 1.48f,
+            shadowInt = 0f,
+            innerShadow = 0f,
+            useBlurredBackdrop = false,
+            crystalGlassMode = false,
+            clockInnerOp = 1f,
+            clockInnerThick = 0.3f,
+            clockInnerAngleDeg = 76f,
+            clockInnerFade = 1f,
+            clockInnerColor = Color.WHITE
+        )
         private val dismissEase = PathInterpolator(0.22f, 1f, 0.36f, 1f)
 
         private val iconView: ImageView

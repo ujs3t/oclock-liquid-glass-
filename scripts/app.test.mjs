@@ -438,6 +438,18 @@ test('pure native Kotlin Liquid Glass engine and UI parity stay intact', () => {
   assert.ok(mainKt.includes('lastClockShaderLift'));
   assert.ok(mainKt.includes('needChromeShaderRefresh'));
 
+  // Fixed non-editable Glass preset on Flashlight & Camera buttons + clock-quality white inner shadow on Notification cards (without crystal Glass mode)
+  assert.ok(shadersKt.includes('uCrystalMode'));
+  assert.ok(shadersKt.includes('uClockInnerOp'));
+  assert.ok(shadersKt.includes('uClockInnerThick'));
+  assert.ok(viewsKt.includes('crystalGlassTint'));
+  assert.ok(viewsKt.includes('crystalGlassMode = true'));
+  assert.ok(viewsKt.includes('clockInnerAngleDeg = 36f'));
+  assert.ok(notifKt.includes('crystalGlassMode = false'));
+  assert.ok(notifKt.includes('clockInnerOp = 1f'));
+  assert.ok(notifKt.includes('clockInnerThick = 0.3f'));
+  assert.ok(notifKt.includes('clockInnerAngleDeg = 76f'));
+
   // Reference web checks still preserved
   assert.ok(html.includes('lg-glass-layer'));
   assert.ok(html.includes('fullWidthSize'));

@@ -46,7 +46,13 @@ class LiquidGlassCardHelper(
     private val ior: Float,
     private val shadowInt: Float,
     private val innerShadow: Float = 0f,
-    private val useBlurredBackdrop: Boolean = false
+    private val useBlurredBackdrop: Boolean = false,
+    private val crystalGlassMode: Boolean = false,
+    private val clockInnerOp: Float = 0f,
+    private val clockInnerThick: Float = 0.3f,
+    private val clockInnerAngleDeg: Float = 76f,
+    private val clockInnerFade: Float = 1f,
+    private val clockInnerColor: Int = Color.WHITE
 ) {
     private var shader: RuntimeShader? = if (Build.VERSION.SDK_INT >= 33) LiquidGlassShaders.createCardShader() else null
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
@@ -84,8 +90,19 @@ class LiquidGlassCardHelper(
         if (Build.VERSION.SDK_INT >= 33 && shader != null && shaderSrc != null) {
             val t0 = SystemClock.elapsedRealtimeNanos()
             val sh = shader!!
+            val blurSrc = backdrop.blurredShader ?: shaderSrc
             LiquidGlassShaders.configureCardShader(
-                sh, shaderSrc, originX, originY + topOff, w, effH, radPx, bzPx, thPx, ior, glassBgColor, shadowOverride, innerOverride, preBlurred = isPreBlurred
+                sh, shaderSrc, originX, originY + topOff, w, effH, radPx, bzPx, thPx, ior,
+                glassBgColor, shadowOverride, innerOverride,
+                preBlurred = isPreBlurred,
+                blurBackdrop = blurSrc,
+                crystalMode = crystalGlassMode,
+                density = dens,
+                clockInnerOp = clockInnerOp,
+                clockInnerThick = clockInnerThick,
+                clockInnerAngleDeg = clockInnerAngleDeg,
+                clockInnerFade = clockInnerFade,
+                clockInnerColor = clockInnerColor
             )
             paint.shader = sh
             if (topOff > 0.1f) {
@@ -104,7 +121,7 @@ class LiquidGlassCardHelper(
             val fullRes = w <= 120f * dens && effH <= 120f * dens
             val bw = max(16, if (fullRes) w.roundToInt() else (w / 2f).roundToInt())
             val bh = max(16, if (fullRes) effH.roundToInt() else (effH / 2f).roundToInt())
-            val cpuShadow = max(shadowOverride, innerOverride * 0.85f)
+            val cpuShadow = max(max(shadowOverride, innerOverride * 0.85f), clockInnerOp * 0.65f)
             val srcId = if (blurBmp != null) 2 else if (backdrop.compositedBitmap != null) 1 else 0
             val key = "$srcId|${originX.roundToInt()}|${(originY + topOff).roundToInt()}|$bw|$bh|$glassBgColor|${(cpuShadow * 100).roundToInt()}|${(thickOverride * 10).roundToInt()}|${(backdrop.wallScaleX * 100).roundToInt()}"
             var out = cpuBmp?.takeIf { it.width == bw && it.height == bh }
@@ -1065,7 +1082,25 @@ class ShortcutCircleButton(
     private val onHaptic: (String) -> Unit
 ) : View(context) {
     private val dens = resources.displayMetrics.density
-    private val glassHelper = LiquidGlassCardHelper(backdrop, perf, 26f, 20f, 16f, 1.48f, 0.28f)
+    // Fixed non-editable default "Glass" clock crystal settings: 8% tint · 45% Liquid Glass · 150% Refraction · 0% Bevel · 100% / 0.3 / 36° / 100% White Inner Shadow
+    private val crystalGlassTint = Color.argb(20, 255, 255, 255)
+    private val glassHelper = LiquidGlassCardHelper(
+        backdrop = backdrop,
+        perf = perf,
+        radiusDp = 26f,
+        bezelDp = 13f,
+        thickDp = 16.25f,
+        ior = 1.50f,
+        shadowInt = 0f,
+        innerShadow = 0f,
+        useBlurredBackdrop = false,
+        crystalGlassMode = true,
+        clockInnerOp = 1f,
+        clockInnerThick = 0.3f,
+        clockInnerAngleDeg = 36f,
+        clockInnerFade = 1f,
+        clockInnerColor = Color.WHITE
+    )
     private val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
@@ -1171,7 +1206,7 @@ class ShortcutCircleButton(
         val parentV = parent as? View
         val ox = (parentV?.x ?: 0f) + x
         val oy = (parentV?.y ?: 0f) + y
-        glassHelper.draw(this, canvas, glassBg, ox, oy)
+        glassHelper.draw(this, canvas, crystalGlassTint, ox, oy)
 
         val cx = width * 0.5f
         val cy = height * 0.5f
