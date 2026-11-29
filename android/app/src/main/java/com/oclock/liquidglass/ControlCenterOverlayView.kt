@@ -396,6 +396,8 @@ class ControlCenterOverlayView(
         gridCanvas.invalidateAllTiles()
         mediaPageView.invalidateGlass()
         connectivityPageView.invalidateGlass()
+        if (editDock.visibility == VISIBLE) editDock.refreshPalette()
+        if (addGalleryOverlay.isOpen) addGalleryOverlay.refreshPalette()
         if (expandedModal.isOpen) expandedModal.invalidate()
         invalidate()
     }
@@ -843,19 +845,18 @@ class ControlCenterOverlayView(
             backdrop = backdrop,
             perf = perf,
             radiusDp = 18f,
-            bezelDp = 12f,
-            thickDp = 14f,
-            ior = 1.45f,
+            bezelDp = 20f,
+            thickDp = 15.5f,
+            ior = 1.48f,
             shadowInt = 0f,
             innerShadow = 0f,
             useBlurredBackdrop = true,
-            crystalGlassMode = true,
-            clockInnerOp = 0.36f,
-            clockInnerThick = 0.46f,
-            clockInnerAngleDeg = 50f,
-            clockInnerFade = 0.95f,
-            clockInnerColor = Color.WHITE,
-            crystalBlur = 0.76f
+            crystalGlassMode = false,
+            clockInnerOp = 1f,
+            clockInnerThick = 0.3f,
+            clockInnerAngleDeg = 76f,
+            clockInnerFade = 1f,
+            clockInnerColor = Color.WHITE
         )
         private var editActive = false
         private val checkPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -1557,19 +1558,18 @@ class ControlCenterOverlayView(
             backdrop = backdrop,
             perf = perf,
             radiusDp = 36f,
-            bezelDp = 15f,
-            thickDp = 15f,
-            ior = 1.45f,
+            bezelDp = 20f,
+            thickDp = 15.5f,
+            ior = 1.48f,
             shadowInt = 0f,
             innerShadow = 0f,
             useBlurredBackdrop = true,
-            crystalGlassMode = true,
-            clockInnerOp = 0.34f,
-            clockInnerThick = 0.48f,
-            clockInnerAngleDeg = 52f,
-            clockInnerFade = 0.96f,
-            clockInnerColor = Color.WHITE,
-            crystalBlur = 0.78f
+            crystalGlassMode = false,
+            clockInnerOp = 1f,
+            clockInnerThick = 0.3f,
+            clockInnerAngleDeg = 76f,
+            clockInnerFade = 1f,
+            clockInnerColor = Color.WHITE
         )
 
         // Layout spring bounds
@@ -2136,9 +2136,8 @@ class ControlCenterOverlayView(
                 radiusPx = radiusPx,
                 originX = shaderOx,
                 originY = shaderOy,
-                bezelPxOverride = min(15f * dens, minDim * 0.26f),
-                thickPxOverride = min(16f * dens, minDim * 0.28f),
-                crystalBlurOverride = 0.78f
+                bezelPxOverride = min(20f * dens, minDim * 0.44f),
+                thickPxOverride = min(15.5f * dens, minDim * 0.34f)
             )
 
             // Draw control content inside tile
@@ -2653,14 +2652,16 @@ class ControlCenterOverlayView(
 
         private inner class MediaFullGlassCard(context: Context) : FrameLayout(context) {
             private val glass = LiquidGlassCardHelper(
-                backdrop, perf, 38f, 18f, 16f, 1.44f, 0f, 0f,
-                useBlurredBackdrop = true, crystalGlassMode = true,
-                clockInnerOp = 0.34f, clockInnerThick = 0.50f, clockInnerAngleDeg = 54f, clockInnerFade = 0.96f,
-                clockInnerColor = Color.WHITE, crystalBlur = 0.82f
+                backdrop, perf, 38f, 20f, 15.5f, 1.48f, 0f, 0f,
+                useBlurredBackdrop = true, crystalGlassMode = false,
+                clockInnerOp = 1f, clockInnerThick = 0.3f, clockInnerAngleDeg = 76f, clockInnerFade = 1f,
+                clockInnerColor = Color.WHITE
             )
             init { setWillNotDraw(false) }
             override fun onDraw(canvas: Canvas) {
-                glass.draw(this, canvas, palette.groupGlassBg, x, y)
+                getLocationInWindow(tmpWinLoc)
+                this@ControlCenterOverlayView.getLocationInWindow(tmpHostLoc)
+                glass.draw(this, canvas, palette.groupGlassBg, (tmpWinLoc[0] - tmpHostLoc[0]).toFloat(), (tmpWinLoc[1] - tmpHostLoc[1]).toFloat())
             }
         }
     }
@@ -2820,10 +2821,10 @@ class ControlCenterOverlayView(
 
         private inner class ConnectivityUnifiedGlassCard(context: Context) : FrameLayout(context) {
             private val glass = LiquidGlassCardHelper(
-                backdrop, perf, 38f, 18f, 16f, 1.44f, 0f, 0f,
-                useBlurredBackdrop = true, crystalGlassMode = true,
-                clockInnerOp = 0.34f, clockInnerThick = 0.50f, clockInnerAngleDeg = 54f, clockInnerFade = 0.96f,
-                clockInnerColor = Color.WHITE, crystalBlur = 0.82f
+                backdrop, perf, 38f, 20f, 15.5f, 1.48f, 0f, 0f,
+                useBlurredBackdrop = true, crystalGlassMode = false,
+                clockInnerOp = 1f, clockInnerThick = 0.3f, clockInnerAngleDeg = 76f, clockInnerFade = 1f,
+                clockInnerColor = Color.WHITE
             )
             init { setWillNotDraw(false) }
             override fun onDraw(canvas: Canvas) {
@@ -2840,18 +2841,39 @@ class ControlCenterOverlayView(
         private val heightSeek: PageHorizontalSlider
         private val widthLbl: TextView
         private val heightLbl: TextView
+        private val dockGlass = LiquidGlassCardHelper(
+            backdrop = backdrop,
+            perf = perf,
+            radiusDp = 32f,
+            bezelDp = 20f,
+            thickDp = 15.5f,
+            ior = 1.48f,
+            shadowInt = 0f,
+            innerShadow = 0f,
+            useBlurredBackdrop = true,
+            crystalGlassMode = false,
+            clockInnerOp = 1f,
+            clockInnerThick = 0.3f,
+            clockInnerAngleDeg = 76f,
+            clockInnerFade = 1f,
+            clockInnerColor = Color.WHITE
+        )
+        private val box: LinearLayout
 
         init {
             setWillNotDraw(false)
-            val box = LinearLayout(context).apply {
+            box = object : LinearLayout(context) {
+                init { setWillNotDraw(false) }
+                override fun onDraw(canvas: Canvas) {
+                    getLocationInWindow(tmpWinLoc)
+                    this@ControlCenterOverlayView.getLocationInWindow(tmpHostLoc)
+                    val dockTint = Color.argb(120, Color.red(palette.modalGlassBg), Color.green(palette.modalGlassBg), Color.blue(palette.modalGlassBg))
+                    dockGlass.draw(this, canvas, dockTint, (tmpWinLoc[0] - tmpHostLoc[0]).toFloat(), (tmpWinLoc[1] - tmpHostLoc[1]).toFloat())
+                }
+            }.apply {
                 orientation = LinearLayout.VERTICAL
                 layoutDirection = LAYOUT_DIRECTION_RTL
                 setPadding((14f * dens).roundToInt(), (12f * dens).roundToInt(), (14f * dens).roundToInt(), (12f * dens).roundToInt())
-                background = GradientDrawable().apply {
-                    setColor(Color.argb(198, 22, 26, 36))
-                    cornerRadius = 32f * dens
-                    setStroke((0.6f * dens).roundToInt(), Color.argb(42, 255, 255, 255))
-                }
             }
 
             // Row 1: Add Control + Auto-Tidy + Layout Presets
@@ -2999,12 +3021,40 @@ class ControlCenterOverlayView(
             heightSeek.setRatio((ccConfig.tileHeightScalePct - 76) / 58f)
         }
 
-        fun refreshPalette() = invalidate()
+        fun refreshPalette() {
+            box.invalidate()
+            invalidate()
+        }
     }
 
     // ─────────────── Add a Control Gallery Sheet ───────────────
     private inner class AddControlGalleryOverlay(context: Context) : FrameLayout(context) {
-        private val sheet = LinearLayout(context)
+        private val sheetGlass = LiquidGlassCardHelper(
+            backdrop = backdrop,
+            perf = perf,
+            radiusDp = 36f,
+            bezelDp = 20f,
+            thickDp = 15.5f,
+            ior = 1.48f,
+            shadowInt = 0f,
+            innerShadow = 0f,
+            useBlurredBackdrop = true,
+            crystalGlassMode = false,
+            clockInnerOp = 1f,
+            clockInnerThick = 0.3f,
+            clockInnerAngleDeg = 76f,
+            clockInnerFade = 1f,
+            clockInnerColor = Color.WHITE
+        )
+        private val sheet = object : LinearLayout(context) {
+            init { setWillNotDraw(false) }
+            override fun onDraw(canvas: Canvas) {
+                getLocationInWindow(tmpWinLoc)
+                this@ControlCenterOverlayView.getLocationInWindow(tmpHostLoc)
+                val sheetTint = Color.argb(132, Color.red(palette.modalGlassBg), Color.green(palette.modalGlassBg), Color.blue(palette.modalGlassBg))
+                sheetGlass.draw(this, canvas, sheetTint, (tmpWinLoc[0] - tmpHostLoc[0]).toFloat(), (tmpWinLoc[1] - tmpHostLoc[1]).toFloat())
+            }
+        }
         val isOpen: Boolean get() = visibility == VISIBLE
 
         init {
@@ -3013,11 +3063,6 @@ class ControlCenterOverlayView(
             sheet.orientation = LinearLayout.VERTICAL
             sheet.layoutDirection = LAYOUT_DIRECTION_RTL
             sheet.setPadding((16f * dens).roundToInt(), (16f * dens).roundToInt(), (16f * dens).roundToInt(), (18f * dens).roundToInt())
-            sheet.background = GradientDrawable().apply {
-                setColor(Color.argb(214, 22, 26, 36))
-                cornerRadii = floatArrayOf(36f * dens, 36f * dens, 36f * dens, 36f * dens, 0f, 0f, 0f, 0f)
-                setStroke((0.6f * dens).roundToInt(), Color.argb(42, 255, 255, 255))
-            }
 
             val topBar = FrameLayout(context).apply {
                 layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
@@ -3092,7 +3137,10 @@ class ControlCenterOverlayView(
             scroll.addView(listCol)
             sheet.addView(scroll)
 
-            addView(sheet, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
+            addView(sheet, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.BOTTOM).apply {
+                val m = (10f * dens).roundToInt()
+                setMargins(m, 0, m, (12f * dens).roundToInt())
+            })
             setOnClickListener { close() }
             sheet.setOnClickListener { }
         }
@@ -3148,7 +3196,10 @@ class ControlCenterOverlayView(
             }.start()
         }
 
-        fun refreshPalette() = invalidate()
+        fun refreshPalette() {
+            sheet.invalidate()
+            invalidate()
+        }
     }
 
     // ─────────────── Reusable Smooth Horizontal Slider ───────────────

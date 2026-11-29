@@ -518,7 +518,10 @@ test('pure native Kotlin Liquid Glass engine and UI parity stay intact', () => {
   assert.ok(ccModalKt.includes('onModalProgressChanged'));
   assert.ok(ccModalKt.includes('framelessHost'));
   assert.ok(ccModalKt.includes('radiusDp = 38f'));
-  assert.ok(ccModalKt.includes('crystalBlur = 0.82f'));
+  assert.ok(ccModalKt.includes('clockInnerOp = 1f'));
+  assert.ok(ccModalKt.includes('clockInnerThick = 0.3f'));
+  assert.ok(ccModalKt.includes('clockInnerAngleDeg = 76f'));
+  assert.ok(ccModalKt.includes('crystalGlassMode = false'));
   assert.ok(ccModalKt.includes('makeConnectivityRow'));
   assert.ok(ccModalKt.includes('makeFloatingCircleButton'));
   assert.ok(ccModalKt.includes('buildCalculatorDetail'));
@@ -543,8 +546,11 @@ test('pure native Kotlin Liquid Glass engine and UI parity stay intact', () => {
   assert.ok(!ccOverlayKt.includes('previewStrokePaint'));
   assert.ok(ccOverlayKt.includes('modalRecedeFrac'));
   assert.ok(ccOverlayKt.includes('compactControls'));
-  assert.ok(ccOverlayKt.includes('crystalBlurOverride = 0.78f'));
-  assert.ok(ccOverlayKt.includes('clockInnerOp = 0.34f'));
+  assert.ok(ccOverlayKt.includes('clockInnerOp = 1f'));
+  assert.ok(ccOverlayKt.includes('clockInnerThick = 0.3f'));
+  assert.ok(ccOverlayKt.includes('clockInnerAngleDeg = 76f'));
+  assert.ok(ccOverlayKt.includes('clockInnerFade = 1f'));
+  assert.ok(ccOverlayKt.includes('crystalGlassMode = false'));
   assert.ok(ccOverlayKt.includes('min(36f * dens, minDim * 0.27f)'));
   assert.ok(ccOverlayKt.includes('updateResizeFinger'));
   assert.ok(ccOverlayKt.includes('setLiveDragBounds'));

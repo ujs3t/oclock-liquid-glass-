@@ -523,35 +523,41 @@ object ControlCenterTheme {
         val isLight = meanLum > 0.58f
         val satPct = if (hasColor) (heroSat * 56f + 12f).coerceIn(14f, 68f) else 6f
 
-        // Rich wallpaper-infused dark/smoky scrim & glass tile tints (just like iOS 18 burgundy/neutral/ocean Control Centers)
+        // Rich wallpaper-infused scrim & airy luminous Liquid Glass tints (matching Notifications & Music Player clarity)
         val scrimRgb = if (hasColor) {
             AppConstants.hslToRgbInt(heroHue, (satPct * 0.72f).coerceIn(8f, 52f), if (isLight) 16f else 11f)
         } else {
             Color.rgb(18, 20, 26)
         }
-        val scrimA = if (isLight) 104 else 88
+        val scrimA = if (isLight) 112 else 92
         val scrimColor = Color.argb(scrimA, Color.red(scrimRgb), Color.green(scrimRgb), Color.blue(scrimRgb))
 
-        val tileRgb = if (hasColor) {
-            AppConstants.hslToRgbInt(heroHue, (satPct * 0.64f).coerceIn(8f, 48f), if (isLight) 30f else 36f)
+        val tileRgb = if (isLight) {
+            if (hasColor) AppConstants.hslToRgbInt(heroHue, (satPct * 0.42f).coerceIn(6f, 34f), 28f)
+            else Color.rgb(52, 56, 66)
         } else {
-            Color.rgb(66, 70, 78)
+            if (hasColor) AppConstants.hslToRgbInt(heroHue, (satPct * 0.36f).coerceIn(4f, 30f), 86f)
+            else Color.rgb(245, 248, 255)
         }
-        val tileGlassBg = Color.argb(if (isLight) 78 else 58, Color.red(tileRgb), Color.green(tileRgb), Color.blue(tileRgb))
+        val tileGlassBg = Color.argb(if (isLight) 42 else 22, Color.red(tileRgb), Color.green(tileRgb), Color.blue(tileRgb))
 
-        val grpRgb = if (hasColor) {
-            AppConstants.hslToRgbInt(heroHue, (satPct * 0.68f).coerceIn(10f, 52f), if (isLight) 26f else 32f)
+        val grpRgb = if (isLight) {
+            if (hasColor) AppConstants.hslToRgbInt(heroHue, (satPct * 0.46f).coerceIn(6f, 36f), 24f)
+            else Color.rgb(46, 50, 60)
         } else {
-            Color.rgb(54, 58, 66)
+            if (hasColor) AppConstants.hslToRgbInt(heroHue, (satPct * 0.38f).coerceIn(4f, 32f), 82f)
+            else Color.rgb(240, 244, 252)
         }
-        val groupGlassBg = Color.argb(if (isLight) 86 else 66, Color.red(grpRgb), Color.green(grpRgb), Color.blue(grpRgb))
+        val groupGlassBg = Color.argb(if (isLight) 48 else 26, Color.red(grpRgb), Color.green(grpRgb), Color.blue(grpRgb))
 
-        val modalRgb = if (hasColor) {
-            AppConstants.hslToRgbInt(heroHue, (satPct * 0.60f).coerceIn(8f, 44f), 22f)
+        val modalRgb = if (isLight) {
+            if (hasColor) AppConstants.hslToRgbInt(heroHue, (satPct * 0.50f).coerceIn(6f, 38f), 20f)
+            else Color.rgb(34, 38, 48)
         } else {
-            Color.rgb(38, 42, 50)
+            if (hasColor) AppConstants.hslToRgbInt(heroHue, (satPct * 0.44f).coerceIn(6f, 36f), 26f)
+            else Color.rgb(44, 48, 58)
         }
-        val modalGlassBg = Color.argb(104, Color.red(modalRgb), Color.green(modalRgb), Color.blue(modalRgb))
+        val modalGlassBg = Color.argb(if (isLight) 62 else 46, Color.red(modalRgb), Color.green(modalRgb), Color.blue(modalRgb))
 
         val heroAccent = if (hasColor) {
             AppConstants.hslToRgbInt(heroHue, (heroSat * 88f + 18f).coerceIn(48f, 94f), 60f)
