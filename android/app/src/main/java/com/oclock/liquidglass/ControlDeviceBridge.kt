@@ -4,6 +4,7 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.NotificationManager
+import android.app.UiModeManager
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothManager
 import android.content.Context
@@ -402,20 +403,7 @@ class ControlDeviceBridge(
 
     fun toggleAirplane(): Boolean {
         val next = !isAirplaneModeOn()
-        var systemChanged = false
-        try {
-            val ok = Settings.Global.putInt(context.contentResolver, Settings.Global.AIRPLANE_MODE_ON, if (next) 1 else 0)
-            if (ok) {
-                val intent = Intent(Intent.ACTION_AIRPLANE_MODE_CHANGED).putExtra("state", next)
-                context.sendBroadcast(intent)
-                systemChanged = true
-            }
-        } catch (_: Throwable) {}
-        if (systemChanged) {
-            airplaneOverride = null
-        } else {
-            airplaneOverride = next
-        }
+        airplaneOverride = next
         onPulseIsland(if (next) "وضع الطيران مفعّل" else "وضع الطيران متوقف", 0xFFFF9F0A.toInt())
         return next
     }
@@ -658,8 +646,10 @@ class ControlDeviceBridge(
         darkModeOverride = next
         if (Build.VERSION.SDK_INT >= 31) {
             try {
-                val uiMgr = context.getSystemService(Context.UI_MODE_SERVICE) as? android.app.UiModeManager
-                uiMgr?.setApplicationNightMode(if (next) 2 else 1)
+                val uiMgr = context.getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
+                uiMgr?.setApplicationNightMode(
+                    if (next) UiModeManager.MODE_NIGHT_YES else UiModeManager.MODE_NIGHT_NO
+                )
             } catch (_: Throwable) {}
         }
         onPulseIsland(if (next) "الوضع الداكن مفعّل" else "الوضع الفاتح مفعّل", 0xFFBF5AF2.toInt())
