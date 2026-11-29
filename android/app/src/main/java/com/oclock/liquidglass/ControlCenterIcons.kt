@@ -7,6 +7,7 @@ import android.graphics.Path
 import android.graphics.RectF
 import kotlin.math.PI
 import kotlin.math.cos
+import kotlin.math.max
 import kotlin.math.roundToInt
 import kotlin.math.sin
 

@@ -102,6 +102,8 @@ data class ControlCenterConfig(
         ControlGridSolver.packGrid(tiles)
     }
 
+    fun toJsonString(): String = toJson().toString()
+
     fun toJson(): JSONObject {
         clamp()
         val arr = JSONArray()
@@ -126,6 +128,8 @@ data class ControlCenterConfig(
     }
 
     companion object {
+        fun fromJsonString(raw: String?): ControlCenterConfig = fromJson(raw)
+
         fun fromJson(raw: String?): ControlCenterConfig {
             val out = ControlCenterConfig()
             if (raw.isNullOrBlank()) return out
@@ -371,7 +375,7 @@ object ControlCenterTheme {
             return buildPalette(
                 heroHue = 214f,
                 heroSat = 0.25f,
-                heroLum = 0.25f,
+                heroLit = 0.25f,
                 secHue = 198f,
                 meanLum = 0.25f,
                 hasColor = true
