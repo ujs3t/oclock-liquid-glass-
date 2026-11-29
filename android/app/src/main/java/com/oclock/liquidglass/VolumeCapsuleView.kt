@@ -14,6 +14,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.view.Choreographer
 import android.view.MotionEvent
+import android.view.VelocityTracker
 import android.view.View
 import android.view.ViewConfiguration
 import java.util.concurrent.Executors
@@ -24,14 +25,17 @@ import kotlin.math.exp
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.pow
 import kotlin.math.roundToInt
 
 /**
  * Floating iOS-style Liquid Glass Volume Capsule:
  * - Compact pill (32dp x 150dp) appears elastically on hardware Volume Up/Down.
- * - Tapping expands elastically to 68dp x 220dp with Choreographer spring physics (zero requestLayout).
- * - Uses clear refraction + light frosted blur (0.22) and fading white inner shadow matching ShortcutCircleButton (no border stroke).
- * - AudioManager IPC runs asynchronously on a coalescing background executor so finger scrubbing stays locked at 60/120 FPS.
+ * - Tapping expands elastically to 68dp x 220dp via Choreographer springs (zero requestLayout).
+ * - Dragging vertically scrubs 0%..100% 1:1 with rubber-band stretch at min/max.
+ * - Swiping right dismisses interactively with elastic momentum & snap-back if released early.
+ * - Uses clear refraction + light Liquid Glass blur (0.34) + fading white inner highlight (zero stroke)
+ *   and a luminous translucent pearl glass aura when at 100%.
  */
 @SuppressLint("ClickableViewAccessibility")
 class VolumeCapsuleView(
@@ -40,6 +44,8 @@ class VolumeCapsuleView(
     private val perf: PerfMonitor,
     private val onHaptic: (String) -> Unit
 ) : View(context) {
+
+    private enum class DragAxis { NONE, VERTICAL, HORIZONTAL_DISMISS }
 
     private val dens = resources.displayMetrics.density
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
@@ -64,7 +70,7 @@ class VolumeCapsuleView(
         clockInnerAngleDeg = 62f,
         clockInnerFade = 1.0f,
         clockInnerColor = Color.WHITE,
-        crystalBlur = 0.22f
+        crystalBlur = 0.34f
     )
 
     private var isLightWall = false
@@ -87,12 +93,20 @@ class VolumeCapsuleView(
     private var rubberVel = 0f
     private var targetRubber = 0f
 
+    private var swipeX = 0f
+    private var swipeVel = 0f
+    private var targetSwipeX = 0f
+    private var dismissedBySwipe = false
+
     private var pressFrac = 0f
     private var pressVel = 0f
     private var targetPress = 0f
 
     private var bumpScale = 0f
     private var bumpVel = 0f
+
+    private var fullGlow = 0f
+    private var fullGlowVel = 0f
 
     private var springRunning = false
     private var lastFrameNs = 0L
@@ -108,10 +122,14 @@ class VolumeCapsuleView(
     private var downX = 0f
     private var downY = 0f
     private var wasExpandedOnDown = false
-    private var isDragging = false
+    private var dragAxis = DragAxis.NONE
     private var dragAnchorY = 0f
+    private var dragAnchorX = 0f
     private var dragBaseLevel = 0.5f
+    private var swipeStartOffset = 0f
     private var edgeHapticFired = false
+    private var maxCelebrateFired = false
+    private var velocityTracker: VelocityTracker? = null
 
     // Latest drawn pill bounds in local view coordinates
     private var curPillLeft = 0f
@@ -122,12 +140,16 @@ class VolumeCapsuleView(
     // Reusable Paints & Paths (zero per-frame allocations in onDraw)
     private val pillPath = Path()
     private val pillRect = RectF()
+    private val auraRect = RectF()
     private val fillRect = RectF()
+    private val coreRect = RectF()
     private val speakerPath = Path()
     private val arcRect = RectF()
 
+    private val auraPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val channelPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val corePaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val sheenPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val iconFillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val iconStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -142,7 +164,7 @@ class VolumeCapsuleView(
     }
 
     private val autoHideRunnable = Runnable {
-        if (!isDragging && activePtrId == MotionEvent.INVALID_POINTER_ID) {
+        if (dragAxis == DragAxis.NONE && activePtrId == MotionEvent.INVALID_POINTER_ID) {
             hideSmooth()
         }
     }
@@ -184,6 +206,8 @@ class VolumeCapsuleView(
         if (!animate) {
             fillFrac = frac
             fillVel = 0f
+            fullGlow = if (frac >= 0.985f) 1f else 0f
+            maxCelebrateFired = frac >= 0.985f
         }
     }
 
@@ -231,8 +255,17 @@ class VolumeCapsuleView(
             targetExpand = 0f
             expandFrac = 0f
             expandVel = 0f
+            swipeX = 0f
+            swipeVel = 0f
+            targetSwipeX = 0f
+            dismissedBySwipe = false
             fillFrac = newFrac
             fillVel = 0f
+            fullGlow = if (newFrac >= 0.985f) 1f else 0f
+            maxCelebrateFired = newFrac >= 0.985f
+        } else if (dismissedBySwipe || targetSwipeX > 1f) {
+            dismissedBySwipe = false
+            targetSwipeX = 0f
         }
         targetFill = newFrac
         targetShow = 1f
@@ -258,7 +291,7 @@ class VolumeCapsuleView(
     }
 
     fun onExternalVolumeChanged(curVol: Int, maxVol: Int) {
-        if (isDragging || activePtrId != MotionEvent.INVALID_POINTER_ID) return
+        if (dragAxis != DragAxis.NONE || activePtrId != MotionEvent.INVALID_POINTER_ID) return
         if (SystemClock.uptimeMillis() - lastSelfAudioChangeMs < 720L) return
         val safeMax = max(1, maxVol)
         val newFrac = (curVol.toFloat() / safeMax).coerceIn(0f, 1f)
@@ -267,6 +300,10 @@ class VolumeCapsuleView(
             targetExpand = 0f
             expandFrac = 0f
             expandVel = 0f
+            swipeX = 0f
+            swipeVel = 0f
+            targetSwipeX = 0f
+            dismissedBySwipe = false
         }
         targetFill = newFrac
         targetShow = 1f
@@ -285,9 +322,12 @@ class VolumeCapsuleView(
 
     fun hideSmooth() {
         handler.removeCallbacks(autoHideRunnable)
+        dismissedBySwipe = false
         targetShow = 0f
+        targetExpand = 0f
         targetRubber = 0f
         targetPress = 0f
+        targetSwipeX = 0f
         wakeSpring()
     }
 
@@ -325,49 +365,79 @@ class VolumeCapsuleView(
             else ((frameTimeNanos - lastFrameNs) / 1_000_000_000f).coerceIn(0.004f, 0.028f)
             lastFrameNs = frameTimeNanos
 
-            // 1) Show/Hide spring (light elastic pop on enter, soft silky fade on exit)
-            val sOmega = if (targetShow > 0.5f) 22.5f else 18.5f
-            val sZeta = if (targetShow > 0.5f) 0.74f else 0.90f
+            // 1) Show/Hide spring (lively elastic pop on enter, silky graceful tuck into edge on exit)
+            val sOmega = if (targetShow > 0.5f) 21.5f else if (dismissedBySwipe) 17.5f else 14.2f
+            val sZeta = if (targetShow > 0.5f) 0.72f else 0.92f
             val sA = (targetShow - showFrac) * (sOmega * sOmega) - showVel * (2f * sZeta * sOmega)
             showVel += sA * dt
             showFrac = (showFrac + showVel * dt).coerceIn(0f, 1.08f)
 
             // 2) Compact <-> Expanded rubbery spring
-            val eOmega = 20.0f
-            val eZeta = 0.65f
+            val eOmega = if (targetShow < 0.5f) 16.5f else 20.0f
+            val eZeta = if (targetShow < 0.5f) 0.86f else 0.65f
             val eA = (targetExpand - expandFrac) * (eOmega * eOmega) - expandVel * (2f * eZeta * eOmega)
             expandVel += eA * dt
             expandFrac = (expandFrac + expandVel * dt).coerceIn(-0.04f, 1.09f)
 
-            // 3) Liquid fill spring (silky 1:1 follow during drag, gentle poured-liquid glide on clicks)
-            val fOmega = if (isDragging) 31.0f else 21.0f
-            val fZeta = if (isDragging) 0.85f else 0.78f
+            // 3) Liquid fill spring
+            val fOmega = if (dragAxis == DragAxis.VERTICAL) 31.0f else 21.0f
+            val fZeta = if (dragAxis == DragAxis.VERTICAL) 0.85f else 0.78f
             val fA = (targetFill - fillFrac) * (fOmega * fOmega) - fillVel * (2f * fZeta * fOmega)
             fillVel += fA * dt
             fillFrac = (fillFrac + fillVel * dt).coerceIn(0f, 1f)
 
-            // 4) Rubber-band overscroll spring (anchors opposite edge & stretches elastically)
-            val rOmega = if (isDragging) 36.0f else 22.0f
-            val rZeta = if (isDragging) 0.86f else 0.55f
+            // 4) Vertical rubber-band overscroll spring
+            val rOmega = if (dragAxis == DragAxis.VERTICAL) 36.0f else 22.0f
+            val rZeta = if (dragAxis == DragAxis.VERTICAL) 0.86f else 0.55f
             val rA = (targetRubber - rubberFrac) * (rOmega * rOmega) - rubberVel * (2f * rZeta * rOmega)
             rubberVel += rA * dt
             rubberFrac = (rubberFrac + rubberVel * dt).coerceIn(-1.25f, 1.25f)
 
-            // 5) Press squash spring
+            // 5) Horizontal swipe-right dismiss / snap-back spring
+            val xOmega = if (dragAxis == DragAxis.HORIZONTAL_DISMISS) 44.0f else if (dismissedBySwipe) 18.0f else 24.0f
+            val xZeta = if (dragAxis == DragAxis.HORIZONTAL_DISMISS) 0.90f else if (dismissedBySwipe) 0.92f else 0.62f
+            val xA = (targetSwipeX - swipeX) * (xOmega * xOmega) - swipeVel * (2f * xZeta * xOmega)
+            swipeVel += xA * dt
+            swipeX += swipeVel * dt
+
+            // 6) Press squash spring
             val pOmega = 34.0f
             val pZeta = 0.82f
             val pA = (targetPress - pressFrac) * (pOmega * pOmega) - pressVel * (2f * pZeta * pOmega)
             pressVel += pA * dt
             pressFrac = (pressFrac + pressVel * dt).coerceIn(0f, 1.1f)
 
-            // 6) Volume step bounce impulse
+            // 7) Volume step bounce impulse
             val bOmega = 24.0f
             val bZeta = 0.58f
             val bA = -bumpScale * (bOmega * bOmega) - bumpVel * (2f * bZeta * bOmega)
             bumpVel += bA * dt
             bumpScale = (bumpScale + bumpVel * dt).coerceIn(-0.12f, 0.12f)
 
-            alpha = showFrac.coerceIn(0f, 1f)
+            // 8) Luminous 100% max-level glass glow transition
+            val targetFull = if (fillFrac >= 0.985f) 1f else 0f
+            if (targetFull > 0.5f && !maxCelebrateFired && targetShow > 0.5f) {
+                maxCelebrateFired = true
+                bumpVel += 0.34f
+            } else if (fillFrac < 0.94f) {
+                maxCelebrateFired = false
+            }
+            val gOmega = 16.0f
+            val gZeta = 0.72f
+            val gA = (targetFull - fullGlow) * (gOmega * gOmega) - fullGlowVel * (2f * gZeta * gOmega)
+            fullGlowVel += gA * dt
+            fullGlow = (fullGlow + fullGlowVel * dt).coerceIn(0f, 1.1f)
+
+            val showAlpha = if (targetShow < 0.5f && !dismissedBySwipe) {
+                showFrac.coerceIn(0f, 1f).pow(1.4f)
+            } else {
+                showFrac.coerceIn(0f, 1f)
+            }
+            val swipeAlpha = if (swipeX > 0f) {
+                val swProg = (swipeX / (95f * dens)).coerceIn(0f, 1f)
+                if (swProg < 0.35f) 1f else (1f - ((swProg - 0.35f) / 0.65f).pow(1.2f)).coerceIn(0f, 1f)
+            } else 1f
+            alpha = (showAlpha * swipeAlpha).coerceIn(0f, 1f)
             invalidate()
 
             val settled =
@@ -375,22 +445,30 @@ class VolumeCapsuleView(
                 abs(targetExpand - expandFrac) < 0.003f && abs(expandVel) < 0.012f &&
                 abs(targetFill - fillFrac) < 0.0015f && abs(fillVel) < 0.010f &&
                 abs(targetRubber - rubberFrac) < 0.003f && abs(rubberVel) < 0.015f &&
+                abs(targetSwipeX - swipeX) < 0.4f && abs(swipeVel) < 2.0f &&
                 abs(targetPress - pressFrac) < 0.003f && abs(pressVel) < 0.015f &&
-                abs(bumpScale) < 0.002f && abs(bumpVel) < 0.012f
+                abs(bumpScale) < 0.002f && abs(bumpVel) < 0.012f &&
+                abs(targetFull - fullGlow) < 0.003f && abs(fullGlowVel) < 0.015f
 
             if (settled) {
                 showFrac = targetShow
                 expandFrac = targetExpand
                 fillFrac = targetFill
                 rubberFrac = targetRubber
+                swipeX = targetSwipeX
                 pressFrac = targetPress
                 bumpScale = 0f
-                showVel = 0f; expandVel = 0f; fillVel = 0f; rubberVel = 0f; pressVel = 0f; bumpVel = 0f
+                fullGlow = targetFull
+                showVel = 0f; expandVel = 0f; fillVel = 0f; rubberVel = 0f; swipeVel = 0f
+                pressVel = 0f; bumpVel = 0f; fullGlowVel = 0f
                 springRunning = false
-                alpha = showFrac.coerceIn(0f, 1f)
+                alpha = if (targetShow <= 0.001f) 0f else (showAlpha * swipeAlpha).coerceIn(0f, 1f)
                 if (targetShow <= 0.001f) {
-                    isDragging = false
+                    dragAxis = DragAxis.NONE
                     activePtrId = MotionEvent.INVALID_POINTER_ID
+                    dismissedBySwipe = false
+                    swipeX = 0f
+                    targetSwipeX = 0f
                     visibility = GONE
                 } else {
                     invalidate()
@@ -428,38 +506,55 @@ class VolumeCapsuleView(
                 if (!inside) return false
 
                 handler.removeCallbacks(autoHideRunnable)
+                dismissedBySwipe = false
                 targetShow = 1f
                 parent?.requestDisallowInterceptTouchEvent(true)
                 activePtrId = ev.getPointerId(0)
                 downX = ev.x
                 downY = ev.y
                 wasExpandedOnDown = targetExpand > 0.5f
-                isDragging = false
+                dragAxis = DragAxis.NONE
+                swipeStartOffset = swipeX
                 edgeHapticFired = false
                 targetPress = 1f
+                velocityTracker?.recycle()
+                velocityTracker = VelocityTracker.obtain().also { it.addMovement(ev) }
                 wakeSpring()
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
                 val idx = ev.findPointerIndex(activePtrId)
                 if (idx < 0) return true
+                velocityTracker?.addMovement(ev)
                 val cx = ev.getX(idx)
                 val cy = ev.getY(idx)
                 val dx = cx - downX
                 val dy = cy - downY
 
-                if (!isDragging && hypot(dx, dy) > touchSlop) {
-                    isDragging = true
-                    dragBaseLevel = targetFill
-                    dragAnchorY = cy
-                    if (targetExpand < 0.5f) {
-                        targetExpand = 1f
-                        onHaptic("pop")
+                if (dragAxis == DragAxis.NONE && hypot(dx, dy) > touchSlop) {
+                    if (dx > 0f && dx > abs(dy) * 1.12f) {
+                        dragAxis = DragAxis.HORIZONTAL_DISMISS
+                        dragAnchorX = cx
+                    } else {
+                        dragAxis = DragAxis.VERTICAL
+                        dragBaseLevel = targetFill
+                        dragAnchorY = cy
+                        if (targetExpand < 0.5f) {
+                            targetExpand = 1f
+                            onHaptic("pop")
+                        }
                     }
                 }
 
-                if (isDragging) {
-                    // 1:1 finger tracking matching expanded 220dp capsule height
+                if (dragAxis == DragAxis.HORIZONTAL_DISMISS) {
+                    val deltaX = swipeStartOffset + (cx - dragAnchorX)
+                    targetSwipeX = if (deltaX >= 0f) {
+                        deltaX
+                    } else {
+                        -12f * dens * (1f - exp(deltaX / (42f * dens)))
+                    }
+                    wakeSpring()
+                } else if (dragAxis == DragAxis.VERTICAL) {
                     val trackTravel = 212f * dens
                     val rawLevel = dragBaseLevel - (cy - dragAnchorY) / trackTravel
                     if (rawLevel > 1f) {
@@ -501,6 +596,7 @@ class VolumeCapsuleView(
             }
             MotionEvent.ACTION_UP -> {
                 val idx = ev.findPointerIndex(activePtrId).let { if (it >= 0) it else 0 }
+                velocityTracker?.addMovement(ev)
                 finishTouch(ev.getY(idx), cancelled = false)
                 return true
             }
@@ -514,13 +610,33 @@ class VolumeCapsuleView(
 
     private fun finishTouch(upY: Float, cancelled: Boolean) {
         parent?.requestDisallowInterceptTouchEvent(false)
-        val wasTap = !cancelled && !isDragging
-        isDragging = false
+        velocityTracker?.computeCurrentVelocity(1000)
+        val vx = velocityTracker?.xVelocity ?: 0f
+        velocityTracker?.recycle()
+        velocityTracker = null
+
+        val axis = dragAxis
+        val wasTap = !cancelled && axis == DragAxis.NONE
+        dragAxis = DragAxis.NONE
         activePtrId = MotionEvent.INVALID_POINTER_ID
         targetPress = 0f
         targetRubber = 0f
 
-        if (wasTap) {
+        if (axis == DragAxis.HORIZONTAL_DISMISS) {
+            if (!cancelled && (targetSwipeX > 28f * dens || vx > 280f * dens)) {
+                dismissedBySwipe = true
+                swipeVel = max(vx, 520f * dens)
+                targetSwipeX = (curPillRight - curPillLeft) + 48f * dens
+                targetShow = 0f
+                targetExpand = 0f
+                onHaptic("tick")
+                wakeSpring()
+                return
+            } else {
+                dismissedBySwipe = false
+                targetSwipeX = 0f
+            }
+        } else if (wasTap) {
             if (!wasExpandedOnDown) {
                 targetExpand = 1f
                 bumpVel += 0.35f
@@ -556,18 +672,31 @@ class VolumeCapsuleView(
         val e = expandFrac
         val eClamped = e.coerceIn(0f, 1.06f)
 
-        // Substantial, authentic iPhone capsule proportions: 32dp x 150dp compact -> 68dp x 220dp expanded
         val baseW = (32f + 36f * e) * dens
         val baseH = (150f + 70f * e) * dens
         val rightInset = (10f + 4f * eClamped) * dens
 
         val sC = showFrac.coerceIn(0f, 1.06f)
-        val slideRightPx = (1f - sC) * (36f * dens)
-        val showScale = 0.78f + 0.22f * sC
-        val stretchAmt = abs(rubberFrac)
+        val slideRightPx = if (dismissedBySwipe) {
+            swipeX
+        } else if (targetShow < 0.5f) {
+            val ease = sC * sC * (3f - 2f * sC)
+            (1f - ease) * (baseW + 24f * dens) + swipeX
+        } else {
+            (1f - sC) * (baseW + 16f * dens) + swipeX
+        }
 
-        val scaleY = showScale * (1f - 0.032f * pressFrac + bumpScale + stretchAmt * 0.085f)
-        val scaleX = showScale * (1f - 0.025f * pressFrac - bumpScale * 0.45f - stretchAmt * 0.045f)
+        val exitScale = if (targetShow < 0.5f && !dismissedBySwipe) {
+            val ease = sC * sC * (3f - 2f * sC)
+            0.84f + 0.16f * ease
+        } else {
+            0.78f + 0.22f * sC
+        }
+        val stretchAmt = abs(rubberFrac)
+        val swCompress = if (swipeX > 0f) (swipeX / (140f * dens)).coerceIn(0f, 0.08f) else 0f
+
+        val scaleY = exitScale * (1f - 0.032f * pressFrac + bumpScale + stretchAmt * 0.085f - swCompress * 0.4f)
+        val scaleX = exitScale * (1f - 0.025f * pressFrac - bumpScale * 0.45f - stretchAmt * 0.045f + swCompress * 0.35f)
 
         val curW = max(20f * dens, baseW * scaleX)
         val curH = max(72f * dens, baseH * scaleY)
@@ -601,8 +730,22 @@ class VolumeCapsuleView(
         curPillRight = pillRight
         curPillBot = pillBot
 
-        // Pure clear refraction + light frosted blur (0.22) + fading white inner highlight (no stroke)
-        val glassTint = if (isLightWall) Color.argb(24, 212, 224, 242) else Color.argb(18, 255, 255, 255)
+        // Soft radiant outer white halo exclusively when volume reaches 100%
+        val fg = fullGlow.coerceIn(0f, 1.05f)
+        if (fg > 0.01f) {
+            val h1 = 3.2f * dens * fg
+            auraRect.set(pillLeft - h1, pillTop - h1, pillRight + h1, pillBot + h1)
+            auraPaint.color = Color.argb((34 * fg).roundToInt().coerceIn(0, 255), 255, 255, 255)
+            canvas.drawRoundRect(auraRect, curR + h1, curR + h1, auraPaint)
+
+            val h2 = 6.8f * dens * fg
+            auraRect.set(pillLeft - h2, pillTop - h2, pillRight + h2, pillBot + h2)
+            auraPaint.color = Color.argb((16 * fg).roundToInt().coerceIn(0, 255), 255, 255, 255)
+            canvas.drawRoundRect(auraRect, curR + h2, curR + h2, auraPaint)
+        }
+
+        // Liquid Glass lens: sharp edge refraction + light frosted blur (0.34) + fading white inner highlight (zero stroke)
+        val glassTint = if (isLightWall) Color.argb(26, 212, 224, 242) else Color.argb(20, 255, 255, 255)
         val bezelPx = min(14f * dens, curW * 0.40f)
         val thickPx = min(18f * dens, curW * 0.45f)
         glassHelper.drawRect(
@@ -618,10 +761,10 @@ class VolumeCapsuleView(
             originY = y + pillTop,
             bezelPxOverride = bezelPx,
             thickPxOverride = thickPx,
-            crystalBlurOverride = 0.22f
+            crystalBlurOverride = 0.34f
         )
 
-        // Liquid fill clipped directly to capsule outline (zero inner border gap / zero stroke)
+        // Pearlescent translucent liquid fill clipped inside the capsule (preserves glass refraction even at 100%)
         val lvl = fillFrac.coerceIn(0f, 1f)
         val fillH = (pillBot - pillTop) * lvl
         val fillTop = pillBot - fillH
@@ -633,37 +776,64 @@ class VolumeCapsuleView(
         canvas.save()
         canvas.clipPath(pillPath)
 
-        // Subtle shadowless tint across empty glass so crystal boundary stays clean on white walls with no border stroke
         channelPaint.color = if (isLightWall) Color.argb(24, 16, 22, 34) else Color.argb(14, 0, 0, 0)
         canvas.drawRect(pillRect, channelPaint)
 
         if (fillH > 0.4f) {
             fillRect.set(pillLeft, fillTop, pillRight, pillBot)
-            fillPaint.color = Color.argb(214, 255, 255, 255)
+            // Keep liquid translucent (~66% at normal, ~58% base + glowing inner core at 100%) so edges always refract
+            val baseFillA = (168 - 22 * fg).roundToInt().coerceIn(135, 190)
+            fillPaint.color = Color.argb(baseFillA, 255, 255, 255)
             canvas.drawRect(fillRect, fillPaint)
 
-            sheenPaint.color = Color.argb(86, 255, 255, 255)
-            canvas.drawRect(pillLeft, fillTop, pillRight, min(pillBot, fillTop + 1.5f * dens), sheenPaint)
+            // Soft luminous pearl inner core inset inside glass bezel (keeps curved outer refraction sparkling at 100%)
+            val coreSidePad = curW * 0.14f
+            val coreTopPad = if (lvl >= 0.96f) curW * 0.12f else 0f
+            coreRect.set(
+                pillLeft + coreSidePad,
+                max(pillTop + coreTopPad, fillTop),
+                pillRight - coreSidePad,
+                pillBot - curW * 0.12f
+            )
+            if (coreRect.height() > 2f && coreRect.width() > 2f) {
+                val coreR = max(2f, curR - coreSidePad)
+                val coreA = (36 + 44 * fg).roundToInt().coerceIn(0, 110)
+                corePaint.color = Color.argb(coreA, 255, 255, 255)
+                canvas.drawRoundRect(coreRect, coreR, coreR, corePaint)
+            }
+
+            if (lvl in 0.015f..0.985f) {
+                // Soft liquid meniscus glow along surface
+                sheenPaint.color = Color.argb(115, 255, 255, 255)
+                canvas.drawRect(pillLeft, fillTop, pillRight, min(pillBot, fillTop + 1.8f * dens), sheenPaint)
+                sheenPaint.color = Color.argb(46, 255, 255, 255)
+                canvas.drawRect(pillLeft, fillTop + 1.8f * dens, pillRight, min(pillBot, fillTop + 5.2f * dens), sheenPaint)
+            } else if (fg > 0.02f) {
+                // Soft luminous upper dome shimmer exclusively at 100%
+                sheenPaint.color = Color.argb((42 * fg).roundToInt().coerceIn(0, 90), 255, 255, 255)
+                canvas.drawRect(pillLeft, pillTop, pillRight, pillTop + curH * 0.34f, sheenPaint)
+            }
         }
         canvas.restore()
 
-        // Dynamic adaptive speaker glyph near bottom of capsule
+        // Dynamic adaptive speaker glyph near bottom of capsule (expands slightly at 100% with resonant waves)
         val expNorm = e.coerceIn(0f, 1f)
         val iconCy = pillBot - (17f + 10f * expNorm) * dens
-        val iconSz = (14f + 10f * expNorm) * dens
+        val iconSz = (14f + 10f * expNorm) * dens * (1f + 0.08f * fg)
         val cov = ((iconCy + iconSz * 0.16f - fillTop) / max(1f, iconSz * 0.65f)).coerceIn(0f, 1f)
         val iconCol = lerpArgb(Color.WHITE, 0xFF141822.toInt(), cov)
         drawSpeakerGlyph(canvas, pillCenterX, iconCy, iconSz, lvl, iconCol)
 
-        // Subtle crisp percentage badge at top of expanded capsule
+        // Subtle crisp percentage badge inside wide straight body (clean breathing room below top curve)
         if (expNorm > 0.30f) {
             val lblAlpha = ((expNorm - 0.30f) / 0.70f).coerceIn(0f, 1f)
-            val lblY = pillTop + 21f * dens
+            val lblY = pillTop + 29f * dens
             val topCov = ((lblY + 3f * dens - fillTop) / max(1f, 9f * dens)).coerceIn(0f, 1f)
             val lblCol = lerpArgb(Color.WHITE, 0xFF141822.toInt(), topCov)
             pctPaint.textSize = (11f + 1.2f * expNorm) * dens
-            pctPaint.color = Color.argb((220 * lblAlpha).roundToInt().coerceIn(0, 255), Color.red(lblCol), Color.green(lblCol), Color.blue(lblCol))
-            canvas.drawText("${(lvl * 100f).roundToInt()}%", pillCenterX, lblY, pctPaint)
+            pctPaint.color = Color.argb((225 * lblAlpha).roundToInt().coerceIn(0, 255), Color.red(lblCol), Color.green(lblCol), Color.blue(lblCol))
+            val lblText = if (lvl >= 0.995f) "MAX" else "${(lvl * 100f).roundToInt()}%"
+            canvas.drawText(lblText, pillCenterX, lblY, pctPaint)
         }
     }
 
@@ -732,6 +902,8 @@ class VolumeCapsuleView(
         handler.removeCallbacks(autoHideRunnable)
         springRunning = false
         Choreographer.getInstance().removeFrameCallback(springCallback)
+        velocityTracker?.recycle()
+        velocityTracker = null
         audioExecutor.shutdownNow()
         super.onDetachedFromWindow()
     }

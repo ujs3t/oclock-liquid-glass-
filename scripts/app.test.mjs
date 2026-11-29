@@ -465,8 +465,11 @@ test('pure native Kotlin Liquid Glass engine and UI parity stay intact', () => {
   assert.ok(volKt.includes('Choreographer'));
   assert.ok(volKt.includes('rubberFrac'));
   assert.ok(volKt.includes('glassHelper.drawRect'));
-  assert.ok(volKt.includes('crystalBlur = 0.22f'));
+  assert.ok(volKt.includes('crystalBlur = 0.34f'));
   assert.ok(volKt.includes('clockInnerFade = 1.0f'));
+  assert.ok(volKt.includes('DragAxis.HORIZONTAL_DISMISS'));
+  assert.ok(volKt.includes('fullGlow'));
+  assert.ok(volKt.includes('"MAX"'));
   assert.ok(volKt.includes('32f + 36f * e'));
   assert.ok(volKt.includes('150f + 70f * e'));
   assert.ok(volKt.includes('212f * dens'));
