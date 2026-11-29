@@ -531,6 +531,10 @@ class ControlDeviceBridge(
         safeStartSettings(Settings.ACTION_WIFI_SETTINGS)
     }
 
+    fun openWifiSettings() {
+        safeStartSettings(Settings.ACTION_WIFI_SETTINGS)
+    }
+
     @SuppressLint("MissingPermission")
     fun toggleBluetoothOrSettings() {
         if (Build.VERSION.SDK_INT < 33 &&

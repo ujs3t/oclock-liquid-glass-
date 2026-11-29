@@ -1132,6 +1132,8 @@ class ControlCenterOverlayView(
         private fun rxDiff(ev: MotionEvent): Float = ev.rawX - downX
     }
 
+    private data class TileBaseline(val col: Int, val row: Int, val colSpan: Int, val rowSpan: Int)
+
     // ─────────────── 4-Column Spring Grid Container ───────────────
     private inner class ControlGridContainer(context: Context) : FrameLayout(context) {
         private val tileViews = LinkedHashMap<String, ControlTileView>()
@@ -1139,8 +1141,6 @@ class ControlCenterOverlayView(
         private var gridColW = 72f * dens
         private var gridRowH = 72f * dens
         private var gridGap = 11.5f * dens
-
-        private data class TileBaseline(val col: Int, val row: Int, val colSpan: Int, val rowSpan: Int)
 
         // Live resize / reorder state (real-time neighbor reflow, NO ghost box!)
         var isResizingOrReordering = false
