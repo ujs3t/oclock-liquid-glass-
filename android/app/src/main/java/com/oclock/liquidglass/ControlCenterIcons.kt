@@ -2,6 +2,7 @@ package com.oclock.liquidglass
 
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.CornerPathEffect
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
@@ -21,6 +22,7 @@ import kotlin.math.sin
 class ControlIconDrawer(private val dens: Float) {
 
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val sfCornerEffect = CornerPathEffect(2.4f * dens)
     private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
@@ -323,34 +325,57 @@ class ControlIconDrawer(private val dens: Float) {
         canvas.restore()
     }
 
-    /** Authentic SF `personalhotspot`: two interlocking open C-links that slide & lock together */
+    /** Authentic SF `personalhotspot` / `link`: two interlocking stadium capsules with cutaway crossing */
     private fun drawHotspot(canvas: Canvas, cx: Float, cy: Float, r: Float, tint: Int, active: Boolean, animPhase: Float) {
         val animating = animPhase < 0.999f
         val p = if (animating) easeOutBack(animPhase, 1.5f) else 1f
-        val sep = if (animating) (1f - p) * r * 0.24f else 0f
+        val sep = if (animating) (1f - p) * r * 0.22f else 0f
         val twist = if (animating) sin(animPhase * PI.toFloat()) * 11f else 0f
         val baseA = Color.alpha(tint)
+        val col = if (active) tint else Color.argb((baseA * 0.62f).roundToInt(), Color.red(tint), Color.green(tint), Color.blue(tint))
 
         canvas.save()
         canvas.translate(cx, cy)
-        canvas.rotate(-42f + twist)
+        canvas.rotate(-44f + twist)
 
-        val sw = max(1.5f * dens, r * 0.18f)
-        stroke.strokeWidth = sw
-        stroke.color = if (active) tint else Color.argb((baseA * 0.56f).roundToInt(), Color.red(tint), Color.green(tint), Color.blue(tint))
-
-        val linkW = r * 0.78f
+        val linkW = r * 0.88f
         val linkH = r * 0.56f
-        val shift = r * 0.34f + sep
+        val thick = max(1.4f * dens, r * 0.17f)
+        val shift = r * 0.30f + sep
 
-        // Left C-link (open on the right side where the right link threads through)
+        // Link A (left/top): EVEN_ODD outer pill minus inner pill
+        path.reset()
+        path.fillType = Path.FillType.EVEN_ODD
         rect.set(-shift - linkW * 0.5f, -linkH * 0.5f, -shift + linkW * 0.5f, linkH * 0.5f)
-        canvas.drawArc(rect, 48f, 264f, false, stroke)
+        path.addRoundRect(rect, linkH * 0.5f, linkH * 0.5f, Path.Direction.CW)
+        rect.inset(thick, thick)
+        path.addRoundRect(rect, (linkH * 0.5f - thick).coerceAtLeast(1f), (linkH * 0.5f - thick).coerceAtLeast(1f), Path.Direction.CW)
 
-        // Right C-link (open on the left side where the left link threads through)
+        // Link B (right/bottom): EVEN_ODD outer pill minus inner pill, with crossing gap cut around Link A
+        path2.reset()
+        path2.fillType = Path.FillType.EVEN_ODD
         rect.set(shift - linkW * 0.5f, -linkH * 0.5f, shift + linkW * 0.5f, linkH * 0.5f)
-        canvas.drawArc(rect, 228f, 264f, false, stroke)
+        path2.addRoundRect(rect, linkH * 0.5f, linkH * 0.5f, Path.Direction.CW)
+        rect.inset(thick, thick)
+        path2.addRoundRect(rect, (linkH * 0.5f - thick).coerceAtLeast(1f), (linkH * 0.5f - thick).coerceAtLeast(1f), Path.Direction.CW)
 
+        // Cut a small clean interlocking mask around Link A's right side so it threads cleanly over Link B
+        cutPath.reset()
+        cutPath.fillType = Path.FillType.EVEN_ODD
+        rect.set(-shift - linkW * 0.5f, -linkH * 0.5f, -shift + linkW * 0.5f, linkH * 0.5f)
+        rect.inset(-thick * 0.45f, -thick * 0.45f)
+        cutPath.addRoundRect(rect, (linkH * 0.5f + thick * 0.45f), (linkH * 0.5f + thick * 0.45f), Path.Direction.CW)
+        rect.set(-shift - linkW * 0.5f, -linkH * 0.5f, -shift + linkW * 0.5f, linkH * 0.5f)
+        rect.inset(thick * 1.45f, thick * 1.45f)
+        if (rect.width() > 2f && rect.height() > 2f) {
+            cutPath.addRoundRect(rect, (linkH * 0.5f - thick * 1.45f).coerceAtLeast(1f), (linkH * 0.5f - thick * 1.45f).coerceAtLeast(1f), Path.Direction.CW)
+        }
+        // Only cut the lower half of the crossing so Link A goes over on bottom & under on top
+        path2.op(cutPath, Path.Op.DIFFERENCE)
+
+        fill.color = col
+        canvas.drawPath(path, fill)
+        canvas.drawPath(path2, fill)
         canvas.restore()
     }
 
@@ -384,24 +409,24 @@ class ControlIconDrawer(private val dens: Float) {
         canvas.restore()
     }
 
-    /** SF `sun.max.fill`: dynamic ray expansion + lively spin bounce */
+    /** SF `sun.max.fill`: compact crisp core + 8 detached short rays */
     private fun drawSun(canvas: Canvas, cx: Float, cy: Float, r: Float, tint: Int, level01: Float, animPhase: Float) {
         val lvl = level01.coerceIn(0f, 1f)
         val animating = animPhase < 0.999f
         val spinBounce = if (animating) sin(animPhase * PI.toFloat()) * 24f else 0f
-        val coreR = r * (0.34f + 0.06f * lvl)
-        val rayInner = r * 0.56f
-        val rayOuter = r * (0.72f + 0.24f * lvl + (if (animating) sin(animPhase * PI.toFloat()) * 0.08f else 0f))
+        val coreR = r * (0.27f + 0.04f * lvl)
+        val rayInner = r * 0.46f
+        val rayOuter = r * (0.61f + 0.17f * lvl + (if (animating) sin(animPhase * PI.toFloat()) * 0.06f else 0f))
 
         canvas.save()
         canvas.translate(cx, cy)
-        canvas.rotate(lvl * 30f + spinBounce)
+        canvas.rotate(lvl * 28f + spinBounce)
 
         fill.color = tint
         canvas.drawCircle(0f, 0f, coreR, fill)
 
         stroke.color = tint
-        stroke.strokeWidth = max(1.6f * dens, r * 0.17f)
+        stroke.strokeWidth = max(1.4f * dens, r * 0.145f)
         for (i in 0 until 8) {
             val a = i * (PI / 4.0)
             canvas.drawLine(
@@ -411,6 +436,38 @@ class ControlIconDrawer(private val dens: Float) {
                 (sin(a) * rayOuter).toFloat(),
                 stroke
             )
+        }
+        canvas.restore()
+    }
+
+    /** Public speaker icon without slash (waves = 0 for `speaker.fill`, 1..3 for `speaker.wave.N.fill`) */
+    fun drawSpeakerSymbol(canvas: Canvas, cx: Float, cy: Float, r: Float, tint: Int, waves: Int) {
+        val wCount = waves.coerceIn(0, 3)
+        val xShift = if (wCount == 0) 0f else -r * 0.16f
+        canvas.save()
+        canvas.translate(cx, cy)
+        path.reset()
+        rect.set(xShift - r * 0.48f, -r * 0.25f, xShift - r * 0.12f, r * 0.25f)
+        path.addRoundRect(rect, r * 0.10f, r * 0.10f, Path.Direction.CW)
+        path2.reset()
+        path2.moveTo(xShift - r * 0.22f, -r * 0.23f)
+        path2.lineTo(xShift + r * 0.18f, -r * 0.52f)
+        path2.quadTo(xShift + r * 0.26f, -r * 0.56f, xShift + r * 0.26f, -r * 0.44f)
+        path2.lineTo(xShift + r * 0.26f, r * 0.44f)
+        path2.quadTo(xShift + r * 0.26f, r * 0.56f, xShift + r * 0.18f, r * 0.52f)
+        path2.lineTo(xShift - r * 0.22f, r * 0.23f)
+        path2.close()
+        path.op(path2, Path.Op.UNION)
+        fill.color = tint
+        canvas.drawPath(path, fill)
+        if (wCount > 0) {
+            stroke.color = tint
+            stroke.strokeWidth = max(1.35f * dens, r * 0.145f)
+            for (w in 1..wCount) {
+                val wr = r * (0.26f + w * 0.20f)
+                rect.set(xShift + r * 0.10f - wr, -wr, xShift + r * 0.10f + wr, wr)
+                canvas.drawArc(rect, -42f, 84f, false, stroke)
+            }
         }
         canvas.restore()
     }
@@ -486,64 +543,62 @@ class ControlIconDrawer(private val dens: Float) {
         canvas.restore()
     }
 
-    /** SF `lock.rotation`: exact tangent-aligned ring arrow + animated shackle padlock */
+    /** SF `lock.rotation`: sleek CCW outer ring arrow pointing down-right + centered padlock */
     private fun drawRotationLock(canvas: Canvas, cx: Float, cy: Float, r: Float, tint: Int, locked: Boolean, animPhase: Float) {
         val animating = animPhase < 0.999f
         val ease = if (animating) easeOutBack(animPhase, 1.55f) else 1f
         val ringRot = if (animating) (if (locked) -55f else 55f) * (1f - ease) else 0f
 
-        // 1) Rotating open circular arrow with exact tangent-aligned arrowhead
         canvas.save()
         canvas.translate(cx, cy)
         canvas.rotate(ringRot)
 
-        val arcR = r * 0.78f
-        val sw = max(1.6f * dens, r * 0.165f)
+        val arcR = r * 0.80f
+        val sw = max(1.45f * dens, r * 0.135f)
         stroke.color = tint
         stroke.strokeWidth = sw
         rect.set(-arcR, -arcR, arcR, arcR)
-        val startDeg = -60f
-        val sweepDeg = 272f
+        val startDeg = 32f
+        val sweepDeg = 282f
         canvas.drawArc(rect, startDeg, sweepDeg, false, stroke)
 
         val endDeg = startDeg + sweepDeg
         val rad = Math.toRadians(endDeg.toDouble())
         val tx = (cos(rad) * arcR).toFloat()
         val ty = (sin(rad) * arcR).toFloat()
-        // Tangent unit vector in direction of increasing angle
         val tanX = (-sin(rad)).toFloat()
         val tanY = (cos(rad)).toFloat()
         val nx = (cos(rad)).toFloat()
         val ny = (sin(rad)).toFloat()
-        val ah = r * 0.30f
+        val ah = r * 0.23f
 
         path.reset()
-        path.moveTo(tx + tanX * ah * 0.95f, ty + tanY * ah * 0.95f)
-        path.lineTo(tx - tanX * ah * 0.45f + nx * ah * 0.72f, ty - tanY * ah * 0.45f + ny * ah * 0.72f)
-        path.lineTo(tx - tanX * ah * 0.45f - nx * ah * 0.72f, ty - tanY * ah * 0.45f - ny * ah * 0.72f)
+        path.moveTo(tx + tanX * ah * 0.92f, ty + tanY * ah * 0.92f)
+        path.lineTo(tx - tanX * ah * 0.42f + nx * ah * 0.72f, ty - tanY * ah * 0.42f + ny * ah * 0.72f)
+        path.lineTo(tx - tanX * ah * 0.42f - nx * ah * 0.72f, ty - tanY * ah * 0.42f - ny * ah * 0.72f)
         path.close()
         fill.color = tint
         canvas.drawPath(path, fill)
         canvas.restore()
 
-        // 2) Centered padlock with animated shackle lift when unlocked
+        // Centered padlock with animated shackle
         val bw = r * 0.56f
-        val bh = r * 0.42f
-        val bodyTop = cy - r * 0.04f
+        val bh = r * 0.40f
+        val bodyTop = cy - r * 0.02f
         fill.color = tint
         rect.set(cx - bw * 0.5f, bodyTop, cx + bw * 0.5f, bodyTop + bh)
-        canvas.drawRoundRect(rect, r * 0.11f, r * 0.11f, fill)
+        canvas.drawRoundRect(rect, r * 0.10f, r * 0.10f, fill)
 
-        val shR = bw * 0.31f
-        val shLift = if (locked) (if (animating) (1f - ease) * r * 0.14f else 0f) else r * 0.13f * ease
+        val shR = bw * 0.29f
+        val shLift = if (locked) (if (animating) (1f - ease) * r * 0.13f else 0f) else r * 0.12f * ease
         stroke.color = tint
-        stroke.strokeWidth = max(1.4f * dens, r * 0.14f)
-        rect.set(cx - shR, bodyTop - shR * 1.75f - shLift, cx + shR, bodyTop + shR * 0.25f - shLift)
-        val shSweep = if (locked) 180f else 138f
+        stroke.strokeWidth = max(1.35f * dens, r * 0.125f)
+        rect.set(cx - shR, bodyTop - shR * 1.80f - shLift, cx + shR, bodyTop + shR * 0.15f - shLift)
+        val shSweep = if (locked) 180f else 135f
         canvas.drawArc(rect, 180f, shSweep, false, stroke)
     }
 
-    /** SF `bell.fill` / `bell.slash.fill` with damped bell swing + crisp cutout slash */
+    /** SF `bell.fill` / `bell.slash.fill` with clean circular clapper & cutout slash */
     private fun drawBell(canvas: Canvas, cx: Float, cy: Float, r: Float, tint: Int, muted: Boolean, animPhase: Float) {
         val animating = animPhase < 0.999f
         val swing = if (animating) sin(animPhase * PI.toFloat() * 3f) * (1f - animPhase) * 19f else 0f
@@ -554,31 +609,30 @@ class ControlIconDrawer(private val dens: Float) {
         canvas.translate(0f, r * 0.58f)
 
         path.reset()
-        // Top knob
-        path.addCircle(0f, -r * 0.68f, r * 0.12f, Path.Direction.CW)
-        // Flared bell body
+        // Subtle top knob
+        path.addCircle(0f, -r * 0.68f, r * 0.105f, Path.Direction.CW)
+        // Graceful smooth SF bell dome & lip
         path2.reset()
         path2.moveTo(0f, -r * 0.60f)
-        path2.cubicTo(r * 0.38f, -r * 0.60f, r * 0.45f, -r * 0.20f, r * 0.50f, r * 0.10f)
-        path2.lineTo(r * 0.66f, r * 0.36f)
-        path2.quadTo(r * 0.69f, r * 0.45f, r * 0.58f, r * 0.45f)
-        path2.lineTo(-r * 0.58f, r * 0.45f)
-        path2.quadTo(-r * 0.69f, r * 0.45f, -r * 0.66f, r * 0.36f)
-        path2.lineTo(-r * 0.50f, r * 0.10f)
-        path2.cubicTo(-r * 0.45f, -r * 0.20f, -r * 0.38f, -r * 0.60f, 0f, -r * 0.60f)
+        path2.cubicTo(r * 0.36f, -r * 0.60f, r * 0.44f, -r * 0.24f, r * 0.46f, r * 0.08f)
+        path2.quadTo(r * 0.48f, r * 0.26f, r * 0.62f, r * 0.36f)
+        path2.quadTo(r * 0.64f, r * 0.43f, r * 0.54f, r * 0.43f)
+        path2.lineTo(-r * 0.54f, r * 0.43f)
+        path2.quadTo(-r * 0.64f, r * 0.43f, -r * 0.62f, r * 0.36f)
+        path2.quadTo(-r * 0.48f, r * 0.26f, -r * 0.46f, r * 0.08f)
+        path2.cubicTo(-r * 0.44f, -r * 0.24f, -r * 0.36f, -r * 0.60f, 0f, -r * 0.60f)
         path2.close()
         path.op(path2, Path.Op.UNION)
 
-        // Clapper arc
+        // Small crisp round clapper tucked cleanly below the lip
         path2.reset()
-        rect.set(-r * 0.18f, r * 0.42f, r * 0.18f, r * 0.74f)
-        path2.addOval(rect, Path.Direction.CW)
+        path2.addCircle(0f, r * 0.56f, r * 0.145f, Path.Direction.CW)
         path.op(path2, Path.Op.UNION)
 
         if (muted) {
             val slashP = if (animating) easeOutCubic(seg(animPhase, 0.08f, 0.85f)) else 1f
             cutPath.reset()
-            rect.set(-r * 0.82f, -r * 0.11f, r * 0.82f, r * 0.11f)
+            rect.set(-r * 0.84f, -r * 0.115f, r * 0.84f, r * 0.115f)
             cutPath.addRect(rect, Path.Direction.CW)
             mat.reset()
             mat.setRotate(-44f, 0f, 0f)
@@ -590,10 +644,10 @@ class ControlIconDrawer(private val dens: Float) {
 
             if (slashP > 0.02f) {
                 stroke.color = tint
-                stroke.strokeWidth = max(1.6f * dens, r * 0.155f)
-                val sx = -r * 0.58f
-                val sy = r * 0.58f
-                canvas.drawLine(sx, sy, sx + r * 1.16f * slashP, sy - r * 1.16f * slashP, stroke)
+                stroke.strokeWidth = max(1.5f * dens, r * 0.14f)
+                val sx = -r * 0.56f
+                val sy = r * 0.56f
+                canvas.drawLine(sx, sy, sx + r * 1.12f * slashP, sy - r * 1.12f * slashP, stroke)
             }
         } else {
             fill.color = tint
@@ -602,7 +656,7 @@ class ControlIconDrawer(private val dens: Float) {
         canvas.restore()
     }
 
-    /** SF `flashlight.on.fill` / `flashlight.off.fill` with animated light beam rays */
+    /** SF `flashlight.on.fill` / `flashlight.off.fill`: authentic iOS silhouette with EVEN_ODD cutouts */
     private fun drawFlashlight(canvas: Canvas, cx: Float, cy: Float, r: Float, tint: Int, active: Boolean, animPhase: Float) {
         val animating = animPhase < 0.999f
         val pop = if (animating) 1f + sin(animPhase * PI.toFloat()) * 0.12f else 1f
@@ -612,43 +666,55 @@ class ControlIconDrawer(private val dens: Float) {
         canvas.translate(cx, cy)
         canvas.scale(pop, pop)
 
-        val headY = if (active) -r * 0.18f else -r * 0.34f
-        fill.color = tint
+        val headTop = if (active) -r * 0.44f else -r * 0.78f
+        val headW = r * 0.36f
+        val neckY = headTop + r * 0.30f
+        val barrelW = r * 0.20f
+        val barrelTop = neckY + r * 0.20f
+        val barrelBot = headTop + r * 1.54f
 
-        // Flared lamp head
         path.reset()
-        path.moveTo(-r * 0.36f, headY - r * 0.20f)
-        path.lineTo(r * 0.36f, headY - r * 0.20f)
-        path.lineTo(r * 0.24f, headY + r * 0.12f)
-        path.lineTo(-r * 0.24f, headY + r * 0.12f)
+        path.fillType = Path.FillType.EVEN_ODD
+        // Outer silhouette: wide head -> smooth tapered neck -> straight barrel with rounded bottom
+        path.moveTo(-headW, headTop + r * 0.06f)
+        path.quadTo(-headW, headTop, -headW + r * 0.08f, headTop)
+        path.lineTo(headW - r * 0.08f, headTop)
+        path.quadTo(headW, headTop, headW, headTop + r * 0.06f)
+        path.lineTo(headW, neckY)
+        path.quadTo(headW * 0.84f, neckY + r * 0.10f, barrelW, barrelTop)
+        path.lineTo(barrelW, barrelBot - barrelW)
+        path.quadTo(barrelW, barrelBot, 0f, barrelBot)
+        path.quadTo(-barrelW, barrelBot, -barrelW, barrelBot - barrelW)
+        path.lineTo(-barrelW, barrelTop)
+        path.quadTo(-headW * 0.84f, neckY + r * 0.10f, -headW, neckY)
         path.close()
+
+        // Horizontal seam ring cutout right below lamp head
+        rect.set(-headW - 1f, headTop + r * 0.20f, headW + 1f, headTop + r * 0.255f)
+        path.addRect(rect, Path.Direction.CW)
+
+        // Circular power button cutout with small center dot
+        val btnY = barrelTop + (barrelBot - barrelTop) * 0.36f
+        path.addCircle(0f, btnY, r * 0.115f, Path.Direction.CW)
+
+        fill.color = tint
         canvas.drawPath(path, fill)
-
-        // Rounded handle barrel
-        rect.set(-r * 0.21f, headY + r * 0.10f, r * 0.21f, r * 0.78f)
-        canvas.drawRoundRect(rect, r * 0.11f, r * 0.11f, fill)
-
-        // Power switch dot on handle
-        val swA = Color.alpha(tint)
-        fill.color = Color.argb((swA * 0.45f).roundToInt(), 20, 24, 34)
-        canvas.drawCircle(0f, headY + r * 0.42f, r * 0.08f, fill)
+        // Small center switch dot inside the circular ring
+        canvas.drawCircle(0f, btnY, r * 0.052f, fill)
 
         if (rayFrac > 0.02f) {
             stroke.color = tint
-            stroke.strokeWidth = max(1.5f * dens, r * 0.145f)
-            val yStart = headY - r * 0.36f
-            val yEnd = yStart - r * 0.34f * rayFrac
-            // Center vertical beam
+            stroke.strokeWidth = max(1.45f * dens, r * 0.135f)
+            val yStart = headTop - r * 0.16f
+            val yEnd = yStart - r * 0.32f * rayFrac
             canvas.drawLine(0f, yStart, 0f, yEnd, stroke)
-            // Left angled beam
-            canvas.drawLine(-r * 0.24f, yStart + r * 0.03f, -r * 0.24f - r * 0.19f * rayFrac, yStart - r * 0.27f * rayFrac, stroke)
-            // Right angled beam
-            canvas.drawLine(r * 0.24f, yStart + r * 0.03f, r * 0.24f + r * 0.19f * rayFrac, yStart - r * 0.27f * rayFrac, stroke)
+            canvas.drawLine(-r * 0.24f, yStart + r * 0.02f, -r * 0.24f - r * 0.18f * rayFrac, yStart - r * 0.26f * rayFrac, stroke)
+            canvas.drawLine(r * 0.24f, yStart + r * 0.02f, r * 0.24f + r * 0.18f * rayFrac, yStart - r * 0.26f * rayFrac, stroke)
         }
         canvas.restore()
     }
 
-    /** SF `moon.fill` with clean circular subtraction & subtle crescent rock */
+    /** SF `moon.fill`: always solid bold crescent with subtle rock on toggle */
     private fun drawMoon(canvas: Canvas, cx: Float, cy: Float, r: Float, tint: Int, active: Boolean, animPhase: Float) {
         val animating = animPhase < 0.999f
         val ease = if (animating) easeOutBack(animPhase, 1.5f) else 1f
@@ -667,18 +733,12 @@ class ControlIconDrawer(private val dens: Float) {
         path2.addCircle(mr * 0.44f, -mr * 0.36f, mr * 0.78f, Path.Direction.CW)
         path.op(path2, Path.Op.DIFFERENCE)
 
-        if (active) {
-            fill.color = tint
-            canvas.drawPath(path, fill)
-        } else {
-            stroke.color = tint
-            stroke.strokeWidth = max(1.5f * dens, r * 0.14f)
-            canvas.drawPath(path, stroke)
-        }
+        fill.color = tint
+        canvas.drawPath(path, fill)
         canvas.restore()
     }
 
-    /** SF `battery.100.bolt` with proportional charge fill + animated bolt */
+    /** SF `battery.100.bolt` with sleek rounded margins + proportional charge fill */
     private fun drawBattery(canvas: Canvas, cx: Float, cy: Float, r: Float, tint: Int, level01: Float, charging: Boolean, animPhase: Float) {
         val animating = animPhase < 0.999f
         val sc = 1f + (if (animating) sin(animPhase * PI.toFloat()) * 0.13f else 0f)
@@ -687,30 +747,29 @@ class ControlIconDrawer(private val dens: Float) {
         canvas.translate(cx, cy)
         canvas.scale(sc, sc)
 
-        val bw = r * 1.48f
-        val bh = r * 0.86f
-        val left = -bw * 0.52f
+        val bw = r * 1.54f
+        val bh = r * 0.90f
+        val left = -bw * 0.53f
         val top = -bh * 0.5f
-        val cr = bh * 0.28f
+        val cr = bh * 0.30f
 
         stroke.color = tint
-        stroke.strokeWidth = max(1.4f * dens, r * 0.13f)
+        stroke.strokeWidth = max(1.4f * dens, r * 0.125f)
         rect.set(left, top, left + bw, top + bh)
         canvas.drawRoundRect(rect, cr, cr, stroke)
 
         fill.color = tint
-        rect.set(left + bw + r * 0.09f, -bh * 0.20f, left + bw + r * 0.22f, bh * 0.20f)
+        rect.set(left + bw + r * 0.08f, -bh * 0.19f, left + bw + r * 0.20f, bh * 0.19f)
         canvas.drawRoundRect(rect, r * 0.06f, r * 0.06f, fill)
 
-        val pad = r * 0.13f
+        val pad = r * 0.17f
         val maxFillW = bw - pad * 2f
-        val fillLvl = level01.coerceIn(0.08f, 1f) * (if (animating) (0.75f + 0.25f * easeOutBack(animPhase, 1.3f)) else 1f)
-        val fillW = (maxFillW * fillLvl.coerceIn(0.08f, 1f))
+        val fillLvl = level01.coerceIn(0.10f, 1f) * (if (animating) (0.75f + 0.25f * easeOutBack(animPhase, 1.3f)) else 1f)
+        val fillW = (maxFillW * fillLvl.coerceIn(0.10f, 1f))
         rect.set(left + pad, top + pad, left + pad + fillW, top + bh - pad)
-        canvas.drawRoundRect(rect, cr * 0.65f, cr * 0.65f, fill)
+        canvas.drawRoundRect(rect, cr * 0.55f, cr * 0.55f, fill)
 
         if (charging) {
-            // Crisp charging lightning bolt overlay
             val bx = left + bw * 0.5f
             val bs = bh * 0.44f
             path.reset()
@@ -782,19 +841,20 @@ class ControlIconDrawer(private val dens: Float) {
 
         // Top viewfinder prism
         path2.reset()
-        path2.moveTo(-bw * 0.25f, topY + 1f)
+        path2.moveTo(-bw * 0.25f, topY + 2f)
         path2.lineTo(-bw * 0.14f, topY - r * 0.24f)
         path2.lineTo(bw * 0.14f, topY - r * 0.24f)
-        path2.lineTo(bw * 0.25f, topY + 1f)
+        path2.lineTo(bw * 0.25f, topY + 2f)
         path2.close()
-        path.addPath(path2)
+        path.op(path2, Path.Op.UNION)
 
         // Cutout circular lens aperture (pulses closed briefly on shutter tap)
         val lensCy = (topY + botY) * 0.5f
         val shutterClose = if (animating) 1f - pulse * 0.52f else 1f
-        path.addCircle(0f, lensCy, r * 0.33f * shutterClose, Path.Direction.CW)
-        // Cutout top-right flash dot
-        path.addCircle(bw * 0.32f, topY + bh * 0.22f, r * 0.08f, Path.Direction.CW)
+        cutPath.reset()
+        cutPath.addCircle(0f, lensCy, r * 0.34f * shutterClose, Path.Direction.CW)
+        cutPath.addCircle(bw * 0.32f, topY + bh * 0.22f, r * 0.085f, Path.Direction.CW)
+        path.op(cutPath, Path.Op.DIFFERENCE)
 
         fill.color = tint
         canvas.drawPath(path, fill)
@@ -806,7 +866,7 @@ class ControlIconDrawer(private val dens: Float) {
         canvas.restore()
     }
 
-    /** Crisp SF calculator glyph with animated button press pop */
+    /** SF `calculator.fill`: solid rounded calculator with EVEN_ODD screen & keypad cutouts */
     private fun drawCalculator(canvas: Canvas, cx: Float, cy: Float, r: Float, tint: Int, accentTint: Int, animPhase: Float) {
         val animating = animPhase < 0.999f
         val sc = 1f + (if (animating) sin(animPhase * PI.toFloat()) * 0.12f else 0f)
@@ -815,32 +875,32 @@ class ControlIconDrawer(private val dens: Float) {
         canvas.translate(cx, cy)
         canvas.scale(sc, sc)
 
-        val bw = r * 1.18f
-        val bh = r * 1.48f
-        stroke.color = tint
-        stroke.strokeWidth = max(1.4f * dens, r * 0.13f)
+        val bw = r * 1.24f
+        val bh = r * 1.54f
+        path.reset()
+        path.fillType = Path.FillType.EVEN_ODD
         rect.set(-bw * 0.5f, -bh * 0.5f, bw * 0.5f, bh * 0.5f)
-        canvas.drawRoundRect(rect, r * 0.22f, r * 0.22f, stroke)
+        path.addRoundRect(rect, r * 0.24f, r * 0.24f, Path.Direction.CW)
 
-        fill.color = tint
-        rect.set(-bw * 0.33f, -bh * 0.34f, bw * 0.33f, -bh * 0.12f)
-        canvas.drawRoundRect(rect, r * 0.07f, r * 0.07f, fill)
+        // LCD Display slot cutout
+        rect.set(-bw * 0.34f, -bh * 0.36f, bw * 0.34f, -bh * 0.14f)
+        path.addRoundRect(rect, r * 0.08f, r * 0.08f, Path.Direction.CW)
 
-        val cols = 3
-        val rows = 2
-        val dotR = r * 0.105f
-        for (rr in 0 until rows) {
-            for (cc in 0 until cols) {
+        // 3x3 circular keypad cutouts matching iPhone Image 4
+        val dotR = r * 0.095f
+        for (rr in 0 until 3) {
+            for (cc in 0 until 3) {
                 val dx = (cc - 1) * bw * 0.25f
-                val dy = bh * 0.08f + rr * bh * 0.23f
-                fill.color = if (cc == 2 && rr == 1) accentTint else tint
-                canvas.drawCircle(dx, dy, dotR, fill)
+                val dy = bh * 0.04f + rr * bh * 0.165f
+                path.addCircle(dx, dy, dotR, Path.Direction.CW)
             }
         }
+        fill.color = tint
+        canvas.drawPath(path, fill)
         canvas.restore()
     }
 
-    /** SF `circle.lefthalf.filled`: smooth 180° flip animation on theme toggle */
+    /** SF Display/Contrast ring: outer circle ring + distinct inner half-filled contrast disc */
     private fun drawContrastCircle(canvas: Canvas, cx: Float, cy: Float, r: Float, tint: Int, active: Boolean, animPhase: Float) {
         val animating = animPhase < 0.999f
         val flip = if (animating) 180f * (1f - easeOutCubic(animPhase)) else 0f
@@ -850,14 +910,17 @@ class ControlIconDrawer(private val dens: Float) {
         canvas.translate(cx, cy)
         canvas.rotate(baseAngle + flip)
 
-        val cr = r * 0.78f
+        val outerR = r * 0.82f
         stroke.color = tint
-        stroke.strokeWidth = max(1.5f * dens, r * 0.15f)
-        canvas.drawCircle(0f, 0f, cr, stroke)
+        stroke.strokeWidth = max(1.45f * dens, r * 0.135f)
+        canvas.drawCircle(0f, 0f, outerR, stroke)
 
+        val innerR = r * 0.52f
         fill.color = tint
-        rect.set(-cr, -cr, cr, cr)
+        rect.set(-innerR, -innerR, innerR, innerR)
         canvas.drawArc(rect, 90f, 180f, true, fill)
+        stroke.strokeWidth = max(1.1f * dens, r * 0.09f)
+        canvas.drawCircle(0f, 0f, innerR, stroke)
         canvas.restore()
     }
 
@@ -1023,12 +1086,14 @@ class ControlIconDrawer(private val dens: Float) {
         fill.color = tint
         when (kind) {
             0 -> {
+                fill.pathEffect = sfCornerEffect
                 path.reset()
-                path.moveTo(-r * 0.36f, -r * 0.62f)
-                path.lineTo(r * 0.56f, 0f)
-                path.lineTo(-r * 0.36f, r * 0.62f)
+                path.moveTo(-r * 0.38f, -r * 0.64f)
+                path.lineTo(r * 0.58f, 0f)
+                path.lineTo(-r * 0.38f, r * 0.64f)
                 path.close()
                 canvas.drawPath(path, fill)
+                fill.pathEffect = null
             }
             1 -> {
                 val bw = r * 0.25f
@@ -1039,32 +1104,36 @@ class ControlIconDrawer(private val dens: Float) {
                 canvas.drawRoundRect(rect, bw * 0.36f, bw * 0.36f, fill)
             }
             2 -> {
+                fill.pathEffect = sfCornerEffect
                 path.reset()
-                path.moveTo(-r * 0.62f, -r * 0.44f)
+                path.moveTo(-r * 0.64f, -r * 0.45f)
                 path.lineTo(0f, 0f)
-                path.lineTo(-r * 0.62f, r * 0.44f)
+                path.lineTo(-r * 0.64f, r * 0.45f)
                 path.close()
                 canvas.drawPath(path, fill)
                 path.reset()
-                path.moveTo(0f, -r * 0.44f)
-                path.lineTo(r * 0.62f, 0f)
-                path.lineTo(0f, r * 0.44f)
+                path.moveTo(0f, -r * 0.45f)
+                path.lineTo(r * 0.64f, 0f)
+                path.lineTo(0f, r * 0.45f)
                 path.close()
                 canvas.drawPath(path, fill)
+                fill.pathEffect = null
             }
             -1 -> {
+                fill.pathEffect = sfCornerEffect
                 path.reset()
-                path.moveTo(r * 0.62f, -r * 0.44f)
+                path.moveTo(r * 0.64f, -r * 0.45f)
                 path.lineTo(0f, 0f)
-                path.lineTo(r * 0.62f, r * 0.44f)
+                path.lineTo(r * 0.64f, r * 0.45f)
                 path.close()
                 canvas.drawPath(path, fill)
                 path.reset()
-                path.moveTo(0f, -r * 0.44f)
-                path.lineTo(-r * 0.62f, 0f)
-                path.lineTo(0f, r * 0.44f)
+                path.moveTo(0f, -r * 0.45f)
+                path.lineTo(-r * 0.64f, 0f)
+                path.lineTo(0f, r * 0.45f)
                 path.close()
                 canvas.drawPath(path, fill)
+                fill.pathEffect = null
             }
         }
         canvas.restore()

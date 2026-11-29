@@ -98,6 +98,7 @@ class ControlCenterOverlayView(
     private var pageVel = 0f
     private var pageSpringRunning = false
     private var lastPageNs = 0L
+    private var isPageDragging = false
 
     // Edit Mode state
     var isEditMode = false
@@ -187,14 +188,14 @@ class ControlCenterOverlayView(
             else ((frameTimeNanos - lastPageNs) / 1_000_000_000f).coerceIn(0.004f, 0.032f)
             lastPageNs = frameTimeNanos
 
-            val omega = 13.8f
-            val zeta = 0.72f
+            val omega = 12.6f
+            val zeta = 0.62f
             val f = (targetPageFrac - pageAnimFrac) * (omega * omega) - pageVel * (2f * zeta * omega)
             pageVel += f * dt
-            pageAnimFrac += pageVel * dt
+            pageAnimFrac = (pageAnimFrac + pageVel * dt).coerceIn(-0.24f, 2.24f)
             applyPageTransforms()
 
-            if (abs(targetPageFrac - pageAnimFrac) < 0.002f && abs(pageVel) < 0.015f) {
+            if (abs(targetPageFrac - pageAnimFrac) < 0.002f && abs(pageVel) < 0.012f) {
                 pageAnimFrac = targetPageFrac
                 pageVel = 0f
                 pageSpringRunning = false
@@ -239,7 +240,7 @@ class ControlCenterOverlayView(
         isClickable = true
         isFocusable = true
 
-        pageHost = FrameLayout(context).apply {
+        pageHost = SectionPagerHost(context).apply {
             clipChildren = false
             clipToPadding = false
             layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
@@ -318,8 +319,8 @@ class ControlCenterOverlayView(
 
         // Right-edge vertical iOS page rail (♥ Main, ♪ Media, 📡 Connectivity)
         pageRail = VerticalPageRailView(context).apply {
-            layoutParams = LayoutParams((26f * dens).roundToInt(), LayoutParams.WRAP_CONTENT, Gravity.END or Gravity.CENTER_VERTICAL).apply {
-                marginEnd = (4f * dens).roundToInt()
+            layoutParams = LayoutParams((34f * dens).roundToInt(), LayoutParams.WRAP_CONTENT, Gravity.END or Gravity.CENTER_VERTICAL).apply {
+                marginEnd = (6f * dens).roundToInt()
             }
         }
         addView(pageRail)
@@ -621,14 +622,22 @@ class ControlCenterOverlayView(
         invalidate()
     }
 
-    // ──────────────── Multi-Page Rail Switching ────────────────
-    fun switchToPage(pageIdx: Int) {
+    // ──────────────── Multi-Page Rail & Rubbery Section Switching ────────────────
+    fun switchToPage(pageIdx: Int, initialVel: Float = 0f) {
         val next = pageIdx.coerceIn(0, 2)
         if (isEditMode && next != 0) setEditMode(false)
+        isPageDragging = false
+        val prev = currentPage
         currentPage = next
         targetPageFrac = next.toFloat()
-        if (next == 1) mediaPageView.visibility = VISIBLE
-        if (next == 2) connectivityPageView.visibility = VISIBLE
+        if (abs(initialVel) > 0.01f) {
+            pageVel = initialVel
+        } else if (next != prev) {
+            pageVel = (next - prev).toFloat() * 1.85f
+        }
+        mediaPageView.visibility = VISIBLE
+        connectivityPageView.visibility = VISIBLE
+        gridScroll.visibility = VISIBLE
         pageRail.invalidate()
         if (!pageSpringRunning) {
             pageSpringRunning = true
@@ -637,30 +646,181 @@ class ControlCenterOverlayView(
         }
     }
 
+    private fun setInteractivePageFrac(rawFrac: Float) {
+        val eff = when {
+            rawFrac < 0f -> rawFrac * 0.28f
+            rawFrac > 2f -> 2f + (rawFrac - 2f) * 0.28f
+            else -> rawFrac
+        }.coerceIn(-0.22f, 2.22f)
+        if (pageSpringRunning) {
+            pageSpringRunning = false
+            Choreographer.getInstance().removeFrameCallback(pageSpringCallback)
+        }
+        isPageDragging = true
+        pageAnimFrac = eff
+        pageVel = 0f
+        applyPageTransforms()
+    }
+
     private fun applyPageTransforms() {
         val h = max(400f, height.toFloat())
         val f = pageAnimFrac
+        val velStretch = if (isPageDragging) 0f else (abs(pageVel) * 0.015f).coerceIn(0f, 0.045f)
+
         val p0Dist = f
         val p1Dist = f - 1f
         val p2Dist = f - 2f
 
-        gridScroll.translationY = -p0Dist * h * 0.48f
-        gridScroll.alpha = (1f - abs(p0Dist) * 1.35f).coerceIn(0f, 1f)
-        gridScroll.scaleX = (1f - abs(p0Dist) * 0.08f).coerceIn(0.86f, 1f)
-        gridScroll.scaleY = gridScroll.scaleX
+        gridScroll.translationY = -p0Dist * h * 0.56f
+        gridScroll.alpha = (1f - abs(p0Dist) * 1.24f).coerceIn(0f, 1f)
+        val s0 = (1f - abs(p0Dist) * 0.10f).coerceIn(0.86f, 1f)
+        gridScroll.scaleX = s0 * (1f - velStretch * 0.35f)
+        gridScroll.scaleY = s0 * (1f + velStretch)
         gridScroll.visibility = if (gridScroll.alpha > 0.02f) VISIBLE else GONE
 
-        mediaPageView.translationY = -p1Dist * h * 0.48f
-        mediaPageView.alpha = (1f - abs(p1Dist) * 1.35f).coerceIn(0f, 1f)
-        mediaPageView.scaleX = (1f - abs(p1Dist) * 0.08f).coerceIn(0.86f, 1f)
-        mediaPageView.scaleY = mediaPageView.scaleX
+        mediaPageView.translationY = -p1Dist * h * 0.56f
+        mediaPageView.alpha = (1f - abs(p1Dist) * 1.24f).coerceIn(0f, 1f)
+        val s1 = (1f - abs(p1Dist) * 0.10f).coerceIn(0.86f, 1f)
+        mediaPageView.scaleX = s1 * (1f - velStretch * 0.35f)
+        mediaPageView.scaleY = s1 * (1f + velStretch)
         mediaPageView.visibility = if (mediaPageView.alpha > 0.02f) VISIBLE else GONE
+        if (mediaPageView.visibility == VISIBLE) mediaPageView.invalidateGlass()
 
-        connectivityPageView.translationY = -p2Dist * h * 0.48f
-        connectivityPageView.alpha = (1f - abs(p2Dist) * 1.35f).coerceIn(0f, 1f)
-        connectivityPageView.scaleX = (1f - abs(p2Dist) * 0.08f).coerceIn(0.86f, 1f)
-        connectivityPageView.scaleY = connectivityPageView.scaleX
+        connectivityPageView.translationY = -p2Dist * h * 0.56f
+        connectivityPageView.alpha = (1f - abs(p2Dist) * 1.24f).coerceIn(0f, 1f)
+        val s2 = (1f - abs(p2Dist) * 0.10f).coerceIn(0.86f, 1f)
+        connectivityPageView.scaleX = s2 * (1f - velStretch * 0.35f)
+        connectivityPageView.scaleY = s2 * (1f + velStretch)
         connectivityPageView.visibility = if (connectivityPageView.alpha > 0.02f) VISIBLE else GONE
+        if (connectivityPageView.visibility == VISIBLE) connectivityPageView.invalidateGlass()
+
+        pageRail.invalidate()
+    }
+
+    private inner class SectionPagerHost(context: Context) : FrameLayout(context) {
+        private var ptrId = MotionEvent.INVALID_POINTER_ID
+        private var downX = 0f
+        private var downY = 0f
+        private var startFrac = 0f
+        private var paging = false
+        private var vt: VelocityTracker? = null
+
+        override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
+            if (expandedModal.isOpen || addGalleryOverlay.isOpen || isEditMode || currentPage == 0) {
+                return false
+            }
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    ptrId = ev.getPointerId(0)
+                    downX = ev.rawX
+                    downY = ev.rawY
+                    startFrac = pageAnimFrac
+                    paging = false
+                    vt?.recycle()
+                    vt = VelocityTracker.obtain().also {
+                        val copy = MotionEvent.obtain(ev)
+                        copy.offsetLocation(ev.rawX - ev.x, ev.rawY - ev.y)
+                        it.addMovement(copy)
+                        copy.recycle()
+                    }
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (downY >= this@ControlCenterOverlayView.height - safeBottomPx - 56f * dens) return false
+                    val idx = ev.findPointerIndex(ptrId)
+                    if (idx < 0) return false
+                    val rx = ptrRawX(ev, idx)
+                    val ry = ptrRawY(ev, idx)
+                    val dx = rx - downX
+                    val dy = ry - downY
+                    if (abs(dy) > touchSlop && abs(dy) > abs(dx) * 1.15f) {
+                        val canScrollPage2 = currentPage == 2 && connectivityPageView.canScrollVertically(if (dy < 0) 1 else -1)
+                        if (!canScrollPage2) {
+                            paging = true
+                            startFrac = pageAnimFrac
+                            downY = ry
+                            return true
+                        }
+                    }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    vt?.recycle()
+                    vt = null
+                    paging = false
+                }
+            }
+            return super.onInterceptTouchEvent(ev)
+        }
+
+        override fun onTouchEvent(ev: MotionEvent): Boolean {
+            if (currentPage == 0 && !paging) return super.onTouchEvent(ev)
+            vt?.let {
+                val copy = MotionEvent.obtain(ev)
+                copy.offsetLocation(ev.rawX - ev.x, ev.rawY - ev.y)
+                it.addMovement(copy)
+                copy.recycle()
+            }
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    ptrId = ev.getPointerId(0)
+                    downX = ev.rawX
+                    downY = ev.rawY
+                    startFrac = pageAnimFrac
+                    paging = false
+                    vt?.recycle()
+                    vt = VelocityTracker.obtain().also {
+                        val copy = MotionEvent.obtain(ev)
+                        copy.offsetLocation(ev.rawX - ev.x, ev.rawY - ev.y)
+                        it.addMovement(copy)
+                        copy.recycle()
+                    }
+                    return true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val idx = ev.findPointerIndex(ptrId)
+                    val ry = if (idx >= 0) ptrRawY(ev, idx) else ev.rawY
+                    val rx = if (idx >= 0) ptrRawX(ev, idx) else ev.rawX
+                    if (!paging) {
+                        val dy = ry - downY
+                        val dx = rx - downX
+                        if (abs(dy) > touchSlop && abs(dy) > abs(dx) * 1.15f) {
+                            paging = true
+                            startFrac = pageAnimFrac
+                            downY = ry
+                        } else {
+                            return true
+                        }
+                    }
+                    val travel = max(240f * dens, height * 0.44f)
+                    val deltaFrac = (downY - ry) / travel
+                    setInteractivePageFrac(startFrac + deltaFrac)
+                    return true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    vt?.computeCurrentVelocity(1000)
+                    val vy = vt?.yVelocity ?: 0f
+                    vt?.recycle()
+                    vt = null
+                    val wasPaging = paging
+                    paging = false
+                    ptrId = MotionEvent.INVALID_POINTER_ID
+                    if (wasPaging) {
+                        val travel = max(240f * dens, height * 0.44f)
+                        val fracVel = -vy / travel
+                        val projected = (pageAnimFrac + fracVel * 0.14f).roundToInt().coerceIn(0, 2)
+                        onHaptic("tick")
+                        switchToPage(projected, initialVel = fracVel.coerceIn(-4f, 4f))
+                        return true
+                    } else if (!isEditMode && ev.actionMasked == MotionEvent.ACTION_UP &&
+                        abs(ev.rawY - downY) < touchSlop && abs(ev.rawX - downX) < touchSlop
+                    ) {
+                        onHaptic("tick")
+                        closeAnimated()
+                        return true
+                    }
+                }
+            }
+            return super.onTouchEvent(ev)
+        }
     }
 
     // ──────────────── Edit Mode (Width, Height, Content) ────────────────
@@ -930,24 +1090,29 @@ class ControlCenterOverlayView(
         }
 
         override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-            setMeasuredDimension((28f * dens).roundToInt(), (116f * dens).roundToInt())
+            setMeasuredDimension((34f * dens).roundToInt(), (130f * dens).roundToInt())
         }
 
         override fun onDraw(canvas: Canvas) {
             val cx = width * 0.5f
             val ys = floatArrayOf(height * 0.19f, height * 0.50f, height * 0.81f)
+            val f = pageAnimFrac.coerceIn(0f, 2f)
+            val indY = if (f <= 1f) ys[0] + (ys[1] - ys[0]) * f else ys[1] + (ys[2] - ys[1]) * (f - 1f)
+            val stretch = (abs(pageVel) * 0.16f).coerceIn(0f, 0.35f)
+            dotPaint.color = Color.argb(56, 255, 255, 255)
+            val rx = 14.5f * dens * (1f - stretch * 0.25f)
+            val ry = 14.5f * dens * (1f + stretch * 0.45f)
+            canvas.drawRoundRect(cx - rx, indY - ry, cx + rx, indY + ry, rx, rx, dotPaint)
+
             for (i in 0..2) {
-                val active = currentPage == i
-                val col = if (active) Color.WHITE else Color.argb(122, 255, 255, 255)
-                val r = (if (active) 7.4f else 5.6f) * dens
-                if (active) {
-                    dotPaint.color = Color.argb(52, 255, 255, 255)
-                    canvas.drawCircle(cx, ys[i], 11.2f * dens, dotPaint)
-                }
+                val w = (1f - abs(f - i)).coerceIn(0f, 1f)
+                val alpha = (118 + (137 * w).roundToInt()).coerceIn(0, 255)
+                val col = Color.argb(alpha, 255, 255, 255)
+                val r = (7.4f + 1.8f * w) * dens
                 when (i) {
                     0 -> iconDrawer.drawHeart(canvas, cx, ys[i], r * 0.86f, col)
-                    1 -> iconDrawer.drawMusicNote(canvas, cx, ys[i], r * 0.92f, col)
-                    else -> iconDrawer.drawAntenna(canvas, cx, ys[i], r * 0.92f, col)
+                    1 -> iconDrawer.drawMusicNote(canvas, cx, ys[i], r * 0.94f, col)
+                    else -> iconDrawer.drawAntenna(canvas, cx, ys[i], r * 0.94f, col)
                 }
             }
         }
@@ -1334,15 +1499,15 @@ class ControlCenterOverlayView(
 
         fun computeGridMetrics() {
             val hostW = (lastShellW.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels).toFloat()
-            val rightRailReserve = 28f * dens
-            val sideInset = 18f * dens
+            val rightRailReserve = 42f * dens
+            val sideInset = 24f * dens
             val maxAvailW = max(210f * dens, hostW - sideInset - rightRailReserve)
             val desiredW = (hostW * (ccConfig.panelWidthPct / 100f)).coerceIn(210f * dens, maxAvailW)
             gridGap = ccConfig.tileGapDp * dens
             gridColW = ((desiredW - gridGap * 3f) / 4f).coerceAtLeast(46f * dens)
             gridRowH = gridColW * (ccConfig.tileHeightScalePct / 100f)
-            gridStartX = (((hostW - rightRailReserve * 0.45f) - desiredW) * 0.5f).coerceAtLeast(10f * dens)
-            gridRightEdge = min(hostW - 10f * dens, gridStartX + 4f * gridColW + 3f * gridGap)
+            gridStartX = sideInset + (maxAvailW - desiredW) * 0.5f
+            gridRightEdge = min(hostW - rightRailReserve, gridStartX + 4f * gridColW + 3f * gridGap)
         }
 
         fun relayoutGrid(animated: Boolean, skipBoundsId: String? = null) {
@@ -2243,7 +2408,7 @@ class ControlCenterOverlayView(
             val radiusPx = when {
                 item.colSpan == 1 && item.rowSpan == 1 -> minDim * 0.5f
                 item.rowSpan == 1 || item.colSpan == 1 -> minDim * 0.5f
-                else -> min(36f * dens, minDim * 0.27f)
+                else -> min(31f * dens, minDim * 0.23f)
             }
 
             // Smooth animated glass body tint blending between translucent glass and glowing active state
@@ -2380,54 +2545,54 @@ class ControlCenterOverlayView(
                 return
             }
 
-            // Classic 2x2 Connectivity grid matching iOS Images 2 & 3
-            val pad = min(w, h) * 0.10f
+            // Classic 2x2 Connectivity grid matching iOS 26
+            val pad = min(w, h) * 0.085f
             val subRad = min((w - pad * 3f) * 0.25f, (h - pad * 3f) * 0.25f)
-            val cxL = w * 0.29f
-            val cxR = w * 0.71f
-            val cyT = h * 0.29f
-            val cyB = h * 0.71f
+            val cxL = w * 0.285f
+            val cxR = w * 0.715f
+            val cyT = h * 0.285f
+            val cyB = h * 0.715f
 
             // 1. Top-Left: Airplane
             fillPaint.color = lerpArgb(offMain, palette.orangeAccent, airT)
             canvas.drawCircle(cxL, cyT, subRad, fillPaint)
-            iconDrawer.drawIcon(canvas, ControlType.AIRPLANE, cxL, cyT, subRad * 1.05f, Color.WHITE, connStates[0], 1f, Color.WHITE, connIconAnims[0])
+            iconDrawer.drawIcon(canvas, ControlType.AIRPLANE, cxL, cyT, subRad * 1.08f, Color.WHITE, connStates[0], 1f, Color.WHITE, connIconAnims[0])
 
             // 2. Top-Right: Hotspot / AirDrop
             fillPaint.color = lerpArgb(offMain, palette.greenAccent, hotT)
             canvas.drawCircle(cxR, cyT, subRad, fillPaint)
-            iconDrawer.drawIcon(canvas, ControlType.HOTSPOT, cxR, cyT, subRad * 1.02f, Color.WHITE, connStates[1], 1f, Color.WHITE, connIconAnims[1])
+            iconDrawer.drawIcon(canvas, ControlType.HOTSPOT, cxR, cyT, subRad * 1.06f, Color.WHITE, connStates[1], 1f, Color.WHITE, connIconAnims[1])
 
             // 3. Bottom-Left: Wi-Fi
             fillPaint.color = lerpArgb(offMain, palette.blueAccent, wifiT)
             canvas.drawCircle(cxL, cyB, subRad, fillPaint)
-            iconDrawer.drawIcon(canvas, ControlType.WIFI, cxL, cyB, subRad * 1.04f, Color.WHITE, connStates[2], 1f, Color.WHITE, connIconAnims[2])
+            iconDrawer.drawIcon(canvas, ControlType.WIFI, cxL, cyB, subRad * 1.08f, Color.WHITE, connStates[2], 1f, Color.WHITE, connIconAnims[2])
 
             // 4. Bottom-Right: 2x2 Mini-Cluster (Cellular, Bluetooth, Location, Signal)
             fillPaint.color = Color.argb(38, 255, 255, 255)
             canvas.drawCircle(cxR, cyB, subRad, fillPaint)
             val mOff = subRad * 0.36f
-            val mRad = subRad * 0.27f
+            val mRad = subRad * 0.29f
             // Mini Cellular
             fillPaint.color = lerpArgb(offMini, palette.greenAccent, cellT)
             canvas.drawCircle(cxR - mOff, cyB - mOff, mRad, fillPaint)
-            iconDrawer.drawCellular(canvas, cxR - mOff, cyB - mOff, mRad * 0.65f, Color.WHITE, connStates[3], connIconAnims[3])
+            iconDrawer.drawCellular(canvas, cxR - mOff, cyB - mOff, mRad * 0.68f, Color.WHITE, connStates[3], connIconAnims[3])
             // Mini Bluetooth
             fillPaint.color = lerpArgb(offMini, palette.blueAccent, btT)
             canvas.drawCircle(cxR + mOff, cyB - mOff, mRad, fillPaint)
-            iconDrawer.drawBluetooth(canvas, cxR + mOff, cyB - mOff, mRad * 0.62f, Color.WHITE, connIconAnims[4], connStates[4])
+            iconDrawer.drawBluetooth(canvas, cxR + mOff, cyB - mOff, mRad * 0.66f, Color.WHITE, connIconAnims[4], connStates[4])
             // Mini Location
             fillPaint.color = lerpArgb(offMini, palette.cyanAccent, locT)
             canvas.drawCircle(cxR - mOff, cyB + mOff, mRad, fillPaint)
-            iconDrawer.drawLocation(canvas, cxR - mOff, cyB + mOff, mRad * 0.62f, Color.WHITE, connStates[5], connIconAnims[5])
+            iconDrawer.drawLocation(canvas, cxR - mOff, cyB + mOff, mRad * 0.66f, Color.WHITE, connStates[5], connIconAnims[5])
             // Mini Hotspot/Signal
             fillPaint.color = lerpArgb(offMini, palette.greenAccent, hotT)
             canvas.drawCircle(cxR + mOff, cyB + mOff, mRad, fillPaint)
-            iconDrawer.drawAntenna(canvas, cxR + mOff, cyB + mOff, mRad * 0.58f, Color.WHITE, connIconAnims[1])
+            iconDrawer.drawAntenna(canvas, cxR + mOff, cyB + mOff, mRad * 0.62f, Color.WHITE, connIconAnims[1])
         }
 
         private fun drawMediaContent(canvas: Canvas, w: Float, h: Float) {
-            val pad = 14f * dens
+            val pad = 15f * dens
             if (item.rowSpan == 1) {
                 // Horizontal iOS 26 style Now Playing pill
                 val artSz = max(24f * dens, h - 16f * dens)
@@ -2463,12 +2628,12 @@ class ControlCenterOverlayView(
             }
 
             // 2x2 / 4x2 Square iOS Media Card
-            val artSz = min(w * 0.34f, h * 0.34f)
-            drawTrackArtRounded(canvas, pad, pad, artSz, 15f * dens)
+            val artSz = min(w * 0.36f, h * 0.36f)
+            drawTrackArtRounded(canvas, pad, pad, artSz, 13f * dens)
 
             // AirPlay circular badge at top-right
-            val apR = 13f * dens
-            fillPaint.color = Color.argb(38, 255, 255, 255)
+            val apR = 14f * dens
+            fillPaint.color = Color.argb(40, 255, 255, 255)
             canvas.drawCircle(w - pad - apR, pad + apR, apR, fillPaint)
             iconDrawer.drawAirPlay(canvas, w - pad - apR, pad + apR, apR * 0.62f, Color.WHITE)
 
@@ -2478,19 +2643,19 @@ class ControlCenterOverlayView(
             titlePaint.textAlign = Paint.Align.LEFT
             titlePaint.textSize = 13.5f * dens
             val tStr = TextUtils.ellipsize(mediaTrack.title, titlePaint, availW, TextUtils.TruncateAt.END).toString()
-            canvas.drawText(tStr, pad, pad + artSz + 20f * dens, titlePaint)
+            canvas.drawText(tStr, pad, pad + artSz + 21f * dens, titlePaint)
 
             subPaint.color = Color.argb(190, 255, 255, 255)
             subPaint.textAlign = Paint.Align.LEFT
             subPaint.textSize = 11.5f * dens
             val aStr = TextUtils.ellipsize(mediaTrack.artist, subPaint, availW, TextUtils.TruncateAt.END).toString()
-            canvas.drawText(aStr, pad, pad + artSz + 36f * dens, subPaint)
+            canvas.drawText(aStr, pad, pad + artSz + 37f * dens, subPaint)
 
             // Prev / Play-Pause / Next row
-            val btnY = h - pad - 11f * dens
-            iconDrawer.drawTransport(canvas, w * 0.22f, btnY, 11f * dens, -1, Color.argb(215, 255, 255, 255))
-            iconDrawer.drawTransport(canvas, w * 0.50f, btnY, 14f * dens, if (mediaPlaying) 1 else 0, Color.WHITE, iconAnimFrac)
-            iconDrawer.drawTransport(canvas, w * 0.78f, btnY, 11f * dens, 2, Color.argb(215, 255, 255, 255))
+            val btnY = h - pad - 12f * dens
+            iconDrawer.drawTransport(canvas, w * 0.22f, btnY, 12.2f * dens, -1, Color.argb(225, 255, 255, 255))
+            iconDrawer.drawTransport(canvas, w * 0.50f, btnY, 15.2f * dens, if (mediaPlaying) 1 else 0, Color.WHITE, iconAnimFrac)
+            iconDrawer.drawTransport(canvas, w * 0.78f, btnY, 12.2f * dens, 2, Color.argb(225, 255, 255, 255))
         }
 
         private fun drawTrackArtRounded(canvas: Canvas, x: Float, y: Float, sz: Float, cr: Float) {
@@ -2531,7 +2696,7 @@ class ControlCenterOverlayView(
             val textSub = lerpArgb(Color.argb(192, 255, 255, 255), Color.argb(175, 18, 22, 30), t)
 
             if (item.colSpan == 1 && item.rowSpan == 1) {
-                val glyphSz = min(w, h) * 0.44f
+                val glyphSz = min(w, h) * 0.47f
                 val secCol = if (item.type == ControlType.CALCULATOR && t < 0.5f) palette.orangeAccent else iconCol
                 iconDrawer.drawIcon(canvas, item.type, w * 0.5f, h * 0.5f, glyphSz, iconCol, isActive, sliderFrac, secCol, iconAnimFrac)
                 if (item.type == ControlType.TIMER && bridge.timerRunning) {
@@ -2544,34 +2709,43 @@ class ControlCenterOverlayView(
             }
 
             if (item.colSpan >= 2 && item.rowSpan == 1) {
-                // Wide pill capsule (2x1 / 4x1 matching Image 2/3 Focus & Image 5 Wi-Fi/BT)
+                // Wide pill capsule (2x1 / 4x1 matching Focus ⌄ & Wi-Fi/BT)
                 val badgeR = min(h * 0.34f, 18f * dens)
                 val badgeCx = badgeR + 12f * dens
                 val badgeCy = h * 0.5f
                 if (item.type == ControlType.FOCUS) {
-                    val fA = (38 + (30 * activeAnimFrac).roundToInt()).coerceIn(30, 88)
+                    val fA = (40 + (32 * activeAnimFrac).roundToInt()).coerceIn(32, 92)
                     fillPaint.color = Color.argb(fA, 255, 255, 255)
                     canvas.drawCircle(badgeCx, badgeCy, badgeR, fillPaint)
                 } else if (t < 0.96f) {
-                    val bA = ((1f - t) * 38f).roundToInt().coerceIn(0, 44)
+                    val bA = ((1f - t) * 40f).roundToInt().coerceIn(0, 44)
                     fillPaint.color = Color.argb(bA, 255, 255, 255)
                     canvas.drawCircle(badgeCx, badgeCy, badgeR, fillPaint)
                 }
                 iconDrawer.drawIcon(canvas, item.type, badgeCx, badgeCy, badgeR * 1.18f, iconCol, isActive, sliderFrac, iconCol, iconAnimFrac)
 
                 val tx = badgeCx + badgeR + 10f * dens
-                val availW = max(30f * dens, w - tx - 12f * dens)
+                val availW = max(30f * dens, w - tx - 14f * dens)
                 titlePaint.color = textPrimary
                 titlePaint.textAlign = Paint.Align.LEFT
                 titlePaint.textSize = 13f * dens
                 val titleStr = TextUtils.ellipsize(item.type.shortTitleAr, titlePaint, availW, TextUtils.TruncateAt.END).toString()
-                canvas.drawText(titleStr, tx, h * 0.45f, titlePaint)
-
-                subPaint.color = textSub
-                subPaint.textAlign = Paint.Align.LEFT
-                subPaint.textSize = 11f * dens
-                val subStr = TextUtils.ellipsize(liveStatusText(), subPaint, availW, TextUtils.TruncateAt.END).toString()
-                canvas.drawText(subStr, tx, h * 0.72f, subPaint)
+                if (item.type == ControlType.FOCUS && !isActive) {
+                    canvas.drawText(titleStr, tx, h * 0.5f + 4.5f * dens, titlePaint)
+                    val chevX = min(w - 14f * dens, tx + titlePaint.measureText(titleStr) + 7f * dens)
+                    gripPaint.color = Color.argb(175, 255, 255, 255)
+                    gripPaint.strokeWidth = 1.6f * dens
+                    canvas.drawLine(chevX - 3f * dens, h * 0.5f - 0.5f * dens, chevX, h * 0.5f + 2.5f * dens, gripPaint)
+                    canvas.drawLine(chevX, h * 0.5f + 2.5f * dens, chevX + 3f * dens, h * 0.5f - 0.5f * dens, gripPaint)
+                    gripPaint.strokeWidth = 3.2f * dens
+                } else {
+                    canvas.drawText(titleStr, tx, h * 0.45f, titlePaint)
+                    subPaint.color = textSub
+                    subPaint.textAlign = Paint.Align.LEFT
+                    subPaint.textSize = 11f * dens
+                    val subStr = TextUtils.ellipsize(liveStatusText(), subPaint, availW, TextUtils.TruncateAt.END).toString()
+                    canvas.drawText(subStr, tx, h * 0.72f, subPaint)
+                }
                 return
             }
 
@@ -2631,6 +2805,7 @@ class ControlCenterOverlayView(
         private val artIv: ImageView
         private val titleTv: TextView
         private val artistTv: TextView
+        private val eqView: MediaEqualizerView
         private val playBtn: PageTransportBtn
         private val curTv: TextView
         private val remTv: TextView
@@ -2641,57 +2816,85 @@ class ControlCenterOverlayView(
             val box = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER_HORIZONTAL
-                setPadding((22f * dens).roundToInt(), (24f * dens).roundToInt(), (22f * dens).roundToInt(), (22f * dens).roundToInt())
+                setPadding((20f * dens).roundToInt(), (20f * dens).roundToInt(), (20f * dens).roundToInt(), (20f * dens).roundToInt())
             }
-            artIv = ImageView(context).apply {
-                val sz = (176f * dens).roundToInt()
-                layoutParams = LinearLayout.LayoutParams(sz, sz).apply { bottomMargin = (18f * dens).roundToInt() }
+            artIv = object : ImageView(context) {
+                override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                    val availW = MeasureSpec.getSize(widthMeasureSpec)
+                    val sz = min(availW, (256f * dens).roundToInt()).coerceAtLeast((140f * dens).roundToInt())
+                    setMeasuredDimension(sz, sz)
+                }
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                    bottomMargin = (16f * dens).roundToInt()
+                }
                 scaleType = ImageView.ScaleType.CENTER_CROP
                 clipToOutline = true
                 outlineProvider = object : android.view.ViewOutlineProvider() {
                     override fun getOutline(v: View, outline: android.graphics.Outline) {
-                        outline.setRoundRect(0, 0, v.width, v.height, 24f * dens)
+                        outline.setRoundRect(0, 0, v.width, v.height, 22f * dens)
                     }
+                }
+            }
+
+            val metaRow = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutDirection = LAYOUT_DIRECTION_LTR
+                gravity = Gravity.CENTER_VERTICAL
+                layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                    bottomMargin = (14f * dens).roundToInt()
+                }
+            }
+            val metaTextCol = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginEnd = (12f * dens).roundToInt()
                 }
             }
             titleTv = TextView(context).apply {
                 setTextColor(Color.WHITE)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 19f)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
                 typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-                gravity = Gravity.CENTER
+                gravity = Gravity.START
                 isSingleLine = true
                 ellipsize = TextUtils.TruncateAt.END
             }
             artistTv = TextView(context).apply {
-                setTextColor(Color.argb(190, 255, 255, 255))
+                setTextColor(Color.argb(188, 255, 255, 255))
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-                gravity = Gravity.CENTER
+                gravity = Gravity.START
                 isSingleLine = true
                 ellipsize = TextUtils.TruncateAt.END
-                layoutParams = LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
-                    bottomMargin = (16f * dens).roundToInt()
-                }
             }
+            metaTextCol.addView(titleTv)
+            metaTextCol.addView(artistTv)
+            eqView = MediaEqualizerView(context).apply {
+                layoutParams = LinearLayout.LayoutParams((26f * dens).roundToInt(), (18f * dens).roundToInt())
+            }
+            metaRow.addView(metaTextCol)
+            metaRow.addView(eqView)
+
             seekBar = PageHorizontalSlider(context) { r -> media.seekRatio(r) }.apply {
-                layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, (20f * dens).roundToInt())
+                layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, (22f * dens).roundToInt())
             }
             val tRow = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
+                layoutDirection = LAYOUT_DIRECTION_LTR
                 layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                    bottomMargin = (16f * dens).roundToInt()
+                    bottomMargin = (14f * dens).roundToInt()
                 }
             }
             curTv = TextView(context).apply {
                 text = "0:00"
-                setTextColor(Color.argb(175, 255, 255, 255))
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                setTextColor(Color.argb(172, 255, 255, 255))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
                 layoutParams = LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
             }
             remTv = TextView(context).apply {
                 text = "-0:00"
                 gravity = Gravity.END
-                setTextColor(Color.argb(175, 255, 255, 255))
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                setTextColor(Color.argb(172, 255, 255, 255))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
                 layoutParams = LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
             }
             tRow.addView(curTv)
@@ -2702,42 +2905,74 @@ class ControlCenterOverlayView(
                 gravity = Gravity.CENTER
                 layoutDirection = LAYOUT_DIRECTION_LTR
                 layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                    bottomMargin = (18f * dens).roundToInt()
+                    bottomMargin = (16f * dens).roundToInt()
                 }
             }
-            val prev = PageTransportBtn(-1, solid = false) { onHaptic("pop"); media.prev() }
-            playBtn = PageTransportBtn(0, solid = true) { onHaptic("pop"); media.togglePlay() }
-            val next = PageTransportBtn(2, solid = false) { onHaptic("pop"); media.next() }
-            ctrlRow.addView(prev, LinearLayout.LayoutParams(0, (48f * dens).roundToInt(), 1f).apply { marginEnd = (10f * dens).roundToInt() })
-            ctrlRow.addView(playBtn, LinearLayout.LayoutParams(0, (50f * dens).roundToInt(), 1.45f).apply { marginEnd = (10f * dens).roundToInt() })
-            ctrlRow.addView(next, LinearLayout.LayoutParams(0, (48f * dens).roundToInt(), 1f))
+            val prev = PageTransportBtn(-1, solid = false, frameless = true) { onHaptic("pop"); media.prev() }
+            playBtn = PageTransportBtn(0, solid = false, frameless = true) { onHaptic("pop"); media.togglePlay() }
+            val next = PageTransportBtn(2, solid = false, frameless = true) { onHaptic("pop"); media.next() }
+            ctrlRow.addView(prev, LinearLayout.LayoutParams(0, (50f * dens).roundToInt(), 1f))
+            ctrlRow.addView(playBtn, LinearLayout.LayoutParams(0, (54f * dens).roundToInt(), 1.15f))
+            ctrlRow.addView(next, LinearLayout.LayoutParams(0, (50f * dens).roundToInt(), 1f))
 
+            val volRow = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutDirection = LAYOUT_DIRECTION_LTR
+                gravity = Gravity.CENTER_VERTICAL
+                layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                    bottomMargin = (16f * dens).roundToInt()
+                }
+            }
+            val spLow = object : View(context) {
+                override fun onDraw(canvas: Canvas) {
+                    iconDrawer.drawSpeakerSymbol(canvas, width * 0.5f, height * 0.5f, min(width, height) * 0.44f, Color.argb(180, 255, 255, 255), 0)
+                }
+            }.apply {
+                val s = (20f * dens).roundToInt()
+                layoutParams = LinearLayout.LayoutParams(s, s)
+            }
             volBar = PageHorizontalSlider(context) { r ->
                 bridge.setStream01Async(AudioManager.STREAM_MUSIC, r)
                 gridCanvas.refreshType(ControlType.VOLUME)
             }.apply {
-                layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, (26f * dens).roundToInt()).apply {
-                    bottomMargin = (14f * dens).roundToInt()
+                layoutParams = LinearLayout.LayoutParams(0, (24f * dens).roundToInt(), 1f).apply {
+                    marginStart = (8f * dens).roundToInt()
+                    marginEnd = (8f * dens).roundToInt()
                 }
             }
-            val libBtn = makePill("فتح مكتبة الموسيقى ↗", false) {
+            val spHigh = object : View(context) {
+                override fun onDraw(canvas: Canvas) {
+                    iconDrawer.drawSpeakerSymbol(canvas, width * 0.5f, height * 0.5f, min(width, height) * 0.44f, Color.argb(180, 255, 255, 255), 3)
+                }
+            }.apply {
+                val s = (22f * dens).roundToInt()
+                layoutParams = LinearLayout.LayoutParams(s, s)
+            }
+            volRow.addView(spLow)
+            volRow.addView(volBar)
+            volRow.addView(spHigh)
+
+            val libBtn = makePill("مكتبة الموسيقى ↗", false) {
                 onHaptic("pop")
                 closeAnimated { bridge.openMusicLibraryShortcut() }
+            }.apply {
+                setPadding((20f * dens).roundToInt(), 0, (20f * dens).roundToInt(), 0)
             }
 
             box.addView(artIv)
-            box.addView(titleTv)
-            box.addView(artistTv)
+            box.addView(metaRow)
             box.addView(seekBar)
             box.addView(tRow)
             box.addView(ctrlRow)
-            box.addView(volBar)
-            box.addView(libBtn, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, (42f * dens).roundToInt()))
+            box.addView(volRow)
+            box.addView(libBtn, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, (38f * dens).roundToInt()).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+            })
             card.addView(box)
 
             addView(card, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER).apply {
-                leftMargin = (20f * dens).roundToInt()
-                rightMargin = (36f * dens).roundToInt()
+                leftMargin = (26f * dens).roundToInt()
+                rightMargin = (46f * dens).roundToInt()
             })
         }
 
@@ -2768,6 +3003,7 @@ class ControlCenterOverlayView(
             titleTv.text = track.title
             artistTv.text = track.artist
             playBtn.setKind(if (playing) 1 else 0)
+            eqView.setPlaying(playing)
             val key = "${track.title}|${track.c1}|${art != null}"
             if (art != null) {
                 if (lastAppliedArt !== art || lastMediaArtKey != key) {
@@ -2795,9 +3031,51 @@ class ControlCenterOverlayView(
             refreshVolumeSlider()
         }
 
+        private inner class MediaEqualizerView(context: Context) : View(context) {
+            private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+            private val r = RectF()
+            private var active = false
+
+            fun setPlaying(playing: Boolean) {
+                if (active != playing) {
+                    active = playing
+                    invalidate()
+                }
+            }
+
+            override fun onDraw(canvas: Canvas) {
+                val w = width.toFloat()
+                val h = height.toFloat()
+                if (w <= 1f || h <= 1f) return
+                val bars = 5
+                val bw = w / (bars * 1.9f)
+                val step = (w - bw) / (bars - 1)
+                val t = if (active) (SystemClock.uptimeMillis() % 12000L) / 1000f else 0f
+                val phases = floatArrayOf(0.2f, 1.3f, 2.5f, 0.9f, 3.1f)
+                val baseH = floatArrayOf(0.42f, 0.72f, 0.56f, 0.88f, 0.48f)
+                p.color = Color.argb(215, 255, 255, 255)
+                for (i in 0 until bars) {
+                    val frac = if (active) {
+                        val wave = 0.5f + 0.5f * sin(t * 7.2f + phases[i])
+                        (0.28f + wave * 0.68f * baseH[i]).coerceIn(0.22f, 1f)
+                    } else {
+                        0.26f + baseH[i] * 0.16f
+                    }
+                    val bh = h * frac
+                    val bx = i * step
+                    val top = (h - bh) * 0.5f
+                    r.set(bx, top, bx + bw, top + bh)
+                    canvas.drawRoundRect(r, bw * 0.5f, bw * 0.5f, p)
+                }
+                if (active && this@DedicatedMediaPageView.visibility == VISIBLE && this@ControlCenterOverlayView.visibility == VISIBLE) {
+                    postInvalidateOnAnimation()
+                }
+            }
+        }
+
         private inner class MediaFullGlassCard(context: Context) : FrameLayout(context) {
             private val glass = LiquidGlassCardHelper(
-                backdrop, perf, 38f, 20f, 15.5f, 1.48f, 0f, 0f,
+                backdrop, perf, 40f, 20f, 15.5f, 1.48f, 0f, 0f,
                 useBlurredBackdrop = true, crystalGlassMode = false,
                 clockInnerOp = 1f, clockInnerThick = 0.3f, clockInnerAngleDeg = 76f, clockInnerFade = 1f,
                 clockInnerColor = Color.WHITE
@@ -2823,10 +3101,11 @@ class ControlCenterOverlayView(
 
         init {
             isVerticalScrollBarEnabled = false
+            isFillViewport = true
             unifiedCard.addView(col, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
             val outerWrap = FrameLayout(context).apply {
-                setPadding((20f * dens).roundToInt(), (10f * dens).roundToInt(), (36f * dens).roundToInt(), (20f * dens).roundToInt())
-                addView(unifiedCard, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+                setPadding((24f * dens).roundToInt(), (14f * dens).roundToInt(), (44f * dens).roundToInt(), (24f * dens).roundToInt())
+                addView(unifiedCard, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER))
             }
             addView(outerWrap, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
             buildRows()
@@ -3395,16 +3674,19 @@ class ControlCenterOverlayView(
         }
 
         override fun onDraw(canvas: Canvas) {
-            val r = height * 0.5f
-            rect.set(0f, 0f, width.toFloat(), height.toFloat())
-            paint.color = Color.argb(46, 255, 255, 255)
+            val trackH = min(height.toFloat(), 6.5f * dens)
+            val top = (height - trackH) * 0.5f
+            val bot = top + trackH
+            val r = trackH * 0.5f
+            rect.set(0f, top, width.toFloat(), bot)
+            paint.color = Color.argb(54, 255, 255, 255)
             canvas.drawRoundRect(rect, r, r, paint)
             path.reset()
             path.addRoundRect(rect, r, r, Path.Direction.CW)
             canvas.save()
             canvas.clipPath(path)
-            paint.color = Color.WHITE
-            canvas.drawRect(0f, 0f, width * ratio, height.toFloat(), paint)
+            paint.color = Color.argb(242, 255, 255, 255)
+            canvas.drawRect(0f, top, width * ratio, bot, paint)
             canvas.restore()
         }
     }
@@ -3412,6 +3694,7 @@ class ControlCenterOverlayView(
     private inner class PageTransportBtn(
         private var kind: Int,
         private val solid: Boolean,
+        private val frameless: Boolean = false,
         private val onTap: () -> Unit
     ) : View(context) {
         private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -3427,9 +3710,9 @@ class ControlCenterOverlayView(
         init {
             setOnClickListener {
                 animate().cancel()
-                scaleX = 0.88f
-                scaleY = 0.88f
-                animate().scaleX(1f).scaleY(1f).setDuration(300L).setInterpolator(OvershootInterpolator(2.1f)).start()
+                scaleX = 0.84f
+                scaleY = 0.84f
+                animate().scaleX(1f).scaleY(1f).setDuration(320L).setInterpolator(OvershootInterpolator(2.2f)).start()
                 onTap()
             }
         }
@@ -3437,12 +3720,15 @@ class ControlCenterOverlayView(
         override fun onDraw(canvas: Canvas) {
             val w = width.toFloat()
             val h = height.toFloat()
-            rect.set(0f, 0f, w, h)
-            val rad = h * 0.5f
-            bgPaint.color = if (solid) Color.argb(240, 255, 255, 255) else Color.argb(42, 255, 255, 255)
-            canvas.drawRoundRect(rect, rad, rad, bgPaint)
-            val ink = if (solid) palette.activeInk else Color.WHITE
-            iconDrawer.drawTransport(canvas, w * 0.5f, h * 0.5f, min(w, h) * 0.38f, kind, ink)
+            if (!frameless) {
+                rect.set(0f, 0f, w, h)
+                val rad = h * 0.5f
+                bgPaint.color = if (solid) Color.argb(240, 255, 255, 255) else Color.argb(42, 255, 255, 255)
+                canvas.drawRoundRect(rect, rad, rad, bgPaint)
+            }
+            val ink = if (!frameless && solid) palette.activeInk else Color.WHITE
+            val iconScale = if (frameless) (if (kind == 0 || kind == 1) 0.52f else 0.44f) else 0.38f
+            iconDrawer.drawTransport(canvas, w * 0.5f, h * 0.5f, min(w, h) * iconScale, kind, ink)
         }
     }
 

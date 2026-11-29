@@ -84,10 +84,11 @@ data class ControlTileItem(
 )
 
 data class ControlCenterConfig(
-    var panelWidthPct: Int = 92,
+    var panelWidthPct: Int = 85,
     var tileHeightScalePct: Int = 100,
-    var tileGapDp: Float = 11.5f,
-    var tiles: MutableList<ControlTileItem> = ControlGridSolver.defaultTiles(ControlLayoutPreset.CLASSIC)
+    var tileGapDp: Float = 14.5f,
+    var tiles: MutableList<ControlTileItem> = ControlGridSolver.defaultTiles(ControlLayoutPreset.CLASSIC),
+    var layoutVer: Int = 2
 ) {
     fun clamp() {
         panelWidthPct = panelWidthPct.coerceIn(72, 100)
@@ -123,6 +124,7 @@ data class ControlCenterConfig(
             put("panelWidthPct", panelWidthPct)
             put("tileHeightScalePct", tileHeightScalePct)
             put("tileGapDp", tileGapDp.toDouble())
+            put("layoutVer", layoutVer)
             put("tiles", arr)
         }
     }
@@ -135,9 +137,15 @@ data class ControlCenterConfig(
             if (raw.isNullOrBlank()) return out
             return try {
                 val j = JSONObject(raw)
+                val loadedVer = j.optInt("layoutVer", 1)
                 out.panelWidthPct = j.optInt("panelWidthPct", out.panelWidthPct)
                 out.tileHeightScalePct = j.optInt("tileHeightScalePct", out.tileHeightScalePct)
                 out.tileGapDp = j.optDouble("tileGapDp", out.tileGapDp.toDouble()).toFloat()
+                if (loadedVer < 2) {
+                    if (out.panelWidthPct == 92) out.panelWidthPct = 85
+                    if (abs(out.tileGapDp - 11.5f) < 0.25f) out.tileGapDp = 14.5f
+                }
+                out.layoutVer = 2
                 val arr = j.optJSONArray("tiles")
                 if (arr != null && arr.length() > 0) {
                     val loaded = ArrayList<ControlTileItem>(arr.length())

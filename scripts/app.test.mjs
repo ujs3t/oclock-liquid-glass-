@@ -485,7 +485,9 @@ test('pure native Kotlin Liquid Glass engine and UI parity stay intact', () => {
   assert.ok(ccModelsKt.includes('fun moveTileAndReflow('));
   assert.ok(ccModelsKt.includes('fun removeEmptyRows('));
   assert.ok(ccModelsKt.includes('fun compactGrid('));
-  assert.ok(ccModelsKt.includes('panelWidthPct'));
+  assert.ok(ccModelsKt.includes('panelWidthPct: Int = 85'));
+  assert.ok(ccModelsKt.includes('tileGapDp: Float = 14.5f'));
+  assert.ok(ccModelsKt.includes('layoutVer: Int = 2'));
   assert.ok(ccModelsKt.includes('tileHeightScalePct'));
 
   const ccBridgeKt = readFileSync(ktDir + 'ControlDeviceBridge.kt', 'utf8');
@@ -517,6 +519,9 @@ test('pure native Kotlin Liquid Glass engine and UI parity stay intact', () => {
   assert.ok(ccIconsKt.includes('drawAntenna('));
   assert.ok(ccIconsKt.includes('drawPower('));
   assert.ok(ccIconsKt.includes('drawPlus('));
+  assert.ok(ccIconsKt.includes('drawSpeakerSymbol('));
+  assert.ok(ccIconsKt.includes('CornerPathEffect'));
+  assert.ok(ccIconsKt.includes('Path.Op.UNION'));
   assert.ok(ccIconsKt.includes('Path.Op.DIFFERENCE'));
   assert.ok(ccIconsKt.includes('Path.FillType.EVEN_ODD'));
 
@@ -563,7 +568,13 @@ test('pure native Kotlin Liquid Glass engine and UI parity stay intact', () => {
   assert.ok(ccOverlayKt.includes('clockInnerAngleDeg = 76f'));
   assert.ok(ccOverlayKt.includes('clockInnerFade = 1f'));
   assert.ok(ccOverlayKt.includes('crystalGlassMode = false'));
-  assert.ok(ccOverlayKt.includes('min(36f * dens, minDim * 0.27f)'));
+  assert.ok(ccOverlayKt.includes('min(31f * dens, minDim * 0.23f)'));
+  assert.ok(ccOverlayKt.includes('rightRailReserve = 42f * dens'));
+  assert.ok(ccOverlayKt.includes('SectionPagerHost'));
+  assert.ok(ccOverlayKt.includes('MediaEqualizerView'));
+  assert.ok(ccOverlayKt.includes('setInteractivePageFrac'));
+  assert.ok(ccOverlayKt.includes('omega = 12.6f'));
+  assert.ok(ccOverlayKt.includes('zeta = 0.62f'));
   assert.ok(ccOverlayKt.includes('updateResizeFinger'));
   assert.ok(ccOverlayKt.includes('setLiveDragBounds'));
   assert.ok(ccOverlayKt.includes('restoreBaselinesExcept'));
