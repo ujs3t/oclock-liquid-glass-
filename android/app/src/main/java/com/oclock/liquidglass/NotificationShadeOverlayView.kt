@@ -39,7 +39,7 @@ import kotlin.math.sign
 @SuppressLint("ClickableViewAccessibility")
 class NotificationShadeOverlayView(
     context: Context,
-    private val backdrop: BackdropState,
+    private val backdrop: LiquidGlassShaders.BackdropState,
     private val perf: PerfMonitor,
     private val hub: NotificationHub
 ) : FrameLayout(context) {
