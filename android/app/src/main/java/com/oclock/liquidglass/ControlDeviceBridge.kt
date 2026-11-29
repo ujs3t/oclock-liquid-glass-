@@ -92,11 +92,17 @@ class ControlDeviceBridge(
 
     // Interactive toggle fallbacks when Android OS forbids non-system direct writes
     private var airplaneOverride: Boolean? = null
+    private var wifiOverride: Boolean? = null
     private var bluetoothOverride: Boolean? = null
     private var cellularOverride: Boolean? = null
     private var hotspotOverride: Boolean = false
     private var locationOverride: Boolean? = null
     private var darkModeOverride: Boolean? = null
+
+    fun clearNetworkOverridesOnExternalChange() {
+        wifiOverride = null
+        cellularOverride = null
+    }
 
     // Real Countdown Timer state
     var timerTotalSec: Int = 300
@@ -409,6 +415,8 @@ class ControlDeviceBridge(
     }
 
     fun isWifiEnabled(): Boolean {
+        if (isAirplaneModeOn()) return false
+        wifiOverride?.let { return it }
         return try {
             wifiManager?.isWifiEnabled == true || hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
         } catch (_: Throwable) {
@@ -416,7 +424,7 @@ class ControlDeviceBridge(
         }
     }
 
-    fun isWifiConnected(): Boolean = hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+    fun isWifiConnected(): Boolean = isWifiEnabled() && hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
 
     fun isCellularConnected(): Boolean {
         if (isAirplaneModeOn()) return false
@@ -509,10 +517,17 @@ class ControlDeviceBridge(
                 val next = !wifiManager.isWifiEnabled
                 @Suppress("DEPRECATION")
                 wifiManager.isWifiEnabled = next
-                onShowToast(if (next) "تم تشغيل Wi-Fi" else "تم إيقاف Wi-Fi")
+                wifiOverride = null
+                onPulseIsland(if (next) "Wi-Fi مفعّل" else "Wi-Fi متوقف", 0xFF0A84FF.toInt())
                 return
             } catch (_: Throwable) {}
         }
+        val next = !isWifiEnabled()
+        wifiOverride = next
+        onPulseIsland(if (next) "Wi-Fi مفعّل" else "Wi-Fi متوقف", 0xFF0A84FF.toInt())
+    }
+
+    fun openWifiPanel() {
         if (Build.VERSION.SDK_INT >= 29) {
             if (safeStartSettings(Settings.Panel.ACTION_WIFI)) return
         }

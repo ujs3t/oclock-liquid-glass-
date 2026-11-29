@@ -1,5 +1,6 @@
 package com.oclock.liquidglass
 
+import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
@@ -22,6 +23,7 @@ import android.view.MotionEvent
 import android.view.VelocityTracker
 import android.view.View
 import android.view.ViewConfiguration
+import android.view.animation.LinearInterpolator
 import android.view.animation.OvershootInterpolator
 import android.widget.FrameLayout
 import android.widget.ImageView
@@ -114,11 +116,11 @@ class ControlCenterExpandedModal(
             lastFrameNs = frameTimeNanos
 
             val opening = targetProg > 0.5f
-            val omega = if (opening) 13.0f else 16.4f
-            val zeta = if (opening) 0.58f else 0.84f
+            val omega = if (opening) 15.0f else 19.0f
+            val zeta = if (opening) 0.78f else 0.94f
             val f = (targetProg - prog) * (omega * omega) - progVel * (2f * zeta * omega)
             progVel += f * dt
-            prog = (prog + progVel * dt).coerceIn(0f, 1.15f)
+            prog = (prog + progVel * dt).coerceIn(0f, 1.08f)
 
             applyMorphTransform()
             invalidate()
@@ -584,6 +586,8 @@ class ControlCenterExpandedModal(
         }
 
         var activeNow = spec.activeFn()
+        var iconAnim = 1f
+        var iconAnimObj: ValueAnimator? = null
         val badgeView = object : View(context) {
             private val p = Paint(Paint.ANTI_ALIAS_FLAG)
             override fun onDraw(canvas: Canvas) {
@@ -592,7 +596,7 @@ class ControlCenterExpandedModal(
                 val rad = min(width, height) * 0.5f
                 p.color = if (activeNow) spec.accent else Color.argb(44, 255, 255, 255)
                 canvas.drawCircle(cx, cy, rad, p)
-                iconDrawer.drawIcon(canvas, spec.type, cx, cy, rad * 1.12f, Color.WHITE, activeNow, 1f, Color.WHITE)
+                iconDrawer.drawIcon(canvas, spec.type, cx, cy, rad * 1.12f, Color.WHITE, activeNow, 1f, Color.WHITE, iconAnim)
             }
         }.apply {
             val sz = (42f * dens).roundToInt()
@@ -668,6 +672,16 @@ class ControlCenterExpandedModal(
             springPop(row)
             spec.onTap()
             connectivityRowRefreshers.forEach { it() }
+            iconAnimObj?.cancel()
+            iconAnimObj = ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = 460L
+                interpolator = LinearInterpolator()
+                addUpdateListener { a ->
+                    iconAnim = a.animatedValue as Float
+                    badgeView.invalidate()
+                }
+                start()
+            }
             onRequestRefreshTiles()
         }
         return row
@@ -1390,9 +1404,9 @@ class ControlCenterExpandedModal(
         contentBox.addView(sysBtn)
     }
 
-    private fun buildGenericDeviceDetail(type: ControlType) {
+    private fun buildGenericDeviceDetail(type: ControlType, animateIcon: Boolean = false) {
         val spec = when (type) {
-            ControlType.WIFI -> QuadDetail(bridge.wifiStatusLabel(), bridge.isWifiEnabled(), "إعدادات Wi-Fi", { bridge.toggleWifiOrPanel() }, { bridge.openWifiSettings() })
+            ControlType.WIFI -> QuadDetail(bridge.wifiStatusLabel(), bridge.isWifiEnabled(), if (bridge.isWifiEnabled()) "إيقاف Wi-Fi" else "تشغيل Wi-Fi", { bridge.toggleWifiOrPanel() }, { bridge.openWifiPanel() })
             ControlType.BLUETOOTH -> QuadDetail(bridge.bluetoothStatusLabel(), bridge.isBluetoothEnabled(), if (bridge.isBluetoothEnabled()) "إيقاف البلوتوث" else "تشغيل البلوتوث", { bridge.toggleBluetoothOrSettings() }, { bridge.openBluetoothSettings() })
             ControlType.CELLULAR -> QuadDetail(bridge.cellularStatusLabel(), bridge.isCellularConnected(), if (bridge.isCellularConnected()) "إيقاف البيانات" else "تشغيل البيانات", { bridge.toggleCellular() }, { bridge.openCellularPanel() })
             ControlType.AIRPLANE -> QuadDetail(if (bridge.isAirplaneModeOn()) "وضع الطيران مفعّل" else "وضع الطيران متوقف", bridge.isAirplaneModeOn(), if (bridge.isAirplaneModeOn()) "إيقاف وضع الطيران" else "تشغيل وضع الطيران", { bridge.toggleAirplane() }, { bridge.openAirplaneSettings() })
@@ -1419,7 +1433,7 @@ class ControlCenterExpandedModal(
             else -> QuadDetail(type.titleAr, false, "تنفيذ", {}, null)
         }
 
-        val glyphWrap = makeSmallIconView(type, Color.WHITE, if (spec.active) 1f else 0.5f).apply {
+        val glyphWrap = makeSmallIconView(type, Color.WHITE, if (spec.active) 1f else 0.5f, spec.active, animateIcon).apply {
             layoutParams = LinearLayout.LayoutParams((62f * dens).roundToInt(), (62f * dens).roundToInt()).apply {
                 bottomMargin = (10f * dens).roundToInt()
             }
@@ -1445,7 +1459,7 @@ class ControlCenterExpandedModal(
             else {
                 // Rebuild generic view in place to immediately reflect updated toggle status!
                 contentBox.removeAllViews()
-                buildGenericDeviceDetail(type)
+                buildGenericDeviceDetail(type, animateIcon = true)
             }
         }
         contentBox.addView(actionBtn, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, (48f * dens).roundToInt()))
@@ -1483,6 +1497,8 @@ class ControlCenterExpandedModal(
             gravity = Gravity.CENTER_HORIZONTAL
             setPadding((4f * dens).roundToInt(), 0, (4f * dens).roundToInt(), 0)
         }
+        var circleIconAnim = 1f
+        var circleAnimObj: ValueAnimator? = null
         val circle = object : View(context) {
             private val glass = LiquidGlassCardHelper(
                 backdrop = backdrop,
@@ -1515,7 +1531,7 @@ class ControlCenterExpandedModal(
                     (loc[1] - rootLoc[1]).toFloat()
                 )
                 val iconCol = if (active) accent else Color.WHITE
-                iconDrawer.drawIcon(canvas, type, width * 0.5f, height * 0.5f, min(width, height) * 0.46f, iconCol, active, 0.85f, iconCol)
+                iconDrawer.drawIcon(canvas, type, width * 0.5f, height * 0.5f, min(width, height) * 0.46f, iconCol, active, 0.85f, iconCol, circleIconAnim)
             }
         }.apply {
             val sz = (60f * dens).roundToInt()
@@ -1537,15 +1553,39 @@ class ControlCenterExpandedModal(
         col.setOnClickListener {
             springPop(circle)
             onTap()
+            circleAnimObj?.cancel()
+            circleAnimObj = ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = 460L
+                interpolator = LinearInterpolator()
+                addUpdateListener { a ->
+                    circleIconAnim = a.animatedValue as Float
+                    circle.invalidate()
+                }
+                start()
+            }
             circle.invalidate()
         }
         return col
     }
 
-    private fun makeSmallIconView(type: ControlType, tint: Int, level01: Float): View {
+    private fun makeSmallIconView(type: ControlType, tint: Int, level01: Float, active: Boolean = false, animateNow: Boolean = false): View {
+        var animP = if (animateNow) 0f else 1f
         return object : View(context) {
+            init {
+                if (animateNow) {
+                    ValueAnimator.ofFloat(0f, 1f).apply {
+                        duration = 460L
+                        interpolator = LinearInterpolator()
+                        addUpdateListener { a ->
+                            animP = a.animatedValue as Float
+                            invalidate()
+                        }
+                        start()
+                    }
+                }
+            }
             override fun onDraw(canvas: Canvas) {
-                iconDrawer.drawIcon(canvas, type, width * 0.5f, height * 0.5f, min(width, height) * 0.84f, tint, false, level01, tint)
+                iconDrawer.drawIcon(canvas, type, width * 0.5f, height * 0.5f, min(width, height) * 0.84f, tint, active, level01, tint, animP)
             }
         }
     }

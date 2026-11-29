@@ -26,6 +26,7 @@ import android.view.MotionEvent
 import android.view.VelocityTracker
 import android.view.View
 import android.view.ViewConfiguration
+import android.view.animation.LinearInterpolator
 import android.view.animation.OvershootInterpolator
 import android.widget.FrameLayout
 import android.widget.ImageView
@@ -83,6 +84,7 @@ class ControlCenterOverlayView(
     private var springRunning = false
     private var lastFrameNs = 0L
     private var isInteractiveDragging = false
+    private var isClosingMotion = false
     private var hardwareCascadeActive = false
     private var modalRecedeFrac = 0f
 
@@ -153,11 +155,11 @@ class ControlCenterOverlayView(
             lastFrameNs = frameTimeNanos
 
             val opening = targetProg > 0.5f
-            val omega = if (opening) 11.8f else 16.8f
-            val zeta = if (opening) 0.48f else 0.86f
+            val omega = if (opening) 15.2f else 19.2f
+            val zeta = if (opening) 0.78f else 0.96f
             val f = (targetProg - progress) * (omega * omega) - progVel * (2f * zeta * omega)
             progVel += f * dt
-            progress = (progress + progVel * dt).coerceIn(0f, 1.24f)
+            progress = (progress + progVel * dt).coerceIn(0f, 1.08f)
 
             applyOpenProgressVisuals()
 
@@ -431,7 +433,8 @@ class ControlCenterOverlayView(
             rightMargin = (18f * dens).roundToInt()
         }
         val gridTopPad = barTop + (50f * dens).roundToInt()
-        val gridBotPad = safeBottomPx + (if (isEditMode) 172f else 34f).let { (it * dens).roundToInt() }
+        val dockExtra = if (isEditMode) max((186f * dens).roundToInt(), editDock.height + (18f * dens).roundToInt()) else (34f * dens).roundToInt()
+        val gridBotPad = safeBottomPx + dockExtra
         gridScroll.setPadding(0, gridTopPad, 0, gridBotPad)
         mediaPageView.setPadding(0, gridTopPad, 0, safeBottomPx + (28f * dens).roundToInt())
         connectivityPageView.setPadding(0, gridTopPad, 0, safeBottomPx + (28f * dens).roundToInt())
@@ -450,7 +453,7 @@ class ControlCenterOverlayView(
 
     // ──────────────── Open / Close / Interactive Pull ────────────────
     fun setInteractiveProgress(rawP: Float) {
-        val effP = if (rawP <= 1f) rawP.coerceIn(0f, 1f) else (1f + (rawP - 1f) * 0.30f).coerceIn(1f, 1.13f)
+        val effP = if (rawP <= 1f) rawP.coerceIn(0f, 1f) else (1f + (rawP - 1f) * 0.20f).coerceIn(1f, 1.08f)
         if (visibility != VISIBLE && effP > 0.001f) {
             prepareOpenSession()
         }
@@ -459,6 +462,7 @@ class ControlCenterOverlayView(
             Choreographer.getInstance().removeFrameCallback(openSpringCallback)
         }
         isInteractiveDragging = true
+        isClosingMotion = false
         setTileCascadeHardwareLayer(true)
         progress = effP
         targetProg = effP
@@ -477,8 +481,9 @@ class ControlCenterOverlayView(
 
     fun openAnimated(vyPxPerSec: Float = 0f) {
         if (visibility != VISIBLE) prepareOpenSession()
+        isClosingMotion = false
         targetProg = 1f
-        progVel = max(progVel, (vyPxPerSec / (900f * dens)).coerceIn(0f, 2.5f))
+        progVel = max(progVel, (vyPxPerSec / (1050f * dens)).coerceIn(0f, 1.8f))
         setTileCascadeHardwareLayer(true)
         startOpenSpring()
     }
@@ -491,9 +496,10 @@ class ControlCenterOverlayView(
         if (expandedModal.isOpen) expandedModal.close()
         if (addGalleryOverlay.isOpen) addGalleryOverlay.close()
         if (isEditMode) setEditMode(false)
+        isClosingMotion = true
         targetProg = 0f
         if (vyPxPerSec < -100f * dens) {
-            progVel = min(progVel, (vyPxPerSec / (820f * dens)).coerceIn(-3f, 0f))
+            progVel = min(progVel, (vyPxPerSec / (880f * dens)).coerceIn(-2.8f, 0f))
         }
         pendingCloseAction = onDone
         setTileCascadeHardwareLayer(true)
@@ -554,7 +560,9 @@ class ControlCenterOverlayView(
 
     private fun finishCloseCleanup() {
         handler.removeCallbacks(periodicRefresh)
+        isClosingMotion = false
         modalRecedeFrac = 0f
+        gridScroll.scrollY = 0
         setEditMode(false)
         visibility = GONE
         onProgressChanged(0f)
@@ -585,21 +593,21 @@ class ControlCenterOverlayView(
         val recedeScale = 1f - 0.16f * modalRecedeFrac
         val recedeAlpha = (1f - modalRecedeFrac * 1.45f).coerceIn(0f, 1f)
 
-        // Header glides down smoothly from top-right with rubbery settle & recedes cleanly when modal expands
-        val headT = (clamped / 0.76f).coerceIn(0f, 1f)
+        // Header glides down smoothly from top-right & recedes cleanly when modal expands
+        val headT = if (isClosingMotion) clamped else (clamped / 0.72f).coerceIn(0f, 1f)
         val headEase = headT * headT * (3f - 2f * headT)
-        headerBar.translationY = -(1f - headEase) * 38f * dens + overshoot * 20f * dens
-        headerBar.scaleX = recedeScale * (1f - overshoot * 0.02f)
-        headerBar.scaleY = recedeScale * (1f + overshoot * 0.045f)
-        headerBar.alpha = (headT / 0.52f).coerceIn(0f, 1f) * recedeAlpha
+        headerBar.translationY = -(1f - headEase) * 28f * dens + overshoot * 10f * dens
+        headerBar.scaleX = recedeScale * (0.94f + 0.06f * headEase)
+        headerBar.scaleY = recedeScale * (0.94f + 0.06f * headEase + overshoot * 0.02f)
+        headerBar.alpha = (headT / 0.45f).coerceIn(0f, 1f) * recedeAlpha
 
         // Page rail enters smoothly from right & recedes when modal expands
-        pageRail.translationX = (1f - headEase) * 28f * dens - overshoot * 6f * dens
+        pageRail.translationX = (1f - headEase) * 20f * dens - overshoot * 4f * dens
         pageRail.scaleX = recedeScale
-        pageRail.scaleY = recedeScale * (1f + overshoot * 0.03f)
-        pageRail.alpha = if (isEditMode) 0f else (clamped - 0.15f).coerceIn(0f, 1f) * recedeAlpha
+        pageRail.scaleY = recedeScale * (1f + overshoot * 0.02f)
+        pageRail.alpha = if (isEditMode) 0f else ((clamped - 0.12f) / 0.88f).coerceIn(0f, 1f) * recedeAlpha
 
-        // Staggered diagonal top-right elastic wave across every tile in the grid
+        // Staggered diagonal top-right elastic wave on open, cohesive upward glide on close
         gridCanvas.applyOpenCascade(raw)
 
         // PageHost scales down cleanly when Haptic-Touch modal is open (true iOS recede!)
@@ -677,7 +685,8 @@ class ControlCenterOverlayView(
             editDock.visibility = VISIBLE
             editDock.translationY = 120f * dens
             editDock.alpha = 0f
-            editDock.animate().translationY(0f).alpha(1f).setDuration(300L).setInterpolator(OvershootInterpolator(1.2f)).start()
+            editDock.animate().translationY(0f).alpha(1f).setDuration(300L).setInterpolator(OvershootInterpolator(1.1f)).start()
+            editDock.post { if (isEditMode) updateLayoutMargins() }
             if (!jiggleRunning) {
                 jiggleRunning = true
                 lastJiggleNs = 0L
@@ -1139,9 +1148,11 @@ class ControlCenterOverlayView(
     private inner class ControlGridContainer(context: Context) : FrameLayout(context) {
         private val tileViews = LinkedHashMap<String, ControlTileView>()
         private var gridStartX = 0f
+        private var gridRightEdge = 0f
         private var gridColW = 72f * dens
         private var gridRowH = 72f * dens
         private var gridGap = 11.5f * dens
+        private val scrollWinLoc = IntArray(2)
 
         // Live resize / reorder state (real-time neighbor reflow, NO ghost box!)
         var isResizingOrReordering = false
@@ -1302,6 +1313,25 @@ class ControlCenterOverlayView(
             onSaveConfig()
         }
 
+        fun gridBoundsLeft(): Float = gridStartX
+        fun gridBoundsRight(): Float = max(gridStartX + gridColW, gridRightEdge)
+        fun gridRowStep(): Float = gridRowH + gridGap
+        fun gridCanvasHeight(): Float = max(height.toFloat(), ControlGridSolver.totalRows(ccConfig.tiles) * (gridRowH + gridGap) + 18f * dens)
+
+        fun handleEdgeAutoScroll(rawY: Float) {
+            if (gridScroll.height <= 0) return
+            gridScroll.getLocationInWindow(scrollWinLoc)
+            val viewTop = scrollWinLoc[1] + gridScroll.paddingTop.toFloat()
+            val viewBot = scrollWinLoc[1] + gridScroll.height - gridScroll.paddingBottom.toFloat()
+            val zone = 34f * dens
+            val step = (7f * dens).roundToInt().coerceAtLeast(4)
+            if (rawY < viewTop + zone && gridScroll.scrollY > 0) {
+                gridScroll.scrollBy(0, -step)
+            } else if (rawY > viewBot - zone) {
+                gridScroll.scrollBy(0, step)
+            }
+        }
+
         fun computeGridMetrics() {
             val hostW = (lastShellW.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels).toFloat()
             val rightRailReserve = 28f * dens
@@ -1311,13 +1341,14 @@ class ControlCenterOverlayView(
             gridGap = ccConfig.tileGapDp * dens
             gridColW = ((desiredW - gridGap * 3f) / 4f).coerceAtLeast(46f * dens)
             gridRowH = gridColW * (ccConfig.tileHeightScalePct / 100f)
-            gridStartX = ((hostW - rightRailReserve * 0.45f) - desiredW) * 0.5f
+            gridStartX = (((hostW - rightRailReserve * 0.45f) - desiredW) * 0.5f).coerceAtLeast(10f * dens)
+            gridRightEdge = min(hostW - 10f * dens, gridStartX + 4f * gridColW + 3f * gridGap)
         }
 
         fun relayoutGrid(animated: Boolean, skipBoundsId: String? = null) {
             computeGridMetrics()
             val rows = ControlGridSolver.totalRows(ccConfig.tiles)
-            val totalH = (rows * gridRowH + max(0, rows - 1) * gridGap + 18f * dens).roundToInt()
+            val totalH = (rows * gridRowH + max(0, rows - 1) * gridGap + 24f * dens).roundToInt()
             val lp = layoutParams as? LayoutParams ?: LayoutParams(LayoutParams.MATCH_PARENT, totalH)
             if (lp.height != totalH) {
                 lp.height = totalH
@@ -1360,9 +1391,10 @@ class ControlCenterOverlayView(
                 dragBaselines[t.id] = TileBaseline(t.col, t.row, t.colSpan, t.rowSpan)
             }
             tileViews[item.id]?.let { tv ->
-                tv.bringToFront()
+                tv.elevation = 16f * dens
+                tv.rotation = 0f
                 tv.animate().cancel()
-                tv.animate().scaleX(1.035f).scaleY(1.035f).setDuration(160L).setInterpolator(OvershootInterpolator(1.6f)).start()
+                tv.animate().scaleX(1.035f).scaleY(1.035f).setDuration(150L).setInterpolator(OvershootInterpolator(1.5f)).start()
             }
             invalidate()
         }
@@ -1385,34 +1417,32 @@ class ControlCenterOverlayView(
             val anchorLeft = gridStartX + dragAnchorCol * (gridColW + gridGap)
             val anchorTop = dragAnchorRow * (gridRowH + gridGap)
             val anchorRight = anchorLeft + dragAnchorW * gridColW + (dragAnchorW - 1) * gridGap
+            val rightBound = gridBoundsRight()
 
             val newCol: Int
             val newSpanW: Int
             val liveLeft: Float
             val liveWidth: Float
-            if (dragAnchorCol > 0 && dragAnchorW == 1 && fingerGridX < anchorLeft + gridColW * 0.35f) {
+            if (dragAnchorCol > 0 && dragAnchorW == 1 && fingerGridX < anchorLeft + gridColW * 0.28f) {
                 val extraLeft = (((anchorLeft + gridColW * 0.55f) - fingerGridX) / (gridColW + gridGap)).roundToInt()
                     .coerceIn(0, dragAnchorCol)
                 newCol = dragAnchorCol - extraLeft
                 newSpanW = 1 + extraLeft
-                val minL = gridStartX - 10f * dens
-                val maxL = anchorLeft
-                liveLeft = fingerGridX.coerceIn(minL, maxL)
-                liveWidth = max(gridColW * 0.85f, anchorRight - liveLeft)
+                liveLeft = fingerGridX.coerceIn(gridStartX, anchorLeft)
+                liveWidth = (anchorRight - liveLeft).coerceIn(gridColW * 0.85f, rightBound - gridStartX)
             } else {
                 newCol = dragAnchorCol
-                newSpanW = (((fingerGridX - anchorLeft + gridGap * 0.48f) / (gridColW + gridGap)).roundToInt())
+                newSpanW = (((fingerGridX - anchorLeft + gridGap * 0.45f) / (gridColW + gridGap)).roundToInt())
                     .coerceIn(1, ControlGridSolver.COLS - dragAnchorCol)
-                val maxRightW = (ControlGridSolver.COLS - dragAnchorCol) * gridColW +
-                    (ControlGridSolver.COLS - dragAnchorCol - 1) * gridGap + 12f * dens
+                val maxRightW = max(gridColW, rightBound - anchorLeft)
                 liveLeft = anchorLeft
-                liveWidth = (fingerGridX - anchorLeft).coerceIn(gridColW * 0.78f, maxRightW)
+                liveWidth = (fingerGridX - anchorLeft).coerceIn(gridColW * 0.85f, maxRightW)
             }
 
-            val newSpanH = (((fingerGridY - anchorTop + gridGap * 0.48f) / (gridRowH + gridGap)).roundToInt())
+            val newSpanH = (((fingerGridY - anchorTop + gridGap * 0.45f) / (gridRowH + gridGap)).roundToInt())
                 .coerceIn(1, 3)
-            val maxDownH = 3 * gridRowH + 2 * gridGap + 12f * dens
-            val liveHeight = (fingerGridY - anchorTop).coerceIn(gridRowH * 0.78f, maxDownH)
+            val maxDownH = 3f * gridRowH + 2f * gridGap
+            val liveHeight = (fingerGridY - anchorTop).coerceIn(gridRowH * 0.85f, maxDownH)
 
             tv.setLiveDragBounds(liveLeft, anchorTop, liveWidth, liveHeight)
 
@@ -1440,11 +1470,16 @@ class ControlCenterOverlayView(
             val r = max(0, ((centerY / (gridRowH + gridGap)) - hSpan * 0.5f + 0.5f).roundToInt())
             if (c != previewCol || r != previewRow) {
                 restoreBaselinesExcept(item.id)
-                item.col = c
-                item.row = r
-                item.colSpan = wSpan
-                item.rowSpan = hSpan
-                ControlGridSolver.packGrid(ccConfig.tiles, priorityId = item.id)
+                ControlGridSolver.moveTileAndReflow(
+                    ccConfig.tiles,
+                    item.id,
+                    c,
+                    r,
+                    dragAnchorCol,
+                    dragAnchorRow,
+                    dragAnchorW,
+                    dragAnchorH
+                )
                 previewCol = item.col
                 previewRow = item.row
                 onHaptic("tick")
@@ -1457,17 +1492,37 @@ class ControlCenterOverlayView(
             isResizingOrReordering = false
             resizingActive = false
             previewItem = null
-            dragBaselines.clear()
             if (item != null) {
                 val tv = tileViews[item.id]
-                if (!isResize && tv != null) {
-                    tv.absorbTranslationBeforeSnap()
+                restoreBaselinesExcept(item.id)
+                if (isResize) {
+                    item.col = previewCol
+                    item.row = previewRow
+                    item.colSpan = previewSpanW
+                    item.rowSpan = previewSpanH
+                    ControlGridSolver.packGrid(ccConfig.tiles, priorityId = item.id)
+                } else {
+                    ControlGridSolver.moveTileAndReflow(
+                        ccConfig.tiles,
+                        item.id,
+                        previewCol,
+                        previewRow,
+                        dragAnchorCol,
+                        dragAnchorRow,
+                        dragAnchorW,
+                        dragAnchorH
+                    )
                 }
-                ControlGridSolver.packGrid(ccConfig.tiles, priorityId = item.id)
+                dragBaselines.clear()
                 relayoutGrid(animated = true)
-                tv?.animate()?.cancel()
-                tv?.animate()?.scaleX(1f)?.scaleY(1f)?.setDuration(320L)?.setInterpolator(OvershootInterpolator(1.7f))?.start()
+                tv?.let {
+                    it.elevation = 0f
+                    it.animate()?.cancel()
+                    it.animate()?.scaleX(1f)?.scaleY(1f)?.setDuration(300L)?.setInterpolator(OvershootInterpolator(1.6f))?.start()
+                }
                 onSaveConfig()
+            } else {
+                dragBaselines.clear()
             }
             invalidate()
         }
@@ -1572,9 +1627,11 @@ class ControlCenterOverlayView(
             clockInnerColor = Color.WHITE
         )
 
-        // Layout spring bounds
+        // Layout spring bounds (positioned via View.x / View.y for zero-requestLayout drag & reflow)
         private var curLeft = 0f
         private var curTop = 0f
+        private var cascadeOffsetX = 0f
+        private var cascadeOffsetY = 0f
         var targetLeft = 0f
             private set
         var targetTop = 0f
@@ -1588,13 +1645,17 @@ class ControlCenterOverlayView(
         private var velW = 0f
         private var velH = 0f
 
-        // Live control state + smooth rubbery transition animations
+        // Live control state + smooth rubbery transition & per-icon animations
         private var isActive = false
         private var activeAnimFrac = 0f
         private var activeAnimator: ValueAnimator? = null
+        private var iconAnimFrac = 1f
+        private var iconAnimator: ValueAnimator? = null
         private val connStates = BooleanArray(6) // 0=air, 1=hotspot, 2=wifi, 3=cell, 4=bt, 5=loc
         private val connAnims = FloatArray(6)
         private var connAnimator: ValueAnimator? = null
+        private val connIconAnims = FloatArray(6) { 1f }
+        private val connIconAnimators = arrayOfNulls<ValueAnimator>(6)
         private var sliderFrac = 0.5f
         private var lastManualSlideAtMs = 0L
         private var rubberStretch = 0f
@@ -1609,10 +1670,11 @@ class ControlCenterOverlayView(
         private var downY = 0f
         private var downRawX = 0f
         private var downRawY = 0f
-        private var resizeStartGridX = 0f
-        private var resizeStartGridY = 0f
-        private var moveStartCenterX = 0f
-        private var moveStartCenterY = 0f
+        private var dragStartLeft = 0f
+        private var dragStartTop = 0f
+        private var dragStartW = 0f
+        private var dragStartH = 0f
+        private var dragScrollStartY = 0
         private var dragStartLevel = 0.5f
         private var sliding = false
         private var resizingCorner = false
@@ -1677,16 +1739,6 @@ class ControlCenterOverlayView(
             applyBoundsToLayout()
         }
 
-        fun absorbTranslationBeforeSnap() {
-            curLeft += translationX
-            curTop += translationY
-            translationX = 0f
-            translationY = 0f
-            velL = 0f
-            velT = 0f
-            applyBoundsToLayout()
-        }
-
         fun setTargetBounds(l: Float, t: Float, w: Float, h: Float, animated: Boolean): Boolean {
             targetLeft = l
             targetTop = t
@@ -1725,35 +1777,93 @@ class ControlCenterOverlayView(
         }
 
         private fun applyBoundsToLayout() {
-            val lp = (layoutParams as? FrameLayout.LayoutParams)
-                ?: FrameLayout.LayoutParams(curW.roundToInt(), curH.roundToInt())
-            lp.width = curW.roundToInt().coerceAtLeast(1)
-            lp.height = curH.roundToInt().coerceAtLeast(1)
-            lp.leftMargin = curLeft.roundToInt()
-            lp.topMargin = curTop.roundToInt()
-            layoutParams = lp
+            val tw = curW.roundToInt().coerceAtLeast(1)
+            val th = curH.roundToInt().coerceAtLeast(1)
+            val curLp = layoutParams as? FrameLayout.LayoutParams
+            if (curLp == null || curLp.width != tw || curLp.height != th || curLp.leftMargin != 0 || curLp.topMargin != 0) {
+                val lp = curLp ?: FrameLayout.LayoutParams(tw, th)
+                lp.width = tw
+                lp.height = th
+                lp.leftMargin = 0
+                lp.topMargin = 0
+                layoutParams = lp
+            }
+            x = curLeft + cascadeOffsetX
+            y = curTop + cascadeOffsetY
             invalidate()
         }
 
         fun applyCascade(rawProgress: Float) {
-            val delay = (item.row * 0.042f + (3 - item.col) * 0.016f).coerceIn(0f, 0.32f)
-            val localT = ((rawProgress - delay) / (1f - delay * 0.58f)).coerceIn(0f, 1.24f)
-            val clamped = localT.coerceIn(0f, 1f)
-            val over = max(0f, localT - 1f)
-            val elasticSpread = max(0f, rawProgress - 1f) * (item.row * 8.5f * dens)
-            translationY = -(1f - localT) * 64f * dens + elasticSpread
-            translationX = (1f - localT) * 22f * dens
-            val sc = (0.68f + 0.32f * localT) * pressScale
-            scaleX = sc * (1f - over * 0.03f)
-            scaleY = sc * (1f + over * 0.055f)
-            alpha = (clamped / 0.44f).coerceIn(0f, 1f)
+            if (isClosingMotion) {
+                val clamped = rawProgress.coerceIn(0f, 1f)
+                val ease = clamped * clamped * (3f - 2f * clamped)
+                cascadeOffsetY = -(1f - ease) * (40f * dens + item.row * 4f * dens)
+                cascadeOffsetX = (1f - ease) * 10f * dens
+                val sc = (0.88f + 0.12f * ease) * pressScale
+                scaleX = sc
+                scaleY = sc
+                alpha = (clamped / 0.55f).coerceIn(0f, 1f)
+            } else {
+                val delay = (item.row * 0.018f + (3 - item.col) * 0.008f).coerceIn(0f, 0.14f)
+                val localT = ((rawProgress - delay) / (1f - delay * 0.55f)).coerceIn(0f, 1.08f)
+                val clamped = localT.coerceIn(0f, 1f)
+                val ease = clamped * clamped * (3f - 2f * clamped)
+                val over = max(0f, localT - 1f)
+                cascadeOffsetY = -(1f - ease) * 38f * dens + over * (8f + item.row * 3.5f) * dens
+                cascadeOffsetX = (1f - ease) * 14f * dens
+                val sc = (0.84f + 0.16f * ease + over * 0.03f) * pressScale
+                scaleX = sc * (1f - over * 0.015f)
+                scaleY = sc * (1f + over * 0.025f)
+                alpha = (clamped / 0.36f).coerceIn(0f, 1f)
+            }
+            x = curLeft + cascadeOffsetX
+            y = curTop + cascadeOffsetY
         }
 
         fun syncMedia(track: TrackInfo, art: Bitmap?, playing: Boolean) {
+            val toggled = mediaPlaying != playing && width > 0
             mediaTrack = track
             mediaArtBmp = art
             mediaPlaying = playing
+            if (toggled) triggerIconPulse()
             invalidate()
+        }
+
+        private fun triggerIconPulse(durationMs: Long = 460L) {
+            if (width <= 0) {
+                iconAnimFrac = 1f
+                return
+            }
+            iconAnimator?.cancel()
+            iconAnimFrac = 0f
+            iconAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = durationMs
+                interpolator = LinearInterpolator()
+                addUpdateListener { anim ->
+                    iconAnimFrac = anim.animatedValue as Float
+                    invalidate()
+                }
+                start()
+            }
+        }
+
+        private fun triggerConnIconPulse(idx: Int, durationMs: Long = 480L) {
+            if (idx !in 0..5) return
+            if (width <= 0) {
+                connIconAnims[idx] = 1f
+                return
+            }
+            connIconAnimators[idx]?.cancel()
+            connIconAnims[idx] = 0f
+            connIconAnimators[idx] = ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = durationMs
+                interpolator = LinearInterpolator()
+                addUpdateListener { anim ->
+                    connIconAnims[idx] = anim.animatedValue as Float
+                    invalidate()
+                }
+                start()
+            }
         }
 
         private fun triggerToggleBounce() {
@@ -1761,7 +1871,7 @@ class ControlCenterOverlayView(
             animate().cancel()
             scaleX = 0.90f
             scaleY = 0.90f
-            animate().scaleX(1f).scaleY(1f).setDuration(380L).setInterpolator(OvershootInterpolator(2.4f)).start()
+            animate().scaleX(1f).scaleY(1f).setDuration(360L).setInterpolator(OvershootInterpolator(2.1f)).start()
         }
 
         fun refreshLiveState(animate: Boolean = true) {
@@ -1806,6 +1916,7 @@ class ControlCenterOverlayView(
                     if (nextConn[i] != connStates[i]) {
                         connStates[i] = nextConn[i]
                         changed = true
+                        if (animate && width > 0) triggerConnIconPulse(i)
                     }
                 }
                 if (changed) {
@@ -1826,7 +1937,10 @@ class ControlCenterOverlayView(
                             start()
                         }
                     } else {
-                        for (i in 0..5) connAnims[i] = if (connStates[i]) 1f else 0f
+                        for (i in 0..5) {
+                            connAnims[i] = if (connStates[i]) 1f else 0f
+                            connIconAnims[i] = 1f
+                        }
                     }
                 }
             }
@@ -1845,6 +1959,7 @@ class ControlCenterOverlayView(
                         }
                         start()
                     }
+                    triggerIconPulse()
                     triggerToggleBounce()
                 } else {
                     activeAnimator?.cancel()
@@ -1878,17 +1993,20 @@ class ControlCenterOverlayView(
                     }
 
                     if (isEditMode) {
+                        dragStartLeft = curLeft
+                        dragStartTop = curTop
+                        dragStartW = curW
+                        dragStartH = curH
+                        dragScrollStartY = gridScroll.scrollY
                         // Top-left (-) remove badge hit check
-                        if (ev.x <= 32f * dens && ev.y <= 32f * dens) {
+                        if (ev.x <= 34f * dens && ev.y <= 34f * dens) {
                             gridCanvas.removeControlItem(item)
                             return true
                         }
                         // Bottom-right curved resize handle hit check
-                        if (ev.x >= width - 36f * dens && ev.y >= height - 36f * dens) {
+                        if (ev.x >= width - 38f * dens && ev.y >= height - 38f * dens) {
                             resizingCorner = true
                             isDraggingSelf = true
-                            resizeStartGridX = left + ev.x
-                            resizeStartGridY = top + ev.y
                             gridCanvas.beginResizeOrDrag(item, isResize = true)
                             onHaptic("pop")
                             return true
@@ -1896,9 +2014,8 @@ class ControlCenterOverlayView(
                         // Drag to move tile
                         movingTile = true
                         isDraggingSelf = true
-                        moveStartCenterX = left + width * 0.5f
-                        moveStartCenterY = top + height * 0.5f
                         gridCanvas.beginResizeOrDrag(item, isResize = false)
+                        onHaptic("tick")
                         return true
                     }
 
@@ -1917,17 +2034,26 @@ class ControlCenterOverlayView(
                     val dy = ev.getY(idx) - downY
 
                     if (resizingCorner) {
-                        val fgx = resizeStartGridX + (ev.rawX - downRawX)
-                        val fgy = resizeStartGridY + (ev.rawY - downRawY)
+                        val scrollDelta = (gridScroll.scrollY - dragScrollStartY).toFloat()
+                        val fgx = dragStartLeft + dragStartW + (ev.rawX - downRawX)
+                        val fgy = dragStartTop + dragStartH + (ev.rawY - downRawY) + scrollDelta
                         gridCanvas.updateResizeFinger(fgx, fgy)
                         return true
                     }
                     if (movingTile) {
-                        translationX = ev.rawX - downRawX
-                        translationY = ev.rawY - downRawY
+                        gridCanvas.handleEdgeAutoScroll(ev.rawY)
+                        val scrollDelta = (gridScroll.scrollY - dragScrollStartY).toFloat()
+                        val rawX = dragStartLeft + (ev.rawX - downRawX)
+                        val rawY = dragStartTop + (ev.rawY - downRawY) + scrollDelta
+                        val minX = gridCanvas.gridBoundsLeft()
+                        val maxX = max(minX, gridCanvas.gridBoundsRight() - curW)
+                        val maxY = max(0f, gridCanvas.gridCanvasHeight() - curH + gridCanvas.gridRowStep() * 0.35f)
+                        val liveX = rawX.coerceIn(minX, maxX)
+                        val liveY = rawY.coerceIn(0f, maxY)
+                        setLiveDragBounds(liveX, liveY, curW, curH)
                         gridCanvas.updateMoveTarget(
-                            moveStartCenterX + translationX,
-                            moveStartCenterY + translationY,
+                            liveX + curW * 0.5f,
+                            liveY + curH * 0.5f,
                             item.colSpan,
                             item.rowSpan
                         )
@@ -2050,27 +2176,44 @@ class ControlCenterOverlayView(
                         openExpandedFromThisTile()
                     }
                 }
-                ControlType.BRIGHTNESS, ControlType.VOLUME -> openExpandedFromThisTile()
+                ControlType.BRIGHTNESS, ControlType.VOLUME -> {
+                    triggerIconPulse()
+                    openExpandedFromThisTile()
+                }
                 ControlType.FLASHLIGHT -> bridge.setTorchState(!bridge.isTorchOn(), bridge.torchLevel)
                 ControlType.FOCUS -> bridge.setFocusOn(!bridge.isFocusOn())
                 ControlType.ROTATION -> bridge.toggleRotationLock()
-                ControlType.MUTE -> { bridge.cycleRingerMode(); Unit }
+                ControlType.MUTE -> { bridge.cycleRingerMode(); triggerIconPulse(); Unit }
                 ControlType.WIFI -> bridge.toggleWifiOrPanel()
                 ControlType.BLUETOOTH -> bridge.toggleBluetoothOrSettings()
                 ControlType.CELLULAR -> { bridge.toggleCellular(); Unit }
                 ControlType.AIRPLANE -> { bridge.toggleAirplane(); Unit }
                 ControlType.HOTSPOT -> { bridge.toggleHotspot(); Unit }
                 ControlType.LOCATION -> { bridge.toggleLocation(); Unit }
-                ControlType.BATTERY -> bridge.openBatterySaverSettings()
-                ControlType.TIMER -> openExpandedFromThisTile()
+                ControlType.BATTERY -> {
+                    triggerIconPulse()
+                    bridge.openBatterySaverSettings()
+                }
+                ControlType.TIMER -> {
+                    triggerIconPulse()
+                    openExpandedFromThisTile()
+                }
                 ControlType.CAMERA -> {
+                    triggerIconPulse(280L)
                     closeAnimated { bridge.openCameraShortcut() }
                 }
-                ControlType.CALCULATOR -> openExpandedFromThisTile()
+                ControlType.CALCULATOR -> {
+                    triggerIconPulse()
+                    openExpandedFromThisTile()
+                }
                 ControlType.DARK_MODE -> { bridge.toggleDarkMode(); Unit }
-                ControlType.ALARM -> bridge.openSystemAlarms()
+                ControlType.ALARM -> {
+                    triggerIconPulse()
+                    bridge.openSystemAlarms()
+                }
                 ControlType.KEEP_AWAKE -> { bridge.toggleKeepScreenOn(); Unit }
                 ControlType.LOCK_CUSTOMIZE -> {
+                    triggerIconPulse(280L)
                     closeAnimated { bridge.openLockCustomizerShortcut() }
                 }
             }
@@ -2092,9 +2235,9 @@ class ControlCenterOverlayView(
             val h = height.toFloat()
             if (w <= 1f || h <= 1f) return
 
-            // Resting screen-space origin (or live drag origin during live resize/drag) so HARDWARE cascade FBOs capture accurate glass refraction.
-            val shaderOx = (if (isDraggingSelf) curLeft else targetLeft) - gridScroll.scrollX
-            val shaderOy = (if (isDraggingSelf) curTop else targetTop) + gridScroll.paddingTop - gridScroll.scrollY
+            // Exact screen-space origin using View.x / View.y so refraction stays pixel-locked during drag, resize, cascade & scroll
+            val shaderOx = x - gridScroll.scrollX
+            val shaderOy = y + gridScroll.paddingTop - gridScroll.scrollY
 
             val minDim = min(w, h)
             val radiusPx = when {
@@ -2183,7 +2326,7 @@ class ControlCenterOverlayView(
                     if (item.type == ControlType.BRIGHTNESS) palette.orangeAccent else palette.blueAccent
                 } else Color.WHITE
                 val waveTint = if (covered) Color.argb(180, Color.red(glyphTint), Color.green(glyphTint), Color.blue(glyphTint)) else Color.argb(190, 255, 255, 255)
-                iconDrawer.drawIcon(canvas, item.type, w * 0.5f, iconY, min(w, h) * 0.34f, glyphTint, true, sliderFrac, waveTint)
+                iconDrawer.drawIcon(canvas, item.type, w * 0.5f, iconY, min(w, h) * 0.34f, glyphTint, true, sliderFrac, waveTint, iconAnimFrac)
             } else {
                 val fillRight = w * sliderFrac.coerceIn(0f, 1f)
                 if (sliderFrac > 0.01f) {
@@ -2200,7 +2343,7 @@ class ControlCenterOverlayView(
                 val glyphTint = if (covered) {
                     if (item.type == ControlType.BRIGHTNESS) palette.orangeAccent else palette.blueAccent
                 } else Color.WHITE
-                iconDrawer.drawIcon(canvas, item.type, iconX, h * 0.5f, h * 0.40f, glyphTint, true, sliderFrac, glyphTint)
+                iconDrawer.drawIcon(canvas, item.type, iconX, h * 0.5f, h * 0.40f, glyphTint, true, sliderFrac, glyphTint, iconAnimFrac)
             }
             canvas.restore()
         }
@@ -2221,16 +2364,18 @@ class ControlCenterOverlayView(
                 val cy = h * 0.5f
                 val rad = min(step * 0.36f, h * 0.36f)
                 val specs = listOf(
-                    Triple(ControlType.AIRPLANE, airT, palette.orangeAccent),
-                    Triple(ControlType.HOTSPOT, hotT, palette.greenAccent),
-                    Triple(ControlType.WIFI, wifiT, palette.blueAccent),
-                    Triple(ControlType.BLUETOOTH, btT, palette.blueAccent)
+                    Triple(ControlType.AIRPLANE, 0, palette.orangeAccent),
+                    Triple(ControlType.HOTSPOT, 1, palette.greenAccent),
+                    Triple(ControlType.WIFI, 2, palette.blueAccent),
+                    Triple(ControlType.BLUETOOTH, 4, palette.blueAccent)
                 )
                 for ((i, s) in specs.withIndex()) {
                     val cx = step * (i + 0.5f)
-                    fillPaint.color = lerpArgb(Color.argb(46, 255, 255, 255), s.third, s.second)
+                    val idx = s.second
+                    val animT = connAnims[idx].coerceIn(0f, 1f)
+                    fillPaint.color = lerpArgb(Color.argb(46, 255, 255, 255), s.third, animT)
                     canvas.drawCircle(cx, cy, rad, fillPaint)
-                    iconDrawer.drawIcon(canvas, s.first, cx, cy, rad * 1.05f, Color.WHITE, s.second > 0.5f, 0.8f, Color.WHITE)
+                    iconDrawer.drawIcon(canvas, s.first, cx, cy, rad * 1.05f, Color.WHITE, connStates[idx], 0.8f, Color.WHITE, connIconAnims[idx])
                 }
                 return
             }
@@ -2246,17 +2391,17 @@ class ControlCenterOverlayView(
             // 1. Top-Left: Airplane
             fillPaint.color = lerpArgb(offMain, palette.orangeAccent, airT)
             canvas.drawCircle(cxL, cyT, subRad, fillPaint)
-            iconDrawer.drawIcon(canvas, ControlType.AIRPLANE, cxL, cyT, subRad * 1.05f, Color.WHITE, connStates[0], 1f, Color.WHITE)
+            iconDrawer.drawIcon(canvas, ControlType.AIRPLANE, cxL, cyT, subRad * 1.05f, Color.WHITE, connStates[0], 1f, Color.WHITE, connIconAnims[0])
 
             // 2. Top-Right: Hotspot / AirDrop
             fillPaint.color = lerpArgb(offMain, palette.greenAccent, hotT)
             canvas.drawCircle(cxR, cyT, subRad, fillPaint)
-            iconDrawer.drawIcon(canvas, ControlType.HOTSPOT, cxR, cyT, subRad * 1.02f, Color.WHITE, connStates[1], 1f, Color.WHITE)
+            iconDrawer.drawIcon(canvas, ControlType.HOTSPOT, cxR, cyT, subRad * 1.02f, Color.WHITE, connStates[1], 1f, Color.WHITE, connIconAnims[1])
 
             // 3. Bottom-Left: Wi-Fi
             fillPaint.color = lerpArgb(offMain, palette.blueAccent, wifiT)
             canvas.drawCircle(cxL, cyB, subRad, fillPaint)
-            iconDrawer.drawIcon(canvas, ControlType.WIFI, cxL, cyB, subRad * 1.04f, Color.WHITE, connStates[2], 1f, Color.WHITE)
+            iconDrawer.drawIcon(canvas, ControlType.WIFI, cxL, cyB, subRad * 1.04f, Color.WHITE, connStates[2], 1f, Color.WHITE, connIconAnims[2])
 
             // 4. Bottom-Right: 2x2 Mini-Cluster (Cellular, Bluetooth, Location, Signal)
             fillPaint.color = Color.argb(38, 255, 255, 255)
@@ -2266,19 +2411,19 @@ class ControlCenterOverlayView(
             // Mini Cellular
             fillPaint.color = lerpArgb(offMini, palette.greenAccent, cellT)
             canvas.drawCircle(cxR - mOff, cyB - mOff, mRad, fillPaint)
-            iconDrawer.drawCellular(canvas, cxR - mOff, cyB - mOff, mRad * 0.65f, connStates[3])
+            iconDrawer.drawCellular(canvas, cxR - mOff, cyB - mOff, mRad * 0.65f, Color.WHITE, connStates[3], connIconAnims[3])
             // Mini Bluetooth
             fillPaint.color = lerpArgb(offMini, palette.blueAccent, btT)
             canvas.drawCircle(cxR + mOff, cyB - mOff, mRad, fillPaint)
-            iconDrawer.drawBluetooth(canvas, cxR + mOff, cyB - mOff, mRad * 0.62f)
+            iconDrawer.drawBluetooth(canvas, cxR + mOff, cyB - mOff, mRad * 0.62f, Color.WHITE, connIconAnims[4], connStates[4])
             // Mini Location
             fillPaint.color = lerpArgb(offMini, palette.cyanAccent, locT)
             canvas.drawCircle(cxR - mOff, cyB + mOff, mRad, fillPaint)
-            iconDrawer.drawLocation(canvas, cxR - mOff, cyB + mOff, mRad * 0.62f)
+            iconDrawer.drawLocation(canvas, cxR - mOff, cyB + mOff, mRad * 0.62f, Color.WHITE, connStates[5], connIconAnims[5])
             // Mini Hotspot/Signal
             fillPaint.color = lerpArgb(offMini, palette.greenAccent, hotT)
             canvas.drawCircle(cxR + mOff, cyB + mOff, mRad, fillPaint)
-            iconDrawer.drawAntenna(canvas, cxR + mOff, cyB + mOff, mRad * 0.58f, Color.WHITE)
+            iconDrawer.drawAntenna(canvas, cxR + mOff, cyB + mOff, mRad * 0.58f, Color.WHITE, connIconAnims[1])
         }
 
         private fun drawMediaContent(canvas: Canvas, w: Float, h: Float) {
@@ -2309,7 +2454,7 @@ class ControlCenterOverlayView(
 
                 // Play/Pause + Next (+ AirPlay on 4x1)
                 val playX = w - (if (item.colSpan >= 3) 74f else 34f) * dens
-                iconDrawer.drawTransport(canvas, playX, h * 0.5f, 12f * dens, if (mediaPlaying) 1 else 0, Color.WHITE)
+                iconDrawer.drawTransport(canvas, playX, h * 0.5f, 12f * dens, if (mediaPlaying) 1 else 0, Color.WHITE, iconAnimFrac)
                 if (item.colSpan >= 3) {
                     iconDrawer.drawTransport(canvas, w - 44f * dens, h * 0.5f, 11f * dens, 2, Color.WHITE)
                     iconDrawer.drawAirPlay(canvas, w - 18f * dens, h * 0.5f, 9f * dens, Color.argb(215, 255, 255, 255))
@@ -2344,7 +2489,7 @@ class ControlCenterOverlayView(
             // Prev / Play-Pause / Next row
             val btnY = h - pad - 11f * dens
             iconDrawer.drawTransport(canvas, w * 0.22f, btnY, 11f * dens, -1, Color.argb(215, 255, 255, 255))
-            iconDrawer.drawTransport(canvas, w * 0.50f, btnY, 14f * dens, if (mediaPlaying) 1 else 0, Color.WHITE)
+            iconDrawer.drawTransport(canvas, w * 0.50f, btnY, 14f * dens, if (mediaPlaying) 1 else 0, Color.WHITE, iconAnimFrac)
             iconDrawer.drawTransport(canvas, w * 0.78f, btnY, 11f * dens, 2, Color.argb(215, 255, 255, 255))
         }
 
@@ -2388,7 +2533,7 @@ class ControlCenterOverlayView(
             if (item.colSpan == 1 && item.rowSpan == 1) {
                 val glyphSz = min(w, h) * 0.44f
                 val secCol = if (item.type == ControlType.CALCULATOR && t < 0.5f) palette.orangeAccent else iconCol
-                iconDrawer.drawIcon(canvas, item.type, w * 0.5f, h * 0.5f, glyphSz, iconCol, isActive, sliderFrac, secCol)
+                iconDrawer.drawIcon(canvas, item.type, w * 0.5f, h * 0.5f, glyphSz, iconCol, isActive, sliderFrac, secCol, iconAnimFrac)
                 if (item.type == ControlType.TIMER && bridge.timerRunning) {
                     subPaint.color = palette.orangeAccent
                     subPaint.textAlign = Paint.Align.CENTER
@@ -2412,7 +2557,7 @@ class ControlCenterOverlayView(
                     fillPaint.color = Color.argb(bA, 255, 255, 255)
                     canvas.drawCircle(badgeCx, badgeCy, badgeR, fillPaint)
                 }
-                iconDrawer.drawIcon(canvas, item.type, badgeCx, badgeCy, badgeR * 1.18f, iconCol, isActive, sliderFrac, iconCol)
+                iconDrawer.drawIcon(canvas, item.type, badgeCx, badgeCy, badgeR * 1.18f, iconCol, isActive, sliderFrac, iconCol, iconAnimFrac)
 
                 val tx = badgeCx + badgeR + 10f * dens
                 val availW = max(30f * dens, w - tx - 12f * dens)
@@ -2432,7 +2577,7 @@ class ControlCenterOverlayView(
 
             // Tall (1x2) or Large Square (2x2 / 4x2) card
             val glyphSz = min(w, h) * 0.32f
-            iconDrawer.drawIcon(canvas, item.type, w * 0.5f, h * 0.38f, glyphSz, iconCol, isActive, sliderFrac, iconCol)
+            iconDrawer.drawIcon(canvas, item.type, w * 0.5f, h * 0.38f, glyphSz, iconCol, isActive, sliderFrac, iconCol, iconAnimFrac)
             titlePaint.color = textPrimary
             titlePaint.textAlign = Paint.Align.CENTER
             titlePaint.textSize = 12.5f * dens
@@ -2713,6 +2858,8 @@ class ControlCenterOverlayView(
 
         private fun makeUnifiedRow(type: ControlType): View {
             var active = false
+            var iconAnim = 1f
+            var iconAnimObj: ValueAnimator? = null
             val row = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -2731,7 +2878,7 @@ class ControlCenterOverlayView(
                     }
                     p.color = if (active) accent else Color.argb(44, 255, 255, 255)
                     canvas.drawCircle(width * 0.5f, height * 0.5f, min(width, height) * 0.5f, p)
-                    iconDrawer.drawIcon(canvas, type, width * 0.5f, height * 0.5f, min(width, height) * 0.56f, Color.WHITE, active, 1f, Color.WHITE)
+                    iconDrawer.drawIcon(canvas, type, width * 0.5f, height * 0.5f, min(width, height) * 0.56f, Color.WHITE, active, 1f, Color.WHITE, iconAnim)
                 }
             }.apply {
                 val s = (42f * dens).roundToInt()
@@ -2810,6 +2957,16 @@ class ControlCenterOverlayView(
                     else -> {}
                 }
                 refresh()
+                iconAnimObj?.cancel()
+                iconAnimObj = ValueAnimator.ofFloat(0f, 1f).apply {
+                    duration = 460L
+                    interpolator = LinearInterpolator()
+                    addUpdateListener { a ->
+                        iconAnim = a.animatedValue as Float
+                        iconV.invalidate()
+                    }
+                    start()
+                }
                 gridCanvas.refreshAllTileStates(animate = true)
             }
             return row

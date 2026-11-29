@@ -482,6 +482,8 @@ test('pure native Kotlin Liquid Glass engine and UI parity stay intact', () => {
   assert.ok(ccModelsKt.includes('object ControlCenterTheme'));
   assert.ok(ccModelsKt.includes('fun fromBitmap('));
   assert.ok(ccModelsKt.includes('fun packGrid('));
+  assert.ok(ccModelsKt.includes('fun moveTileAndReflow('));
+  assert.ok(ccModelsKt.includes('fun removeEmptyRows('));
   assert.ok(ccModelsKt.includes('fun compactGrid('));
   assert.ok(ccModelsKt.includes('panelWidthPct'));
   assert.ok(ccModelsKt.includes('tileHeightScalePct'));
@@ -490,6 +492,9 @@ test('pure native Kotlin Liquid Glass engine and UI parity stay intact', () => {
   assert.ok(ccBridgeKt.includes('class ControlDeviceBridge'));
   assert.ok(ccBridgeKt.includes('turnOnTorchWithStrengthLevel'));
   assert.ok(ccBridgeKt.includes('Settings.Panel.ACTION_WIFI'));
+  assert.ok(ccBridgeKt.includes('fun openWifiPanel'));
+  assert.ok(ccBridgeKt.includes('wifiOverride'));
+  assert.ok(ccBridgeKt.includes('clearNetworkOverridesOnExternalChange'));
   assert.ok(ccBridgeKt.includes('Settings.System.SCREEN_BRIGHTNESS'));
   assert.ok(ccBridgeKt.includes('NotificationManager.INTERRUPTION_FILTER_PRIORITY'));
   assert.ok(ccBridgeKt.includes('AudioManager.STREAM_MUSIC'));
@@ -505,8 +510,15 @@ test('pure native Kotlin Liquid Glass engine and UI parity stay intact', () => {
   const ccIconsKt = readFileSync(ktDir + 'ControlCenterIcons.kt', 'utf8');
   assert.ok(ccIconsKt.includes('class ControlIconDrawer'));
   assert.ok(ccIconsKt.includes('drawIcon('));
+  assert.ok(ccIconsKt.includes('animPhase: Float = 1f'));
   assert.ok(ccIconsKt.includes('drawAirPlay('));
   assert.ok(ccIconsKt.includes('drawTransport('));
+  assert.ok(ccIconsKt.includes('drawHeart('));
+  assert.ok(ccIconsKt.includes('drawAntenna('));
+  assert.ok(ccIconsKt.includes('drawPower('));
+  assert.ok(ccIconsKt.includes('drawPlus('));
+  assert.ok(ccIconsKt.includes('Path.Op.DIFFERENCE'));
+  assert.ok(ccIconsKt.includes('Path.FillType.EVEN_ODD'));
 
   const ccModalKt = readFileSync(ktDir + 'ControlCenterExpandedModal.kt', 'utf8');
   assert.ok(ccModalKt.includes('class ControlCenterExpandedModal'));
@@ -555,7 +567,15 @@ test('pure native Kotlin Liquid Glass engine and UI parity stay intact', () => {
   assert.ok(ccOverlayKt.includes('updateResizeFinger'));
   assert.ok(ccOverlayKt.includes('setLiveDragBounds'));
   assert.ok(ccOverlayKt.includes('restoreBaselinesExcept'));
+  assert.ok(ccOverlayKt.includes('gridBoundsRight'));
+  assert.ok(ccOverlayKt.includes('handleEdgeAutoScroll'));
+  assert.ok(ccOverlayKt.includes('isClosingMotion'));
+  assert.ok(ccOverlayKt.includes('omega = if (opening) 15.2f else 19.2f'));
+  assert.ok(ccOverlayKt.includes('zeta = if (opening) 0.78f else 0.96f'));
   assert.ok(ccOverlayKt.includes('activeAnimFrac'));
+  assert.ok(ccOverlayKt.includes('iconAnimFrac'));
+  assert.ok(ccOverlayKt.includes('connIconAnims'));
+  assert.ok(ccOverlayKt.includes('triggerIconPulse'));
   assert.ok(ccOverlayKt.includes('connAnims'));
   assert.ok(ccOverlayKt.includes('lastManualSlideAtMs'));
   assert.ok(ccOverlayKt.includes('LAYER_TYPE_HARDWARE'));

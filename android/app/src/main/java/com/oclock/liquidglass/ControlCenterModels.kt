@@ -308,6 +308,161 @@ object ControlGridSolver {
         }
 
         tiles.sortWith(compareBy<ControlTileItem>({ it.row }, { it.col }))
+        removeEmptyRows(tiles)
+    }
+
+    /**
+     * Intelligent iOS 18 / 26 Edit-Mode drag solver:
+     * 1) If dragging onto a tile that cleanly fits into the vacated anchor slot (e.g. same footprint),
+     *    swaps them directly with zero disruption to surrounding tiles.
+     * 2) Otherwise places `activeId` at (targetCol, targetRow), lets displaced tiles reclaim freed
+     *    slots starting from `min(t.row, anchorRow)`, and compacts any completely empty rows.
+     */
+    fun moveTileAndReflow(
+        tiles: MutableList<ControlTileItem>,
+        activeId: String,
+        targetCol: Int,
+        targetRow: Int,
+        anchorCol: Int,
+        anchorRow: Int,
+        anchorW: Int,
+        anchorH: Int
+    ) {
+        val active = tiles.firstOrNull { it.id == activeId } ?: return
+        active.colSpan = active.colSpan.coerceIn(1, COLS)
+        active.rowSpan = active.rowSpan.coerceIn(1, 3)
+        val aw = active.colSpan
+        val ah = active.rowSpan
+        val tCol = targetCol.coerceIn(0, COLS - aw)
+        val tRow = max(0, targetRow)
+
+        active.col = tCol
+        active.row = tRow
+
+        fun overlaps(aCol: Int, aRow: Int, aW: Int, aH: Int, b: ControlTileItem): Boolean {
+            return aCol < b.col + b.colSpan &&
+                aCol + aW > b.col &&
+                aRow < b.row + b.rowSpan &&
+                aRow + aH > b.row
+        }
+
+        val others = tiles.filter { it !== active }
+        val colliding = others.filter { overlaps(tCol, tRow, aw, ah, it) }
+
+        if (colliding.size == 1) {
+            val other = colliding[0]
+            val fitsInVacatedAnchor = other.colSpan <= anchorW &&
+                other.rowSpan <= anchorH &&
+                anchorCol + other.colSpan <= COLS &&
+                others.none { it !== other && overlaps(anchorCol, anchorRow, other.colSpan, other.rowSpan, it) } &&
+                !(tCol < anchorCol + other.colSpan && tCol + aw > anchorCol && tRow < anchorRow + other.rowSpan && tRow + ah > anchorRow)
+            if (fitsInVacatedAnchor) {
+                other.col = anchorCol.coerceIn(0, COLS - other.colSpan)
+                other.row = max(0, anchorRow)
+                tiles.sortWith(compareBy<ControlTileItem>({ it.row }, { it.col }))
+                removeEmptyRows(tiles)
+                return
+            }
+        }
+
+        val maxRows = 80
+        val occ = Array(maxRows) { BooleanArray(COLS) }
+
+        fun fits(c: Int, r: Int, w: Int, h: Int): Boolean {
+            if (c < 0 || r < 0 || c + w > COLS || r + h > maxRows) return false
+            for (rr in r until r + h) {
+                for (cc in c until c + w) {
+                    if (occ[rr][cc]) return false
+                }
+            }
+            return true
+        }
+
+        fun mark(c: Int, r: Int, w: Int, h: Int) {
+            for (rr in r until min(maxRows, r + h)) {
+                for (cc in c until min(COLS, c + w)) {
+                    occ[rr][cc] = true
+                }
+            }
+        }
+
+        mark(active.col, active.row, aw, ah)
+
+        // Keep non-colliding tiles anchored in place when possible
+        val nonColliding = others.filter { it !in colliding }
+            .sortedWith(compareBy<ControlTileItem>({ it.row }, { it.col }))
+        val needPlace = ArrayList<ControlTileItem>()
+        for (t in nonColliding) {
+            t.colSpan = t.colSpan.coerceIn(1, COLS)
+            t.rowSpan = t.rowSpan.coerceIn(1, 3)
+            t.col = t.col.coerceIn(0, COLS - t.colSpan)
+            t.row = max(0, t.row)
+            if (fits(t.col, t.row, t.colSpan, t.rowSpan)) {
+                mark(t.col, t.row, t.colSpan, t.rowSpan)
+            } else {
+                needPlace.add(t)
+            }
+        }
+        needPlace.addAll(colliding.sortedWith(compareBy<ControlTileItem>({ it.row }, { it.col })))
+
+        for (t in needPlace) {
+            t.colSpan = t.colSpan.coerceIn(1, COLS)
+            t.rowSpan = t.rowSpan.coerceIn(1, 3)
+            val w = t.colSpan
+            val h = t.rowSpan
+            val minScanRow = max(0, min(t.row, anchorRow))
+            var placed = false
+            outer@ for (r in minScanRow until maxRows - h) {
+                val cols = if (r == anchorRow) {
+                    (0..COLS - w).sortedBy { abs(it - anchorCol) }
+                } else if (r == t.row) {
+                    (0..COLS - w).sortedBy { abs(it - t.col) }
+                } else {
+                    (0..COLS - w).toList()
+                }
+                for (c in cols) {
+                    if (fits(c, r, w, h)) {
+                        t.col = c
+                        t.row = r
+                        mark(c, r, w, h)
+                        placed = true
+                        break@outer
+                    }
+                }
+            }
+            if (!placed) {
+                outer2@ for (r in 0 until maxRows - h) {
+                    for (c in 0..COLS - w) {
+                        if (fits(c, r, w, h)) {
+                            t.col = c
+                            t.row = r
+                            mark(c, r, w, h)
+                            break@outer2
+                        }
+                    }
+                }
+            }
+        }
+
+        tiles.sortWith(compareBy<ControlTileItem>({ it.row }, { it.col }))
+        removeEmptyRows(tiles)
+    }
+
+    private fun removeEmptyRows(tiles: MutableList<ControlTileItem>) {
+        if (tiles.isEmpty()) return
+        var row = 0
+        while (true) {
+            val maxEnd = tiles.maxOfOrNull { it.row + it.rowSpan } ?: break
+            if (row >= maxEnd) break
+            val anyOccupies = tiles.any { it.row <= row && row < it.row + it.rowSpan }
+            if (!anyOccupies) {
+                for (t in tiles) {
+                    if (t.row > row) t.row -= 1
+                }
+            } else {
+                row += 1
+            }
+        }
     }
 
     fun compactGrid(tiles: MutableList<ControlTileItem>) {

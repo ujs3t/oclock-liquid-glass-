@@ -2579,7 +2579,7 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
                         if (island.isExpanded) island.collapseIfExpanded()
                         if (resizeOverlay.isOpen) resizeOverlay.close()
                         val travel = max(200f * dens, height * 0.34f)
-                        val p = ((curRawY - ccStartPullY) / travel).coerceIn(0.01f, 1.08f)
+                        val p = ((curRawY - ccStartPullY) / travel).coerceIn(0.01f, 1.04f)
                         controlCenterOverlay.setInteractiveProgress(p)
                         return true
                     }
@@ -2676,7 +2676,7 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
                     }
                     if (pullingControlCenter) {
                         val travel = max(200f * dens, height * 0.34f)
-                        val p = ((curRawY - ccStartPullY) / travel).coerceIn(0f, 1.08f)
+                        val p = ((curRawY - ccStartPullY) / travel).coerceIn(0f, 1.04f)
                         controlCenterOverlay.setInteractiveProgress(p)
                         return true
                     }
@@ -2850,8 +2850,18 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
             }
             updateNet()
             val cb = object : ConnectivityManager.NetworkCallback() {
-                override fun onAvailable(network: Network) { mainHandler.post { updateNet() } }
-                override fun onLost(network: Network) { mainHandler.post { updateNet() } }
+                override fun onAvailable(network: Network) {
+                    mainHandler.post {
+                        if (::controlBridge.isInitialized) controlBridge.clearNetworkOverridesOnExternalChange()
+                        updateNet()
+                    }
+                }
+                override fun onLost(network: Network) {
+                    mainHandler.post {
+                        if (::controlBridge.isInitialized) controlBridge.clearNetworkOverridesOnExternalChange()
+                        updateNet()
+                    }
+                }
                 override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
                     mainHandler.post { updateNet() }
                 }
