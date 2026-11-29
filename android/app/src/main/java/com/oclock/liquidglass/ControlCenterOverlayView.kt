@@ -2818,16 +2818,20 @@ class ControlCenterOverlayView(
                 gravity = Gravity.CENTER_HORIZONTAL
                 setPadding((20f * dens).roundToInt(), (20f * dens).roundToInt(), (20f * dens).roundToInt(), (20f * dens).roundToInt())
             }
-            artIv = object : ImageView(context) {
+            val artWrap = object : FrameLayout(context) {
                 override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
                     val availW = MeasureSpec.getSize(widthMeasureSpec)
                     val sz = min(availW, (256f * dens).roundToInt()).coerceAtLeast((140f * dens).roundToInt())
-                    setMeasuredDimension(sz, sz)
+                    val exact = MeasureSpec.makeMeasureSpec(sz, MeasureSpec.EXACTLY)
+                    super.onMeasure(exact, exact)
                 }
             }.apply {
                 layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
                     bottomMargin = (16f * dens).roundToInt()
                 }
+            }
+            artIv = ImageView(context).apply {
+                layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
                 scaleType = ImageView.ScaleType.CENTER_CROP
                 clipToOutline = true
                 outlineProvider = object : android.view.ViewOutlineProvider() {
@@ -2836,6 +2840,7 @@ class ControlCenterOverlayView(
                     }
                 }
             }
+            artWrap.addView(artIv)
 
             val metaRow = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -2959,7 +2964,7 @@ class ControlCenterOverlayView(
                 setPadding((20f * dens).roundToInt(), 0, (20f * dens).roundToInt(), 0)
             }
 
-            box.addView(artIv)
+            box.addView(artWrap)
             box.addView(metaRow)
             box.addView(seekBar)
             box.addView(tRow)
