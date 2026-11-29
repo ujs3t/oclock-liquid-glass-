@@ -973,8 +973,10 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
             perf = perf,
             onHaptic = { k -> haptic(k) }
         ).apply {
-            layoutParams = FrameLayout.LayoutParams(desiredWidthPx(), desiredHeightPx(), Gravity.TOP or Gravity.END).apply {
-                topMargin = (142f * dens).roundToInt()
+            val initH = desiredHeightPx()
+            val initScreenH = resources.displayMetrics.heightPixels
+            layoutParams = FrameLayout.LayoutParams(desiredWidthPx(), initH, Gravity.TOP or Gravity.END).apply {
+                topMargin = (initScreenH * 0.45f - initH * 0.5f).roundToInt().coerceAtLeast((84f * dens).roundToInt())
             }
         }
         phoneShell.addView(volumeCapsule)
@@ -1105,7 +1107,16 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
         (homeBar.layoutParams as FrameLayout.LayoutParams).bottomMargin = safeBottomPx + (7f * dens).roundToInt()
         (depthLoadingPill.layoutParams as FrameLayout.LayoutParams).bottomMargin = safeBottomPx + (102f * dens).roundToInt()
         (harmonyPillView.layoutParams as FrameLayout.LayoutParams).topMargin = safeTopPx + (42f * dens).roundToInt()
-        (volumeCapsule.layoutParams as FrameLayout.LayoutParams).topMargin = safeTopPx + (if (isShortLandscape) 24f else 128f).let { (it * dens).roundToInt() }
+        val capShellH = phoneShell.height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels
+        val capH = volumeCapsule.desiredHeightPx()
+        val capCenterY = if (isShortLandscape) {
+            capShellH * 0.5f
+        } else {
+            val minCy = safeTopPx + capH * 0.5f + (56f * dens)
+            val maxCy = capShellH - safeBottomPx - capH * 0.5f - (84f * dens)
+            (capShellH * 0.45f).coerceIn(minCy, max(minCy, maxCy))
+        }
+        (volumeCapsule.layoutParams as FrameLayout.LayoutParams).topMargin = (capCenterY - capH * 0.5f).roundToInt()
         (toastView.layoutParams as FrameLayout.LayoutParams).topMargin = safeTopPx + (52f * dens).roundToInt()
         passcodeOverlay.applySafeInsets(safeTopPx, safeBottomPx)
         musicLibraryOverlay.applySafeInsets(safeTopPx, safeBottomPx)

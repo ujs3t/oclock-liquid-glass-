@@ -461,9 +461,15 @@ test('pure native Kotlin Liquid Glass engine and UI parity stay intact', () => {
 
   const volKt = readFileSync(ktDir + 'VolumeCapsuleView.kt', 'utf8');
   assert.ok(volKt.includes('AudioManager.STREAM_MUSIC'));
+  assert.ok(volKt.includes('audioExecutor'));
   assert.ok(volKt.includes('Choreographer'));
   assert.ok(volKt.includes('rubberFrac'));
   assert.ok(volKt.includes('glassHelper.drawRect'));
+  assert.ok(volKt.includes('crystalBlur = 0.22f'));
+  assert.ok(volKt.includes('clockInnerFade = 1.0f'));
+  assert.ok(volKt.includes('32f + 36f * e'));
+  assert.ok(volKt.includes('150f + 70f * e'));
+  assert.ok(volKt.includes('212f * dens'));
   assert.ok(mainKt.includes('volumeCapsule = VolumeCapsuleView'));
   assert.ok(mainKt.includes('KeyEvent.KEYCODE_VOLUME_UP'));
   assert.ok(mainKt.includes('KeyEvent.KEYCODE_VOLUME_DOWN'));

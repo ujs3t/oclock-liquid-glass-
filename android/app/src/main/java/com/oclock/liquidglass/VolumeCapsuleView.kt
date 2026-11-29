@@ -16,6 +16,9 @@ import android.view.Choreographer
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.hypot
@@ -25,10 +28,10 @@ import kotlin.math.roundToInt
 
 /**
  * Floating iOS-style Liquid Glass Volume Capsule:
- * - Appears smoothly in compact pill form when hardware Volume Up/Down is pressed.
- * - Tapping expands elastically into a wider touch-interactive Liquid Glass slider.
- * - Dragging (from either compact or expanded) scrubs smoothly 0%..100% with elastic rubber-band overscroll at min/max.
- * - All transitions run on zero-layout-thrash Choreographer spring physics + GPU CARD_AGSL Liquid Glass refraction & blur.
+ * - Compact pill (32dp x 150dp) appears elastically on hardware Volume Up/Down.
+ * - Tapping expands elastically to 68dp x 220dp with Choreographer spring physics (zero requestLayout).
+ * - Uses clear refraction + light frosted blur (0.22) and fading white inner shadow matching ShortcutCircleButton (no border stroke).
+ * - AudioManager IPC runs asynchronously on a coalescing background executor so finger scrubbing stays locked at 60/120 FPS.
  */
 @SuppressLint("ClickableViewAccessibility")
 class VolumeCapsuleView(
@@ -41,24 +44,27 @@ class VolumeCapsuleView(
     private val dens = resources.displayMetrics.density
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
     private val handler = Handler(Looper.getMainLooper())
+    private val audioExecutor = Executors.newSingleThreadExecutor()
+    private val pendingAudioStep = AtomicInteger(-1)
+    private val audioFlushScheduled = AtomicBoolean(false)
 
     private val glassHelper = LiquidGlassCardHelper(
         backdrop = backdrop,
         perf = perf,
-        radiusDp = 25f,
-        bezelDp = 14f,
-        thickDp = 18f,
-        ior = 1.50f,
+        radiusDp = 34f,
+        bezelDp = 13.5f,
+        thickDp = 17.5f,
+        ior = 1.52f,
         shadowInt = 0f,
         innerShadow = 0f,
-        useBlurredBackdrop = true,
+        useBlurredBackdrop = false,
         crystalGlassMode = true,
-        clockInnerOp = 0.96f,
-        clockInnerThick = 0.28f,
-        clockInnerAngleDeg = 72f,
-        clockInnerFade = 0.85f,
+        clockInnerOp = 0.94f,
+        clockInnerThick = 0.24f,
+        clockInnerAngleDeg = 62f,
+        clockInnerFade = 1.0f,
         clockInnerColor = Color.WHITE,
-        crystalBlur = 0.56f
+        crystalBlur = 0.22f
     )
 
     private var isLightWall = false
@@ -93,6 +99,7 @@ class VolumeCapsuleView(
 
     // Audio sync state
     private var lastCommittedStep = -1
+    @Volatile
     private var lastSelfAudioChangeMs = 0L
 
     // Touch tracking
@@ -111,17 +118,15 @@ class VolumeCapsuleView(
     private var curPillTop = 0f
     private var curPillRight = 0f
     private var curPillBot = 0f
-    private var curInTop = 0f
-    private var curInBot = 0f
 
     // Reusable Paints & Paths (zero per-frame allocations in onDraw)
-    private val trackPath = Path()
-    private val trackRect = RectF()
+    private val pillPath = Path()
+    private val pillRect = RectF()
     private val fillRect = RectF()
     private val speakerPath = Path()
     private val arcRect = RectF()
 
-    private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val channelPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val sheenPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val iconFillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -161,8 +166,8 @@ class VolumeCapsuleView(
         if (visibility == VISIBLE) invalidate()
     }
 
-    fun desiredWidthPx(): Int = (82f * dens).roundToInt()
-    fun desiredHeightPx(): Int = (248f * dens).roundToInt()
+    fun desiredWidthPx(): Int = (104f * dens).roundToInt()
+    fun desiredHeightPx(): Int = (276f * dens).roundToInt()
 
     private fun readMaxVolume(): Int =
         max(1, try { audioManager?.getStreamMaxVolume(AudioManager.STREAM_MUSIC) ?: 15 } catch (_: Throwable) { 15 })
@@ -179,6 +184,39 @@ class VolumeCapsuleView(
         if (!animate) {
             fillFrac = frac
             fillVel = 0f
+        }
+    }
+
+    private fun enqueueAsyncVolumeStep(step: Int) {
+        pendingAudioStep.set(step)
+        lastSelfAudioChangeMs = SystemClock.uptimeMillis()
+        if (audioFlushScheduled.compareAndSet(false, true)) {
+            audioExecutor.execute {
+                try {
+                    while (true) {
+                        val nextStep = pendingAudioStep.getAndSet(-1)
+                        if (nextStep < 0) break
+                        lastSelfAudioChangeMs = SystemClock.uptimeMillis()
+                        try {
+                            audioManager?.setStreamVolume(AudioManager.STREAM_MUSIC, nextStep, 0)
+                        } catch (_: Throwable) {}
+                        lastSelfAudioChangeMs = SystemClock.uptimeMillis()
+                    }
+                } finally {
+                    audioFlushScheduled.set(false)
+                    if (pendingAudioStep.get() >= 0 && audioFlushScheduled.compareAndSet(false, true)) {
+                        val retry = pendingAudioStep.getAndSet(-1)
+                        if (retry >= 0) {
+                            lastSelfAudioChangeMs = SystemClock.uptimeMillis()
+                            try {
+                                audioManager?.setStreamVolume(AudioManager.STREAM_MUSIC, retry, 0)
+                            } catch (_: Throwable) {}
+                            lastSelfAudioChangeMs = SystemClock.uptimeMillis()
+                        }
+                        audioFlushScheduled.set(false)
+                    }
+                }
+            }
         }
     }
 
@@ -216,11 +254,12 @@ class VolumeCapsuleView(
 
         if (visibility != VISIBLE) visibility = VISIBLE
         wakeSpring()
-        scheduleAutoHide(if (targetExpand > 0.5f) 3000L else 2100L)
+        scheduleAutoHide(if (targetExpand > 0.5f) 3200L else 2200L)
     }
 
     fun onExternalVolumeChanged(curVol: Int, maxVol: Int) {
-        if (isDragging || SystemClock.uptimeMillis() - lastSelfAudioChangeMs < 240L) return
+        if (isDragging || activePtrId != MotionEvent.INVALID_POINTER_ID) return
+        if (SystemClock.uptimeMillis() - lastSelfAudioChangeMs < 720L) return
         val safeMax = max(1, maxVol)
         val newFrac = (curVol.toFloat() / safeMax).coerceIn(0f, 1f)
         lastCommittedStep = curVol
@@ -233,7 +272,7 @@ class VolumeCapsuleView(
         targetShow = 1f
         if (visibility != VISIBLE) visibility = VISIBLE
         wakeSpring()
-        scheduleAutoHide(if (targetExpand > 0.5f) 3000L else 2100L)
+        scheduleAutoHide(if (targetExpand > 0.5f) 3200L else 2200L)
     }
 
     fun collapseToCompact() {
@@ -258,7 +297,7 @@ class VolumeCapsuleView(
         getLocationOnScreen(loc)
         val lx = rawX - loc[0]
         val ly = rawY - loc[1]
-        val pad = if (targetExpand > 0.5f) 12f * dens else 18f * dens
+        val pad = if (targetExpand > 0.5f) 14f * dens else 18f * dens
         return lx >= curPillLeft - pad && lx <= curPillRight + pad &&
             ly >= curPillTop - pad && ly <= curPillBot + pad
     }
@@ -287,29 +326,29 @@ class VolumeCapsuleView(
             lastFrameNs = frameTimeNanos
 
             // 1) Show/Hide spring (light elastic pop on enter, soft silky fade on exit)
-            val sOmega = if (targetShow > 0.5f) 23.0f else 19.0f
+            val sOmega = if (targetShow > 0.5f) 22.5f else 18.5f
             val sZeta = if (targetShow > 0.5f) 0.74f else 0.90f
             val sA = (targetShow - showFrac) * (sOmega * sOmega) - showVel * (2f * sZeta * sOmega)
             showVel += sA * dt
             showFrac = (showFrac + showVel * dt).coerceIn(0f, 1.08f)
 
             // 2) Compact <-> Expanded rubbery spring
-            val eOmega = 20.5f
-            val eZeta = 0.66f
+            val eOmega = 20.0f
+            val eZeta = 0.65f
             val eA = (targetExpand - expandFrac) * (eOmega * eOmega) - expandVel * (2f * eZeta * eOmega)
             expandVel += eA * dt
             expandFrac = (expandFrac + expandVel * dt).coerceIn(-0.04f, 1.09f)
 
-            // 3) Liquid fill spring
-            val fOmega = if (isDragging) 42.0f else 26.0f
-            val fZeta = if (isDragging) 0.90f else 0.78f
+            // 3) Liquid fill spring (silky 1:1 follow during drag, gentle poured-liquid glide on clicks)
+            val fOmega = if (isDragging) 31.0f else 21.0f
+            val fZeta = if (isDragging) 0.85f else 0.78f
             val fA = (targetFill - fillFrac) * (fOmega * fOmega) - fillVel * (2f * fZeta * fOmega)
             fillVel += fA * dt
             fillFrac = (fillFrac + fillVel * dt).coerceIn(0f, 1f)
 
             // 4) Rubber-band overscroll spring (anchors opposite edge & stretches elastically)
-            val rOmega = if (isDragging) 40.0f else 22.0f
-            val rZeta = if (isDragging) 0.88f else 0.55f
+            val rOmega = if (isDragging) 36.0f else 22.0f
+            val rZeta = if (isDragging) 0.86f else 0.55f
             val rA = (targetRubber - rubberFrac) * (rOmega * rOmega) - rubberVel * (2f * rZeta * rOmega)
             rubberVel += rA * dt
             rubberFrac = (rubberFrac + rubberVel * dt).coerceIn(-1.25f, 1.25f)
@@ -334,7 +373,7 @@ class VolumeCapsuleView(
             val settled =
                 abs(targetShow - showFrac) < 0.003f && abs(showVel) < 0.012f &&
                 abs(targetExpand - expandFrac) < 0.003f && abs(expandVel) < 0.012f &&
-                abs(targetFill - fillFrac) < 0.002f && abs(fillVel) < 0.012f &&
+                abs(targetFill - fillFrac) < 0.0015f && abs(fillVel) < 0.010f &&
                 abs(targetRubber - rubberFrac) < 0.003f && abs(rubberVel) < 0.015f &&
                 abs(targetPress - pressFrac) < 0.003f && abs(pressVel) < 0.015f &&
                 abs(bumpScale) < 0.002f && abs(bumpVel) < 0.012f
@@ -373,10 +412,7 @@ class VolumeCapsuleView(
         }
         if (step != lastCommittedStep) {
             lastCommittedStep = step
-            lastSelfAudioChangeMs = SystemClock.uptimeMillis()
-            try {
-                audioManager?.setStreamVolume(AudioManager.STREAM_MUSIC, step, 0)
-            } catch (_: Throwable) {}
+            enqueueAsyncVolumeStep(step)
             onHaptic(if (step == 0 || step == maxV) "pop" else "tick")
         }
     }
@@ -386,7 +422,7 @@ class VolumeCapsuleView(
 
         when (ev.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                val pad = if (targetExpand > 0.5f) 12f * dens else 18f * dens
+                val pad = if (targetExpand > 0.5f) 14f * dens else 18f * dens
                 val inside = ev.x >= curPillLeft - pad && ev.x <= curPillRight + pad &&
                     ev.y >= curPillTop - pad && ev.y <= curPillBot + pad
                 if (!inside) return false
@@ -423,10 +459,10 @@ class VolumeCapsuleView(
                 }
 
                 if (isDragging) {
-                    val trackTravel = 142f * dens
+                    // 1:1 finger tracking matching expanded 220dp capsule height
+                    val trackTravel = 212f * dens
                     val rawLevel = dragBaseLevel - (cy - dragAnchorY) / trackTravel
                     if (rawLevel > 1f) {
-                        // Clamp excess tracking past 1.28 so pulling back down responds right away with zero dead zone
                         if (rawLevel > 1.28f) {
                             dragAnchorY = cy + (1.28f - dragBaseLevel) * trackTravel
                         }
@@ -490,8 +526,8 @@ class VolumeCapsuleView(
                 bumpVel += 0.35f
                 onHaptic("pop")
             } else {
-                val span = max(1f, curInBot - curInTop)
-                val tappedLevel = ((curInBot - upY) / span).coerceIn(0f, 1f)
+                val span = max(1f, curPillBot - curPillTop)
+                val tappedLevel = ((curPillBot - upY) / span).coerceIn(0f, 1f)
                 val snapped = when {
                     tappedLevel <= 0.04f -> 0f
                     tappedLevel >= 0.96f -> 1f
@@ -512,7 +548,7 @@ class VolumeCapsuleView(
         }
 
         wakeSpring()
-        scheduleAutoHide(if (targetExpand > 0.5f) 3000L else 2100L)
+        scheduleAutoHide(if (targetExpand > 0.5f) 3200L else 2200L)
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -520,21 +556,22 @@ class VolumeCapsuleView(
         val e = expandFrac
         val eClamped = e.coerceIn(0f, 1.06f)
 
-        val baseW = (22f + 28f * e) * dens
-        val baseH = (122f + 64f * e) * dens
-        val rightInset = (10f + 3f * eClamped) * dens
+        // Substantial, authentic iPhone capsule proportions: 32dp x 150dp compact -> 68dp x 220dp expanded
+        val baseW = (32f + 36f * e) * dens
+        val baseH = (150f + 70f * e) * dens
+        val rightInset = (10f + 4f * eClamped) * dens
 
         val sC = showFrac.coerceIn(0f, 1.06f)
-        val slideRightPx = (1f - sC) * (34f * dens)
+        val slideRightPx = (1f - sC) * (36f * dens)
         val showScale = 0.78f + 0.22f * sC
         val stretchAmt = abs(rubberFrac)
 
-        val scaleY = showScale * (1f - 0.032f * pressFrac + bumpScale + stretchAmt * 0.088f)
+        val scaleY = showScale * (1f - 0.032f * pressFrac + bumpScale + stretchAmt * 0.085f)
         val scaleX = showScale * (1f - 0.025f * pressFrac - bumpScale * 0.45f - stretchAmt * 0.045f)
 
-        val curW = max(14f * dens, baseW * scaleX)
-        val curH = max(56f * dens, baseH * scaleY)
-        val curR = min(curW * 0.5f, ((11f + 14f * e).coerceAtLeast(8f)) * dens * scaleX)
+        val curW = max(20f * dens, baseW * scaleX)
+        val curH = max(72f * dens, baseH * scaleY)
+        val curR = min(curW * 0.5f, ((16f + 18f * e).coerceAtLeast(10f)) * dens * scaleX)
 
         val pillCenterX = width - rightInset - baseW * 0.5f + slideRightPx
         val pillLeft = pillCenterX - curW * 0.5f
@@ -564,9 +601,10 @@ class VolumeCapsuleView(
         curPillRight = pillRight
         curPillBot = pillBot
 
-        val glassTint = if (isLightWall) Color.argb(46, 232, 238, 248) else Color.argb(34, 255, 255, 255)
-        val bezelPx = min(15f * dens, curW * 0.42f)
-        val thickPx = min(18.5f * dens, curW * 0.48f)
+        // Pure clear refraction + light frosted blur (0.22) + fading white inner highlight (no stroke)
+        val glassTint = if (isLightWall) Color.argb(24, 212, 224, 242) else Color.argb(18, 255, 255, 255)
+        val bezelPx = min(14f * dens, curW * 0.40f)
+        val thickPx = min(18f * dens, curW * 0.45f)
         glassHelper.drawRect(
             view = this,
             canvas = canvas,
@@ -580,60 +618,50 @@ class VolumeCapsuleView(
             originY = y + pillTop,
             bezelPxOverride = bezelPx,
             thickPxOverride = thickPx,
-            crystalBlurOverride = 0.56f
+            crystalBlurOverride = 0.22f
         )
 
-        // Inner recessed glass channel + liquid white volume bar
-        val inInset = (2.2f + 0.7f * eClamped) * dens
-        val inLeft = pillLeft + inInset
-        val inTop = pillTop + inInset
-        val inRight = pillRight - inInset
-        val inBot = pillBot - inInset
-        val inR = max(2f * dens, curR - inInset)
-        curInTop = inTop
-        curInBot = inBot
-
+        // Liquid fill clipped directly to capsule outline (zero inner border gap / zero stroke)
         val lvl = fillFrac.coerceIn(0f, 1f)
-        val fillH = (inBot - inTop) * lvl
-        val fillTop = inBot - fillH
+        val fillH = (pillBot - pillTop) * lvl
+        val fillTop = pillBot - fillH
 
-        trackRect.set(inLeft, inTop, inRight, inBot)
-        trackPath.reset()
-        trackPath.addRoundRect(trackRect, inR, inR, Path.Direction.CW)
+        pillRect.set(pillLeft, pillTop, pillRight, pillBot)
+        pillPath.reset()
+        pillPath.addRoundRect(pillRect, curR, curR, Path.Direction.CW)
 
         canvas.save()
-        canvas.clipPath(trackPath)
+        canvas.clipPath(pillPath)
 
-        // Subtle recessed track contrast so remaining headroom reads cleanly over bright or dark walls
-        trackPaint.color = if (isLightWall) Color.argb(44, 14, 18, 28) else Color.argb(48, 8, 10, 16)
-        canvas.drawRect(trackRect, trackPaint)
+        // Subtle shadowless tint across empty glass so crystal boundary stays clean on white walls with no border stroke
+        channelPaint.color = if (isLightWall) Color.argb(24, 16, 22, 34) else Color.argb(14, 0, 0, 0)
+        canvas.drawRect(pillRect, channelPaint)
 
         if (fillH > 0.4f) {
-            fillRect.set(inLeft, fillTop, inRight, inBot)
-            fillPaint.color = Color.argb(242, 255, 255, 255)
+            fillRect.set(pillLeft, fillTop, pillRight, pillBot)
+            fillPaint.color = Color.argb(214, 255, 255, 255)
             canvas.drawRect(fillRect, fillPaint)
 
-            // Crisp luminous top liquid meniscus highlight
-            sheenPaint.color = Color.argb(95, 255, 255, 255)
-            canvas.drawRect(inLeft, fillTop, inRight, min(inBot, fillTop + 1.4f * dens), sheenPaint)
+            sheenPaint.color = Color.argb(86, 255, 255, 255)
+            canvas.drawRect(pillLeft, fillTop, pillRight, min(pillBot, fillTop + 1.5f * dens), sheenPaint)
         }
         canvas.restore()
 
         // Dynamic adaptive speaker glyph near bottom of capsule
         val expNorm = e.coerceIn(0f, 1f)
-        val iconCy = inBot - (11.5f + 9.0f * expNorm) * dens
-        val iconSz = (10.5f + 8.5f * expNorm) * dens
+        val iconCy = pillBot - (17f + 10f * expNorm) * dens
+        val iconSz = (14f + 10f * expNorm) * dens
         val cov = ((iconCy + iconSz * 0.16f - fillTop) / max(1f, iconSz * 0.65f)).coerceIn(0f, 1f)
         val iconCol = lerpArgb(Color.WHITE, 0xFF141822.toInt(), cov)
         drawSpeakerGlyph(canvas, pillCenterX, iconCy, iconSz, lvl, iconCol)
 
         // Subtle crisp percentage badge at top of expanded capsule
-        if (expNorm > 0.28f) {
-            val lblAlpha = ((expNorm - 0.28f) / 0.72f).coerceIn(0f, 1f)
-            val lblY = inTop + 15.5f * dens
-            val topCov = ((lblY + 3f * dens - fillTop) / max(1f, 8f * dens)).coerceIn(0f, 1f)
+        if (expNorm > 0.30f) {
+            val lblAlpha = ((expNorm - 0.30f) / 0.70f).coerceIn(0f, 1f)
+            val lblY = pillTop + 21f * dens
+            val topCov = ((lblY + 3f * dens - fillTop) / max(1f, 9f * dens)).coerceIn(0f, 1f)
             val lblCol = lerpArgb(Color.WHITE, 0xFF141822.toInt(), topCov)
-            pctPaint.textSize = (9.5f + 0.8f * expNorm) * dens
+            pctPaint.textSize = (11f + 1.2f * expNorm) * dens
             pctPaint.color = Color.argb((220 * lblAlpha).roundToInt().coerceIn(0, 255), Color.red(lblCol), Color.green(lblCol), Color.blue(lblCol))
             canvas.drawText("${(lvl * 100f).roundToInt()}%", pillCenterX, lblY, pctPaint)
         }
@@ -663,7 +691,7 @@ class VolumeCapsuleView(
         iconFillPaint.color = col
         canvas.drawPath(speakerPath, iconFillPaint)
 
-        iconStrokePaint.strokeWidth = max(1.1f * dens, sz * 0.105f)
+        iconStrokePaint.strokeWidth = max(1.2f * dens, sz * 0.105f)
         if (level <= 0.015f) {
             iconStrokePaint.color = col
             canvas.drawLine(sx + u * 0.34f, cy - u * 0.34f, sx + u * 0.78f, cy + u * 0.34f, iconStrokePaint)
@@ -704,6 +732,7 @@ class VolumeCapsuleView(
         handler.removeCallbacks(autoHideRunnable)
         springRunning = false
         Choreographer.getInstance().removeFrameCallback(springCallback)
+        audioExecutor.shutdownNow()
         super.onDetachedFromWindow()
     }
 }
