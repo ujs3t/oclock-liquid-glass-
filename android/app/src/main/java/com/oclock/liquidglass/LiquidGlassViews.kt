@@ -918,8 +918,10 @@ class StatusBarView(context: Context) : FrameLayout(context) {
     private val batFill: View
     private val batShell: FrameLayout
     private val batTip: View
+    private val leftCluster: LinearLayout
     private val rightCluster: LinearLayout
     private val ccGrabberPill: View
+    private val notifGrabberPill: View
 
     private var uiInk = Color.WHITE
     private var batteryLevel = 92
@@ -935,7 +937,7 @@ class StatusBarView(context: Context) : FrameLayout(context) {
         val left = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.START or Gravity.CENTER_VERTICAL)
+            layoutParams = LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT)
         }
         netText = TextView(context).apply {
             text = "5G"
@@ -951,7 +953,26 @@ class StatusBarView(context: Context) : FrameLayout(context) {
         }
         left.addView(netText)
         left.addView(dndIcon)
-        addView(left)
+        leftCluster = left
+
+        ccGrabberPill = View(context).apply {
+            layoutParams = LinearLayout.LayoutParams((28f * dens).roundToInt(), (2.8f * dens).roundToInt()).apply {
+                topMargin = (3.5f * dens).roundToInt()
+                gravity = Gravity.CENTER_HORIZONTAL
+            }
+            background = GradientDrawable().apply {
+                setColor(Color.argb(122, 255, 255, 255))
+                cornerRadius = 999f
+            }
+        }
+        val leftCol = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.START or Gravity.CENTER_VERTICAL)
+            addView(left)
+            addView(ccGrabberPill)
+        }
+        addView(leftCol)
 
         val right = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -1050,7 +1071,7 @@ class StatusBarView(context: Context) : FrameLayout(context) {
         right.addView(batTip)
         rightCluster = right
 
-        ccGrabberPill = View(context).apply {
+        notifGrabberPill = View(context).apply {
             layoutParams = LinearLayout.LayoutParams((32f * dens).roundToInt(), (2.8f * dens).roundToInt()).apply {
                 topMargin = (3.5f * dens).roundToInt()
                 gravity = Gravity.CENTER_HORIZONTAL
@@ -1065,12 +1086,16 @@ class StatusBarView(context: Context) : FrameLayout(context) {
             gravity = Gravity.CENTER_HORIZONTAL
             layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.END or Gravity.CENTER_VERTICAL)
             addView(right)
-            addView(ccGrabberPill)
+            addView(notifGrabberPill)
         }
         addView(rightCol)
     }
 
     fun setOnControlCenterTrigger(onTrigger: () -> Unit) {
+        (leftCluster.parent as? View)?.setOnClickListener { onTrigger() }
+    }
+
+    fun setOnNotificationShadeTrigger(onTrigger: () -> Unit) {
         (rightCluster.parent as? View)?.setOnClickListener { onTrigger() }
     }
 
@@ -1080,9 +1105,9 @@ class StatusBarView(context: Context) : FrameLayout(context) {
         batPct.setTextColor(ink)
         dndIcon.visibility = if (dndOn) VISIBLE else GONE
         dndIcon.setColorFilter(ink)
-        (ccGrabberPill.background as? GradientDrawable)?.setColor(
-            Color.argb(122, Color.red(ink), Color.green(ink), Color.blue(ink))
-        )
+        val pillColor = Color.argb(122, Color.red(ink), Color.green(ink), Color.blue(ink))
+        (ccGrabberPill.background as? GradientDrawable)?.setColor(pillColor)
+        (notifGrabberPill.background as? GradientDrawable)?.setColor(pillColor)
         (batShell.background as? GradientDrawable)?.setStroke(
             (1.3f * dens).roundToInt(),
             Color.argb(140, Color.red(ink), Color.green(ink), Color.blue(ink))

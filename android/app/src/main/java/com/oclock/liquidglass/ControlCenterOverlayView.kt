@@ -136,6 +136,8 @@ class ControlCenterOverlayView(
     private var curPlaying = false
     private var curPosSec = 0.0
     private var curDurSec = 1.0
+    private var lastSyncedSongId = ""
+    private var pendingSkipDir = 1
     private val tmpWinLoc = IntArray(2)
     private val tmpHostLoc = IntArray(2)
 
@@ -174,6 +176,8 @@ class ControlCenterOverlayView(
                 applyOpenProgressVisuals()
                 if (targetProg <= 0.005f) {
                     finishCloseCleanup()
+                } else {
+                    refreshGlass()
                 }
             } else {
                 Choreographer.getInstance().postFrameCallback(this)
@@ -406,14 +410,19 @@ class ControlCenterOverlayView(
     }
 
     fun syncMediaState(track: TrackInfo, art: Bitmap?, playing: Boolean, posSec: Double, durSec: Double) {
+        val songId = "${track.contentUri}|${track.title}|${track.artist}"
+        val songChanged = lastSyncedSongId.isNotEmpty() && songId != lastSyncedSongId
+        lastSyncedSongId = songId
+        val dir = pendingSkipDir
         curTrack = track
         curArt = art
         curPlaying = playing
         curPosSec = posSec
         curDurSec = durSec
-        gridCanvas.syncMediaTiles(track, art, playing)
-        mediaPageView.syncMedia(track, art, playing, posSec, durSec)
-        expandedModal.syncMediaState(track, art, playing, posSec, durSec)
+        gridCanvas.syncMediaTiles(track, art, playing, songChanged, dir)
+        mediaPageView.syncMedia(track, art, playing, posSec, durSec, songChanged, dir)
+        expandedModal.syncMediaState(track, art, playing, posSec, durSec, songChanged, dir)
+        if (songChanged) pendingSkipDir = 1
     }
 
     fun refreshTileStates(animate: Boolean = true) {
@@ -464,7 +473,7 @@ class ControlCenterOverlayView(
         }
         isInteractiveDragging = true
         isClosingMotion = false
-        setTileCascadeHardwareLayer(true)
+        setTileCascadeHardwareLayer(false)
         progress = effP
         targetProg = effP
         applyOpenProgressVisuals()
@@ -485,7 +494,7 @@ class ControlCenterOverlayView(
         isClosingMotion = false
         targetProg = 1f
         progVel = max(progVel, (vyPxPerSec / (1050f * dens)).coerceIn(0f, 1.8f))
-        setTileCascadeHardwareLayer(true)
+        setTileCascadeHardwareLayer(false)
         startOpenSpring()
     }
 
@@ -544,6 +553,7 @@ class ControlCenterOverlayView(
     }
 
     private var pendingCloseAction: (() -> Unit)? = null
+    private var openLayoutRefreshArmed = false
 
     private fun prepareOpenSession() {
         visibility = VISIBLE
@@ -551,10 +561,29 @@ class ControlCenterOverlayView(
         currentPage = 0
         pageAnimFrac = 0f
         targetPageFrac = 0f
+        setTileCascadeHardwareLayer(false)
         applyPageTransforms()
         updateLayoutMargins()
         refreshTileStates(animate = false)
         gridCanvas.relayoutGrid(animated = false)
+        refreshGlass()
+        if (!openLayoutRefreshArmed) {
+            openLayoutRefreshArmed = true
+            gridScroll.addOnLayoutChangeListener(object : View.OnLayoutChangeListener {
+                override fun onLayoutChange(
+                    v: View, left: Int, top: Int, right: Int, bottom: Int,
+                    oldLeft: Int, oldTop: Int, oldRight: Int, oldBottom: Int
+                ) {
+                    gridScroll.removeOnLayoutChangeListener(this)
+                    openLayoutRefreshArmed = false
+                    if (visibility == VISIBLE) {
+                        gridCanvas.relayoutGrid(animated = false)
+                        refreshGlass()
+                    }
+                }
+            })
+        }
+        post { if (visibility == VISIBLE) refreshGlass() }
         handler.removeCallbacks(periodicRefresh)
         handler.postDelayed(periodicRefresh, 1100L)
     }
@@ -601,12 +630,15 @@ class ControlCenterOverlayView(
         headerBar.scaleX = recedeScale * (0.94f + 0.06f * headEase)
         headerBar.scaleY = recedeScale * (0.94f + 0.06f * headEase + overshoot * 0.02f)
         headerBar.alpha = (headT / 0.45f).coerceIn(0f, 1f) * recedeAlpha
+        addBtn.invalidate()
+        powerBtn.invalidate()
 
         // Page rail enters smoothly from right & recedes when modal expands
         pageRail.translationX = (1f - headEase) * 20f * dens - overshoot * 4f * dens
         pageRail.scaleX = recedeScale
         pageRail.scaleY = recedeScale * (1f + overshoot * 0.02f)
         pageRail.alpha = if (isEditMode) 0f else ((clamped - 0.12f) / 0.88f).coerceIn(0f, 1f) * recedeAlpha
+        if (pageRail.alpha > 0.01f) pageRail.invalidate()
 
         // Staggered diagonal top-right elastic wave on open, cohesive upward glide on close
         gridCanvas.applyOpenCascade(raw)
@@ -617,6 +649,8 @@ class ControlCenterOverlayView(
         pageHost.alpha = pageOpenAlpha * recedeAlpha
         pageHost.scaleX = pageOpenScale * recedeScale
         pageHost.scaleY = pageOpenScale * recedeScale
+        if (currentPage == 1) mediaPageView.invalidateGlass()
+        if (currentPage == 2) connectivityPageView.invalidateGlass()
 
         onProgressChanged(clamped)
         invalidate()
@@ -1751,9 +1785,15 @@ class ControlCenterOverlayView(
             for (tv in tileViews.values) tv.invalidate()
         }
 
-        fun syncMediaTiles(track: TrackInfo, art: Bitmap?, playing: Boolean) {
+        fun syncMediaTiles(
+            track: TrackInfo,
+            art: Bitmap?,
+            playing: Boolean,
+            songChanged: Boolean = false,
+            skipDir: Int = 1
+        ) {
             for (tv in tileViews.values) {
-                if (tv.item.type == ControlType.MEDIA) tv.syncMedia(track, art, playing)
+                if (tv.item.type == ControlType.MEDIA) tv.syncMedia(track, art, playing, songChanged, skipDir)
             }
         }
 
@@ -1828,6 +1868,12 @@ class ControlCenterOverlayView(
         private var mediaArtBmp: Bitmap? = null
         private var mediaTrack: TrackInfo = curTrack
         private var mediaPlaying = curPlaying
+        private var prevMediaArtBmp: Bitmap? = null
+        private var prevMediaTrack: TrackInfo? = null
+        private var mediaChangeFrac = 1f
+        private var mediaChangeDir = 1
+        private var mediaChangeAnim: ValueAnimator? = null
+        private var lastCascadeRefreshProg = -1f
 
         // Touch tracking
         private var ptrId = MotionEvent.INVALID_POINTER_ID
@@ -1983,10 +2029,52 @@ class ControlCenterOverlayView(
             }
             x = curLeft + cascadeOffsetX
             y = curTop + cascadeOffsetY
+            if (!isClosingMotion && (abs(cascadeOffsetX) > 0.08f || abs(cascadeOffsetY) > 0.08f || abs(rawProgress - lastCascadeRefreshProg) > 0.002f)) {
+                lastCascadeRefreshProg = rawProgress
+                invalidate()
+            }
         }
 
-        fun syncMedia(track: TrackInfo, art: Bitmap?, playing: Boolean) {
+        fun syncMedia(
+            track: TrackInfo,
+            art: Bitmap?,
+            playing: Boolean,
+            songChanged: Boolean = false,
+            skipDir: Int = 1
+        ) {
             val toggled = mediaPlaying != playing && width > 0
+            if (songChanged && width > 0) {
+                prevMediaArtBmp = mediaArtBmp
+                prevMediaTrack = mediaTrack
+                mediaChangeDir = if (skipDir < 0) -1 else 1
+                mediaChangeAnim?.cancel()
+                mediaChangeFrac = 0f
+                mediaChangeAnim = ValueAnimator.ofFloat(0f, 1f).apply {
+                    duration = 540L
+                    interpolator = OvershootInterpolator(1.75f)
+                    addUpdateListener { a ->
+                        mediaChangeFrac = a.animatedValue as Float
+                        invalidate()
+                    }
+                    addListener(object : AnimatorListenerAdapter() {
+                        override fun onAnimationEnd(animation: Animator) {
+                            mediaChangeFrac = 1f
+                            prevMediaArtBmp = null
+                            prevMediaTrack = null
+                            invalidate()
+                        }
+                    })
+                    start()
+                }
+                animate().cancel()
+                scaleX = 0.945f
+                scaleY = 1.035f
+                animate().scaleX(1f).scaleY(1f).setDuration(420L).setInterpolator(OvershootInterpolator(2.15f)).start()
+            } else if (songChanged) {
+                mediaChangeFrac = 1f
+                prevMediaArtBmp = null
+                prevMediaTrack = null
+            }
             mediaTrack = track
             mediaArtBmp = art
             mediaPlaying = playing
@@ -2330,13 +2418,13 @@ class ControlCenterOverlayView(
                     if (bottomArea) {
                         val third = (localX / max(1f, width.toFloat()) * 3f).toInt().coerceIn(0, 2)
                         when (third) {
-                            0 -> media.prev()
+                            0 -> { pendingSkipDir = -1; media.prev() }
                             1 -> media.togglePlay()
-                            else -> media.next()
+                            else -> { pendingSkipDir = 1; media.next() }
                         }
                     } else if (rightArea) {
                         val half = localX < width * 0.76f
-                        if (half) media.togglePlay() else media.next()
+                        if (half) media.togglePlay() else { pendingSkipDir = 1; media.next() }
                     } else {
                         openExpandedFromThisTile()
                     }
@@ -2593,6 +2681,13 @@ class ControlCenterOverlayView(
 
         private fun drawMediaContent(canvas: Canvas, w: Float, h: Float) {
             val pad = 15f * dens
+            val changeF = mediaChangeFrac
+            val animatingChange = changeF < 0.999f || prevMediaTrack != null
+            val txtDx = if (animatingChange) mediaChangeDir * (1f - changeF) * 16f * dens else 0f
+            val txtAlpha = if (animatingChange) (changeF / 0.62f).coerceIn(0f, 1f) else 1f
+            val titleA = (255f * txtAlpha).roundToInt().coerceIn(0, 255)
+            val subA = (192f * txtAlpha).roundToInt().coerceIn(0, 255)
+
             if (item.rowSpan == 1) {
                 // Horizontal iOS 26 style Now Playing pill
                 val artSz = max(24f * dens, h - 16f * dens)
@@ -2605,17 +2700,20 @@ class ControlCenterOverlayView(
                 val textRight = w - ctrlAreaW - 8f * dens
                 val availW = max(24f * dens, textRight - textLeft)
 
-                titlePaint.color = Color.WHITE
+                canvas.save()
+                canvas.clipRect(textLeft - 2f * dens, 0f, textRight + 2f * dens, h)
+                titlePaint.color = Color.argb(titleA, 255, 255, 255)
                 titlePaint.textAlign = Paint.Align.LEFT
                 titlePaint.textSize = 13f * dens
                 val tStr = TextUtils.ellipsize(mediaTrack.title, titlePaint, availW, TextUtils.TruncateAt.END).toString()
-                canvas.drawText(tStr, textLeft, h * 0.45f, titlePaint)
+                canvas.drawText(tStr, textLeft + txtDx, h * 0.45f, titlePaint)
 
-                subPaint.color = Color.argb(196, 255, 255, 255)
+                subPaint.color = Color.argb(subA, 255, 255, 255)
                 subPaint.textAlign = Paint.Align.LEFT
                 subPaint.textSize = 11f * dens
                 val aStr = TextUtils.ellipsize(mediaTrack.artist, subPaint, availW, TextUtils.TruncateAt.END).toString()
-                canvas.drawText(aStr, textLeft, h * 0.72f, subPaint)
+                canvas.drawText(aStr, textLeft + txtDx * 1.18f, h * 0.72f, subPaint)
+                canvas.restore()
 
                 // Play/Pause + Next (+ AirPlay on 4x1)
                 val playX = w - (if (item.colSpan >= 3) 74f else 34f) * dens
@@ -2637,25 +2735,30 @@ class ControlCenterOverlayView(
             canvas.drawCircle(w - pad - apR, pad + apR, apR, fillPaint)
             iconDrawer.drawAirPlay(canvas, w - pad - apR, pad + apR, apR * 0.62f, Color.WHITE)
 
-            // Track Title & Artist
+            // Track Title & Artist with smooth directional rubber glide
             val availW = max(40f * dens, w - pad * 2f)
-            titlePaint.color = Color.WHITE
+            canvas.save()
+            canvas.clipRect(pad - 2f * dens, pad + artSz, w - pad + 2f * dens, h - pad - 24f * dens)
+            titlePaint.color = Color.argb(titleA, 255, 255, 255)
             titlePaint.textAlign = Paint.Align.LEFT
             titlePaint.textSize = 13.5f * dens
             val tStr = TextUtils.ellipsize(mediaTrack.title, titlePaint, availW, TextUtils.TruncateAt.END).toString()
-            canvas.drawText(tStr, pad, pad + artSz + 21f * dens, titlePaint)
+            canvas.drawText(tStr, pad + txtDx, pad + artSz + 21f * dens, titlePaint)
 
-            subPaint.color = Color.argb(190, 255, 255, 255)
+            subPaint.color = Color.argb(subA, 255, 255, 255)
             subPaint.textAlign = Paint.Align.LEFT
             subPaint.textSize = 11.5f * dens
             val aStr = TextUtils.ellipsize(mediaTrack.artist, subPaint, availW, TextUtils.TruncateAt.END).toString()
-            canvas.drawText(aStr, pad, pad + artSz + 37f * dens, subPaint)
+            canvas.drawText(aStr, pad + txtDx * 1.18f, pad + artSz + 37f * dens, subPaint)
+            canvas.restore()
 
             // Prev / Play-Pause / Next row
             val btnY = h - pad - 12f * dens
-            iconDrawer.drawTransport(canvas, w * 0.22f, btnY, 12.2f * dens, -1, Color.argb(225, 255, 255, 255))
+            val prevSc = if (animatingChange && mediaChangeDir < 0) (0.78f + 0.22f * changeF).coerceIn(0.7f, 1.15f) else 1f
+            val nextSc = if (animatingChange && mediaChangeDir > 0) (0.78f + 0.22f * changeF).coerceIn(0.7f, 1.15f) else 1f
+            iconDrawer.drawTransport(canvas, w * 0.22f, btnY, 12.2f * dens * prevSc, -1, Color.argb(225, 255, 255, 255))
             iconDrawer.drawTransport(canvas, w * 0.50f, btnY, 15.2f * dens, if (mediaPlaying) 1 else 0, Color.WHITE, iconAnimFrac)
-            iconDrawer.drawTransport(canvas, w * 0.78f, btnY, 12.2f * dens, 2, Color.argb(225, 255, 255, 255))
+            iconDrawer.drawTransport(canvas, w * 0.78f, btnY, 12.2f * dens * nextSc, 2, Color.argb(225, 255, 255, 255))
         }
 
         private fun drawTrackArtRounded(canvas: Canvas, x: Float, y: Float, sz: Float, cr: Float) {
@@ -2664,11 +2767,49 @@ class ControlCenterOverlayView(
             clipPath.addRoundRect(rect, cr, cr, Path.Direction.CW)
             canvas.save()
             canvas.clipPath(clipPath)
+
+            val changeF = mediaChangeFrac
+            val animatingChange = changeF < 0.999f || prevMediaTrack != null
+            if (animatingChange) {
+                val outAlpha = ((1f - changeF.coerceIn(0f, 1f)) * 210f).roundToInt().coerceIn(0, 255)
+                if (outAlpha > 2) {
+                    val pBmp = prevMediaArtBmp
+                    if (pBmp != null && !pBmp.isRecycled) {
+                        artBmpPaint.alpha = outAlpha
+                        artSrcRect.set(0, 0, pBmp.width, pBmp.height)
+                        canvas.drawBitmap(pBmp, artSrcRect, rect, artBmpPaint)
+                        artBmpPaint.alpha = 255
+                    } else if (prevMediaTrack != null) {
+                        val pt = prevMediaTrack!!
+                        fillPaint.alpha = outAlpha
+                        fillPaint.shader = LinearGradient(
+                            x, y, x + sz, y + sz,
+                            intArrayOf(pt.c1, pt.c2, pt.c3),
+                            null,
+                            Shader.TileMode.CLAMP
+                        )
+                        canvas.drawRect(rect, fillPaint)
+                        fillPaint.shader = null
+                        fillPaint.alpha = 255
+                    }
+                }
+                val cx = x + sz * 0.5f
+                val cy = y + sz * 0.5f
+                val sc = (0.74f + 0.26f * changeF).coerceIn(0.65f, 1.12f)
+                val slideX = mediaChangeDir * (1f - changeF) * 14f * dens
+                canvas.translate(slideX, 0f)
+                canvas.scale(sc, sc, cx, cy)
+            }
+
             val bmp = mediaArtBmp
+            val inAlpha = if (animatingChange) (changeF / 0.52f).coerceIn(0f, 1f) else 1f
             if (bmp != null && !bmp.isRecycled) {
+                artBmpPaint.alpha = (255f * inAlpha).roundToInt().coerceIn(0, 255)
                 artSrcRect.set(0, 0, bmp.width, bmp.height)
                 canvas.drawBitmap(bmp, artSrcRect, rect, artBmpPaint)
+                artBmpPaint.alpha = 255
             } else {
+                fillPaint.alpha = (255f * inAlpha).roundToInt().coerceIn(0, 255)
                 fillPaint.shader = LinearGradient(
                     x, y, x + sz, y + sz,
                     intArrayOf(mediaTrack.c1, mediaTrack.c2, mediaTrack.c3),
@@ -2677,6 +2818,7 @@ class ControlCenterOverlayView(
                 )
                 canvas.drawRect(rect, fillPaint)
                 fillPaint.shader = null
+                fillPaint.alpha = 255
             }
             canvas.restore()
         }
@@ -2802,6 +2944,7 @@ class ControlCenterOverlayView(
     // ─────────────── Page 1: Full Media & Audio Page (♪) ───────────────
     private inner class DedicatedMediaPageView(context: Context) : FrameLayout(context) {
         private val card = MediaFullGlassCard(context)
+        private val artWrap: FrameLayout
         private val artIv: ImageView
         private val titleTv: TextView
         private val artistTv: TextView
@@ -2818,7 +2961,7 @@ class ControlCenterOverlayView(
                 gravity = Gravity.CENTER_HORIZONTAL
                 setPadding((20f * dens).roundToInt(), (20f * dens).roundToInt(), (20f * dens).roundToInt(), (20f * dens).roundToInt())
             }
-            val artWrap = object : FrameLayout(context) {
+            artWrap = object : FrameLayout(context) {
                 override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
                     val availW = MeasureSpec.getSize(widthMeasureSpec)
                     val sz = min(availW, (256f * dens).roundToInt()).coerceAtLeast((140f * dens).roundToInt())
@@ -2913,9 +3056,17 @@ class ControlCenterOverlayView(
                     bottomMargin = (16f * dens).roundToInt()
                 }
             }
-            val prev = PageTransportBtn(-1, solid = false, frameless = true) { onHaptic("pop"); media.prev() }
+            val prev = PageTransportBtn(-1, solid = false, frameless = true) {
+                onHaptic("pop")
+                pendingSkipDir = -1
+                media.prev()
+            }
             playBtn = PageTransportBtn(0, solid = false, frameless = true) { onHaptic("pop"); media.togglePlay() }
-            val next = PageTransportBtn(2, solid = false, frameless = true) { onHaptic("pop"); media.next() }
+            val next = PageTransportBtn(2, solid = false, frameless = true) {
+                onHaptic("pop")
+                pendingSkipDir = 1
+                media.next()
+            }
             ctrlRow.addView(prev, LinearLayout.LayoutParams(0, (50f * dens).roundToInt(), 1f))
             ctrlRow.addView(playBtn, LinearLayout.LayoutParams(0, (54f * dens).roundToInt(), 1.15f))
             ctrlRow.addView(next, LinearLayout.LayoutParams(0, (50f * dens).roundToInt(), 1f))
@@ -3004,7 +3155,16 @@ class ControlCenterOverlayView(
             if (!volBar.dragging) volBar.setRatio(bridge.readStream01(AudioManager.STREAM_MUSIC))
         }
 
-        fun syncMedia(track: TrackInfo, art: Bitmap?, playing: Boolean, posSec: Double, durSec: Double) {
+        fun syncMedia(
+            track: TrackInfo,
+            art: Bitmap?,
+            playing: Boolean,
+            posSec: Double,
+            durSec: Double,
+            songChanged: Boolean = false,
+            skipDir: Int = 1
+        ) {
+            val dir = if (skipDir < 0) -1f else 1f
             titleTv.text = track.title
             artistTv.text = track.artist
             playBtn.setKind(if (playing) 1 else 0)
@@ -3028,6 +3188,79 @@ class ControlCenterOverlayView(
                 lastAppliedArt = b
                 lastMediaArtKey = key
             }
+
+            if (songChanged && width > 0) {
+                artWrap.animate().cancel()
+                artWrap.translationX = dir * 34f * dens
+                artWrap.scaleX = 0.78f
+                artWrap.scaleY = 0.78f
+                artWrap.alpha = 0.25f
+                artWrap.animate()
+                    .translationX(0f)
+                    .scaleX(1f)
+                    .scaleY(1f)
+                    .alpha(1f)
+                    .setDuration(500L)
+                    .setInterpolator(OvershootInterpolator(1.85f))
+                    .start()
+
+                titleTv.animate().cancel()
+                titleTv.translationX = dir * 26f * dens
+                titleTv.scaleX = 0.92f
+                titleTv.scaleY = 0.92f
+                titleTv.alpha = 0.1f
+                titleTv.animate()
+                    .translationX(0f)
+                    .scaleX(1f)
+                    .scaleY(1f)
+                    .alpha(1f)
+                    .setDuration(440L)
+                    .setInterpolator(OvershootInterpolator(1.65f))
+                    .start()
+
+                artistTv.animate().cancel()
+                artistTv.translationX = dir * 20f * dens
+                artistTv.alpha = 0.1f
+                artistTv.animate()
+                    .translationX(0f)
+                    .alpha(1f)
+                    .setStartDelay(42L)
+                    .setDuration(440L)
+                    .setInterpolator(OvershootInterpolator(1.55f))
+                    .start()
+
+                eqView.animate().cancel()
+                eqView.scaleX = 0.72f
+                eqView.scaleY = 0.72f
+                eqView.animate()
+                    .scaleX(1f)
+                    .scaleY(1f)
+                    .setDuration(400L)
+                    .setInterpolator(OvershootInterpolator(2.1f))
+                    .start()
+
+                seekBar.animate().cancel()
+                seekBar.scaleX = 0.96f
+                seekBar.scaleY = 0.80f
+                seekBar.animate()
+                    .scaleX(1f)
+                    .scaleY(1f)
+                    .setDuration(380L)
+                    .setInterpolator(OvershootInterpolator(1.85f))
+                    .start()
+
+                card.animate().cancel()
+                card.scaleX = 0.968f
+                card.scaleY = 0.968f
+                card.animate()
+                    .scaleX(1f)
+                    .scaleY(1f)
+                    .setDuration(430L)
+                    .setInterpolator(OvershootInterpolator(2.0f))
+                    .setUpdateListener { card.invalidate() }
+                    .start()
+            }
+
             val dur = max(1.0, durSec)
             if (!seekBar.dragging) seekBar.setRatio((posSec / dur).toFloat())
             curTv.text = "${posSec.roundToInt() / 60}:${(posSec.roundToInt() % 60).toString().padStart(2, '0')}"

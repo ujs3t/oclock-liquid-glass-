@@ -599,11 +599,44 @@ test('pure native Kotlin Liquid Glass engine and UI parity stay intact', () => {
   assert.ok(manifest.includes('WRITE_SETTINGS'));
   assert.ok(stateKt.includes('control_center_v1'));
   assert.ok(viewsKt.includes('setOnControlCenterTrigger'));
+  assert.ok(viewsKt.includes('setOnNotificationShadeTrigger'));
+  assert.ok(viewsKt.includes('notifGrabberPill'));
+  assert.ok(viewsKt.includes('leftCluster'));
   assert.ok(mainKt.includes('controlCenterOverlay = ControlCenterOverlayView'));
+  assert.ok(mainKt.includes('notifShadeOverlay = NotificationShadeOverlayView'));
   assert.ok(mainKt.includes('isEligibleForControlCenterPull'));
+  assert.ok(mainKt.includes('isEligibleForNotifShadePull'));
+  assert.ok(mainKt.includes('localX < shellW * 0.50f'));
+  assert.ok(mainKt.includes('openNotificationShade'));
   assert.ok(mainKt.includes('eyeComfortOverlay'));
   assert.ok(mainKt.includes('if (ccOpen)'));
   assert.ok(mainKt.includes('volumeCapsule.hideSmooth()'));
+
+  // Instant Control Center Liquid Glass refraction + rubbery track-change animations + right-side Liquid Glass Notifications Shade
+  assert.ok(ccOverlayKt.includes('pendingSkipDir'));
+  assert.ok(ccOverlayKt.includes('mediaChangeAnim'));
+  assert.ok(ccOverlayKt.includes('prevMediaArtBmp'));
+  assert.ok(ccOverlayKt.includes('lastCascadeRefreshProg'));
+  assert.ok(ccOverlayKt.includes('openLayoutRefreshArmed'));
+  assert.ok(!ccOverlayKt.includes('setInteractiveProgress(rawP: Float) {\n        val effP = if (rawP <= 1f) rawP.coerceIn(0f, 1f) else (1f + (rawP - 1f) * 0.20f).coerceIn(1f, 1.08f)\n        if (visibility != VISIBLE && effP > 0.001f) {\n            prepareOpenSession()\n        }\n        if (springRunning) {\n            springRunning = false\n            Choreographer.getInstance().removeFrameCallback(openSpringCallback)\n        }\n        isInteractiveDragging = true\n        isClosingMotion = false\n        setTileCascadeHardwareLayer(true)'));
+  assert.ok(ccModalKt.includes('modalSkipDir'));
+  assert.ok(ccModalKt.includes('songChanged: Boolean = false'));
+  assert.ok(ccModalKt.includes('cardHost.invalidate()'));
+
+  const shadeKt = readFileSync(ktDir + 'NotificationShadeOverlayView.kt', 'utf8');
+  assert.ok(shadeKt.includes('class NotificationShadeOverlayView'));
+  assert.ok(shadeKt.includes('ShadeNotificationCard'));
+  assert.ok(shadeKt.includes('RubberyShadeScrollView'));
+  assert.ok(shadeKt.includes('ShadeGlassClearButton'));
+  assert.ok(shadeKt.includes('ShadeGlassAccessPill'));
+  assert.ok(shadeKt.includes('ShadeEmptyGlassCard'));
+  assert.ok(shadeKt.includes('LiquidGlassCardHelper'));
+  assert.ok(shadeKt.includes('useBlurredBackdrop = true'));
+  assert.ok(shadeKt.includes('gapSpringCallback'));
+  assert.ok(shadeKt.includes('openSpringCallback'));
+  assert.ok(shadeKt.includes('runClearCascade'));
+  assert.ok(shadeKt.includes('applyOpenCascade'));
+  assert.ok(shadeKt.includes('playArrivePop'));
 
   // Reference web checks still preserved
   assert.ok(html.includes('lg-glass-layer'));

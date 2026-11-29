@@ -134,12 +134,14 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
     private lateinit var harmonyPillView: WallpaperHarmonyPill
     private lateinit var volumeCapsule: VolumeCapsuleView
     private lateinit var controlCenterOverlay: ControlCenterOverlayView
+    private lateinit var notifShadeOverlay: NotificationShadeOverlayView
     private lateinit var eyeComfortOverlay: View
     private lateinit var toastView: TextView
 
     private lateinit var controlCenterConfig: ControlCenterConfig
     private lateinit var controlBridge: ControlDeviceBridge
     private var controlCenterProgress = 0f
+    private var notifShadeProgress = 0f
 
     private lateinit var media: MediaController
     private lateinit var notifHub: NotificationHub
@@ -403,6 +405,9 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
 
         notifHub.setListener(object : NotificationHub.Listener {
             override fun onNotificationsUpdated(items: List<LockNotification>, added: LockNotification?, removedId: String?) {
+                if (::notifShadeOverlay.isInitialized) {
+                    notifShadeOverlay.setNotifications(items, added, removedId)
+                }
                 if (!::notificationCenter.isInitialized) return
                 val appearingFromEmpty = cfg.notifications && items.isNotEmpty() && !hadNotifsInLayout
                 if (appearingFromEmpty) {
@@ -423,7 +428,11 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
                 }
             }
         })
-        notificationCenter.setNotifications(notifHub.getItems(), null, null)
+        val initialItems = notifHub.getItems()
+        notificationCenter.setNotifications(initialItems, null, null)
+        if (::notifShadeOverlay.isInitialized) {
+            notifShadeOverlay.setNotifications(initialItems, null, null)
+        }
 
         if (Build.VERSION.SDK_INT >= 33) {
             backCallback = OnBackInvokedCallback { handleBackNavigation() }
@@ -878,6 +887,7 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
         statusBar = StatusBarView(this).apply {
             layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, (30f * dens).roundToInt(), Gravity.TOP)
             setOnControlCenterTrigger { openControlCenter() }
+            setOnNotificationShadeTrigger { openNotificationShade() }
         }
         phoneShell.addView(statusBar)
 
@@ -1042,6 +1052,39 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
             )
         }
         phoneShell.addView(controlCenterOverlay)
+
+        notifShadeOverlay = NotificationShadeOverlayView(
+            context = this,
+            backdrop = backdrop,
+            perf = perf,
+            hub = notifHub
+        ).apply {
+            onProgressChanged = { p ->
+                notifShadeProgress = p
+                if (p > 0.04f && ::volumeCapsule.isInitialized && volumeCapsule.isShowing) {
+                    volumeCapsule.hideSmooth()
+                }
+                applyDepthAndLayerTransforms()
+            }
+            onClosed = {
+                notifShadeProgress = 0f
+                applyDepthAndLayerTransforms()
+            }
+            onDismissNotification = { id -> notifHub.dismiss(id) }
+            onClearAll = { notifHub.clearAll() }
+            onCardTapped = { item ->
+                if (notifHub.openNotification(item)) {
+                    closeAnimated()
+                }
+            }
+            onRequestAccess = { notifHub.openNotificationSettings() }
+            onHaptic = { k -> haptic(k) }
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        }
+        phoneShell.addView(notifShadeOverlay)
 
         volumeCapsule = VolumeCapsuleView(
             context = this,
@@ -1208,6 +1251,7 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
         (toastView.layoutParams as FrameLayout.LayoutParams).topMargin = safeTopPx + (52f * dens).roundToInt()
         passcodeOverlay.applySafeInsets(safeTopPx, safeBottomPx)
         controlCenterOverlay.applySafeInsets(safeTopPx, safeBottomPx)
+        notifShadeOverlay.applySafeInsets(safeTopPx, safeBottomPx)
         musicLibraryOverlay.applySafeInsets(safeTopPx, safeBottomPx)
         editorSheet.applySafeInsets(safeBottomPx)
         updateMusicAndNotificationsLayout(animated = animatedLayout && hasInitialLayout)
@@ -1530,7 +1574,8 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
         val holdRunnable = Runnable {
             if (!holdFired && !pulling && !editorSheet.isOpen && !resizeOverlay.isOpen &&
                 !passcodeOverlay.isOpen && passcodeProgress <= 0.01f &&
-                !controlCenterOverlay.isOpen && controlCenterProgress <= 0.01f
+                !controlCenterOverlay.isOpen && controlCenterProgress <= 0.01f &&
+                !notifShadeOverlay.isOpen && notifShadeProgress <= 0.01f
             ) {
                 holdFired = true
                 undoSnap = cfg.snapshotForUndo()
@@ -1544,7 +1589,9 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
             when (ev.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     if (isUnlocked || passcodeOverlay.isOpen || passcodeProgress > 0.01f ||
-                        controlCenterOverlay.isOpen || controlCenterProgress > 0.01f || editorSheet.isOpen
+                        controlCenterOverlay.isOpen || controlCenterProgress > 0.01f ||
+                        notifShadeOverlay.isOpen || notifShadeProgress > 0.01f ||
+                        editorSheet.isOpen
                     ) {
                         return@setOnTouchListener false
                     }
@@ -1659,7 +1706,8 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
         val wallHoldRunnable = Runnable {
             if (!wallHoldFired && !dragging && !editorSheet.isOpen && !cameraOverlay.isOpen &&
                 !musicLibraryOverlay.isOpen && !passcodeOverlay.isOpen && passcodeProgress <= 0.01f &&
-                !controlCenterOverlay.isOpen && controlCenterProgress <= 0.01f
+                !controlCenterOverlay.isOpen && controlCenterProgress <= 0.01f &&
+                !notifShadeOverlay.isOpen && notifShadeProgress <= 0.01f
             ) {
                 wallHoldFired = true
                 openWallpaperCustomizer()
@@ -1782,12 +1830,13 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
 
         val anyEditStage = max(clockEditorStageFrac, wallEditorStageFrac).coerceIn(0f, 1f)
         val editFadeOut = (1f - (anyEditStage / 0.45f).coerceIn(0f, 1f)).let { it * it * (3f - 2f * it) }
-        val ccFadeT = (controlCenterProgress / 0.55f).coerceIn(0f, 1f)
+        val overlayProgress = max(controlCenterProgress, notifShadeProgress)
+        val ccFadeT = (overlayProgress / 0.55f).coerceIn(0f, 1f)
         val baseLockAlpha = if (isUnlocked) 0f else (1f - passFadeT) * (1f - unlockedFrac) * (1f - ccFadeT)
         val lockOverlayAlpha = (baseLockAlpha * editFadeOut).coerceIn(0f, 1f)
         val clockStageAlpha = ((1f - clockFade) * max(baseLockAlpha, anyEditStage) * (1f - passFadeT) * (1f - ccFadeT)).coerceIn(0f, 1f)
         val toplineStageAlpha = ((1f - fastFade) * max(baseLockAlpha, anyEditStage) * (1f - passFadeT) * (1f - ccFadeT)).coerceIn(0f, 1f)
-        val lockScaleMult = 1f - 0.055f * passcodeProgress - 0.04f * unlockedFrac - 0.045f * controlCenterProgress
+        val lockScaleMult = 1f - 0.055f * passcodeProgress - 0.04f * unlockedFrac - 0.045f * overlayProgress
         val fullyUnlocked = (isUnlocked || unlockedFrac >= 0.995f) && anyEditStage < 0.01f
         val hideLockChrome = if (fullyUnlocked || passFadeT >= 0.995f || ccFadeT >= 0.995f) View.INVISIBLE else View.VISIBLE
 
@@ -1986,12 +2035,18 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
                     if (::controlCenterOverlay.isInitialized && controlCenterOverlay.progress > 0.01f) {
                         controlCenterOverlay.refreshGlass()
                     }
+                    if (::notifShadeOverlay.isInitialized && notifShadeOverlay.progress > 0.01f) {
+                        notifShadeOverlay.refreshGlass()
+                    }
                 }
             }
         }
 
         if (::controlCenterOverlay.isInitialized) {
             controlCenterOverlay.applyWallpaperPalette(bmp)
+        }
+        if (::notifShadeOverlay.isInitialized) {
+            notifShadeOverlay.applyWallpaperPalette(bmp)
         }
         applyThemeColors(cols)
 
@@ -2010,6 +2065,7 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
         statusBar.applyTheme(cols.uiInk, cfg.dnd)
         npCard.applyTheme(cols.uiInk, cols.uiDim, cols.glassBg)
         if (::notificationCenter.isInitialized) notificationCenter.applyTheme(cols.uiInk, cols.uiDim, cols.glassBg)
+        if (::notifShadeOverlay.isInitialized) notifShadeOverlay.applyTheme(cols.uiInk, cols.uiDim, cols.glassBg)
         if (::passcodeOverlay.isInitialized) passcodeOverlay.applyTheme(cols.uiInk)
         if (::volumeCapsule.isInitialized) volumeCapsule.applyTheme(cols.isLight, cols.uiInk)
         dndPill.applyTheme(cols.uiInk, cols.glassBg)
@@ -2219,6 +2275,9 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
         if (::controlCenterOverlay.isInitialized && controlCenterOverlay.progress > 0.01f) {
             controlCenterOverlay.refreshGlass()
         }
+        if (::notifShadeOverlay.isInitialized && notifShadeOverlay.progress > 0.01f) {
+            notifShadeOverlay.refreshGlass()
+        }
     }
 
     private fun estimatedShellWidthDp(): Float {
@@ -2276,7 +2335,13 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
     private fun updateDateLabel() {
         val cal = Calendar.getInstance()
         val sdf = SimpleDateFormat("EEE، d MMM", Locale("ar"))
-        dateText.text = sdf.format(cal.time)
+        val shortDate = sdf.format(cal.time)
+        dateText.text = shortDate
+        if (::notifShadeOverlay.isInitialized) {
+            val timeStr = SimpleDateFormat("HH:mm", Locale.US).format(cal.time)
+            val fullDate = SimpleDateFormat("EEEE، d MMMM", Locale("ar")).format(cal.time)
+            notifShadeOverlay.updateClockAndDate(timeStr, fullDate)
+        }
     }
 
     private fun scheduleMinuteTicker() {
@@ -2343,12 +2408,25 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
     private fun openControlCenter() {
         if (!::controlCenterOverlay.isInitialized) return
         if (editorSheet.isOpen || cameraOverlay.isOpen || musicLibraryOverlay.isOpen || passcodeOverlay.isOpen) return
+        if (::notifShadeOverlay.isInitialized && notifShadeOverlay.isOpen) notifShadeOverlay.closeImmediate()
         cancelActivePullForPasscode()
         if (island.isExpanded) island.collapseIfExpanded()
         if (resizeOverlay.isOpen) resizeOverlay.close()
         if (::volumeCapsule.isInitialized && volumeCapsule.isExpanded) volumeCapsule.collapseToCompact()
         haptic("pop")
         controlCenterOverlay.openAnimated()
+    }
+
+    private fun openNotificationShade() {
+        if (!::notifShadeOverlay.isInitialized) return
+        if (editorSheet.isOpen || cameraOverlay.isOpen || musicLibraryOverlay.isOpen || passcodeOverlay.isOpen) return
+        if (::controlCenterOverlay.isInitialized && controlCenterOverlay.isOpen) controlCenterOverlay.closeImmediate()
+        cancelActivePullForPasscode()
+        if (island.isExpanded) island.collapseIfExpanded()
+        if (resizeOverlay.isOpen) resizeOverlay.close()
+        if (::volumeCapsule.isInitialized && volumeCapsule.isExpanded) volumeCapsule.collapseToCompact()
+        haptic("pop")
+        notifShadeOverlay.openAnimated()
     }
 
     private fun updateEyeComfortOverlay(on: Boolean, strength: Float) {
@@ -2472,8 +2550,9 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
         return true
     }
 
-    private fun isEligibleForControlCenterPull(rawX: Float, rawY: Float): Boolean {
+    private fun isEligibleTopSidePull(rawX: Float, rawY: Float, wantLeft: Boolean): Boolean {
         if (!::controlCenterOverlay.isInitialized || controlCenterOverlay.isOpen) return false
+        if (!::notifShadeOverlay.isInitialized || notifShadeOverlay.isOpen) return false
         if (editorSheet.isOpen || cameraOverlay.isOpen || musicLibraryOverlay.isOpen || passcodeOverlay.isOpen) return false
         val dens = resources.displayMetrics.density
         if (isPointInView(island, rawX, rawY, 6f * dens)) return false
@@ -2482,8 +2561,23 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
         val localX = rawX - shellLoc[0]
         val localY = rawY - shellLoc[1]
         val shellW = max(1f, phoneShell.width.toFloat())
-        return localX >= shellW * 0.52f && localY <= safeTopPx + 108f * dens
+        val shellH = max(1f, phoneShell.height.toFloat())
+        val inSide = if (wantLeft) localX < shellW * 0.50f else localX >= shellW * 0.50f
+        if (!inSide) return false
+        if (localY <= safeTopPx + 148f * dens) return true
+        if (isUnlocked && localY <= shellH * 0.72f) return true
+        return localY <= shellH * 0.52f &&
+            !isPointInView(clockContainer, rawX, rawY, 10f * dens) &&
+            !isPointInView(npCard, rawX, rawY) &&
+            !isPointInView(notificationCenter, rawX, rawY)
     }
+
+    // LEFT side opens Control Center; RIGHT side opens Liquid Glass Notifications Shade
+    private fun isEligibleForControlCenterPull(rawX: Float, rawY: Float): Boolean =
+        isEligibleTopSidePull(rawX, rawY, wantLeft = true)
+
+    private fun isEligibleForNotifShadePull(rawX: Float, rawY: Float): Boolean =
+        isEligibleTopSidePull(rawX, rawY, wantLeft = false)
 
     private inner class UnlockSwipeShell(context: Context) : FrameLayout(context) {
         private val dens = resources.displayMetrics.density
@@ -2495,7 +2589,9 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
         private var eligible = false
         private var swipingUp = false
         private var ccEligible = false
+        private var nsEligible = false
         private var pullingControlCenter = false
+        private var pullingNotifShade = false
         private var ccStartPullY = 0f
         private var vt: VelocityTracker? = null
 
@@ -2512,7 +2608,9 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
             swipingUp = false
             eligible = false
             ccEligible = false
+            nsEligible = false
             pullingControlCenter = false
+            pullingNotifShade = false
             activePointerId = MotionEvent.INVALID_POINTER_ID
         }
 
@@ -2535,9 +2633,10 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
         override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
             if (editorSheet.isOpen || cameraOverlay.isOpen ||
                 musicLibraryOverlay.isOpen || passcodeOverlay.isOpen ||
-                (::controlCenterOverlay.isInitialized && controlCenterOverlay.isOpen)
+                (::controlCenterOverlay.isInitialized && controlCenterOverlay.isOpen) ||
+                (::notifShadeOverlay.isInitialized && notifShadeOverlay.isOpen)
             ) {
-                if (swipingUp || eligible || ccEligible || pullingControlCenter) {
+                if (swipingUp || eligible || ccEligible || nsEligible || pullingControlCenter || pullingNotifShade) {
                     resetTouchFlags()
                 }
                 return false
@@ -2552,17 +2651,19 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
                     ccStartPullY = ev.rawY
                     swipingUp = false
                     pullingControlCenter = false
+                    pullingNotifShade = false
                     ccEligible = isEligibleForControlCenterPull(ev.rawX, ev.rawY)
+                    nsEligible = !ccEligible && isEligibleForNotifShadePull(ev.rawX, ev.rawY)
                     eligible = canPasscodeSwipe &&
                         !(resizeOverlay.isOpen && isPointInView(resizeOverlay, ev.rawX, ev.rawY, 16f * dens)) &&
                         isEligibleForUnlockSwipe(ev.rawX, ev.rawY)
                     vt?.recycle()
-                    vt = if (eligible || ccEligible) VelocityTracker.obtain().also { trackRaw(ev) } else null
+                    vt = if (eligible || ccEligible || nsEligible) VelocityTracker.obtain().also { trackRaw(ev) } else null
                     return false
                 }
                 MotionEvent.ACTION_POINTER_DOWN -> return false
                 MotionEvent.ACTION_MOVE -> {
-                    if (!eligible && !ccEligible) return false
+                    if (!eligible && !ccEligible && !nsEligible) return false
                     val idx = ev.findPointerIndex(activePointerId)
                     if (idx < 0) return false
                     trackRaw(ev)
@@ -2581,6 +2682,19 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
                         val travel = max(200f * dens, height * 0.34f)
                         val p = ((curRawY - ccStartPullY) / travel).coerceIn(0.01f, 1.04f)
                         controlCenterOverlay.setInteractiveProgress(p)
+                        return true
+                    }
+
+                    if (nsEligible && dy > slop * 0.85f && dy > abs(dx) * 1.05f) {
+                        pullingNotifShade = true
+                        ccStartPullY = downY + slop * 0.35f
+                        eligible = false
+                        cancelActivePullForPasscode()
+                        if (island.isExpanded) island.collapseIfExpanded()
+                        if (resizeOverlay.isOpen) resizeOverlay.close()
+                        val travel = max(200f * dens, height * 0.34f)
+                        val p = ((curRawY - ccStartPullY) / travel).coerceIn(0.01f, 1.04f)
+                        notifShadeOverlay.setInteractiveProgress(p)
                         return true
                     }
 
@@ -2639,7 +2753,9 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
         @SuppressLint("ClickableViewAccessibility")
         override fun onTouchEvent(ev: MotionEvent): Boolean {
             val canPasscodeSwipe = cfg.passcodeEnabled && !isUnlocked
-            if (!canPasscodeSwipe && !ccEligible && !pullingControlCenter) return super.onTouchEvent(ev)
+            if (!canPasscodeSwipe && !ccEligible && !nsEligible && !pullingControlCenter && !pullingNotifShade) {
+                return super.onTouchEvent(ev)
+            }
             when (ev.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     activePointerId = ev.getPointerId(0)
@@ -2649,15 +2765,17 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
                     ccStartPullY = ev.rawY
                     swipingUp = false
                     pullingControlCenter = false
+                    pullingNotifShade = false
                     ccEligible = isEligibleForControlCenterPull(ev.rawX, ev.rawY)
+                    nsEligible = !ccEligible && isEligibleForNotifShadePull(ev.rawX, ev.rawY)
                     eligible = canPasscodeSwipe && isEligibleForUnlockSwipe(ev.rawX, ev.rawY)
                     vt?.recycle()
-                    vt = if (eligible || ccEligible) VelocityTracker.obtain().also { trackRaw(ev) } else null
-                    return eligible || ccEligible
+                    vt = if (eligible || ccEligible || nsEligible) VelocityTracker.obtain().also { trackRaw(ev) } else null
+                    return eligible || ccEligible || nsEligible
                 }
-                MotionEvent.ACTION_POINTER_DOWN -> return eligible || ccEligible
+                MotionEvent.ACTION_POINTER_DOWN -> return eligible || ccEligible || nsEligible
                 MotionEvent.ACTION_MOVE -> {
-                    if (!eligible && !ccEligible && !pullingControlCenter) return false
+                    if (!eligible && !ccEligible && !nsEligible && !pullingControlCenter && !pullingNotifShade) return false
                     val idx = ev.findPointerIndex(activePointerId)
                     if (idx < 0) return true
                     trackRaw(ev)
@@ -2681,7 +2799,22 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
                         return true
                     }
 
-                    if (!eligible) return ccEligible
+                    if (nsEligible && !pullingNotifShade && dy > slop * 0.85f && dy > abs(dx) * 1.05f) {
+                        pullingNotifShade = true
+                        ccStartPullY = downY + slop * 0.35f
+                        eligible = false
+                        cancelActivePullForPasscode()
+                        if (island.isExpanded) island.collapseIfExpanded()
+                        if (resizeOverlay.isOpen) resizeOverlay.close()
+                    }
+                    if (pullingNotifShade) {
+                        val travel = max(200f * dens, height * 0.34f)
+                        val p = ((curRawY - ccStartPullY) / travel).coerceIn(0f, 1.04f)
+                        notifShadeOverlay.setInteractiveProgress(p)
+                        return true
+                    }
+
+                    if (!eligible) return ccEligible || nsEligible
                     if (!swipingUp && -dy > slop && -dy > abs(dx) * 1.12f) {
                         if (isWallOrClockPulling || pullY > 6f * dens) {
                             eligible = false
@@ -2713,10 +2846,13 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
                         val netDy = curRawY - downY
                         val netDx = curRawX - downX
                         val wasCcPull = pullingControlCenter
+                        val wasNsPull = pullingNotifShade
                         val wasSwipe = swipingUp
                         resetTouchFlags()
                         if (wasCcPull) {
                             controlCenterOverlay.settleInteractive(vy, draggedDownPx = max(0f, netDy))
+                        } else if (wasNsPull) {
+                            notifShadeOverlay.settleInteractive(vy, draggedDownPx = max(0f, netDy))
                         } else if (wasSwipe) {
                             passcodeOverlay.settleInteractive(vy, draggedUpPx = max(0f, -netDy))
                         } else if (!isWallOrClockPulling && pullY <= 6f * dens &&
@@ -2738,7 +2874,9 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
                     val netDy = curRawY - downY
                     val netDx = curRawX - downX
                     val wasCcPull = pullingControlCenter
+                    val wasNsPull = pullingNotifShade
                     val wasCcEligible = ccEligible
+                    val wasNsEligible = nsEligible
                     val wasSwipe = swipingUp
                     resetTouchFlags()
                     if (wasCcPull) {
@@ -2749,10 +2887,24 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
                         }
                         return true
                     }
+                    if (wasNsPull) {
+                        if (ev.actionMasked == MotionEvent.ACTION_CANCEL) {
+                            notifShadeOverlay.closeAnimated()
+                        } else {
+                            notifShadeOverlay.settleInteractive(vy, draggedDownPx = max(0f, netDy))
+                        }
+                        return true
+                    }
                     if (wasCcEligible && ev.actionMasked == MotionEvent.ACTION_UP &&
                         abs(netDy) < slop && abs(netDx) < slop
                     ) {
                         openControlCenter()
+                        return true
+                    }
+                    if (wasNsEligible && ev.actionMasked == MotionEvent.ACTION_UP &&
+                        abs(netDy) < slop && abs(netDx) < slop
+                    ) {
+                        openNotificationShade()
                         return true
                     }
                     if (wasSwipe) {
@@ -2781,6 +2933,7 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
         when {
             cameraOverlay.isOpen -> cameraOverlay.close()
             ::controlCenterOverlay.isInitialized && controlCenterOverlay.handleBackPressed() -> {}
+            ::notifShadeOverlay.isInitialized && notifShadeOverlay.handleBackPressed() -> {}
             musicLibraryOverlay.isOpen -> musicLibraryOverlay.close()
             resizeOverlay.isOpen -> resizeOverlay.close()
             editorSheet.isOpen -> editorSheet.close()
@@ -3530,6 +3683,9 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
         if (::notificationCenter.isInitialized) {
             notificationCenter.refreshPermissionBadge()
             updateMusicAndNotificationsLayout(animated = hasInitialLayout)
+        }
+        if (::notifShadeOverlay.isInitialized) {
+            notifShadeOverlay.refreshAccessBadge()
         }
         updateDateLabel()
         scheduleClockRender(force = false)

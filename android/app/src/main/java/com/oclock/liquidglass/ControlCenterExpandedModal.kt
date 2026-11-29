@@ -102,6 +102,7 @@ class ControlCenterExpandedModal(
     private var mediaTimeRemTv: TextView? = null
     private var lastModalArtKey: String? = null
     private var lastModalArtBmp: Bitmap? = null
+    private var modalSkipDir = 1
     private var activeTorchLevel = 3
     private var calcDisplayStr = "0"
     private var calcAccum = 0.0
@@ -267,8 +268,17 @@ class ControlCenterExpandedModal(
         onModalProgressChanged(0f)
     }
 
-    fun syncMediaState(track: TrackInfo, art: Bitmap?, playing: Boolean, posSec: Double, durSec: Double) {
+    fun syncMediaState(
+        track: TrackInfo,
+        art: Bitmap?,
+        playing: Boolean,
+        posSec: Double,
+        durSec: Double,
+        songChanged: Boolean = false,
+        skipDir: Int = 1
+    ) {
         if (activeType != ControlType.MEDIA || visibility != VISIBLE) return
+        val dir = (if (songChanged) skipDir else modalSkipDir).let { if (it < 0) -1f else 1f }
         mediaTitleTv?.text = track.title
         mediaSubTv?.text = track.artist
         mediaPlayBtn?.setTransportKind(if (playing) 1 else 0)
@@ -292,6 +302,74 @@ class ControlCenterExpandedModal(
                 lastModalArtBmp = bmp
                 lastModalArtKey = key
             }
+            if (songChanged && width > 0) {
+                iv.animate().cancel()
+                iv.translationX = dir * 24f * dens
+                iv.scaleX = 0.78f
+                iv.scaleY = 0.78f
+                iv.alpha = 0.25f
+                iv.animate()
+                    .translationX(0f)
+                    .scaleX(1f)
+                    .scaleY(1f)
+                    .alpha(1f)
+                    .setDuration(480L)
+                    .setInterpolator(OvershootInterpolator(1.85f))
+                    .start()
+            }
+        }
+        if (songChanged && width > 0) {
+            mediaTitleTv?.let { tv ->
+                tv.animate().cancel()
+                tv.translationX = dir * 22f * dens
+                tv.scaleX = 0.92f
+                tv.scaleY = 0.92f
+                tv.alpha = 0.12f
+                tv.animate()
+                    .translationX(0f)
+                    .scaleX(1f)
+                    .scaleY(1f)
+                    .alpha(1f)
+                    .setDuration(420L)
+                    .setInterpolator(OvershootInterpolator(1.65f))
+                    .start()
+            }
+            mediaSubTv?.let { st ->
+                st.animate().cancel()
+                st.translationX = dir * 16f * dens
+                st.alpha = 0.12f
+                st.animate()
+                    .translationX(0f)
+                    .alpha(1f)
+                    .setStartDelay(38L)
+                    .setDuration(420L)
+                    .setInterpolator(OvershootInterpolator(1.55f))
+                    .start()
+            }
+            mediaSeekView?.let { sk ->
+                sk.animate().cancel()
+                sk.scaleX = 0.95f
+                sk.scaleY = 0.80f
+                sk.animate()
+                    .scaleX(1f)
+                    .scaleY(1f)
+                    .setDuration(380L)
+                    .setInterpolator(OvershootInterpolator(1.85f))
+                    .start()
+            }
+            if (useCardShell) {
+                cardHost.animate().cancel()
+                cardHost.scaleX = 0.97f
+                cardHost.scaleY = 0.97f
+                cardHost.animate()
+                    .scaleX(1f)
+                    .scaleY(1f)
+                    .setDuration(420L)
+                    .setInterpolator(OvershootInterpolator(2.0f))
+                    .setUpdateListener { cardHost.invalidate() }
+                    .start()
+            }
+            modalSkipDir = 1
         }
         val safeDur = max(1.0, durSec)
         val ratio = (posSec / safeDur).toFloat().coerceIn(0f, 1f)
@@ -785,6 +863,7 @@ class ControlCenterExpandedModal(
         }
         val prevBtn = TransportGlyphButton(-1, highlighted = false) {
             onHaptic("pop")
+            modalSkipDir = -1
             media.prev()
         }
         val playBtn = TransportGlyphButton(if (media.isPlaying()) 1 else 0, highlighted = true) {
@@ -794,6 +873,7 @@ class ControlCenterExpandedModal(
         mediaPlayBtn = playBtn
         val nextBtn = TransportGlyphButton(2, highlighted = false) {
             onHaptic("pop")
+            modalSkipDir = 1
             media.next()
         }
         ctrlRow.addView(prevBtn, LinearLayout.LayoutParams(0, (48f * dens).roundToInt(), 1f).apply { marginEnd = (10f * dens).roundToInt() })
