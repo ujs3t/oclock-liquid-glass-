@@ -34,8 +34,7 @@ import kotlin.math.roundToInt
  * - Tapping expands elastically to 68dp x 220dp via Choreographer springs (zero requestLayout).
  * - Dragging vertically scrubs 0%..100% 1:1 with rubber-band stretch at min/max.
  * - Swiping right dismisses interactively with elastic momentum & snap-back if released early.
- * - Uses clear refraction + light Liquid Glass blur (0.34) + fading white inner highlight (zero stroke)
- *   and a luminous translucent pearl glass aura when at 100%.
+ * - Uses clear refraction + light Liquid Glass blur (0.34) + fading white inner highlight (zero stroke).
  */
 @SuppressLint("ClickableViewAccessibility")
 class VolumeCapsuleView(
@@ -105,9 +104,6 @@ class VolumeCapsuleView(
     private var bumpScale = 0f
     private var bumpVel = 0f
 
-    private var fullGlow = 0f
-    private var fullGlowVel = 0f
-
     private var springRunning = false
     private var lastFrameNs = 0L
 
@@ -128,7 +124,6 @@ class VolumeCapsuleView(
     private var dragBaseLevel = 0.5f
     private var swipeStartOffset = 0f
     private var edgeHapticFired = false
-    private var maxCelebrateFired = false
     private var velocityTracker: VelocityTracker? = null
 
     // Latest drawn pill bounds in local view coordinates
@@ -140,16 +135,12 @@ class VolumeCapsuleView(
     // Reusable Paints & Paths (zero per-frame allocations in onDraw)
     private val pillPath = Path()
     private val pillRect = RectF()
-    private val auraRect = RectF()
     private val fillRect = RectF()
-    private val coreRect = RectF()
     private val speakerPath = Path()
     private val arcRect = RectF()
 
-    private val auraPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val channelPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val corePaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val sheenPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val iconFillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val iconStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -206,8 +197,6 @@ class VolumeCapsuleView(
         if (!animate) {
             fillFrac = frac
             fillVel = 0f
-            fullGlow = if (frac >= 0.985f) 1f else 0f
-            maxCelebrateFired = frac >= 0.985f
         }
     }
 
@@ -261,8 +250,6 @@ class VolumeCapsuleView(
             dismissedBySwipe = false
             fillFrac = newFrac
             fillVel = 0f
-            fullGlow = if (newFrac >= 0.985f) 1f else 0f
-            maxCelebrateFired = newFrac >= 0.985f
         } else if (dismissedBySwipe || targetSwipeX > 1f) {
             dismissedBySwipe = false
             targetSwipeX = 0f
@@ -414,20 +401,6 @@ class VolumeCapsuleView(
             bumpVel += bA * dt
             bumpScale = (bumpScale + bumpVel * dt).coerceIn(-0.12f, 0.12f)
 
-            // 8) Luminous 100% max-level glass glow transition
-            val targetFull = if (fillFrac >= 0.985f) 1f else 0f
-            if (targetFull > 0.5f && !maxCelebrateFired && targetShow > 0.5f) {
-                maxCelebrateFired = true
-                bumpVel += 0.34f
-            } else if (fillFrac < 0.94f) {
-                maxCelebrateFired = false
-            }
-            val gOmega = 16.0f
-            val gZeta = 0.72f
-            val gA = (targetFull - fullGlow) * (gOmega * gOmega) - fullGlowVel * (2f * gZeta * gOmega)
-            fullGlowVel += gA * dt
-            fullGlow = (fullGlow + fullGlowVel * dt).coerceIn(0f, 1.1f)
-
             val showAlpha = if (targetShow < 0.5f && !dismissedBySwipe) {
                 showFrac.coerceIn(0f, 1f).pow(1.4f)
             } else {
@@ -447,8 +420,7 @@ class VolumeCapsuleView(
                 abs(targetRubber - rubberFrac) < 0.003f && abs(rubberVel) < 0.015f &&
                 abs(targetSwipeX - swipeX) < 0.4f && abs(swipeVel) < 2.0f &&
                 abs(targetPress - pressFrac) < 0.003f && abs(pressVel) < 0.015f &&
-                abs(bumpScale) < 0.002f && abs(bumpVel) < 0.012f &&
-                abs(targetFull - fullGlow) < 0.003f && abs(fullGlowVel) < 0.015f
+                abs(bumpScale) < 0.002f && abs(bumpVel) < 0.012f
 
             if (settled) {
                 showFrac = targetShow
@@ -458,9 +430,8 @@ class VolumeCapsuleView(
                 swipeX = targetSwipeX
                 pressFrac = targetPress
                 bumpScale = 0f
-                fullGlow = targetFull
                 showVel = 0f; expandVel = 0f; fillVel = 0f; rubberVel = 0f; swipeVel = 0f
-                pressVel = 0f; bumpVel = 0f; fullGlowVel = 0f
+                pressVel = 0f; bumpVel = 0f
                 springRunning = false
                 alpha = if (targetShow <= 0.001f) 0f else (showAlpha * swipeAlpha).coerceIn(0f, 1f)
                 if (targetShow <= 0.001f) {
@@ -730,20 +701,6 @@ class VolumeCapsuleView(
         curPillRight = pillRight
         curPillBot = pillBot
 
-        // Soft radiant outer white halo exclusively when volume reaches 100%
-        val fg = fullGlow.coerceIn(0f, 1.05f)
-        if (fg > 0.01f) {
-            val h1 = 3.2f * dens * fg
-            auraRect.set(pillLeft - h1, pillTop - h1, pillRight + h1, pillBot + h1)
-            auraPaint.color = Color.argb((34 * fg).roundToInt().coerceIn(0, 255), 255, 255, 255)
-            canvas.drawRoundRect(auraRect, curR + h1, curR + h1, auraPaint)
-
-            val h2 = 6.8f * dens * fg
-            auraRect.set(pillLeft - h2, pillTop - h2, pillRight + h2, pillBot + h2)
-            auraPaint.color = Color.argb((16 * fg).roundToInt().coerceIn(0, 255), 255, 255, 255)
-            canvas.drawRoundRect(auraRect, curR + h2, curR + h2, auraPaint)
-        }
-
         // Liquid Glass lens: sharp edge refraction + light frosted blur (0.34) + fading white inner highlight (zero stroke)
         val glassTint = if (isLightWall) Color.argb(26, 212, 224, 242) else Color.argb(20, 255, 255, 255)
         val bezelPx = min(14f * dens, curW * 0.40f)
@@ -764,7 +721,7 @@ class VolumeCapsuleView(
             crystalBlurOverride = 0.34f
         )
 
-        // Pearlescent translucent liquid fill clipped inside the capsule (preserves glass refraction even at 100%)
+        // Liquid fill clipped directly to capsule outline (zero inner border gap / zero stroke)
         val lvl = fillFrac.coerceIn(0f, 1f)
         val fillH = (pillBot - pillTop) * lvl
         val fillTop = pillBot - fillH
@@ -781,59 +738,31 @@ class VolumeCapsuleView(
 
         if (fillH > 0.4f) {
             fillRect.set(pillLeft, fillTop, pillRight, pillBot)
-            // Keep liquid translucent (~66% at normal, ~58% base + glowing inner core at 100%) so edges always refract
-            val baseFillA = (168 - 22 * fg).roundToInt().coerceIn(135, 190)
-            fillPaint.color = Color.argb(baseFillA, 255, 255, 255)
+            fillPaint.color = Color.argb(214, 255, 255, 255)
             canvas.drawRect(fillRect, fillPaint)
 
-            // Soft luminous pearl inner core inset inside glass bezel (keeps curved outer refraction sparkling at 100%)
-            val coreSidePad = curW * 0.14f
-            val coreTopPad = if (lvl >= 0.96f) curW * 0.12f else 0f
-            coreRect.set(
-                pillLeft + coreSidePad,
-                max(pillTop + coreTopPad, fillTop),
-                pillRight - coreSidePad,
-                pillBot - curW * 0.12f
-            )
-            if (coreRect.height() > 2f && coreRect.width() > 2f) {
-                val coreR = max(2f, curR - coreSidePad)
-                val coreA = (36 + 44 * fg).roundToInt().coerceIn(0, 110)
-                corePaint.color = Color.argb(coreA, 255, 255, 255)
-                canvas.drawRoundRect(coreRect, coreR, coreR, corePaint)
-            }
-
-            if (lvl in 0.015f..0.985f) {
-                // Soft liquid meniscus glow along surface
-                sheenPaint.color = Color.argb(115, 255, 255, 255)
-                canvas.drawRect(pillLeft, fillTop, pillRight, min(pillBot, fillTop + 1.8f * dens), sheenPaint)
-                sheenPaint.color = Color.argb(46, 255, 255, 255)
-                canvas.drawRect(pillLeft, fillTop + 1.8f * dens, pillRight, min(pillBot, fillTop + 5.2f * dens), sheenPaint)
-            } else if (fg > 0.02f) {
-                // Soft luminous upper dome shimmer exclusively at 100%
-                sheenPaint.color = Color.argb((42 * fg).roundToInt().coerceIn(0, 90), 255, 255, 255)
-                canvas.drawRect(pillLeft, pillTop, pillRight, pillTop + curH * 0.34f, sheenPaint)
-            }
+            sheenPaint.color = Color.argb(86, 255, 255, 255)
+            canvas.drawRect(pillLeft, fillTop, pillRight, min(pillBot, fillTop + 1.5f * dens), sheenPaint)
         }
         canvas.restore()
 
-        // Dynamic adaptive speaker glyph near bottom of capsule (expands slightly at 100% with resonant waves)
+        // Dynamic adaptive speaker glyph near bottom of capsule
         val expNorm = e.coerceIn(0f, 1f)
         val iconCy = pillBot - (17f + 10f * expNorm) * dens
-        val iconSz = (14f + 10f * expNorm) * dens * (1f + 0.08f * fg)
+        val iconSz = (14f + 10f * expNorm) * dens
         val cov = ((iconCy + iconSz * 0.16f - fillTop) / max(1f, iconSz * 0.65f)).coerceIn(0f, 1f)
         val iconCol = lerpArgb(Color.WHITE, 0xFF141822.toInt(), cov)
         drawSpeakerGlyph(canvas, pillCenterX, iconCy, iconSz, lvl, iconCol)
 
-        // Subtle crisp percentage badge inside wide straight body (clean breathing room below top curve)
+        // Subtle crisp percentage badge at top of expanded capsule
         if (expNorm > 0.30f) {
             val lblAlpha = ((expNorm - 0.30f) / 0.70f).coerceIn(0f, 1f)
-            val lblY = pillTop + 29f * dens
+            val lblY = pillTop + 21f * dens
             val topCov = ((lblY + 3f * dens - fillTop) / max(1f, 9f * dens)).coerceIn(0f, 1f)
             val lblCol = lerpArgb(Color.WHITE, 0xFF141822.toInt(), topCov)
             pctPaint.textSize = (11f + 1.2f * expNorm) * dens
-            pctPaint.color = Color.argb((225 * lblAlpha).roundToInt().coerceIn(0, 255), Color.red(lblCol), Color.green(lblCol), Color.blue(lblCol))
-            val lblText = if (lvl >= 0.995f) "MAX" else "${(lvl * 100f).roundToInt()}%"
-            canvas.drawText(lblText, pillCenterX, lblY, pctPaint)
+            pctPaint.color = Color.argb((220 * lblAlpha).roundToInt().coerceIn(0, 255), Color.red(lblCol), Color.green(lblCol), Color.blue(lblCol))
+            canvas.drawText("${(lvl * 100f).roundToInt()}%", pillCenterX, lblY, pctPaint)
         }
     }
 
