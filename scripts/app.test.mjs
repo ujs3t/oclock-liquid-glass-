@@ -482,6 +482,7 @@ test('pure native Kotlin Liquid Glass engine and UI parity stay intact', () => {
   assert.ok(ccModelsKt.includes('object ControlCenterTheme'));
   assert.ok(ccModelsKt.includes('fun fromBitmap('));
   assert.ok(ccModelsKt.includes('fun packGrid('));
+  assert.ok(ccModelsKt.includes('fun compactGrid('));
   assert.ok(ccModelsKt.includes('panelWidthPct'));
   assert.ok(ccModelsKt.includes('tileHeightScalePct'));
 
@@ -503,6 +504,12 @@ test('pure native Kotlin Liquid Glass engine and UI parity stay intact', () => {
   assert.ok(ccModalKt.includes('class ControlCenterExpandedModal'));
   assert.ok(ccModalKt.includes('TorchBeamSelectorView'));
   assert.ok(ccModalKt.includes('ModalVerticalCapsule'));
+  assert.ok(ccModalKt.includes('onModalProgressChanged'));
+  assert.ok(ccModalKt.includes('framelessHost'));
+  assert.ok(ccModalKt.includes('radiusDp = 38f'));
+  assert.ok(ccModalKt.includes('crystalBlur = 0.82f'));
+  assert.ok(ccModalKt.includes('makeConnectivityRow'));
+  assert.ok(ccModalKt.includes('makeFloatingCircleButton'));
   assert.ok(ccModalKt.includes('buildCalculatorDetail'));
   assert.ok(ccModalKt.includes('buildConnectivityDetail'));
   assert.ok(ccModalKt.includes('buildMediaDetail'));
@@ -517,6 +524,12 @@ test('pure native Kotlin Liquid Glass engine and UI parity stay intact', () => {
   assert.ok(ccOverlayKt.includes('AddControlGalleryOverlay'));
   assert.ok(ccOverlayKt.includes('DedicatedMediaPageView'));
   assert.ok(ccOverlayKt.includes('DedicatedConnectivityPageView'));
+  assert.ok(ccOverlayKt.includes('ConnectivityUnifiedGlassCard'));
+  assert.ok(ccOverlayKt.includes('modalRecedeFrac'));
+  assert.ok(ccOverlayKt.includes('compactControls'));
+  assert.ok(ccOverlayKt.includes('crystalBlurOverride = 0.78f'));
+  assert.ok(ccOverlayKt.includes('clockInnerOp = 0.34f'));
+  assert.ok(ccOverlayKt.includes('min(36f * dens, minDim * 0.27f)'));
   assert.ok(ccOverlayKt.includes('updateResizeSpan'));
   assert.ok(ccOverlayKt.includes('LAYER_TYPE_HARDWARE'));
   assert.ok(ccOverlayKt.includes('applyWallpaperPalette'));

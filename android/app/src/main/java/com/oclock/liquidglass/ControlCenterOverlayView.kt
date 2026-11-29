@@ -83,6 +83,7 @@ class ControlCenterOverlayView(
     private var lastFrameNs = 0L
     private var isInteractiveDragging = false
     private var hardwareCascadeActive = false
+    private var modalRecedeFrac = 0f
 
     val isOpen: Boolean
         get() = visibility == VISIBLE && (targetProg > 0.5f || progress > 0.02f)
@@ -151,11 +152,11 @@ class ControlCenterOverlayView(
             lastFrameNs = frameTimeNanos
 
             val opening = targetProg > 0.5f
-            val omega = if (opening) 15.6f else 18.0f
-            val zeta = if (opening) 0.78f else 0.91f
+            val omega = if (opening) 13.6f else 16.4f
+            val zeta = if (opening) 0.64f else 0.89f
             val f = (targetProg - progress) * (omega * omega) - progVel * (2f * zeta * omega)
             progVel += f * dt
-            progress = (progress + progVel * dt).coerceIn(0f, 1.12f)
+            progress = (progress + progVel * dt).coerceIn(0f, 1.15f)
 
             applyOpenProgressVisuals()
 
@@ -183,8 +184,8 @@ class ControlCenterOverlayView(
             else ((frameTimeNanos - lastPageNs) / 1_000_000_000f).coerceIn(0.004f, 0.032f)
             lastPageNs = frameTimeNanos
 
-            val omega = 15.2f
-            val zeta = 0.82f
+            val omega = 13.8f
+            val zeta = 0.72f
             val f = (targetPageFrac - pageAnimFrac) * (omega * omega) - pageVel * (2f * zeta * omega)
             pageVel += f * dt
             pageAnimFrac += pageVel * dt
@@ -343,6 +344,10 @@ class ControlCenterOverlayView(
             bridge = bridge,
             media = media,
             iconDrawer = iconDrawer,
+            onModalProgressChanged = { frac ->
+                modalRecedeFrac = frac.coerceIn(0f, 1f)
+                applyOpenProgressVisuals()
+            },
             onRequestRefreshTiles = {
                 refreshTileStates()
                 connectivityPageView.refresh()
@@ -442,7 +447,7 @@ class ControlCenterOverlayView(
 
     // ──────────────── Open / Close / Interactive Pull ────────────────
     fun setInteractiveProgress(rawP: Float) {
-        val effP = if (rawP <= 1f) rawP.coerceIn(0f, 1f) else (1f + (rawP - 1f) * 0.25f).coerceIn(1f, 1.09f)
+        val effP = if (rawP <= 1f) rawP.coerceIn(0f, 1f) else (1f + (rawP - 1f) * 0.30f).coerceIn(1f, 1.13f)
         if (visibility != VISIBLE && effP > 0.001f) {
             prepareOpenSession()
         }
@@ -532,6 +537,7 @@ class ControlCenterOverlayView(
 
     private fun prepareOpenSession() {
         visibility = VISIBLE
+        modalRecedeFrac = 0f
         currentPage = 0
         pageAnimFrac = 0f
         targetPageFrac = 0f
@@ -545,6 +551,7 @@ class ControlCenterOverlayView(
 
     private fun finishCloseCleanup() {
         handler.removeCallbacks(periodicRefresh)
+        modalRecedeFrac = 0f
         setEditMode(false)
         visibility = GONE
         onProgressChanged(0f)
@@ -572,30 +579,32 @@ class ControlCenterOverlayView(
         val raw = progress
         val clamped = raw.coerceIn(0f, 1f)
         val overshoot = max(0f, raw - 1f)
+        val recedeScale = 1f - 0.16f * modalRecedeFrac
+        val recedeAlpha = (1f - modalRecedeFrac * 1.45f).coerceIn(0f, 1f)
 
-        // Header glides down smoothly from top-right
+        // Header glides down smoothly from top-right & recedes cleanly when modal expands
         val headT = (clamped / 0.78f).coerceIn(0f, 1f)
         val headEase = headT * headT * (3f - 2f * headT)
-        headerBar.translationY = -(1f - headEase) * 28f * dens + overshoot * 14f * dens
-        headerBar.alpha = (headT / 0.55f).coerceIn(0f, 1f)
+        headerBar.translationY = -(1f - headEase) * 32f * dens + overshoot * 16f * dens
+        headerBar.scaleX = recedeScale
+        headerBar.scaleY = recedeScale
+        headerBar.alpha = (headT / 0.55f).coerceIn(0f, 1f) * recedeAlpha
 
-        // Page rail enters smoothly from right
-        pageRail.translationX = (1f - headEase) * 22f * dens
-        pageRail.alpha = if (isEditMode) 0f else (clamped - 0.15f).coerceIn(0f, 1f)
+        // Page rail enters smoothly from right & recedes when modal expands
+        pageRail.translationX = (1f - headEase) * 24f * dens
+        pageRail.scaleX = recedeScale
+        pageRail.scaleY = recedeScale
+        pageRail.alpha = if (isEditMode) 0f else (clamped - 0.15f).coerceIn(0f, 1f) * recedeAlpha
 
-        // Staggered diagonal top-right wave across every tile in the grid
+        // Staggered diagonal top-right elastic wave across every tile in the grid
         gridCanvas.applyOpenCascade(raw)
 
-        // Dedicated pages when open
-        if (currentPage != 0) {
-            pageHost.alpha = clamped
-            pageHost.scaleX = 0.90f + 0.10f * clamped
-            pageHost.scaleY = 0.90f + 0.10f * clamped
-        } else {
-            pageHost.alpha = 1f
-            pageHost.scaleX = 1f
-            pageHost.scaleY = 1f
-        }
+        // PageHost scales down cleanly when Haptic-Touch modal is open (true iOS recede!)
+        val pageOpenScale = if (currentPage != 0) 0.90f + 0.10f * clamped else 1f
+        val pageOpenAlpha = if (currentPage != 0) clamped else 1f
+        pageHost.alpha = pageOpenAlpha * recedeAlpha
+        pageHost.scaleX = pageOpenScale * recedeScale
+        pageHost.scaleY = pageOpenScale * recedeScale
 
         onProgressChanged(clamped)
         invalidate()
@@ -833,19 +842,19 @@ class ControlCenterOverlayView(
             backdrop = backdrop,
             perf = perf,
             radiusDp = 18f,
-            bezelDp = 10f,
+            bezelDp = 12f,
             thickDp = 14f,
-            ior = 1.50f,
+            ior = 1.45f,
             shadowInt = 0f,
             innerShadow = 0f,
-            useBlurredBackdrop = false,
+            useBlurredBackdrop = true,
             crystalGlassMode = true,
-            clockInnerOp = 0.92f,
-            clockInnerThick = 0.25f,
-            clockInnerAngleDeg = 48f,
-            clockInnerFade = 0.85f,
+            clockInnerOp = 0.36f,
+            clockInnerThick = 0.46f,
+            clockInnerAngleDeg = 50f,
+            clockInnerFade = 0.95f,
             clockInnerColor = Color.WHITE,
-            crystalBlur = 0.26f
+            crystalBlur = 0.76f
         )
         private var editActive = false
         private val checkPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -885,32 +894,44 @@ class ControlCenterOverlayView(
     // ─────────────── Right Edge Vertical Page Rail (♥ / ♪ / 📡) ───────────────
     private inner class VerticalPageRailView(context: Context) : View(context) {
         private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private var lastHoverSlot = -1
 
         init {
             setOnTouchListener { _, ev ->
-                if (ev.actionMasked == MotionEvent.ACTION_UP) {
-                    val slot = (ev.y / max(1f, height.toFloat()) * 3f).toInt().coerceIn(0, 2)
-                    onHaptic("tick")
-                    switchToPage(slot)
+                when (ev.actionMasked) {
+                    MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
+                        parent?.requestDisallowInterceptTouchEvent(true)
+                        val slot = (ev.y / max(1f, height.toFloat()) * 3f).toInt().coerceIn(0, 2)
+                        if (slot != lastHoverSlot) {
+                            lastHoverSlot = slot
+                            onHaptic("tick")
+                            switchToPage(slot)
+                        }
+                        return@setOnTouchListener true
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        lastHoverSlot = -1
+                        return@setOnTouchListener true
+                    }
                 }
                 true
             }
         }
 
         override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-            setMeasuredDimension((26f * dens).roundToInt(), (108f * dens).roundToInt())
+            setMeasuredDimension((28f * dens).roundToInt(), (116f * dens).roundToInt())
         }
 
         override fun onDraw(canvas: Canvas) {
             val cx = width * 0.5f
-            val ys = floatArrayOf(height * 0.20f, height * 0.50f, height * 0.80f)
+            val ys = floatArrayOf(height * 0.19f, height * 0.50f, height * 0.81f)
             for (i in 0..2) {
                 val active = currentPage == i
                 val col = if (active) Color.WHITE else Color.argb(122, 255, 255, 255)
-                val r = (if (active) 7.2f else 5.6f) * dens
+                val r = (if (active) 7.4f else 5.6f) * dens
                 if (active) {
-                    dotPaint.color = Color.argb(46, 255, 255, 255)
-                    canvas.drawCircle(cx, ys[i], 10.5f * dens, dotPaint)
+                    dotPaint.color = Color.argb(52, 255, 255, 255)
+                    canvas.drawCircle(cx, ys[i], 11.2f * dens, dotPaint)
                 }
                 when (i) {
                     0 -> iconDrawer.drawHeart(canvas, cx, ys[i], r * 0.86f, col)
@@ -948,8 +969,8 @@ class ControlCenterOverlayView(
                 val dt = if (lastNs == 0L) 0.016f
                 else ((frameTimeNanos - lastNs) / 1_000_000_000f).coerceIn(0.004f, 0.032f)
                 lastNs = frameTimeNanos
-                val omega = 16.5f
-                val zeta = 0.72f
+                val omega = 13.5f
+                val zeta = 0.62f
                 val f = -rubberY * (omega * omega) - rubberVel * (2f * zeta * omega)
                 rubberVel += f * dt
                 rubberY += rubberVel * dt
@@ -968,7 +989,7 @@ class ControlCenterOverlayView(
 
         private fun applyRubber() {
             gridCanvas.translationY = rubberY
-            val stretch = (abs(rubberY) / (720f * dens)).coerceIn(0f, 0.055f)
+            val stretch = (abs(rubberY) / (620f * dens)).coerceIn(0f, 0.072f)
             gridCanvas.scaleY = 1f + stretch
             gridCanvas.scaleX = 1f - stretch * 0.25f
             gridCanvas.pivotY = if (rubberY >= 0f) 0f else gridCanvas.height.toFloat()
@@ -1163,8 +1184,8 @@ class ControlCenterOverlayView(
                 tileSpringNs = frameTimeNanos
 
                 var anyMoving = false
-                val omega = 17.5f
-                val zeta = 0.80f
+                val omega = 14.8f
+                val zeta = 0.68f
                 val k = omega * omega
                 val d = 2f * zeta * omega
 
@@ -1268,6 +1289,12 @@ class ControlCenterOverlayView(
             ccConfig.clamp()
             rebuildTileViews()
             setEditModeVisuals(isEditMode)
+            onSaveConfig()
+        }
+
+        fun compactControls() {
+            ControlGridSolver.compactGrid(ccConfig.tiles)
+            relayoutGrid(animated = true)
             onSaveConfig()
         }
 
@@ -1379,7 +1406,8 @@ class ControlCenterOverlayView(
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
             if (isResizingOrReordering && previewItem != null) {
-                val r = min(26f * dens, min(previewRect.width(), previewRect.height()) * 0.5f)
+                val minD = min(previewRect.width(), previewRect.height())
+                val r = if (previewSpanW == 1 || previewSpanH == 1) minD * 0.5f else min(36f * dens, minD * 0.27f)
                 previewFillPaint.color = Color.argb(46, 255, 255, 255)
                 canvas.drawRoundRect(previewRect, r, r, previewFillPaint)
                 previewStrokePaint.color = Color.argb(215, 255, 255, 255)
@@ -1466,20 +1494,20 @@ class ControlCenterOverlayView(
         private val glass = LiquidGlassCardHelper(
             backdrop = backdrop,
             perf = perf,
-            radiusDp = 28f,
-            bezelDp = 13f,
-            thickDp = 17f,
-            ior = 1.52f,
+            radiusDp = 36f,
+            bezelDp = 15f,
+            thickDp = 15f,
+            ior = 1.45f,
             shadowInt = 0f,
             innerShadow = 0f,
-            useBlurredBackdrop = false,
+            useBlurredBackdrop = true,
             crystalGlassMode = true,
-            clockInnerOp = 0.94f,
-            clockInnerThick = 0.25f,
-            clockInnerAngleDeg = 60f,
+            clockInnerOp = 0.34f,
+            clockInnerThick = 0.48f,
+            clockInnerAngleDeg = 52f,
             clockInnerFade = 0.96f,
             clockInnerColor = Color.WHITE,
-            crystalBlur = 0.28f
+            crystalBlur = 0.78f
         )
 
         // Layout spring bounds
@@ -1524,6 +1552,8 @@ class ControlCenterOverlayView(
             if (!lpFired && !sliding && !isEditMode && !resizingCorner && !movingTile) {
                 lpFired = true
                 onHaptic("heavy")
+                animate().cancel()
+                animate().scaleX(1.06f).scaleY(1.06f).setDuration(110L).start()
                 val loc = IntArray(2)
                 getLocationInWindow(loc)
                 val hostLoc = IntArray(2)
@@ -1611,15 +1641,16 @@ class ControlCenterOverlayView(
         }
 
         fun applyCascade(rawProgress: Float) {
-            val delay = (item.row * 0.030f + (3 - item.col) * 0.014f).coerceIn(0f, 0.26f)
-            val localT = ((rawProgress - delay) / (1f - delay * 0.72f)).coerceIn(0f, 1.12f)
+            val delay = (item.row * 0.036f + (3 - item.col) * 0.015f).coerceIn(0f, 0.30f)
+            val localT = ((rawProgress - delay) / (1f - delay * 0.68f)).coerceIn(0f, 1.16f)
             val clamped = localT.coerceIn(0f, 1f)
-            translationY = -(1f - localT) * 52f * dens
-            translationX = (1f - localT) * 18f * dens
-            val sc = (0.76f + 0.24f * localT) * pressScale
+            val elasticSpread = max(0f, rawProgress - 1f) * (item.row * 6.5f * dens)
+            translationY = -(1f - localT) * 58f * dens + elasticSpread
+            translationX = (1f - localT) * 20f * dens
+            val sc = (0.72f + 0.28f * localT) * pressScale
             scaleX = sc
             scaleY = sc
-            alpha = (clamped / 0.52f).coerceIn(0f, 1f)
+            alpha = (clamped / 0.48f).coerceIn(0f, 1f)
         }
 
         fun syncMedia(track: TrackInfo, art: Bitmap?, playing: Boolean) {
@@ -1699,12 +1730,12 @@ class ControlCenterOverlayView(
                         return true
                     }
 
-                    // Normal mode: start long-press timer & subtle press squish
+                    // Normal mode: start snappy iPhone Haptic Touch timer & soft press squish
                     dragStartLevel = sliderFrac
                     animate().cancel()
-                    animate().scaleX(0.95f).scaleY(0.95f).setDuration(110L).start()
+                    animate().scaleX(0.92f).scaleY(0.92f).setDuration(95L).start()
                     handler.removeCallbacks(lpRunnable)
-                    handler.postDelayed(lpRunnable, 370L)
+                    handler.postDelayed(lpRunnable, 290L)
                     return true
                 }
                 MotionEvent.ACTION_MOVE -> {
@@ -1787,7 +1818,7 @@ class ControlCenterOverlayView(
 
                     rubberStretch = 0f
                     animate().cancel()
-                    animate().scaleX(1f).scaleY(1f).setDuration(340L).setInterpolator(OvershootInterpolator(1.9f)).start()
+                    animate().scaleX(1f).scaleY(1f).setDuration(380L).setInterpolator(OvershootInterpolator(2.2f)).start()
 
                     if (!lpFired && !sliding && ev.actionMasked == MotionEvent.ACTION_UP &&
                         hypot(ev.rawX - downRawX, ev.rawY - downRawY) < touchSlop * 1.4f
@@ -1889,8 +1920,8 @@ class ControlCenterOverlayView(
             val minDim = min(w, h)
             val radiusPx = when {
                 item.colSpan == 1 && item.rowSpan == 1 -> minDim * 0.5f
-                item.rowSpan == 1 || item.colSpan == 1 -> min(28f * dens, minDim * 0.5f)
-                else -> min(28f * dens, minDim * 0.24f)
+                item.rowSpan == 1 || item.colSpan == 1 -> minDim * 0.5f
+                else -> min(36f * dens, minDim * 0.27f)
             }
 
             // Glass body tint: adaptive wallpaper tint, or pure white when active toggle, or group tint
@@ -1900,7 +1931,7 @@ class ControlCenterOverlayView(
             )
             val bgTint = when {
                 item.type == ControlType.CONNECTIVITY || item.type == ControlType.MEDIA -> palette.groupGlassBg
-                item.type == ControlType.FOCUS && isActive -> Color.argb(190, 128, 64, 210)
+                item.type == ControlType.FOCUS && isActive -> Color.argb(188, 128, 64, 210)
                 solidWhiteActive -> palette.activeGlassBg
                 else -> palette.tileGlassBg
             }
@@ -1916,9 +1947,9 @@ class ControlCenterOverlayView(
                 radiusPx = radiusPx,
                 originX = shaderOx,
                 originY = shaderOy,
-                bezelPxOverride = min(14f * dens, minDim * 0.24f),
-                thickPxOverride = min(17f * dens, minDim * 0.28f),
-                crystalBlurOverride = 0.28f
+                bezelPxOverride = min(15f * dens, minDim * 0.26f),
+                thickPxOverride = min(16f * dens, minDim * 0.28f),
+                crystalBlurOverride = 0.78f
             )
 
             // Draw control content inside tile
@@ -1943,14 +1974,19 @@ class ControlCenterOverlayView(
 
             canvas.save()
             canvas.clipPath(clipPath)
-            fillPaint.color = palette.sliderFillBg
             if (isVert) {
                 val fillTop = h * (1f - sliderFrac.coerceIn(0f, 1f))
                 if (sliderFrac > 0.01f) {
+                    fillPaint.shader = LinearGradient(
+                        0f, fillTop, 0f, h,
+                        intArrayOf(Color.argb(232, 250, 252, 255), Color.argb(214, 236, 240, 250)),
+                        null, Shader.TileMode.CLAMP
+                    )
                     canvas.drawRect(0f, fillTop, w, h, fillPaint)
+                    fillPaint.shader = null
                     if (sliderFrac < 0.99f) {
-                        sheenPaint.color = Color.argb(92, 255, 255, 255)
-                        canvas.drawRect(0f, fillTop, w, fillTop + 1.6f * dens, sheenPaint)
+                        sheenPaint.color = Color.argb(72, 255, 255, 255)
+                        canvas.drawRect(0f, fillTop, w, fillTop + 1.4f * dens, sheenPaint)
                     }
                 }
                 val iconY = h - min(w, h) * 0.44f
@@ -1963,7 +1999,13 @@ class ControlCenterOverlayView(
             } else {
                 val fillRight = w * sliderFrac.coerceIn(0f, 1f)
                 if (sliderFrac > 0.01f) {
+                    fillPaint.shader = LinearGradient(
+                        0f, 0f, fillRight, 0f,
+                        intArrayOf(Color.argb(214, 236, 240, 250), Color.argb(232, 250, 252, 255)),
+                        null, Shader.TileMode.CLAMP
+                    )
                     canvas.drawRect(0f, 0f, fillRight, h, fillPaint)
+                    fillPaint.shader = null
                 }
                 val iconX = h * 0.52f
                 val covered = fillRight >= iconX
@@ -2049,13 +2091,13 @@ class ControlCenterOverlayView(
         }
 
         private fun drawMediaContent(canvas: Canvas, w: Float, h: Float) {
-            val pad = 13f * dens
+            val pad = 14f * dens
             if (item.rowSpan == 1) {
-                // Horizontal iOS 26 style Now Playing bar (4x1 / 2x1, Image 5)
-                val artSz = max(24f * dens, h - pad * 1.4f)
-                val artLeft = pad * 0.85f
+                // Horizontal iOS 26 style Now Playing pill
+                val artSz = max(24f * dens, h - 16f * dens)
+                val artLeft = (h - artSz) * 0.5f + 4f * dens
                 val artTop = (h - artSz) * 0.5f
-                drawTrackArtRounded(canvas, artLeft, artTop, artSz, 11f * dens)
+                drawTrackArtRounded(canvas, artLeft, artTop, artSz, min(18f * dens, artSz * 0.42f))
 
                 val ctrlAreaW = if (item.colSpan >= 3) 96f * dens else 54f * dens
                 val textLeft = artLeft + artSz + 10f * dens
@@ -2084,9 +2126,9 @@ class ControlCenterOverlayView(
                 return
             }
 
-            // 2x2 / 4x2 Square iOS Media Card (Images 2 & 3)
+            // 2x2 / 4x2 Square iOS Media Card
             val artSz = min(w * 0.34f, h * 0.34f)
-            drawTrackArtRounded(canvas, pad, pad, artSz, 11f * dens)
+            drawTrackArtRounded(canvas, pad, pad, artSz, 15f * dens)
 
             // AirPlay circular badge at top-right
             val apR = 13f * dens
@@ -2234,11 +2276,12 @@ class ControlCenterOverlayView(
             fillPaint.color = Color.rgb(24, 28, 36)
             canvas.drawRoundRect(bx - 5f * dens, by - 1.3f * dens, bx + 5f * dens, by + 1.3f * dens, 2f, 2f, fillPaint)
 
-            // Bottom-right curved iOS 18 Resize Handle
+            // Bottom-right curved iOS 18/26 Resize Handle matching tile corner curve
             gripPaint.color = Color.argb(235, 255, 255, 255)
-            val arcR = min(min(w, h) * 0.38f, 20f * dens)
-            rect.set(w - arcR * 2f - 4f * dens, h - arcR * 2f - 4f * dens, w - 4f * dens, h - 4f * dens)
-            canvas.drawArc(rect, 8f, 74f, false, gripPaint)
+            val arcR = max(12f * dens, min(r - 3f * dens, 24f * dens))
+            val inset = 5f * dens
+            rect.set(w - arcR * 2f - inset, h - arcR * 2f - inset, w - inset, h - inset)
+            canvas.drawArc(rect, 10f, 70f, false, gripPaint)
         }
     }
 
@@ -2413,10 +2456,10 @@ class ControlCenterOverlayView(
 
         private inner class MediaFullGlassCard(context: Context) : FrameLayout(context) {
             private val glass = LiquidGlassCardHelper(
-                backdrop, perf, 30f, 18f, 18f, 1.50f, 0f, 0f,
-                useBlurredBackdrop = false, crystalGlassMode = true,
-                clockInnerOp = 0.94f, clockInnerThick = 0.28f, clockInnerAngleDeg = 58f, clockInnerFade = 0.96f,
-                clockInnerColor = Color.WHITE, crystalBlur = 0.34f
+                backdrop, perf, 38f, 18f, 16f, 1.44f, 0f, 0f,
+                useBlurredBackdrop = true, crystalGlassMode = true,
+                clockInnerOp = 0.34f, clockInnerThick = 0.50f, clockInnerAngleDeg = 54f, clockInnerFade = 0.96f,
+                clockInnerColor = Color.WHITE, crystalBlur = 0.82f
             )
             init { setWillNotDraw(false) }
             override fun onDraw(canvas: Canvas) {
@@ -2427,22 +2470,28 @@ class ControlCenterOverlayView(
 
     // ─────────────── Page 2: Full Connectivity Page (📡) ───────────────
     private inner class DedicatedConnectivityPageView(context: Context) : ScrollView(context) {
+        private val unifiedCard = ConnectivityUnifiedGlassCard(context)
         private val col = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             layoutDirection = LAYOUT_DIRECTION_RTL
-            setPadding((20f * dens).roundToInt(), (10f * dens).roundToInt(), (36f * dens).roundToInt(), (20f * dens).roundToInt())
+            setPadding((18f * dens).roundToInt(), (10f * dens).roundToInt(), (18f * dens).roundToInt(), (10f * dens).roundToInt())
         }
-        private val cardViews = ArrayList<ConnectivityRowGlassCard>()
+        private val rowRefreshers = ArrayList<() -> Unit>()
 
         init {
             isVerticalScrollBarEnabled = false
-            addView(col, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+            unifiedCard.addView(col, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+            val outerWrap = FrameLayout(context).apply {
+                setPadding((20f * dens).roundToInt(), (10f * dens).roundToInt(), (36f * dens).roundToInt(), (20f * dens).roundToInt())
+                addView(unifiedCard, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+            }
+            addView(outerWrap, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
             buildRows()
         }
 
         private fun buildRows() {
             col.removeAllViews()
-            cardViews.clear()
+            rowRefreshers.clear()
             val types = listOf(
                 ControlType.AIRPLANE,
                 ControlType.WIFI,
@@ -2452,97 +2501,68 @@ class ControlCenterOverlayView(
                 ControlType.LOCATION
             )
             for ((idx, t) in types.withIndex()) {
-                val card = ConnectivityRowGlassCard(context, t).apply {
-                    layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, (68f * dens).roundToInt()).apply {
-                        if (idx > 0) topMargin = (11f * dens).roundToInt()
-                    }
+                if (idx > 0) {
+                    col.addView(View(context).apply {
+                        setBackgroundColor(Color.argb(26, 255, 255, 255))
+                        layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, max(1, (0.65f * dens).roundToInt())).apply {
+                            marginStart = (56f * dens).roundToInt()
+                        }
+                    })
                 }
-                cardViews.add(card)
-                col.addView(card)
+                col.addView(makeUnifiedRow(t))
             }
         }
 
-        fun refresh() = cardViews.forEach { it.refresh() }
-        fun refreshPalette() = cardViews.forEach { it.invalidate() }
-        fun invalidateGlass() = cardViews.forEach { it.invalidate() }
-
-        private inner class ConnectivityRowGlassCard(
-            context: Context,
-            private val type: ControlType
-        ) : FrameLayout(context) {
-            private val glass = LiquidGlassCardHelper(
-                backdrop, perf, 24f, 14f, 16f, 1.50f, 0f, 0f,
-                useBlurredBackdrop = false, crystalGlassMode = true,
-                clockInnerOp = 0.92f, clockInnerThick = 0.25f, clockInnerAngleDeg = 60f, clockInnerFade = 0.94f,
-                clockInnerColor = Color.WHITE, crystalBlur = 0.28f
-            )
-            private val iconV: View
-            private val titleTv: TextView
-            private val statusTv: TextView
-            private var active = false
-
-            init {
-                setWillNotDraw(false)
-                val row = LinearLayout(context).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                    layoutDirection = LAYOUT_DIRECTION_RTL
-                    setPadding((14f * dens).roundToInt(), 0, (14f * dens).roundToInt(), 0)
-                }
-                iconV = object : View(context) {
-                    private val p = Paint(Paint.ANTI_ALIAS_FLAG)
-                    override fun onDraw(canvas: Canvas) {
-                        val accent = when (type) {
-                            ControlType.AIRPLANE -> palette.orangeAccent
-                            ControlType.CELLULAR, ControlType.HOTSPOT -> palette.greenAccent
-                            ControlType.LOCATION -> palette.cyanAccent
-                            else -> palette.blueAccent
-                        }
-                        p.color = if (active) accent else Color.argb(46, 255, 255, 255)
-                        canvas.drawCircle(width * 0.5f, height * 0.5f, min(width, height) * 0.5f, p)
-                        iconDrawer.drawIcon(canvas, type, width * 0.5f, height * 0.5f, min(width, height) * 0.55f, Color.WHITE, active, 1f, Color.WHITE)
+        private fun makeUnifiedRow(type: ControlType): View {
+            var active = false
+            val row = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                layoutDirection = LAYOUT_DIRECTION_RTL
+                setPadding((4f * dens).roundToInt(), (10f * dens).roundToInt(), (4f * dens).roundToInt(), (10f * dens).roundToInt())
+                layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, (62f * dens).roundToInt())
+            }
+            val iconV = object : View(context) {
+                private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+                override fun onDraw(canvas: Canvas) {
+                    val accent = when (type) {
+                        ControlType.AIRPLANE -> palette.orangeAccent
+                        ControlType.CELLULAR, ControlType.HOTSPOT -> palette.greenAccent
+                        ControlType.LOCATION -> palette.cyanAccent
+                        else -> palette.blueAccent
                     }
-                }.apply {
-                    val s = (42f * dens).roundToInt()
-                    layoutParams = LinearLayout.LayoutParams(s, s).apply { marginEnd = (12f * dens).roundToInt() }
+                    p.color = if (active) accent else Color.argb(44, 255, 255, 255)
+                    canvas.drawCircle(width * 0.5f, height * 0.5f, min(width, height) * 0.5f, p)
+                    iconDrawer.drawIcon(canvas, type, width * 0.5f, height * 0.5f, min(width, height) * 0.56f, Color.WHITE, active, 1f, Color.WHITE)
                 }
-                val textCol = LinearLayout(context).apply {
-                    orientation = LinearLayout.VERTICAL
-                    layoutParams = LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
-                }
-                titleTv = TextView(context).apply {
-                    text = type.titleAr
-                    setTextColor(Color.WHITE)
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-                    typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-                }
-                statusTv = TextView(context).apply {
-                    setTextColor(Color.argb(190, 255, 255, 255))
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-                }
-                textCol.addView(titleTv)
-                textCol.addView(statusTv)
-                row.addView(iconV)
-                row.addView(textCol)
-                addView(row, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+            }.apply {
+                val s = (42f * dens).roundToInt()
+                layoutParams = LinearLayout.LayoutParams(s, s).apply { marginEnd = (14f * dens).roundToInt() }
+            }
+            val textCol = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
+            }
+            val titleTv = TextView(context).apply {
+                text = type.titleAr
+                setTextColor(Color.WHITE)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            }
+            val statusTv = TextView(context).apply {
+                setTextColor(Color.argb(185, 255, 255, 255))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            }
+            textCol.addView(titleTv)
+            textCol.addView(statusTv)
 
-                setOnClickListener {
-                    onHaptic("pop")
-                    when (type) {
-                        ControlType.AIRPLANE -> bridge.openAirplaneSettings()
-                        ControlType.WIFI -> bridge.toggleWifiOrPanel()
-                        ControlType.CELLULAR -> bridge.openCellularPanel()
-                        ControlType.BLUETOOTH -> bridge.toggleBluetoothOrSettings()
-                        ControlType.HOTSPOT -> bridge.openHotspotSettings()
-                        ControlType.LOCATION -> bridge.openLocationSettings()
-                        else -> {}
-                    }
-                    refresh()
-                }
-                refresh()
+            val pillTv = TextView(context).apply {
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                gravity = Gravity.CENTER
             }
 
-            fun refresh() {
+            val refresher = {
                 val (a, sub) = when (type) {
                     ControlType.AIRPLANE -> bridge.isAirplaneModeOn() to if (bridge.isAirplaneModeOn()) "مفعّل" else "متوقف"
                     ControlType.WIFI -> bridge.isWifiEnabled() to bridge.wifiStatusLabel()
@@ -2554,13 +2574,64 @@ class ControlCenterOverlayView(
                 }
                 active = a
                 statusTv.text = sub
+                if (active) {
+                    pillTv.text = "نشط"
+                    pillTv.setTextColor(Color.WHITE)
+                    pillTv.setPadding((10f * dens).roundToInt(), (4f * dens).roundToInt(), (10f * dens).roundToInt(), (4f * dens).roundToInt())
+                    pillTv.background = GradientDrawable().apply {
+                        setColor(Color.argb(46, 255, 255, 255))
+                        cornerRadius = 999f
+                    }
+                } else {
+                    pillTv.text = "›"
+                    pillTv.setTextColor(Color.argb(150, 255, 255, 255))
+                    pillTv.setPadding(0, 0, 0, 0)
+                    pillTv.background = null
+                }
                 iconV.invalidate()
             }
+            rowRefreshers.add(refresher)
+            refresher()
 
+            row.addView(iconV)
+            row.addView(textCol)
+            row.addView(pillTv)
+            row.setOnClickListener {
+                onHaptic("pop")
+                row.animate().cancel()
+                row.scaleX = 0.94f
+                row.scaleY = 0.94f
+                row.animate().scaleX(1f).scaleY(1f).setDuration(280L).setInterpolator(OvershootInterpolator(1.8f)).start()
+                when (type) {
+                    ControlType.AIRPLANE -> bridge.openAirplaneSettings()
+                    ControlType.WIFI -> bridge.toggleWifiOrPanel()
+                    ControlType.CELLULAR -> bridge.openCellularPanel()
+                    ControlType.BLUETOOTH -> bridge.toggleBluetoothOrSettings()
+                    ControlType.HOTSPOT -> bridge.openHotspotSettings()
+                    ControlType.LOCATION -> bridge.openLocationSettings()
+                    else -> {}
+                }
+                refresh()
+            }
+            return row
+        }
+
+        fun refresh() = rowRefreshers.forEach { it() }
+        fun refreshPalette() = unifiedCard.invalidate()
+        fun invalidateGlass() = unifiedCard.invalidate()
+
+        private inner class ConnectivityUnifiedGlassCard(context: Context) : FrameLayout(context) {
+            private val glass = LiquidGlassCardHelper(
+                backdrop, perf, 38f, 18f, 16f, 1.44f, 0f, 0f,
+                useBlurredBackdrop = true, crystalGlassMode = true,
+                clockInnerOp = 0.34f, clockInnerThick = 0.50f, clockInnerAngleDeg = 54f, clockInnerFade = 0.96f,
+                clockInnerColor = Color.WHITE, crystalBlur = 0.82f
+            )
+            init { setWillNotDraw(false) }
             override fun onDraw(canvas: Canvas) {
                 getLocationInWindow(tmpWinLoc)
                 this@ControlCenterOverlayView.getLocationInWindow(tmpHostLoc)
-                glass.draw(this, canvas, palette.tileGlassBg, (tmpWinLoc[0] - tmpHostLoc[0]).toFloat(), (tmpWinLoc[1] - tmpHostLoc[1]).toFloat())
+                glass.draw(this, canvas, palette.groupGlassBg, (tmpWinLoc[0] - tmpHostLoc[0]).toFloat(), (tmpWinLoc[1] - tmpHostLoc[1]).toFloat())
             }
         }
     }
@@ -2579,13 +2650,13 @@ class ControlCenterOverlayView(
                 layoutDirection = LAYOUT_DIRECTION_RTL
                 setPadding((14f * dens).roundToInt(), (12f * dens).roundToInt(), (14f * dens).roundToInt(), (12f * dens).roundToInt())
                 background = GradientDrawable().apply {
-                    setColor(Color.argb(214, 18, 22, 32))
-                    cornerRadius = 26f * dens
-                    setStroke((0.9f * dens).roundToInt(), Color.argb(62, 255, 255, 255))
+                    setColor(Color.argb(198, 22, 26, 36))
+                    cornerRadius = 32f * dens
+                    setStroke((0.6f * dens).roundToInt(), Color.argb(42, 255, 255, 255))
                 }
             }
 
-            // Row 1: Add Control + Layout Presets
+            // Row 1: Add Control + Auto-Tidy + Layout Presets
             val topRow = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -2594,14 +2665,14 @@ class ControlCenterOverlayView(
                 }
             }
             val addCtrlBtn = TextView(context).apply {
-                text = "+ إضافة عنصر"
+                text = "+ إضافة"
                 setTextColor(Color.rgb(18, 22, 30))
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
                 typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
                 gravity = Gravity.CENTER
                 setPadding((12f * dens).roundToInt(), (8f * dens).roundToInt(), (12f * dens).roundToInt(), (8f * dens).roundToInt())
                 background = GradientDrawable().apply {
-                    setColor(Color.WHITE)
+                    setColor(Color.argb(232, 248, 250, 255))
                     cornerRadius = 999f
                 }
                 setOnClickListener {
@@ -2610,7 +2681,27 @@ class ControlCenterOverlayView(
                 }
             }
             topRow.addView(addCtrlBtn, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
-                marginEnd = (8f * dens).roundToInt()
+                marginEnd = (6f * dens).roundToInt()
+            })
+
+            val tidyBtn = TextView(context).apply {
+                text = "ترتيب"
+                setTextColor(Color.WHITE)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                gravity = Gravity.CENTER
+                setPadding((10f * dens).roundToInt(), (7f * dens).roundToInt(), (10f * dens).roundToInt(), (7f * dens).roundToInt())
+                background = GradientDrawable().apply {
+                    setColor(Color.argb(56, 255, 255, 255))
+                    cornerRadius = 999f
+                }
+                setOnClickListener {
+                    onHaptic("pop")
+                    gridCanvas.compactControls()
+                }
+            }
+            topRow.addView(tidyBtn, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+                marginEnd = (6f * dens).roundToInt()
             })
 
             for (preset in ControlLayoutPreset.entries) {
@@ -2620,7 +2711,7 @@ class ControlCenterOverlayView(
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
                     typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
                     gravity = Gravity.CENTER
-                    setPadding((10f * dens).roundToInt(), (7f * dens).roundToInt(), (10f * dens).roundToInt(), (7f * dens).roundToInt())
+                    setPadding((8f * dens).roundToInt(), (7f * dens).roundToInt(), (8f * dens).roundToInt(), (7f * dens).roundToInt())
                     background = GradientDrawable().apply {
                         setColor(Color.argb(38, 255, 255, 255))
                         cornerRadius = 999f
@@ -2722,9 +2813,9 @@ class ControlCenterOverlayView(
             sheet.layoutDirection = LAYOUT_DIRECTION_RTL
             sheet.setPadding((16f * dens).roundToInt(), (16f * dens).roundToInt(), (16f * dens).roundToInt(), (18f * dens).roundToInt())
             sheet.background = GradientDrawable().apply {
-                setColor(Color.argb(236, 20, 24, 34))
-                cornerRadii = floatArrayOf(28f * dens, 28f * dens, 28f * dens, 28f * dens, 0f, 0f, 0f, 0f)
-                setStroke((1f * dens).roundToInt(), Color.argb(54, 255, 255, 255))
+                setColor(Color.argb(214, 22, 26, 36))
+                cornerRadii = floatArrayOf(36f * dens, 36f * dens, 36f * dens, 36f * dens, 0f, 0f, 0f, 0f)
+                setStroke((0.6f * dens).roundToInt(), Color.argb(42, 255, 255, 255))
             }
 
             val topBar = FrameLayout(context).apply {
@@ -2811,9 +2902,8 @@ class ControlCenterOverlayView(
                 gravity = Gravity.CENTER_VERTICAL
                 setPadding((10f * dens).roundToInt(), 0, (10f * dens).roundToInt(), 0)
                 background = GradientDrawable().apply {
-                    setColor(Color.argb(30, 255, 255, 255))
-                    cornerRadius = 18f * dens
-                    setStroke((0.8f * dens).roundToInt(), Color.argb(34, 255, 255, 255))
+                    setColor(Color.argb(32, 255, 255, 255))
+                    cornerRadius = 22f * dens
                 }
                 val ico = object : View(context) {
                     override fun onDraw(canvas: Canvas) {

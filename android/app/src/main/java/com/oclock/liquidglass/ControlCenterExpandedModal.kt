@@ -6,6 +6,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
+import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
@@ -18,7 +19,9 @@ import android.util.TypedValue
 import android.view.Choreographer
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.VelocityTracker
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.animation.OvershootInterpolator
 import android.widget.FrameLayout
 import android.widget.ImageView
@@ -30,10 +33,11 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
- * Haptic-Touch Long-Press Full Control Modal:
- * Morphs out of the long-pressed tile's screen rectangle via Choreographer springs and provides
- * deep, real device controls (Brightness + Night Shift, Multi-stream Volume, 4-level Torch beam,
- * Full Connectivity grid, Full Media player + scrub, Live Timer, Working Glass Calculator, Focus).
+ * Haptic-Touch Long-Press Expanded View (iPhone iOS 18 / 26 Liquid Glass Style):
+ * - Background Control Center tiles smoothly recede (scale down & fade out) while deep blurred wallpaper remains.
+ * - Frameless floating capsules for Brightness, Volume, and Torch — matching real iOS Control Center.
+ * - Ultra-soft 38dp Liquid Glass Squircle with airy list rows (zero boxy nested cards) for Connectivity, Focus, Media, Timer, and Calculator.
+ * - 1:1 interactive swipe-down/up dismissal and Choreographer spring morphing back into the exact source tile.
  */
 @SuppressLint("ClickableViewAccessibility")
 class ControlCenterExpandedModal(
@@ -43,6 +47,7 @@ class ControlCenterExpandedModal(
     private val bridge: ControlDeviceBridge,
     private val media: MediaController,
     private val iconDrawer: ControlIconDrawer,
+    private val onModalProgressChanged: (Float) -> Unit,
     private val onRequestRefreshTiles: () -> Unit,
     private val onCloseHostControlCenter: () -> Unit,
     private val onHaptic: (String) -> Unit
@@ -53,9 +58,9 @@ class ControlCenterExpandedModal(
 
     private var activeType: ControlType? = null
     private val originRect = RectF()
-    private val cardRect = RectF()
+    private var useCardShell = true
 
-    // Spring open/close progress (0 = hidden/in tile, 1 = full centered card)
+    // Spring open/close progress (0 = hidden/in tile, 1 = full centered expanded view)
     private var prog = 0f
     private var progVel = 0f
     private var targetProg = 0f
@@ -65,10 +70,27 @@ class ControlCenterExpandedModal(
     val isOpen: Boolean
         get() = visibility == VISIBLE && (targetProg > 0.5f || prog > 0.02f)
 
+    // Visual hosts: centered morphing stage + frameless vs glass-squircle container
+    private val morphStage: FrameLayout
     private val cardHost: GlassModalCard
+    private val framelessHost: LinearLayout
     private val contentBox: LinearLayout
+    private val wallMatrix = Matrix()
+    private val blurPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val scrimPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+
+    // Swipe-to-dismiss tracking
+    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
+    private var dragPtrId = MotionEvent.INVALID_POINTER_ID
+    private var downRawX = 0f
+    private var downRawY = 0f
+    private var dragOffsetY = 0f
+    private var swipingDismiss = false
+    private var vt: VelocityTracker? = null
+
+    // Dynamic state holders
     private var onTimerRefresh: (() -> Unit)? = null
+    private var connectivityRowRefreshers = ArrayList<() -> Unit>()
     private var mediaTitleTv: TextView? = null
     private var mediaSubTv: TextView? = null
     private var mediaArtIv: ImageView? = null
@@ -76,6 +98,8 @@ class ControlCenterExpandedModal(
     private var mediaSeekView: ModalSliderView? = null
     private var mediaTimeCurTv: TextView? = null
     private var mediaTimeRemTv: TextView? = null
+    private var lastModalArtKey: String? = null
+    private var lastModalArtBmp: Bitmap? = null
     private var activeTorchLevel = 3
     private var calcDisplayStr = "0"
     private var calcAccum = 0.0
@@ -90,16 +114,16 @@ class ControlCenterExpandedModal(
             lastFrameNs = frameTimeNanos
 
             val opening = targetProg > 0.5f
-            val omega = if (opening) 17.5f else 20.5f
-            val zeta = if (opening) 0.78f else 0.92f
+            val omega = if (opening) 14.4f else 17.8f
+            val zeta = if (opening) 0.66f else 0.88f
             val f = (targetProg - prog) * (omega * omega) - progVel * (2f * zeta * omega)
             progVel += f * dt
-            prog = (prog + progVel * dt).coerceIn(0f, 1.09f)
+            prog = (prog + progVel * dt).coerceIn(0f, 1.11f)
 
             applyMorphTransform()
             invalidate()
 
-            val settled = abs(targetProg - prog) < 0.003f && abs(progVel) < 0.02f
+            val settled = abs(targetProg - prog) < 0.0025f && abs(progVel) < 0.018f
             if (settled) {
                 prog = targetProg
                 progVel = 0f
@@ -107,10 +131,7 @@ class ControlCenterExpandedModal(
                 lastFrameNs = 0L
                 applyMorphTransform()
                 if (targetProg <= 0.01f) {
-                    visibility = GONE
-                    activeType = null
-                    onTimerRefresh = null
-                    contentBox.removeAllViews()
+                    finishCloseCleanup()
                 }
             } else {
                 Choreographer.getInstance().postFrameCallback(this)
@@ -124,25 +145,43 @@ class ControlCenterExpandedModal(
         isClickable = true
         isFocusable = true
         layoutDirection = LAYOUT_DIRECTION_LTR
+        clipChildren = false
+        clipToPadding = false
+
+        morphStage = FrameLayout(context).apply {
+            clipChildren = false
+            clipToPadding = false
+            layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER)
+        }
 
         cardHost = GlassModalCard(context).apply {
-            layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER)
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
+        }
+        framelessHost = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            layoutDirection = LAYOUT_DIRECTION_RTL
+            clipChildren = false
+            clipToPadding = false
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
         }
         contentBox = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
             layoutDirection = LAYOUT_DIRECTION_RTL
-            setPadding((18f * dens).roundToInt(), (18f * dens).roundToInt(), (18f * dens).roundToInt(), (18f * dens).roundToInt())
+            clipChildren = false
+            clipToPadding = false
             layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
         }
-        cardHost.addView(contentBox)
-        addView(cardHost)
+
+        morphStage.addView(cardHost)
+        morphStage.addView(framelessHost)
+        addView(morphStage)
 
         setOnClickListener {
             onHaptic("tick")
             close()
         }
-        cardHost.setOnClickListener { /* consume inside taps */ }
     }
 
     fun applyPalette(p: ControlCenterPalette) {
@@ -154,25 +193,65 @@ class ControlCenterExpandedModal(
     fun open(type: ControlType, tileOriginInRoot: RectF) {
         activeType = type
         originRect.set(tileOriginInRoot)
+        dragOffsetY = 0f
+        swipingDismiss = false
+
+        useCardShell = type !in setOf(ControlType.BRIGHTNESS, ControlType.VOLUME, ControlType.FLASHLIGHT)
+
+        cardHost.removeAllViews()
+        framelessHost.removeAllViews()
+        contentBox.removeAllViews()
+        connectivityRowRefreshers.clear()
+
+        if (useCardShell) {
+            cardHost.visibility = VISIBLE
+            framelessHost.visibility = GONE
+            contentBox.setPadding((18f * dens).roundToInt(), (18f * dens).roundToInt(), (18f * dens).roundToInt(), (18f * dens).roundToInt())
+            cardHost.addView(contentBox)
+        } else {
+            cardHost.visibility = GONE
+            framelessHost.visibility = VISIBLE
+            contentBox.setPadding(0, 0, 0, 0)
+            framelessHost.addView(contentBox)
+        }
+
         buildContentFor(type)
         visibility = VISIBLE
-        val maxW = min((362f * dens).roundToInt(), max((240f * dens).roundToInt(), (width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels) - (36f * dens).roundToInt()))
-        (cardHost.layoutParams as LayoutParams).width = maxW
-        cardHost.requestLayout()
+
+        val screenW = width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
+        val targetW = if (useCardShell) {
+            min((336f * dens).roundToInt(), max((250f * dens).roundToInt(), screenW - (40f * dens).roundToInt()))
+        } else {
+            min((348f * dens).roundToInt(), max((260f * dens).roundToInt(), screenW - (32f * dens).roundToInt()))
+        }
+        (morphStage.layoutParams as LayoutParams).width = targetW
+        morphStage.requestLayout()
 
         targetProg = 1f
         if (prog < 0.02f) {
-            prog = 0.04f
-            progVel = 1.6f
+            prog = 0.05f
+            progVel = 2.0f
         }
         applyMorphTransform()
         startSpring()
     }
 
-    fun close() {
+    fun close(vyPxPerSec: Float = 0f) {
         if (visibility != VISIBLE) return
         targetProg = 0f
+        if (abs(vyPxPerSec) > 160f * dens) {
+            progVel = min(progVel, -abs(vyPxPerSec / (900f * dens)).coerceIn(0.4f, 3.2f))
+        }
+        startSpring()
+    }
+
+    private fun finishCloseCleanup() {
+        visibility = GONE
+        activeType = null
+        dragOffsetY = 0f
+        swipingDismiss = false
         onTimerRefresh = null
+        connectivityRowRefreshers.clear()
         mediaTitleTv = null
         mediaSubTv = null
         mediaArtIv = null
@@ -180,17 +259,17 @@ class ControlCenterExpandedModal(
         mediaSeekView = null
         lastModalArtKey = null
         lastModalArtBmp = null
-        startSpring()
+        cardHost.removeAllViews()
+        framelessHost.removeAllViews()
+        contentBox.removeAllViews()
+        onModalProgressChanged(0f)
     }
-
-    private var lastModalArtKey: String? = null
-    private var lastModalArtBmp: Bitmap? = null
 
     fun syncMediaState(track: TrackInfo, art: Bitmap?, playing: Boolean, posSec: Double, durSec: Double) {
         if (activeType != ControlType.MEDIA || visibility != VISIBLE) return
         mediaTitleTv?.text = track.title
         mediaSubTv?.text = track.artist
-        mediaPlayBtn?.text = if (playing) "⏸ إيقاف مؤقت" else "▶ تشغيل"
+        mediaPlayBtn?.text = if (playing) "⏸" else "▶"
         mediaArtIv?.let { iv ->
             val key = "${track.title}|${track.c1}|${art != null}"
             if (art != null) {
@@ -200,7 +279,7 @@ class ControlCenterExpandedModal(
                     lastModalArtKey = key
                 }
             } else if (lastModalArtKey != key) {
-                val sz = (78f * dens).roundToInt()
+                val sz = (92f * dens).roundToInt()
                 val bmp = Bitmap.createBitmap(sz, sz, Bitmap.Config.ARGB_8888)
                 val c = Canvas(bmp)
                 val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -234,48 +313,170 @@ class ControlCenterExpandedModal(
     }
 
     private fun applyMorphTransform() {
-        val t = prog.coerceIn(0f, 1.09f)
+        val t = prog.coerceIn(0f, 1.11f)
         val clamped = t.coerceIn(0f, 1f)
         val w = max(1, width).toFloat()
         val h = max(1, height).toFloat()
         val originCx = if (originRect.width() > 4f) originRect.centerX() else w * 0.5f
         val originCy = if (originRect.height() > 4f) originRect.centerY() else h * 0.5f
-        val cardW = max(1f, cardHost.width.toFloat().takeIf { it > 10f } ?: (320f * dens))
-        val cardH = max(1f, cardHost.height.toFloat().takeIf { it > 10f } ?: (340f * dens))
+        val stageW = max(1f, morphStage.width.toFloat().takeIf { it > 10f } ?: (328f * dens))
+        val stageH = max(1f, morphStage.height.toFloat().takeIf { it > 10f } ?: (380f * dens))
         val targetCx = w * 0.5f
         val targetCy = h * 0.5f
 
-        val startScaleX = if (originRect.width() > 8f) (originRect.width() / cardW).coerceIn(0.20f, 0.85f) else 0.42f
-        val startScaleY = if (originRect.height() > 8f) (originRect.height() / cardH).coerceIn(0.20f, 0.85f) else 0.42f
+        val startScaleX = if (originRect.width() > 8f) (originRect.width() / stageW).coerceIn(0.18f, 0.85f) else 0.36f
+        val startScaleY = if (originRect.height() > 8f) (originRect.height() / stageH).coerceIn(0.18f, 0.85f) else 0.36f
         val scX = startScaleX + (1f - startScaleX) * t
         val scY = startScaleY + (1f - startScaleY) * t
 
-        cardHost.scaleX = scX.coerceIn(0.18f, 1.08f)
-        cardHost.scaleY = scY.coerceIn(0.18f, 1.08f)
-        cardHost.translationX = (originCx - targetCx) * (1f - t)
-        cardHost.translationY = (originCy - targetCy) * (1f - t)
-        cardHost.alpha = (clamped / 0.35f).coerceIn(0f, 1f)
-        cardHost.invalidate()
+        val dismissDragScale = (1f - (abs(dragOffsetY) / (820f * dens))).coerceIn(0.84f, 1f)
+        morphStage.scaleX = (scX * dismissDragScale).coerceIn(0.16f, 1.10f)
+        morphStage.scaleY = (scY * dismissDragScale).coerceIn(0.16f, 1.10f)
+        morphStage.translationX = (originCx - targetCx) * (1f - t)
+        morphStage.translationY = (originCy - targetCy) * (1f - t) + dragOffsetY
+        morphStage.alpha = (clamped / 0.28f).coerceIn(0f, 1f)
+
+        val backdropFrac = (clamped * (1f - (abs(dragOffsetY) / (440f * dens)).coerceIn(0f, 0.7f))).coerceIn(0f, 1f)
+        onModalProgressChanged(backdropFrac)
+        if (useCardShell) cardHost.invalidate()
     }
 
     override fun onDraw(canvas: Canvas) {
-        if (prog <= 0.004f) return
-        val a = (prog.coerceIn(0f, 1f) * 142f).roundToInt().coerceIn(0, 180)
-        scrimPaint.color = Color.argb(a, 6, 8, 14)
+        if (prog <= 0.004f || width <= 0 || height <= 0) return
+        val clamped = prog.coerceIn(0f, 1f)
+        val dragFade = (1f - (abs(dragOffsetY) / (460f * dens)).coerceIn(0f, 0.65f))
+        val ease = (clamped * dragFade).let { it * it * (3f - 2f * it) }
+
+        val blurBmp = backdrop.blurredBitmap
+        if (blurBmp != null) {
+            val bw = max(1f, blurBmp.width.toFloat())
+            val bh = max(1f, blurBmp.height.toFloat())
+            val sc = max(width / bw, height / bh)
+            wallMatrix.reset()
+            wallMatrix.setScale(sc, sc)
+            wallMatrix.postTranslate((width - bw * sc) * 0.5f, (height - bh * sc) * 0.5f)
+            blurPaint.alpha = (ease * 244f).roundToInt().coerceIn(0, 255)
+            canvas.drawBitmap(blurBmp, wallMatrix, blurPaint)
+            blurPaint.alpha = 255
+        }
+
+        val scrimA = (ease * (if (palette.isLightWall) 152f else 132f)).roundToInt().coerceIn(0, 190)
+        scrimPaint.color = Color.argb(
+            scrimA,
+            Color.red(palette.scrimColor),
+            Color.green(palette.scrimColor),
+            Color.blue(palette.scrimColor)
+        )
         canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), scrimPaint)
     }
 
+    override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
+        if (visibility != VISIBLE) return false
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                dragPtrId = ev.getPointerId(0)
+                downRawX = ev.rawX
+                downRawY = ev.rawY
+                swipingDismiss = false
+                vt?.recycle()
+                vt = VelocityTracker.obtain().also {
+                    val c = MotionEvent.obtain(ev)
+                    c.offsetLocation(ev.rawX - ev.x, ev.rawY - ev.y)
+                    it.addMovement(c)
+                    c.recycle()
+                }
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val c = MotionEvent.obtain(ev)
+                c.offsetLocation(ev.rawX - ev.x, ev.rawY - ev.y)
+                vt?.addMovement(c)
+                c.recycle()
+                val dy = ev.rawY - downRawY
+                val dx = ev.rawX - downRawX
+                if (abs(dy) > touchSlop * 1.4f && abs(dy) > abs(dx) * 1.35f) {
+                    swipingDismiss = true
+                    return true
+                }
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                vt?.recycle()
+                vt = null
+                dragPtrId = MotionEvent.INVALID_POINTER_ID
+            }
+        }
+        return super.onInterceptTouchEvent(ev)
+    }
+
+    override fun onTouchEvent(ev: MotionEvent): Boolean {
+        if (visibility != VISIBLE) return false
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                dragPtrId = ev.getPointerId(0)
+                downRawX = ev.rawX
+                downRawY = ev.rawY
+                dragOffsetY = 0f
+                swipingDismiss = false
+                vt?.recycle()
+                vt = VelocityTracker.obtain().also {
+                    val c = MotionEvent.obtain(ev)
+                    c.offsetLocation(ev.rawX - ev.x, ev.rawY - ev.y)
+                    it.addMovement(c)
+                    c.recycle()
+                }
+                return true
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val c = MotionEvent.obtain(ev)
+                c.offsetLocation(ev.rawX - ev.x, ev.rawY - ev.y)
+                vt?.addMovement(c)
+                c.recycle()
+                val dy = ev.rawY - downRawY
+                val dx = ev.rawX - downRawX
+                if (!swipingDismiss && abs(dy) > touchSlop * 1.3f && abs(dy) > abs(dx) * 1.2f) {
+                    swipingDismiss = true
+                }
+                if (swipingDismiss) {
+                    dragOffsetY = dy * 0.78f
+                    applyMorphTransform()
+                    invalidate()
+                }
+                return true
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                vt?.computeCurrentVelocity(1000)
+                val vy = vt?.yVelocity ?: 0f
+                vt?.recycle()
+                vt = null
+                dragPtrId = MotionEvent.INVALID_POINTER_ID
+                if (swipingDismiss) {
+                    swipingDismiss = false
+                    if (abs(dragOffsetY) > 74f * dens || abs(vy) > 480f * dens) {
+                        onHaptic("tick")
+                        close(vy)
+                    } else {
+                        dragOffsetY = 0f
+                        applyMorphTransform()
+                        invalidate()
+                    }
+                } else if (ev.actionMasked == MotionEvent.ACTION_UP &&
+                    abs(ev.rawY - downRawY) < touchSlop && abs(ev.rawX - downRawX) < touchSlop
+                ) {
+                    onHaptic("tick")
+                    close()
+                }
+                return true
+            }
+        }
+        return super.onTouchEvent(ev)
+    }
+
     private fun buildContentFor(type: ControlType) {
-        contentBox.removeAllViews()
         onTimerRefresh = null
         mediaTitleTv = null
         mediaSubTv = null
         mediaArtIv = null
         mediaPlayBtn = null
         mediaSeekView = null
-
-        val header = makeHeaderRow(type.titleAr)
-        contentBox.addView(header)
 
         when (type) {
             ControlType.CONNECTIVITY -> buildConnectivityDetail()
@@ -292,147 +493,177 @@ class ControlCenterExpandedModal(
         }
     }
 
-    private fun makeHeaderRow(title: String, badgeText: String? = null): FrameLayout {
-        return FrameLayout(context).apply {
-            layoutDirection = LAYOUT_DIRECTION_RTL
-            layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = (14f * dens).roundToInt()
+    private fun makeFloatingTitle(title: String, subtitle: String? = null, bottomGapDp: Float = 16f): LinearLayout {
+        return LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = (bottomGapDp * dens).roundToInt()
             }
-            val tv = TextView(context).apply {
+            addView(TextView(context).apply {
                 text = title
                 setTextColor(Color.WHITE)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
                 typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-                layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.START or Gravity.CENTER_VERTICAL)
+                setShadowLayer(4f * dens, 0f, 1f * dens, Color.argb(90, 0, 0, 0))
+            })
+            if (subtitle != null) {
+                addView(TextView(context).apply {
+                    text = subtitle
+                    setTextColor(Color.argb(200, 255, 255, 255))
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                    typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                })
             }
-            val closeChip = TextView(context).apply {
-                text = badgeText ?: "✕"
-                setTextColor(Color.argb(225, 255, 255, 255))
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-                gravity = Gravity.CENTER
-                setPadding((11f * dens).roundToInt(), (5f * dens).roundToInt(), (11f * dens).roundToInt(), (5f * dens).roundToInt())
-                background = GradientDrawable().apply {
-                    setColor(Color.argb(38, 255, 255, 255))
-                    cornerRadius = 999f
-                }
-                layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.END or Gravity.CENTER_VERTICAL)
-                setOnClickListener {
-                    onHaptic("tick")
-                    close()
-                }
-            }
-            addView(tv)
-            addView(closeChip)
         }
     }
 
+    // ─────────────── iOS 18/26 Connectivity Glass List (NO boxy inner tiles!) ───────────────
     private fun buildConnectivityDetail() {
-        val items = listOf(
-            QuadSpec(ControlType.AIRPLANE, "وضع الطيران", if (bridge.isAirplaneModeOn()) "مفعّل" else "متوقف", bridge.isAirplaneModeOn(), palette.orangeAccent) {
+        val specs = listOf(
+            ConnRowSpec(ControlType.AIRPLANE, "وضع الطيران", { if (bridge.isAirplaneModeOn()) "مفعّل" else "متوقف" }, { bridge.isAirplaneModeOn() }, palette.orangeAccent) {
                 bridge.openAirplaneSettings()
             },
-            QuadSpec(ControlType.CELLULAR, "البيانات الخلوية", bridge.cellularStatusLabel(), bridge.isCellularConnected(), palette.greenAccent) {
-                bridge.openCellularPanel()
-            },
-            QuadSpec(ControlType.WIFI, "Wi-Fi", bridge.wifiStatusLabel(), bridge.isWifiEnabled(), palette.blueAccent) {
+            ConnRowSpec(ControlType.WIFI, "Wi-Fi", { bridge.wifiStatusLabel() }, { bridge.isWifiEnabled() }, palette.blueAccent) {
                 bridge.toggleWifiOrPanel()
             },
-            QuadSpec(ControlType.BLUETOOTH, "البلوتوث", bridge.bluetoothStatusLabel(), bridge.isBluetoothEnabled(), palette.blueAccent) {
+            ConnRowSpec(ControlType.CELLULAR, "البيانات الخلوية", { bridge.cellularStatusLabel() }, { bridge.isCellularConnected() }, palette.greenAccent) {
+                bridge.openCellularPanel()
+            },
+            ConnRowSpec(ControlType.BLUETOOTH, "البلوتوث", { bridge.bluetoothStatusLabel() }, { bridge.isBluetoothEnabled() }, palette.blueAccent) {
                 bridge.toggleBluetoothOrSettings()
             },
-            QuadSpec(ControlType.HOTSPOT, "نقطة الاتصال", "إدارة المشاركة", false, palette.greenAccent) {
+            ConnRowSpec(ControlType.HOTSPOT, "نقطة الاتصال", { "مشاركة الشبكة لاسلكياً" }, { false }, palette.greenAccent) {
                 bridge.openHotspotSettings()
             },
-            QuadSpec(ControlType.LOCATION, "الموقع GPS", if (bridge.isLocationEnabled()) "مفعّل" else "متوقف", bridge.isLocationEnabled(), palette.cyanAccent) {
+            ConnRowSpec(ControlType.LOCATION, "خدمات الموقع", { if (bridge.isLocationEnabled()) "مفعّل" else "متوقف" }, { bridge.isLocationEnabled() }, palette.cyanAccent) {
                 bridge.openLocationSettings()
             }
         )
 
-        for (r in 0 until 3) {
-            val row = LinearLayout(context).apply {
-                orientation = LinearLayout.HORIZONTAL
-                layoutDirection = LAYOUT_DIRECTION_RTL
-                layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                    if (r > 0) topMargin = (10f * dens).roundToInt()
-                }
-            }
-            for (c in 0 until 2) {
-                val spec = items[r * 2 + c]
-                val card = makeConnectivityCard(spec).apply {
-                    layoutParams = LinearLayout.LayoutParams(0, (92f * dens).roundToInt(), 1f).apply {
-                        if (c == 0) marginEnd = (10f * dens).roundToInt()
+        for ((idx, spec) in specs.withIndex()) {
+            if (idx > 0) {
+                val divider = View(context).apply {
+                    setBackgroundColor(Color.argb(26, 255, 255, 255))
+                    layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, max(1, (0.65f * dens).roundToInt())).apply {
+                        marginStart = (56f * dens).roundToInt()
                     }
                 }
-                row.addView(card)
+                contentBox.addView(divider)
             }
-            contentBox.addView(row)
+            contentBox.addView(makeConnectivityRow(spec))
         }
     }
 
-    private data class QuadSpec(
+    private data class ConnRowSpec(
         val type: ControlType,
         val title: String,
-        val sub: String,
-        val active: Boolean,
+        val statusFn: () -> String,
+        val activeFn: () -> Boolean,
         val accent: Int,
         val onTap: () -> Unit
     )
 
-    private fun makeConnectivityCard(spec: QuadSpec): View {
-        return LinearLayout(context).apply {
+    private fun makeConnectivityRow(spec: ConnRowSpec): View {
+        val row = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutDirection = LAYOUT_DIRECTION_RTL
+            setPadding((6f * dens).roundToInt(), (10f * dens).roundToInt(), (6f * dens).roundToInt(), (10f * dens).roundToInt())
+            layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, (62f * dens).roundToInt())
+        }
+
+        var activeNow = spec.activeFn()
+        val badgeView = object : View(context) {
+            private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+            override fun onDraw(canvas: Canvas) {
+                val cx = width * 0.5f
+                val cy = height * 0.5f
+                val rad = min(width, height) * 0.5f
+                p.color = if (activeNow) spec.accent else Color.argb(44, 255, 255, 255)
+                canvas.drawCircle(cx, cy, rad, p)
+                iconDrawer.drawIcon(canvas, spec.type, cx, cy, rad * 1.12f, Color.WHITE, activeNow, 1f, Color.WHITE)
+            }
+        }.apply {
+            val sz = (42f * dens).roundToInt()
+            layoutParams = LinearLayout.LayoutParams(sz, sz).apply { marginEnd = (14f * dens).roundToInt() }
+        }
+
+        val textCol = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL or Gravity.CENTER_VERTICAL
-            setPadding((10f * dens).roundToInt(), (10f * dens).roundToInt(), (10f * dens).roundToInt(), (10f * dens).roundToInt())
-            background = GradientDrawable().apply {
-                setColor(Color.argb(34, 255, 255, 255))
-                cornerRadius = 20f * dens
-                setStroke((0.8f * dens).roundToInt(), Color.argb(38, 255, 255, 255))
-            }
-            val iconCircle = object : View(context) {
-                private val bgP = Paint(Paint.ANTI_ALIAS_FLAG)
-                override fun onDraw(canvas: Canvas) {
-                    val cx = width * 0.5f
-                    val cy = height * 0.5f
-                    val rad = min(width, height) * 0.5f
-                    bgP.color = if (spec.active) spec.accent else Color.argb(46, 255, 255, 255)
-                    canvas.drawCircle(cx, cy, rad, bgP)
-                    iconDrawer.drawIcon(canvas, spec.type, cx, cy, rad * 1.15f, Color.WHITE, spec.active, 0.7f, Color.WHITE)
+            layoutParams = LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val titleTv = TextView(context).apply {
+            text = spec.title
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            isSingleLine = true
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        val subTv = TextView(context).apply {
+            text = spec.statusFn()
+            setTextColor(if (activeNow) Color.argb(230, 255, 255, 255) else Color.argb(165, 255, 255, 255))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            isSingleLine = true
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        textCol.addView(titleTv)
+        textCol.addView(subTv)
+
+        val statusPill = TextView(context).apply {
+            text = if (activeNow) "نشط" else "›"
+            setTextColor(if (activeNow) Color.WHITE else Color.argb(150, 255, 255, 255))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, if (activeNow) 11f else 18f)
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            if (activeNow) {
+                setPadding((10f * dens).roundToInt(), (4f * dens).roundToInt(), (10f * dens).roundToInt(), (4f * dens).roundToInt())
+                background = GradientDrawable().apply {
+                    setColor(Color.argb(46, 255, 255, 255))
+                    cornerRadius = 999f
                 }
-            }.apply {
-                val sz = (40f * dens).roundToInt()
-                layoutParams = LinearLayout.LayoutParams(sz, sz)
-            }
-            val tTv = TextView(context).apply {
-                text = spec.title
-                setTextColor(Color.WHITE)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-                maxLines = 1
-                ellipsize = TextUtils.TruncateAt.END
-                layoutParams = LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
-                    topMargin = (5f * dens).roundToInt()
-                }
-            }
-            val sTv = TextView(context).apply {
-                text = spec.sub
-                setTextColor(Color.argb(180, 255, 255, 255))
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
-                maxLines = 1
-                ellipsize = TextUtils.TruncateAt.END
-            }
-            addView(iconCircle)
-            addView(tTv)
-            addView(sTv)
-            setOnClickListener {
-                onHaptic("pop")
-                springPop(this)
-                spec.onTap()
-                onRequestRefreshTiles()
             }
         }
+
+        val refreshRow = {
+            activeNow = spec.activeFn()
+            subTv.text = spec.statusFn()
+            subTv.setTextColor(if (activeNow) Color.argb(230, 255, 255, 255) else Color.argb(165, 255, 255, 255))
+            if (activeNow) {
+                statusPill.text = "نشط"
+                statusPill.setTextColor(Color.WHITE)
+                statusPill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                statusPill.setPadding((10f * dens).roundToInt(), (4f * dens).roundToInt(), (10f * dens).roundToInt(), (4f * dens).roundToInt())
+                statusPill.background = GradientDrawable().apply {
+                    setColor(Color.argb(46, 255, 255, 255))
+                    cornerRadius = 999f
+                }
+            } else {
+                statusPill.text = "›"
+                statusPill.setTextColor(Color.argb(150, 255, 255, 255))
+                statusPill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+                statusPill.background = null
+                statusPill.setPadding(0, 0, 0, 0)
+            }
+            badgeView.invalidate()
+        }
+        connectivityRowRefreshers.add(refreshRow)
+
+        row.addView(badgeView)
+        row.addView(textCol)
+        row.addView(statusPill)
+        row.setOnClickListener {
+            onHaptic("pop")
+            springPop(row)
+            spec.onTap()
+            connectivityRowRefreshers.forEach { it() }
+            onRequestRefreshTiles()
+        }
+        return row
     }
 
+    // ─────────────── iOS Media Expanded Liquid Glass Card ───────────────
     private fun buildMediaDetail() {
         val top = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -441,13 +672,13 @@ class ControlCenterExpandedModal(
             layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
         }
         val artIv = ImageView(context).apply {
-            val s = (76f * dens).roundToInt()
+            val s = (86f * dens).roundToInt()
             layoutParams = LinearLayout.LayoutParams(s, s).apply { marginEnd = (14f * dens).roundToInt() }
             scaleType = ImageView.ScaleType.CENTER_CROP
             clipToOutline = true
             outlineProvider = object : android.view.ViewOutlineProvider() {
                 override fun getOutline(v: View, outline: android.graphics.Outline) {
-                    outline.setRoundRect(0, 0, v.width, v.height, 16f * dens)
+                    outline.setRoundRect(0, 0, v.width, v.height, 20f * dens)
                 }
             }
         }
@@ -459,14 +690,14 @@ class ControlCenterExpandedModal(
         }
         val titleTv = TextView(context).apply {
             setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16.5f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
             isSingleLine = true
             ellipsize = TextUtils.TruncateAt.END
         }
         val subTv = TextView(context).apply {
-            setTextColor(Color.argb(190, 255, 255, 255))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setTextColor(Color.argb(195, 255, 255, 255))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
             isSingleLine = true
             ellipsize = TextUtils.TruncateAt.END
         }
@@ -482,12 +713,13 @@ class ControlCenterExpandedModal(
             context = context,
             horizontal = true,
             initial = 0.25f,
-            fillColor = Color.WHITE,
-            trackColor = Color.argb(46, 255, 255, 255),
+            fillColor = Color.argb(232, 248, 250, 255),
+            trackColor = Color.argb(40, 255, 255, 255),
             onChange = { r -> media.seekRatio(r) }
         ).apply {
-            layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, (22f * dens).roundToInt()).apply {
-                topMargin = (14f * dens).roundToInt()
+            layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, (14f * dens).roundToInt()).apply {
+                topMargin = (18f * dens).roundToInt()
+                bottomMargin = (6f * dens).roundToInt()
             }
         }
         mediaSeekView = seek
@@ -502,6 +734,7 @@ class ControlCenterExpandedModal(
             text = "0:00"
             setTextColor(Color.argb(175, 255, 255, 255))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            fontFeatureSettings = "tnum"
             layoutParams = LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
         }
         val tRem = TextView(context).apply {
@@ -509,6 +742,7 @@ class ControlCenterExpandedModal(
             gravity = Gravity.END
             setTextColor(Color.argb(175, 255, 255, 255))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            fontFeatureSettings = "tnum"
             layoutParams = LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
         }
         mediaTimeCurTv = tCur
@@ -522,25 +756,27 @@ class ControlCenterExpandedModal(
             gravity = Gravity.CENTER
             layoutDirection = LAYOUT_DIRECTION_LTR
             layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                topMargin = (14f * dens).roundToInt()
+                topMargin = (16f * dens).roundToInt()
             }
         }
-        val prevBtn = makeActionChip("⏮ السابق", false) {
+        val prevBtn = makeActionChip("⏮", false) {
             onHaptic("pop")
             media.prev()
         }
-        val playBtn = makeActionChip(if (media.isPlaying()) "⏸ إيقاف" else "▶ تشغيل", true) {
+        val playBtn = makeActionChip(if (media.isPlaying()) "⏸" else "▶", true) {
             onHaptic("pop")
             media.togglePlay()
+        }.apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
         }
         mediaPlayBtn = playBtn
-        val nextBtn = makeActionChip("التالي ⏭", false) {
+        val nextBtn = makeActionChip("⏭", false) {
             onHaptic("pop")
             media.next()
         }
-        ctrlRow.addView(prevBtn, LinearLayout.LayoutParams(0, (44f * dens).roundToInt(), 1f).apply { marginEnd = (8f * dens).roundToInt() })
-        ctrlRow.addView(playBtn, LinearLayout.LayoutParams(0, (44f * dens).roundToInt(), 1.35f).apply { marginEnd = (8f * dens).roundToInt() })
-        ctrlRow.addView(nextBtn, LinearLayout.LayoutParams(0, (44f * dens).roundToInt(), 1f))
+        ctrlRow.addView(prevBtn, LinearLayout.LayoutParams(0, (48f * dens).roundToInt(), 1f).apply { marginEnd = (10f * dens).roundToInt() })
+        ctrlRow.addView(playBtn, LinearLayout.LayoutParams(0, (52f * dens).roundToInt(), 1.35f).apply { marginEnd = (10f * dens).roundToInt() })
+        ctrlRow.addView(nextBtn, LinearLayout.LayoutParams(0, (48f * dens).roundToInt(), 1f))
         contentBox.addView(ctrlRow)
 
         val volRow = LinearLayout(context).apply {
@@ -548,7 +784,7 @@ class ControlCenterExpandedModal(
             gravity = Gravity.CENTER_VERTICAL
             layoutDirection = LAYOUT_DIRECTION_LTR
             layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                topMargin = (14f * dens).roundToInt()
+                topMargin = (16f * dens).roundToInt()
             }
         }
         val spkGlyph = makeSmallIconView(ControlType.VOLUME, Color.argb(215, 255, 255, 255), 0.7f)
@@ -556,18 +792,18 @@ class ControlCenterExpandedModal(
             context = context,
             horizontal = true,
             initial = bridge.readStream01(AudioManager.STREAM_MUSIC),
-            fillColor = Color.WHITE,
-            trackColor = Color.argb(42, 255, 255, 255),
+            fillColor = Color.argb(230, 248, 250, 255),
+            trackColor = Color.argb(38, 255, 255, 255),
             onChange = { r ->
                 bridge.setStream01Async(AudioManager.STREAM_MUSIC, r)
                 onRequestRefreshTiles()
             }
         ).apply {
-            layoutParams = LinearLayout.LayoutParams(0, (28f * dens).roundToInt(), 1f).apply {
+            layoutParams = LinearLayout.LayoutParams(0, (24f * dens).roundToInt(), 1f).apply {
                 marginStart = (10f * dens).roundToInt()
             }
         }
-        volRow.addView(spkGlyph, LinearLayout.LayoutParams((24f * dens).roundToInt(), (24f * dens).roundToInt()))
+        volRow.addView(spkGlyph, LinearLayout.LayoutParams((22f * dens).roundToInt(), (22f * dens).roundToInt()))
         volRow.addView(volSlider)
         contentBox.addView(volRow)
 
@@ -577,40 +813,40 @@ class ControlCenterExpandedModal(
             onCloseHostControlCenter()
             bridge.openMusicLibraryShortcut()
         }.apply {
-            layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, (42f * dens).roundToInt()).apply {
-                topMargin = (12f * dens).roundToInt()
+            layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, (44f * dens).roundToInt()).apply {
+                topMargin = (14f * dens).roundToInt()
             }
         }
         contentBox.addView(libBtn)
         media.emit()
     }
 
+    // ─────────────── FRAMELESS Floating iOS Brightness Capsule + Circle Pills ───────────────
     private fun buildBrightnessDetail() {
         val pctBadge = TextView(context).apply {
             text = "${(bridge.readBrightness01() * 100f).roundToInt()}%"
-            setTextColor(Color.argb(220, 255, 255, 255))
+            setTextColor(Color.argb(225, 255, 255, 255))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-            gravity = Gravity.CENTER
-            layoutParams = LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = (10f * dens).roundToInt()
-            }
+            fontFeatureSettings = "tnum"
         }
-        contentBox.addView(pctBadge)
+        val hdr = makeFloatingTitle("سطوع الشاشة", bottomGapDp = 6f)
+        hdr.addView(pctBadge)
+        contentBox.addView(hdr)
 
         val bigCapsule = ModalVerticalCapsule(
             context = context,
             type = ControlType.BRIGHTNESS,
             initial = bridge.readBrightness01(),
-            accentOnFill = palette.orangeAccent,
-            iconDrawer = iconDrawer
+            accentOnFill = palette.orangeAccent
         ) { frac ->
             pctBadge.text = "${(frac * 100f).roundToInt()}%"
             bridge.setBrightness01(frac)
             onRequestRefreshTiles()
         }.apply {
-            layoutParams = LinearLayout.LayoutParams((114f * dens).roundToInt(), (246f * dens).roundToInt()).apply {
-                bottomMargin = (16f * dens).roundToInt()
+            layoutParams = LinearLayout.LayoutParams((124f * dens).roundToInt(), (286f * dens).roundToInt()).apply {
+                topMargin = (8f * dens).roundToInt()
+                bottomMargin = (24f * dens).roundToInt()
             }
         }
         contentBox.addView(bigCapsule)
@@ -621,46 +857,46 @@ class ControlCenterExpandedModal(
             layoutDirection = LAYOUT_DIRECTION_RTL
             layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
         }
-        lateinit var eyeBtn: TextView
-        eyeBtn = makeActionChip(if (bridge.eyeComfortOn) "راحة العين ✓" else "راحة العين", bridge.eyeComfortOn) {
+        var eyeActive = bridge.eyeComfortOn
+        val eyePill = makeFloatingCircleButton(ControlType.DARK_MODE, "راحة العين", palette.orangeAccent, { eyeActive }) {
             onHaptic("pop")
-            val on = bridge.toggleEyeComfort()
-            styleActionChip(eyeBtn, on)
-            eyeBtn.text = if (on) "راحة العين ✓" else "راحة العين"
+            eyeActive = bridge.toggleEyeComfort()
             onRequestRefreshTiles()
         }
-        lateinit var autoBtn: TextView
-        autoBtn = makeActionChip(if (bridge.isAutoBrightness()) "سطوع تلقائي ✓" else "سطوع تلقائي", bridge.isAutoBrightness()) {
+        var autoActive = bridge.isAutoBrightness()
+        val autoPill = makeFloatingCircleButton(ControlType.BRIGHTNESS, "تلقائي", palette.blueAccent, { autoActive }) {
             onHaptic("pop")
-            val on = bridge.toggleAutoBrightness()
-            styleActionChip(autoBtn, on)
-            autoBtn.text = if (on) "سطوع تلقائي ✓" else "سطوع تلقائي"
+            autoActive = bridge.toggleAutoBrightness()
             bigCapsule.setLevel(bridge.readBrightness01())
             onRequestRefreshTiles()
         }
-        val dispBtn = makeActionChip("الشاشة", false) {
+        val dispPill = makeFloatingCircleButton(ControlType.LOCK_CUSTOMIZE, "الشاشة", palette.purpleAccent, { false }) {
             onHaptic("tick")
             bridge.openDisplaySettings()
         }
-        row.addView(eyeBtn, LinearLayout.LayoutParams(0, (42f * dens).roundToInt(), 1f).apply { marginEnd = (6f * dens).roundToInt() })
-        row.addView(autoBtn, LinearLayout.LayoutParams(0, (42f * dens).roundToInt(), 1f).apply { marginEnd = (6f * dens).roundToInt() })
-        row.addView(dispBtn, LinearLayout.LayoutParams(0, (42f * dens).roundToInt(), 0.85f))
+
+        row.addView(eyePill, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+        row.addView(autoPill, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+        row.addView(dispPill, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
         contentBox.addView(row)
 
         if (!bridge.canWriteSystemSettings()) {
-            val permPill = makeActionChip("منح إذن تعديل السطوع على كل النظام", false) {
+            val permPill = makeActionChip("منح إذن سطوع النظام", false) {
                 onHaptic("pop")
                 bridge.openWriteSettingsPermission()
             }.apply {
-                layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, (40f * dens).roundToInt()).apply {
-                    topMargin = (10f * dens).roundToInt()
+                layoutParams = LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, (40f * dens).roundToInt()).apply {
+                    topMargin = (18f * dens).roundToInt()
                 }
             }
             contentBox.addView(permPill)
         }
     }
 
+    // ─────────────── FRAMELESS Floating iOS Volume Capsules ───────────────
     private fun buildVolumeDetail() {
+        contentBox.addView(makeFloatingTitle("مستوى الصوت", bottomGapDp = 18f))
+
         val streams = listOf(
             Triple("الوسائط", AudioManager.STREAM_MUSIC, palette.blueAccent),
             Triple("الرنين", AudioManager.STREAM_RING, palette.greenAccent),
@@ -671,7 +907,7 @@ class ControlCenterExpandedModal(
             gravity = Gravity.CENTER
             layoutDirection = LAYOUT_DIRECTION_RTL
             layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = (14f * dens).roundToInt()
+                bottomMargin = (20f * dens).roundToInt()
             }
         }
         for ((idx, spec) in streams.withIndex()) {
@@ -679,38 +915,38 @@ class ControlCenterExpandedModal(
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER_HORIZONTAL
                 layoutParams = LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply {
-                    if (idx < streams.lastIndex) marginEnd = (10f * dens).roundToInt()
+                    if (idx < streams.lastIndex) marginEnd = (12f * dens).roundToInt()
                 }
             }
             val pctTv = TextView(context).apply {
                 text = "${(bridge.readStream01(spec.second) * 100f).roundToInt()}%"
-                setTextColor(Color.argb(215, 255, 255, 255))
+                setTextColor(Color.argb(225, 255, 255, 255))
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
                 typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                fontFeatureSettings = "tnum"
                 layoutParams = LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
-                    bottomMargin = (6f * dens).roundToInt()
+                    bottomMargin = (8f * dens).roundToInt()
                 }
             }
             val cap = ModalVerticalCapsule(
                 context = context,
                 type = ControlType.VOLUME,
                 initial = bridge.readStream01(spec.second),
-                accentOnFill = spec.third,
-                iconDrawer = iconDrawer
+                accentOnFill = spec.third
             ) { frac ->
                 pctTv.text = "${(frac * 100f).roundToInt()}%"
                 bridge.setStream01Async(spec.second, frac)
                 onRequestRefreshTiles()
             }.apply {
-                layoutParams = LinearLayout.LayoutParams((78f * dens).roundToInt(), (216f * dens).roundToInt())
+                layoutParams = LinearLayout.LayoutParams((86f * dens).roundToInt(), (244f * dens).roundToInt())
             }
             val lbl = TextView(context).apply {
                 text = spec.first
                 setTextColor(Color.WHITE)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
                 typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
                 layoutParams = LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
-                    topMargin = (7f * dens).roundToInt()
+                    topMargin = (9f * dens).roundToInt()
                 }
             }
             col.addView(pctTv)
@@ -729,33 +965,33 @@ class ControlCenterExpandedModal(
             muteBtn.text = "وضع الرنين: ${bridge.ringerLabelAr()}"
             onRequestRefreshTiles()
         }
-        contentBox.addView(muteBtn, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, (42f * dens).roundToInt()))
+        contentBox.addView(muteBtn, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, (44f * dens).roundToInt()))
     }
 
+    // ─────────────── FRAMELESS Floating iOS Flashlight Beam ───────────────
     private fun buildFlashlightDetail() {
         activeTorchLevel = if (bridge.isTorchOn()) bridge.torchLevel else 0
         val statusTv = TextView(context).apply {
-            text = if (activeTorchLevel == 0) "المصباح مطفأ" else "مستوى الإضاءة: $activeTorchLevel / 4"
+            text = if (activeTorchLevel == 0) "مطفأ" else "القوة $activeTorchLevel من 4"
             setTextColor(Color.argb(225, 255, 255, 255))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-            layoutParams = LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = (12f * dens).roundToInt()
-            }
         }
-        contentBox.addView(statusTv)
+        val hdr = makeFloatingTitle("المصباح اليدوي", bottomGapDp = 12f)
+        hdr.addView(statusTv)
+        contentBox.addView(hdr)
 
-        val torchBar = TorchBeamSelectorView(context, activeTorchLevel, iconDrawer) { newLevel ->
+        val torchBar = TorchBeamSelectorView(context, activeTorchLevel) { newLevel ->
             if (newLevel != activeTorchLevel) {
                 onHaptic("pop")
                 activeTorchLevel = newLevel
                 bridge.setTorchState(newLevel > 0, max(1, newLevel))
-                statusTv.text = if (newLevel == 0) "المصباح مطفأ" else "مستوى الإضاءة: $newLevel / 4"
+                statusTv.text = if (newLevel == 0) "مطفأ" else "القوة $newLevel من 4"
                 onRequestRefreshTiles()
             }
         }.apply {
-            layoutParams = LinearLayout.LayoutParams((114f * dens).roundToInt(), (256f * dens).roundToInt()).apply {
-                bottomMargin = (14f * dens).roundToInt()
+            layoutParams = LinearLayout.LayoutParams((124f * dens).roundToInt(), (286f * dens).roundToInt()).apply {
+                bottomMargin = (20f * dens).roundToInt()
             }
         }
         contentBox.addView(torchBar)
@@ -767,42 +1003,80 @@ class ControlCenterExpandedModal(
             activeTorchLevel = if (nextOn) max(1, bridge.torchLevel) else 0
             bridge.setTorchState(nextOn, max(1, activeTorchLevel))
             torchBar.setLevel(activeTorchLevel)
-            statusTv.text = if (activeTorchLevel == 0) "المصباح مطفأ" else "مستوى الإضاءة: $activeTorchLevel / 4"
+            statusTv.text = if (activeTorchLevel == 0) "مطفأ" else "القوة $activeTorchLevel من 4"
             styleActionChip(toggleBtn, nextOn)
             toggleBtn.text = if (nextOn) "إطفاء المصباح" else "تشغيل المصباح"
             onRequestRefreshTiles()
         }
-        contentBox.addView(toggleBtn, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, (42f * dens).roundToInt()))
+        contentBox.addView(toggleBtn, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, (44f * dens).roundToInt()))
     }
 
+    // ─────────────── Focus / Timer / Calculator / Mute / Dark Mode ───────────────
     private fun buildFocusDetail() {
         val modes = listOf("عدم الإزعاج", "وضع النوم", "تركيز العمل", "القيادة")
         val isOn = bridge.isFocusOn()
         for ((idx, label) in modes.withIndex()) {
-            val active = isOn && idx == 0
-            val btn = makeActionChip(if (active) "🌙 $label — مفعّل" else "🌙 $label", active).apply {
-                layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, (46f * dens).roundToInt()).apply {
-                    if (idx > 0) topMargin = (8f * dens).roundToInt()
-                }
+            if (idx > 0) {
+                contentBox.addView(View(context).apply {
+                    setBackgroundColor(Color.argb(26, 255, 255, 255))
+                    layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, max(1, (0.65f * dens).roundToInt())).apply {
+                        marginStart = (52f * dens).roundToInt()
+                    }
+                })
             }
-            btn.setOnClickListener {
+            val active = isOn && idx == 0
+            val row = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                layoutDirection = LAYOUT_DIRECTION_RTL
+                setPadding((6f * dens).roundToInt(), (10f * dens).roundToInt(), (6f * dens).roundToInt(), (10f * dens).roundToInt())
+                layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, (60f * dens).roundToInt())
+            }
+            val badge = object : View(context) {
+                private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+                override fun onDraw(canvas: Canvas) {
+                    val r = min(width, height) * 0.5f
+                    p.color = if (active) palette.purpleAccent else Color.argb(44, 255, 255, 255)
+                    canvas.drawCircle(width * 0.5f, height * 0.5f, r, p)
+                    iconDrawer.drawIcon(canvas, ControlType.FOCUS, width * 0.5f, height * 0.5f, r * 1.1f, Color.WHITE, active, 1f, Color.WHITE)
+                }
+            }.apply {
+                val sz = (40f * dens).roundToInt()
+                layoutParams = LinearLayout.LayoutParams(sz, sz).apply { marginEnd = (14f * dens).roundToInt() }
+            }
+            val lbl = TextView(context).apply {
+                text = label
+                setTextColor(Color.WHITE)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f)
+                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                layoutParams = LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
+            }
+            val st = TextView(context).apply {
+                text = if (active) "مفعّل" else "›"
+                setTextColor(if (active) palette.purpleAccent else Color.argb(160, 255, 255, 255))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, if (active) 13f else 18f)
+                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            }
+            row.addView(badge)
+            row.addView(lbl)
+            row.addView(st)
+            row.setOnClickListener {
                 onHaptic("pop")
-                val next = !bridge.isFocusOn()
-                bridge.setFocusOn(next)
+                springPop(row)
+                bridge.setFocusOn(!bridge.isFocusOn())
                 onRequestRefreshTiles()
                 close()
             }
-            contentBox.addView(btn)
+            contentBox.addView(row)
         }
         if (!bridge.hasSystemDndPolicyAccess()) {
-            val permBtn = makeActionChip("ربط مع عدم الإزعاج للنظام", false).apply {
+            val permBtn = makeActionChip("ربط مع عدم الإزعاج للنظام", false) {
+                onHaptic("pop")
+                bridge.openSystemDndPolicySettings()
+            }.apply {
                 layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, (42f * dens).roundToInt()).apply {
                     topMargin = (12f * dens).roundToInt()
                 }
-            }
-            permBtn.setOnClickListener {
-                onHaptic("pop")
-                bridge.openSystemDndPolicySettings()
             }
             contentBox.addView(permBtn)
         }
@@ -812,12 +1086,12 @@ class ControlCenterExpandedModal(
         val bigTime = TextView(context).apply {
             text = bridge.formatTimerMmSs()
             setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 44f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 48f)
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
             fontFeatureSettings = "tnum"
             gravity = Gravity.CENTER
             layoutParams = LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = (12f * dens).roundToInt()
+                bottomMargin = (14f * dens).roundToInt()
             }
         }
         contentBox.addView(bigTime)
@@ -839,7 +1113,7 @@ class ControlCenterExpandedModal(
                     bigTime.text = bridge.formatTimerMmSs()
                     onRequestRefreshTiles()
                 }
-                row.addView(chip, LinearLayout.LayoutParams(0, (40f * dens).roundToInt(), 1f).apply {
+                row.addView(chip, LinearLayout.LayoutParams(0, (42f * dens).roundToInt(), 1f).apply {
                     if (c < 2) marginEnd = (8f * dens).roundToInt()
                 })
             }
@@ -850,7 +1124,7 @@ class ControlCenterExpandedModal(
             orientation = LinearLayout.HORIZONTAL
             layoutDirection = LAYOUT_DIRECTION_RTL
             layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                topMargin = (8f * dens).roundToInt()
+                topMargin = (10f * dens).roundToInt()
             }
         }
         lateinit var startBtn: TextView
@@ -870,8 +1144,8 @@ class ControlCenterExpandedModal(
             bigTime.text = bridge.formatTimerMmSs()
             onRequestRefreshTiles()
         }
-        ctrlRow.addView(startBtn, LinearLayout.LayoutParams(0, (44f * dens).roundToInt(), 1.4f).apply { marginEnd = (8f * dens).roundToInt() })
-        ctrlRow.addView(resetBtn, LinearLayout.LayoutParams(0, (44f * dens).roundToInt(), 1f))
+        ctrlRow.addView(startBtn, LinearLayout.LayoutParams(0, (46f * dens).roundToInt(), 1.4f).apply { marginEnd = (8f * dens).roundToInt() })
+        ctrlRow.addView(resetBtn, LinearLayout.LayoutParams(0, (46f * dens).roundToInt(), 1f))
         contentBox.addView(ctrlRow)
 
         onTimerRefresh = {
@@ -890,13 +1164,13 @@ class ControlCenterExpandedModal(
         val display = TextView(context).apply {
             text = calcDisplayStr
             setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 36f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 40f)
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
             fontFeatureSettings = "tnum"
             gravity = Gravity.END
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.START
-            setPadding((12f * dens).roundToInt(), (8f * dens).roundToInt(), (12f * dens).roundToInt(), (10f * dens).roundToInt())
+            setPadding((10f * dens).roundToInt(), (6f * dens).roundToInt(), (10f * dens).roundToInt(), (10f * dens).roundToInt())
             layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
                 bottomMargin = (8f * dens).roundToInt()
             }
@@ -987,7 +1261,7 @@ class ControlCenterExpandedModal(
                 orientation = LinearLayout.HORIZONTAL
                 layoutDirection = LAYOUT_DIRECTION_LTR
                 layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                    if (ri > 0) topMargin = (7f * dens).roundToInt()
+                    if (ri > 0) topMargin = (8f * dens).roundToInt()
                 }
             }
             for ((ci, key) in r.withIndex()) {
@@ -996,11 +1270,11 @@ class ControlCenterExpandedModal(
                 val btn = TextView(context).apply {
                     text = key
                     setTextColor(Color.WHITE)
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 19f)
                     typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
                     gravity = Gravity.CENTER
                     background = GradientDrawable().apply {
-                        setColor(if (isOp) palette.orangeAccent else Color.argb(44, 255, 255, 255))
+                        setColor(if (isOp) palette.orangeAccent else Color.argb(40, 255, 255, 255))
                         cornerRadius = 999f
                     }
                     setOnClickListener {
@@ -1008,20 +1282,18 @@ class ControlCenterExpandedModal(
                         onKey(key)
                     }
                 }
-                rowView.addView(btn, LinearLayout.LayoutParams(0, (46f * dens).roundToInt(), weight).apply {
-                    if (ci < r.lastIndex) marginEnd = (7f * dens).roundToInt()
+                rowView.addView(btn, LinearLayout.LayoutParams(0, (48f * dens).roundToInt(), weight).apply {
+                    if (ci < r.lastIndex) marginEnd = (8f * dens).roundToInt()
                 })
             }
             contentBox.addView(rowView)
         }
         val sysBtn = makeActionChip("فتح حاسبة الجهاز ↗", false) {
             onHaptic("pop")
-            if (!bridge.openSystemCalculator()) {
-                onHaptic("tick")
-            }
+            if (!bridge.openSystemCalculator()) onHaptic("tick")
         }.apply {
-            layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, (40f * dens).roundToInt()).apply {
-                topMargin = (10f * dens).roundToInt()
+            layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, (42f * dens).roundToInt()).apply {
+                topMargin = (12f * dens).roundToInt()
             }
         }
         contentBox.addView(sysBtn)
@@ -1036,8 +1308,8 @@ class ControlCenterExpandedModal(
         )
         for ((idx, m) in modes.withIndex()) {
             val btn = makeActionChip(m.first, m.third).apply {
-                layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, (46f * dens).roundToInt()).apply {
-                    if (idx > 0) topMargin = (8f * dens).roundToInt()
+                layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, (48f * dens).roundToInt()).apply {
+                    if (idx > 0) topMargin = (9f * dens).roundToInt()
                 }
             }
             btn.setOnClickListener {
@@ -1059,15 +1331,15 @@ class ControlCenterExpandedModal(
             eyeToggle.text = if (on) "راحة العين (دافئ) — مفعّل" else "راحة العين (دافئ) — متوقف"
             onRequestRefreshTiles()
         }
-        contentBox.addView(eyeToggle, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, (46f * dens).roundToInt()))
+        contentBox.addView(eyeToggle, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, (48f * dens).roundToInt()))
 
         val lbl = TextView(context).apply {
             text = "دفء الشاشة: ${(bridge.eyeComfortStrength * 100f).roundToInt()}%"
-            setTextColor(Color.argb(200, 255, 255, 255))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            setTextColor(Color.argb(210, 255, 255, 255))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             layoutParams = LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
                 topMargin = (14f * dens).roundToInt()
-                bottomMargin = (6f * dens).roundToInt()
+                bottomMargin = (8f * dens).roundToInt()
             }
         }
         contentBox.addView(lbl)
@@ -1077,7 +1349,7 @@ class ControlCenterExpandedModal(
             horizontal = true,
             initial = bridge.eyeComfortStrength,
             fillColor = palette.orangeAccent,
-            trackColor = Color.argb(42, 255, 255, 255)
+            trackColor = Color.argb(40, 255, 255, 255)
         ) { frac ->
             bridge.setEyeComfortStrength(frac)
             lbl.text = "دفء الشاشة: ${(bridge.eyeComfortStrength * 100f).roundToInt()}%"
@@ -1091,7 +1363,7 @@ class ControlCenterExpandedModal(
             onHaptic("pop")
             bridge.openDisplaySettings()
         }.apply {
-            layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, (42f * dens).roundToInt()).apply {
+            layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, (44f * dens).roundToInt()).apply {
                 topMargin = (14f * dens).roundToInt()
             }
         }
@@ -1100,10 +1372,10 @@ class ControlCenterExpandedModal(
 
     private fun buildGenericDeviceDetail(type: ControlType) {
         val (statusText, active, actionLabel, onAction) = when (type) {
-            ControlType.WIFI -> QuadDetail(bridge.wifiStatusLabel(), bridge.isWifiEnabled(), "فتح إعدادات Wi-Fi") {
+            ControlType.WIFI -> QuadDetail(bridge.wifiStatusLabel(), bridge.isWifiEnabled(), "إعدادات Wi-Fi") {
                 bridge.toggleWifiOrPanel()
             }
-            ControlType.BLUETOOTH -> QuadDetail(bridge.bluetoothStatusLabel(), bridge.isBluetoothEnabled(), "تبديل / فتح البلوتوث") {
+            ControlType.BLUETOOTH -> QuadDetail(bridge.bluetoothStatusLabel(), bridge.isBluetoothEnabled(), "تبديل / إعدادات البلوتوث") {
                 bridge.toggleBluetoothOrSettings()
             }
             ControlType.CELLULAR -> QuadDetail(bridge.cellularStatusLabel(), bridge.isCellularConnected(), "إدارة البيانات والإنترنت") {
@@ -1112,7 +1384,7 @@ class ControlCenterExpandedModal(
             ControlType.AIRPLANE -> QuadDetail(if (bridge.isAirplaneModeOn()) "وضع الطيران مفعّل" else "وضع الطيران متوقف", bridge.isAirplaneModeOn(), "فتح إعدادات الطيران") {
                 bridge.openAirplaneSettings()
             }
-            ControlType.HOTSPOT -> QuadDetail("مشاركة الإنترنت لاسلكياً", false, "فتح إعدادات نقطة الاتصال") {
+            ControlType.HOTSPOT -> QuadDetail("مشاركة الإنترنت لاسلكياً", false, "فتح نقطة الاتصال") {
                 bridge.openHotspotSettings()
             }
             ControlType.LOCATION -> QuadDetail(if (bridge.isLocationEnabled()) "خدمات الموقع مفعّلة" else "خدمات الموقع متوقفة", bridge.isLocationEnabled(), "فتح إعدادات الموقع") {
@@ -1123,8 +1395,8 @@ class ControlCenterExpandedModal(
             }
             ControlType.BATTERY -> {
                 val b = bridge.readBatterySnapshot()
-                val info = "${b.pct}% · ${if (b.charging) "قيد الشحن" else "غير موصل"}${if (b.powerSave) " · توفير الطاقة نشط" else ""}"
-                QuadDetail(info, b.charging || b.powerSave, "إعدادات البطارية وتوفير الطاقة") {
+                val info = "${b.pct}% · ${if (b.charging) "قيد الشحن" else "غير موصل"}${if (b.powerSave) " · توفير الطاقة" else ""}"
+                QuadDetail(info, b.charging || b.powerSave, "إعدادات البطارية") {
                     bridge.openBatterySaverSettings()
                 }
             }
@@ -1148,7 +1420,7 @@ class ControlCenterExpandedModal(
         }
 
         val glyphWrap = makeSmallIconView(type, Color.WHITE, if (active) 1f else 0.5f).apply {
-            layoutParams = LinearLayout.LayoutParams((58f * dens).roundToInt(), (58f * dens).roundToInt()).apply {
+            layoutParams = LinearLayout.LayoutParams((62f * dens).roundToInt(), (62f * dens).roundToInt()).apply {
                 bottomMargin = (10f * dens).roundToInt()
             }
         }
@@ -1156,11 +1428,11 @@ class ControlCenterExpandedModal(
 
         val statusTv = TextView(context).apply {
             text = statusText
-            setTextColor(Color.argb(215, 255, 255, 255))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            setTextColor(Color.argb(220, 255, 255, 255))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f)
             gravity = Gravity.CENTER
             layoutParams = LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = (14f * dens).roundToInt()
+                bottomMargin = (16f * dens).roundToInt()
             }
         }
         contentBox.addView(statusTv)
@@ -1171,7 +1443,7 @@ class ControlCenterExpandedModal(
             onRequestRefreshTiles()
             if (type == ControlType.ROTATION || type == ControlType.KEEP_AWAKE) close()
         }
-        contentBox.addView(actionBtn, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, (46f * dens).roundToInt()))
+        contentBox.addView(actionBtn, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, (48f * dens).roundToInt()))
     }
 
     private data class QuadDetail(
@@ -1180,6 +1452,78 @@ class ControlCenterExpandedModal(
         val actionLabel: String,
         val onAction: () -> Unit
     )
+
+    private fun makeFloatingCircleButton(
+        type: ControlType,
+        label: String,
+        accent: Int,
+        isActiveFn: () -> Boolean,
+        onTap: () -> Unit
+    ): View {
+        val col = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding((4f * dens).roundToInt(), 0, (4f * dens).roundToInt(), 0)
+        }
+        val circle = object : View(context) {
+            private val glass = LiquidGlassCardHelper(
+                backdrop = backdrop,
+                perf = perf,
+                radiusDp = 30f,
+                bezelDp = 12f,
+                thickDp = 14f,
+                ior = 1.46f,
+                shadowInt = 0f,
+                innerShadow = 0f,
+                useBlurredBackdrop = true,
+                crystalGlassMode = true,
+                clockInnerOp = 0.34f,
+                clockInnerThick = 0.46f,
+                clockInnerAngleDeg = 52f,
+                clockInnerFade = 0.96f,
+                clockInnerColor = Color.WHITE,
+                crystalBlur = 0.78f
+            )
+            private val loc = IntArray(2)
+            private val rootLoc = IntArray(2)
+            override fun onDraw(canvas: Canvas) {
+                val active = isActiveFn()
+                getLocationInWindow(loc)
+                this@ControlCenterExpandedModal.getLocationInWindow(rootLoc)
+                val bg = if (active) palette.activeGlassBg else palette.tileGlassBg
+                glass.drawRect(
+                    this, canvas, bg, 0f, 0f, width.toFloat(), height.toFloat(),
+                    min(width, height) * 0.5f,
+                    (loc[0] - rootLoc[0]).toFloat(),
+                    (loc[1] - rootLoc[1]).toFloat()
+                )
+                val iconCol = if (active) accent else Color.WHITE
+                iconDrawer.drawIcon(canvas, type, width * 0.5f, height * 0.5f, min(width, height) * 0.46f, iconCol, active, 0.85f, iconCol)
+            }
+        }.apply {
+            val sz = (60f * dens).roundToInt()
+            layoutParams = LinearLayout.LayoutParams(sz, sz)
+        }
+        val lbl = TextView(context).apply {
+            text = label
+            setTextColor(Color.argb(230, 255, 255, 255))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            setShadowLayer(3f * dens, 0f, 1f * dens, Color.argb(90, 0, 0, 0))
+            layoutParams = LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+                topMargin = (7f * dens).roundToInt()
+            }
+        }
+        col.addView(circle)
+        col.addView(lbl)
+        col.setOnClickListener {
+            springPop(circle)
+            onTap()
+            circle.invalidate()
+        }
+        return col
+    }
 
     private fun makeSmallIconView(type: ControlType, tint: Int, level01: Float): View {
         return object : View(context) {
@@ -1192,12 +1536,12 @@ class ControlCenterExpandedModal(
     private fun makeActionChip(label: String, active: Boolean, onClick: (() -> Unit)? = null): TextView {
         return TextView(context).apply {
             text = label
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
             gravity = Gravity.CENTER
             isSingleLine = true
             ellipsize = TextUtils.TruncateAt.END
-            setPadding((12f * dens).roundToInt(), (6f * dens).roundToInt(), (12f * dens).roundToInt(), (6f * dens).roundToInt())
+            setPadding((18f * dens).roundToInt(), (7f * dens).roundToInt(), (18f * dens).roundToInt(), (7f * dens).roundToInt())
             styleActionChip(this, active)
             if (onClick != null) {
                 setOnClickListener {
@@ -1211,53 +1555,55 @@ class ControlCenterExpandedModal(
     private fun styleActionChip(tv: TextView, active: Boolean) {
         tv.setTextColor(if (active) Color.rgb(16, 20, 28) else Color.WHITE)
         tv.background = GradientDrawable().apply {
-            setColor(if (active) Color.argb(242, 255, 255, 255) else Color.argb(44, 255, 255, 255))
+            setColor(if (active) palette.activeGlassBg else Color.argb(46, 255, 255, 255))
             cornerRadius = 999f
-            setStroke((0.8f * dens).roundToInt(), Color.argb(if (active) 0 else 44, 255, 255, 255))
         }
     }
 
     private fun springPop(v: View) {
         v.animate().cancel()
-        v.scaleX = 0.92f
-        v.scaleY = 0.92f
-        v.animate().scaleX(1f).scaleY(1f).setDuration(300L).setInterpolator(OvershootInterpolator(1.7f)).start()
+        v.scaleX = 0.91f
+        v.scaleY = 0.91f
+        v.animate().scaleX(1f).scaleY(1f).setDuration(320L).setInterpolator(OvershootInterpolator(1.8f)).start()
     }
 
     private fun fmtSec(sec: Int): String = "${sec / 60}:${(sec % 60).toString().padStart(2, '0')}"
 
+    // ─────────────── Soft iPhone 38dp Frosted Liquid Glass Card Shell ───────────────
     private inner class GlassModalCard(context: Context) : FrameLayout(context) {
         private val glass = LiquidGlassCardHelper(
             backdrop = backdrop,
             perf = perf,
-            radiusDp = 30f,
+            radiusDp = 38f,
             bezelDp = 18f,
-            thickDp = 18f,
-            ior = 1.50f,
+            thickDp = 16f,
+            ior = 1.44f,
             shadowInt = 0f,
             innerShadow = 0f,
             useBlurredBackdrop = true,
             crystalGlassMode = true,
-            clockInnerOp = 0.92f,
-            clockInnerThick = 0.28f,
-            clockInnerAngleDeg = 58f,
-            clockInnerFade = 0.95f,
+            clockInnerOp = 0.34f,
+            clockInnerThick = 0.50f,
+            clockInnerAngleDeg = 54f,
+            clockInnerFade = 0.96f,
             clockInnerColor = Color.WHITE,
-            crystalBlur = 0.42f
+            crystalBlur = 0.82f
         )
 
         init {
             setWillNotDraw(false)
             clipChildren = true
+            setOnClickListener { /* consume inside taps */ }
         }
 
         override fun onDraw(canvas: Canvas) {
-            val ox = x + translationX
-            val oy = y + translationY
+            val ox = morphStage.x + morphStage.translationX + x
+            val oy = morphStage.y + morphStage.translationY + y
             glass.draw(this, canvas, palette.modalGlassBg, ox, oy)
         }
     }
 
+    // ─────────────── Smooth Pill Horizontal Slider ───────────────
     private class ModalSliderView(
         context: Context,
         private val horizontal: Boolean,
@@ -1266,7 +1612,6 @@ class ControlCenterExpandedModal(
         private val trackColor: Int,
         private val onChange: (Float) -> Unit
     ) : View(context) {
-        private val dens = resources.displayMetrics.density
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
         private val rect = RectF()
         private val clipPath = Path()
@@ -1321,15 +1666,34 @@ class ControlCenterExpandedModal(
         }
     }
 
-    private class ModalVerticalCapsule(
+    // ─────────────── Floating Frameless Liquid Glass Vertical Capsule ───────────────
+    private inner class ModalVerticalCapsule(
         context: Context,
         private val type: ControlType,
         initial: Float,
         private val accentOnFill: Int,
-        private val iconDrawer: ControlIconDrawer,
         private val onChange: (Float) -> Unit
     ) : View(context) {
-        private val dens = resources.displayMetrics.density
+        private val glass = LiquidGlassCardHelper(
+            backdrop = backdrop,
+            perf = perf,
+            radiusDp = 46f,
+            bezelDp = 16f,
+            thickDp = 15f,
+            ior = 1.45f,
+            shadowInt = 0f,
+            innerShadow = 0f,
+            useBlurredBackdrop = true,
+            crystalGlassMode = true,
+            clockInnerOp = 0.34f,
+            clockInnerThick = 0.48f,
+            clockInnerAngleDeg = 52f,
+            clockInnerFade = 0.96f,
+            clockInnerColor = Color.WHITE,
+            crystalBlur = 0.78f
+        )
+        private val loc = IntArray(2)
+        private val rootLoc = IntArray(2)
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
         private val rect = RectF()
         private val path = Path()
@@ -1353,22 +1717,22 @@ class ControlCenterExpandedModal(
                 }
                 MotionEvent.ACTION_MOVE -> {
                     val dy = startY - ev.y
-                    val raw = startLevel + dy / max(80f * dens, height * 0.85f)
+                    val raw = startLevel + dy / max(90f * dens, height * 0.86f)
                     level = raw.coerceIn(0f, 1f)
                     overStretch = when {
-                        raw > 1f -> ((raw - 1f) * 0.25f).coerceIn(0f, 0.08f)
-                        raw < 0f -> ((raw) * 0.25f).coerceIn(-0.08f, 0f)
+                        raw > 1f -> ((raw - 1f) * 0.25f).coerceIn(0f, 0.085f)
+                        raw < 0f -> (raw * 0.25f).coerceIn(-0.085f, 0f)
                         else -> 0f
                     }
                     scaleY = 1f + abs(overStretch)
-                    scaleX = 1f - abs(overStretch) * 0.45f
+                    scaleX = 1f - abs(overStretch) * 0.42f
                     onChange(level)
                     invalidate()
                     return true
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     animate().cancel()
-                    animate().scaleX(1f).scaleY(1f).setDuration(320L).setInterpolator(OvershootInterpolator(2f)).start()
+                    animate().scaleX(1f).scaleY(1f).setDuration(360L).setInterpolator(OvershootInterpolator(2.1f)).start()
                     return true
                 }
             }
@@ -1378,25 +1742,31 @@ class ControlCenterExpandedModal(
         override fun onDraw(canvas: Canvas) {
             val w = width.toFloat()
             val h = height.toFloat()
-            val r = min(w, h) * 0.34f
-            rect.set(0f, 0f, w, h)
-            paint.color = Color.argb(48, 255, 255, 255)
-            canvas.drawRoundRect(rect, r, r, paint)
+            val r = min(w, h) * 0.44f
+            getLocationInWindow(loc)
+            this@ControlCenterExpandedModal.getLocationInWindow(rootLoc)
+            glass.drawRect(
+                this, canvas, palette.tileGlassBg, 0f, 0f, w, h, r,
+                (loc[0] - rootLoc[0]).toFloat(),
+                (loc[1] - rootLoc[1]).toFloat()
+            )
 
+            rect.set(0f, 0f, w, h)
             path.reset()
             path.addRoundRect(rect, r, r, Path.Direction.CW)
             canvas.save()
             canvas.clipPath(path)
             val fillTop = h * (1f - level)
-            paint.color = Color.argb(240, 255, 255, 255)
-            canvas.drawRect(0f, fillTop, w, h, paint)
+            if (level > 0.01f) {
+                paint.shader = LinearGradient(
+                    0f, fillTop, 0f, h,
+                    intArrayOf(Color.argb(232, 250, 252, 255), Color.argb(218, 240, 244, 252)),
+                    null, Shader.TileMode.CLAMP
+                )
+                canvas.drawRect(0f, fillTop, w, h, paint)
+                paint.shader = null
+            }
             canvas.restore()
-
-            paint.style = Paint.Style.STROKE
-            paint.strokeWidth = 1.2f * dens
-            paint.color = Color.argb(72, 255, 255, 255)
-            canvas.drawRoundRect(rect, r, r, paint)
-            paint.style = Paint.Style.FILL
 
             val iconY = h - w * 0.44f
             val covered = fillTop <= iconY
@@ -1405,15 +1775,35 @@ class ControlCenterExpandedModal(
         }
     }
 
-    private class TorchBeamSelectorView(
+    // ─────────────── Floating Frameless Liquid Glass Flashlight Beam ───────────────
+    private inner class TorchBeamSelectorView(
         context: Context,
         initialLevel: Int,
-        private val iconDrawer: ControlIconDrawer,
         private val onLevelChanged: (Int) -> Unit
     ) : View(context) {
-        private val dens = resources.displayMetrics.density
+        private val glass = LiquidGlassCardHelper(
+            backdrop = backdrop,
+            perf = perf,
+            radiusDp = 46f,
+            bezelDp = 16f,
+            thickDp = 15f,
+            ior = 1.45f,
+            shadowInt = 0f,
+            innerShadow = 0f,
+            useBlurredBackdrop = true,
+            crystalGlassMode = true,
+            clockInnerOp = 0.34f,
+            clockInnerThick = 0.48f,
+            clockInnerAngleDeg = 52f,
+            clockInnerFade = 0.96f,
+            clockInnerColor = Color.WHITE,
+            crystalBlur = 0.78f
+        )
+        private val loc = IntArray(2)
+        private val rootLoc = IntArray(2)
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
         private val rect = RectF()
+        private val path = Path()
         private var level = initialLevel.coerceIn(0, 4)
 
         fun setLevel(l: Int) {
@@ -1436,11 +1826,12 @@ class ControlCenterExpandedModal(
                     if (next != level) {
                         level = next
                         onLevelChanged(next)
+                        animate().cancel()
+                        scaleX = 1.04f
+                        scaleY = 1.03f
+                        animate().scaleX(1f).scaleY(1f).setDuration(240L).setInterpolator(OvershootInterpolator(1.8f)).start()
                         invalidate()
                     }
-                    return true
-                }
-                MotionEvent.ACTION_UP -> {
                     return true
                 }
             }
@@ -1450,25 +1841,40 @@ class ControlCenterExpandedModal(
         override fun onDraw(canvas: Canvas) {
             val w = width.toFloat()
             val h = height.toFloat()
-            val r = w * 0.36f
-            rect.set(0f, 0f, w, h)
-            paint.color = Color.argb(42, 255, 255, 255)
-            canvas.drawRoundRect(rect, r, r, paint)
+            val r = w * 0.44f
+            getLocationInWindow(loc)
+            this@ControlCenterExpandedModal.getLocationInWindow(rootLoc)
+            glass.drawRect(
+                this, canvas, palette.tileGlassBg, 0f, 0f, w, h, r,
+                (loc[0] - rootLoc[0]).toFloat(),
+                (loc[1] - rootLoc[1]).toFloat()
+            )
 
-            val pad = 8f * dens
-            val segGap = 6f * dens
-            val segH = (h - pad * 2f - segGap * 3f) / 4f
-            for (seg in 1..4) {
-                val idxFromTop = 4 - seg
-                val top = pad + idxFromTop * (segH + segGap)
-                val lit = level >= seg
-                paint.color = if (lit) Color.argb(242, 255, 255, 255) else Color.argb(36, 255, 255, 255)
-                rect.set(pad, top, w - pad, top + segH)
-                val cr = if (seg == 1 || seg == 4) r * 0.72f else 10f * dens
-                canvas.drawRoundRect(rect, cr, cr, paint)
+            rect.set(0f, 0f, w, h)
+            path.reset()
+            path.addRoundRect(rect, r, r, Path.Direction.CW)
+            canvas.save()
+            canvas.clipPath(path)
+            if (level > 0) {
+                val fillTop = h * (1f - level / 4f)
+                paint.shader = LinearGradient(
+                    0f, fillTop, 0f, h,
+                    intArrayOf(Color.argb(236, 255, 250, 232), Color.argb(222, 246, 248, 255)),
+                    null, Shader.TileMode.CLAMP
+                )
+                canvas.drawRect(0f, fillTop, w, h, paint)
+                paint.shader = null
             }
-            val iconCol = if (level >= 1) Color.rgb(18, 22, 30) else Color.WHITE
-            iconDrawer.drawIcon(canvas, ControlType.FLASHLIGHT, w * 0.5f, h - pad - segH * 0.5f, w * 0.34f, iconCol, level > 0, 1f, iconCol)
+            // Subtle iOS horizontal step ticks inside beam
+            paint.color = Color.argb(38, 255, 255, 255)
+            for (step in 1..3) {
+                val y = h * (step / 4f)
+                canvas.drawRect(w * 0.24f, y, w * 0.76f, y + 1f * dens, paint)
+            }
+            canvas.restore()
+
+            val iconCol = if (level >= 1) palette.orangeAccent else Color.WHITE
+            iconDrawer.drawIcon(canvas, ControlType.FLASHLIGHT, w * 0.5f, h - w * 0.44f, w * 0.34f, iconCol, level > 0, 1f, iconCol)
         }
     }
 }

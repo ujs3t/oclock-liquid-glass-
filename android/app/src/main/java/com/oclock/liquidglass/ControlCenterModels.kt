@@ -183,19 +183,17 @@ object ControlGridSolver {
                 item(ControlType.MEDIA, 2, 0, 2, 2),
                 item(ControlType.ROTATION, 0, 2, 1, 1),
                 item(ControlType.MUTE, 1, 2, 1, 1),
-                item(ControlType.CAMERA, 0, 3, 1, 1),
-                item(ControlType.BATTERY, 1, 3, 1, 1),
+                item(ControlType.FOCUS, 0, 3, 2, 1),
                 item(ControlType.BRIGHTNESS, 2, 2, 1, 2),
                 item(ControlType.VOLUME, 3, 2, 1, 2),
-                item(ControlType.FOCUS, 0, 4, 2, 1),
-                item(ControlType.FLASHLIGHT, 2, 4, 1, 1),
-                item(ControlType.TIMER, 3, 4, 1, 1),
-                item(ControlType.WIFI, 0, 5, 2, 1),
-                item(ControlType.BLUETOOTH, 2, 5, 2, 1),
-                item(ControlType.CELLULAR, 0, 6, 1, 1),
-                item(ControlType.HOTSPOT, 1, 6, 1, 1),
-                item(ControlType.CALCULATOR, 2, 6, 1, 1),
-                item(ControlType.DARK_MODE, 3, 6, 1, 1)
+                item(ControlType.FLASHLIGHT, 0, 4, 1, 1),
+                item(ControlType.TIMER, 1, 4, 1, 1),
+                item(ControlType.CALCULATOR, 2, 4, 1, 1),
+                item(ControlType.CAMERA, 3, 4, 1, 1),
+                item(ControlType.DARK_MODE, 0, 5, 1, 1),
+                item(ControlType.BLUETOOTH, 1, 5, 1, 1),
+                item(ControlType.CELLULAR, 2, 5, 1, 1),
+                item(ControlType.BATTERY, 3, 5, 1, 1)
             )
             ControlLayoutPreset.IOS26_WIDE -> mutableListOf(
                 item(ControlType.AIRPLANE, 0, 0, 1, 1),
@@ -309,6 +307,49 @@ object ControlGridSolver {
             }
         }
 
+        tiles.sortWith(compareBy<ControlTileItem>({ it.row }, { it.col }))
+    }
+
+    fun compactGrid(tiles: MutableList<ControlTileItem>) {
+        if (tiles.isEmpty()) return
+        val maxRows = 80
+        val occ = Array(maxRows) { BooleanArray(COLS) }
+
+        fun fits(c: Int, r: Int, w: Int, h: Int): Boolean {
+            if (c < 0 || r < 0 || c + w > COLS || r + h > maxRows) return false
+            for (rr in r until r + h) {
+                for (cc in c until c + w) {
+                    if (occ[rr][cc]) return false
+                }
+            }
+            return true
+        }
+
+        fun mark(c: Int, r: Int, w: Int, h: Int) {
+            for (rr in r until min(maxRows, r + h)) {
+                for (cc in c until min(COLS, c + w)) {
+                    occ[rr][cc] = true
+                }
+            }
+        }
+
+        val sorted = tiles.sortedWith(compareBy<ControlTileItem>({ it.row }, { it.col }))
+        for (t in sorted) {
+            t.colSpan = t.colSpan.coerceIn(1, COLS)
+            t.rowSpan = t.rowSpan.coerceIn(1, 3)
+            val w = t.colSpan
+            val h = t.rowSpan
+            outer@ for (r in 0 until maxRows - h) {
+                for (c in 0..COLS - w) {
+                    if (fits(c, r, w, h)) {
+                        t.col = c
+                        t.row = r
+                        mark(c, r, w, h)
+                        break@outer
+                    }
+                }
+            }
+        }
         tiles.sortWith(compareBy<ControlTileItem>({ it.row }, { it.col }))
     }
 
@@ -488,29 +529,29 @@ object ControlCenterTheme {
         } else {
             Color.rgb(18, 20, 26)
         }
-        val scrimA = if (isLight) 84 else 72
+        val scrimA = if (isLight) 104 else 88
         val scrimColor = Color.argb(scrimA, Color.red(scrimRgb), Color.green(scrimRgb), Color.blue(scrimRgb))
 
         val tileRgb = if (hasColor) {
-            AppConstants.hslToRgbInt(heroHue, (satPct * 0.68f).coerceIn(10f, 54f), if (isLight) 28f else 34f)
+            AppConstants.hslToRgbInt(heroHue, (satPct * 0.64f).coerceIn(8f, 48f), if (isLight) 30f else 36f)
         } else {
             Color.rgb(66, 70, 78)
         }
-        val tileGlassBg = Color.argb(if (isLight) 86 else 64, Color.red(tileRgb), Color.green(tileRgb), Color.blue(tileRgb))
+        val tileGlassBg = Color.argb(if (isLight) 78 else 58, Color.red(tileRgb), Color.green(tileRgb), Color.blue(tileRgb))
 
         val grpRgb = if (hasColor) {
-            AppConstants.hslToRgbInt(heroHue, (satPct * 0.74f).coerceIn(10f, 56f), if (isLight) 24f else 28f)
+            AppConstants.hslToRgbInt(heroHue, (satPct * 0.68f).coerceIn(10f, 52f), if (isLight) 26f else 32f)
         } else {
-            Color.rgb(52, 56, 64)
+            Color.rgb(54, 58, 66)
         }
-        val groupGlassBg = Color.argb(if (isLight) 96 else 74, Color.red(grpRgb), Color.green(grpRgb), Color.blue(grpRgb))
+        val groupGlassBg = Color.argb(if (isLight) 86 else 66, Color.red(grpRgb), Color.green(grpRgb), Color.blue(grpRgb))
 
         val modalRgb = if (hasColor) {
-            AppConstants.hslToRgbInt(heroHue, (satPct * 0.66f).coerceIn(8f, 48f), 20f)
+            AppConstants.hslToRgbInt(heroHue, (satPct * 0.60f).coerceIn(8f, 44f), 22f)
         } else {
-            Color.rgb(34, 38, 46)
+            Color.rgb(38, 42, 50)
         }
-        val modalGlassBg = Color.argb(138, Color.red(modalRgb), Color.green(modalRgb), Color.blue(modalRgb))
+        val modalGlassBg = Color.argb(104, Color.red(modalRgb), Color.green(modalRgb), Color.blue(modalRgb))
 
         val heroAccent = if (hasColor) {
             AppConstants.hslToRgbInt(heroHue, (heroSat * 88f + 18f).coerceIn(48f, 94f), 60f)
@@ -529,9 +570,9 @@ object ControlCenterTheme {
             tileGlassBg = tileGlassBg,
             groupGlassBg = groupGlassBg,
             modalGlassBg = modalGlassBg,
-            activeGlassBg = Color.argb(242, 255, 255, 255),
-            sliderTrackBg = Color.argb(40, 255, 255, 255),
-            sliderFillBg = Color.argb(240, 255, 255, 255),
+            activeGlassBg = Color.argb(226, 246, 249, 255),
+            sliderTrackBg = Color.argb(34, 255, 255, 255),
+            sliderFillBg = Color.argb(224, 246, 249, 255),
             heroAccent = heroAccent,
             secondaryAccent = secondaryAccent,
             inkPrimary = Color.WHITE,
