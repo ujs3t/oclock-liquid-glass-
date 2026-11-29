@@ -3639,7 +3639,7 @@ class ControlCenterOverlayView(
     }
 
     // ─────────────── Reusable Smooth Horizontal Slider ───────────────
-    private class PageHorizontalSlider(
+    private inner class PageHorizontalSlider(
         context: Context,
         private val onChange: (Float) -> Unit
     ) : View(context) {
