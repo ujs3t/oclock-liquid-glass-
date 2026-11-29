@@ -179,6 +179,8 @@ class NotificationHub(private val context: Context) : OClockNotificationListener
         fun onNotificationsUpdated(items: List<LockNotification>, added: LockNotification?, removedId: String?)
     }
 
+    private val prefs = context.getSharedPreferences("oclock_notifs", Context.MODE_PRIVATE)
+    private val mutedPackages = HashSet<String>(prefs.getStringSet("muted_pkgs", emptySet()) ?: emptySet())
     private val iconCache = LruCache<String, Bitmap>(48)
     private val items = ArrayList<LockNotification>()
     private val sampleSeq = AtomicInteger(100)
@@ -234,18 +236,53 @@ class NotificationHub(private val context: Context) : OClockNotificationListener
         val now = System.currentTimeMillis()
         usingSamples = true
         items.clear()
-        items.add(LockNotification("sample_1", "com.snapchat.android", "Snapchat", "Snapchat", "2 إشعارات جديدة", now - 60_000L, 2, 0xFFFFFC00.toInt(), false, true))
-        items.add(LockNotification("sample_2", "com.twitter.android", "X", "X", "إشعار جديد • متابعة النشاط", now - 17 * 60_000L, 1, 0xFFFFFFFF.toInt(), false, true))
-        items.add(LockNotification("sample_3", "com.whatsapp", "WhatsApp", "WhatsApp • عمر", "التصميم الزجاجي يبدو رائعاً جداً!", now - 42 * 60_000L, 5, 0xFF25D366.toInt(), false, true))
-        items.add(LockNotification("sample_4", "org.telegram.messenger", "Telegram", "Telegram", "تم إرسال صورة في القناة", now - 2 * 3_600_000L, 4, 0xFF38BDF8.toInt(), false, true))
-        items.add(LockNotification("sample_5", "com.android.dialer", "الهاتف", "الهاتف", "34 إشعارات ومكالمات", now - 3 * 3_600_000L, 34, 0xFF30D158.toInt(), false, true))
-        items.add(LockNotification("sample_6", "com.instagram.android", "Instagram", "Instagram", "أعجب بمنشورك وعلّق عليه", now - 5 * 3_600_000L, 2, 0xFFE1306C.toInt(), false, true))
+        val raw = listOf(
+            LockNotification("sample_1", "com.snapchat.android", "Snapchat", "Snapchat", "2 إشعارات جديدة", now - 60_000L, 2, 0xFFFFFC00.toInt(), false, true),
+            LockNotification("sample_2", "com.twitter.android", "X", "X", "إشعار جديد • متابعة النشاط", now - 17 * 60_000L, 1, 0xFFFFFFFF.toInt(), false, true),
+            LockNotification("sample_3", "com.whatsapp", "WhatsApp", "WhatsApp • عمر", "التصميم الزجاجي يبدو رائعاً جداً!", now - 42 * 60_000L, 5, 0xFF25D366.toInt(), false, true),
+            LockNotification("sample_4", "org.telegram.messenger", "Telegram", "Telegram", "تم إرسال صورة في القناة", now - 2 * 3_600_000L, 4, 0xFF38BDF8.toInt(), false, true),
+            LockNotification("sample_5", "com.android.dialer", "الهاتف", "الهاتف", "34 إشعارات ومكالمات", now - 3 * 3_600_000L, 34, 0xFF30D158.toInt(), false, true),
+            LockNotification("sample_6", "com.instagram.android", "Instagram", "Instagram", "أعجب بمنشورك وعلّق عليه", now - 5 * 3_600_000L, 2, 0xFFE1306C.toInt(), false, true)
+        )
+        items.addAll(raw.filter { !mutedPackages.contains(it.packageName) })
         listener?.onNotificationsUpdated(getItems(), null, null)
     }
 
+    fun isAppMuted(packageName: String): Boolean = mutedPackages.contains(packageName)
+
+    fun getMutedCount(): Int = mutedPackages.size
+
+    fun muteApp(packageName: String) {
+        if (packageName.isBlank()) return
+        mutedPackages.add(packageName)
+        prefs.edit().putStringSet("muted_pkgs", HashSet(mutedPackages)).apply()
+        val matching = items.filter { it.packageName == packageName }
+        for (n in matching) {
+            if (n.isSystem && n.isDismissible) {
+                OClockNotificationListenerService.cancelById(n.id)
+            }
+        }
+        items.removeAll { it.packageName == packageName }
+        val singleRemovedId = if (matching.size == 1) matching[0].id else null
+        listener?.onNotificationsUpdated(getItems(), null, singleRemovedId)
+    }
+
+    fun unmuteAllApps() {
+        if (mutedPackages.isEmpty()) return
+        mutedPackages.clear()
+        prefs.edit().putStringSet("muted_pkgs", emptySet()).apply()
+        if (hasNotificationAccess()) {
+            OClockNotificationListenerService.requestSync()
+        } else {
+            seedInitialSamples()
+        }
+    }
+
     fun addSampleNotification() {
+        val allowed = sampleTemplates.filter { !mutedPackages.contains(it.first) }
+        if (allowed.isEmpty()) return
         val idx = sampleSeq.incrementAndGet()
-        val tpl = sampleTemplates[idx % sampleTemplates.size]
+        val tpl = allowed[idx % allowed.size]
         val cnt = if (idx % 3 == 0) 2 else 1
         val item = LockNotification(
             id = "sample_$idx",
@@ -355,21 +392,23 @@ class NotificationHub(private val context: Context) : OClockNotificationListener
     override fun onSystemChanged(all: List<LockNotification>, posted: LockNotification?, removedId: String?) {
         usingSamples = false
         items.clear()
-        items.addAll(all)
-        listener?.onNotificationsUpdated(getItems(), posted, removedId)
+        items.addAll(all.filter { !mutedPackages.contains(it.packageName) })
+        val validPosted = posted?.takeIf { !mutedPackages.contains(it.packageName) }
+        listener?.onNotificationsUpdated(getItems(), validPosted, removedId)
     }
 
     override fun onSystemPosted(item: LockNotification, all: List<LockNotification>) {
         usingSamples = false
         items.clear()
-        items.addAll(all)
-        listener?.onNotificationsUpdated(getItems(), item, null)
+        items.addAll(all.filter { !mutedPackages.contains(it.packageName) })
+        val validPosted = item.takeIf { !mutedPackages.contains(it.packageName) }
+        listener?.onNotificationsUpdated(getItems(), validPosted, null)
     }
 
     override fun onSystemRemoved(id: String, all: List<LockNotification>) {
         usingSamples = false
         items.clear()
-        items.addAll(all)
+        items.addAll(all.filter { !mutedPackages.contains(it.packageName) })
         listener?.onNotificationsUpdated(getItems(), null, id)
     }
 

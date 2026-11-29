@@ -8,6 +8,7 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.SystemClock
@@ -30,6 +31,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -69,6 +71,7 @@ class NotificationCenterView(
     private var burstPending = false
     private val burstRunnable = Runnable { processNextBurstReveal() }
     var onDisplayedCountChanged: (() -> Unit)? = null
+    var onLongPressCard: ((LockNotification, RectF) -> Unit)? = null
 
     var expandFrac = 0f
         private set
@@ -692,8 +695,8 @@ class NotificationCenterView(
                     deckShift = startShift
                     heightCompOffset = startComp
                     deckPromoteAnim = ValueAnimator.ofFloat(0f, 1f).apply {
-                        duration = 460L
-                        interpolator = OvershootInterpolator(1.12f)
+                        duration = 480L
+                        interpolator = OvershootInterpolator(1.72f)
                         addUpdateListener { a ->
                             val t = a.animatedValue as Float
                             deckShift = startShift * (1f - t)
@@ -721,9 +724,9 @@ class NotificationCenterView(
                         if (below.isDismissing) continue
                         val relIdx = k - (idx + 1)
                         below.gapSpringY += gapStep
-                        below.gapSpringDelayMs = (relIdx * 48L + relIdx * relIdx * 3L).coerceAtMost(260L)
-                        below.gapSpringOmega = (17.2f - relIdx * 0.95f).coerceAtLeast(11.8f)
-                        below.gapSpringZeta = (0.63f - relIdx * 0.015f).coerceAtLeast(0.53f)
+                        below.gapSpringDelayMs = (relIdx * 20L).coerceAtMost(95L)
+                        below.gapSpringOmega = (16.4f - relIdx * 0.7f).coerceAtLeast(11.6f)
+                        below.gapSpringZeta = (0.44f - relIdx * 0.015f).coerceAtLeast(0.36f)
                     }
                     ensureGapSpringRunning()
                 }
@@ -1095,6 +1098,9 @@ class NotificationCenterView(
                     },
                     onTap = { tapped ->
                         onCardTapped(tapped)
+                    },
+                    onLongPress = { pressed, originRect ->
+                        onLongPressCard?.invoke(pressed, originRect)
                     },
                     onPressCancelled = {
                         updateCard3DAndPeek()
@@ -1497,8 +1503,9 @@ class NotificationCenterView(
             }) * dens
             row.pivotX = row.width * 0.5f
             row.pivotY = row.height * pivotRatioY
-            row.scaleX = finalSc
-            row.scaleY = finalSc
+            val gapStretch = if (gapSpringRunning) (abs(row.gapSpringVel) / (1550f * dens)).coerceIn(0f, 0.052f) else 0f
+            row.scaleX = finalSc * (1f - gapStretch * 0.42f)
+            row.scaleY = finalSc * (1f + gapStretch)
             row.translationY = finalTy
             row.translationZ = finalZ
             row.rotationX = finalRx
@@ -2161,6 +2168,7 @@ class NotificationCenterView(
         private val onSwipeCancel: (NotificationCardRow) -> Unit,
         private val onDismiss: (NotificationCardRow, LockNotification, Float, Float) -> Unit,
         private val onTap: (LockNotification) -> Unit,
+        private val onLongPress: (LockNotification, RectF) -> Unit,
         private val onPressCancelled: () -> Unit,
         private val onEntranceFrame: () -> Unit,
         private val onHaptic: (String) -> Unit
@@ -2213,6 +2221,28 @@ class NotificationCenterView(
         private fun cRawY(ev: MotionEvent, idx: Int): Float = ev.getY(idx) + (ev.rawY - ev.y)
         var enterFrac = 1f
             private set
+        private var lpFired = false
+        private val lpRunnable = Runnable {
+            val cur = item ?: return@Runnable
+            if (!isDragging && !isDismissing && cardPtrId != MotionEvent.INVALID_POINTER_ID) {
+                lpFired = true
+                onHaptic("heavy")
+                parent?.requestDisallowInterceptTouchEvent(true)
+                val loc = IntArray(2)
+                getLocationInWindow(loc)
+                val rootLoc = IntArray(2)
+                getRootShell()?.getLocationInWindow(rootLoc)
+                val origin = RectF(
+                    (loc[0] - rootLoc[0]).toFloat(),
+                    (loc[1] - rootLoc[1]).toFloat(),
+                    (loc[0] - rootLoc[0] + width).toFloat(),
+                    (loc[1] - rootLoc[1] + height).toFloat()
+                )
+                animate().cancel()
+                onPressCancelled()
+                onLongPress(cur, origin)
+            }
+        }
         var gapSpringY = 0f
         var gapSpringVel = 0f
         var gapSpringDelayMs = 0L
@@ -2374,6 +2404,11 @@ class NotificationCenterView(
             }
         }
 
+        override fun onDetachedFromWindow() {
+            removeCallbacks(lpRunnable)
+            super.onDetachedFromWindow()
+        }
+
         override fun onTouchEvent(ev: MotionEvent): Boolean {
             if (isDismissing) return false
             val cur = item ?: return false
@@ -2385,6 +2420,9 @@ class NotificationCenterView(
                     downRawX = ev.rawX
                     downRawY = ev.rawY
                     isDragging = false
+                    lpFired = false
+                    removeCallbacks(lpRunnable)
+                    postDelayed(lpRunnable, 410L)
                     basePressSc = scaleX.coerceIn(0.80f, 1.05f)
                     basePressAlpha = alpha.coerceIn(0.05f, 1f)
                     vt?.recycle()
@@ -2392,11 +2430,15 @@ class NotificationCenterView(
                     animate().cancel()
                     pivotX = width * 0.5f
                     pivotY = height * 0.5f
-                    animate().scaleX(basePressSc * 0.978f).scaleY(basePressSc * 0.972f).setDuration(105L).start()
+                    animate().scaleX(basePressSc * 0.968f).scaleY(basePressSc * 0.964f).setDuration(110L).start()
                     return true
                 }
-                MotionEvent.ACTION_POINTER_DOWN -> return true
+                MotionEvent.ACTION_POINTER_DOWN -> {
+                    removeCallbacks(lpRunnable)
+                    return true
+                }
                 MotionEvent.ACTION_MOVE -> {
+                    if (lpFired) return true
                     val idx = ev.findPointerIndex(cardPtrId)
                     if (idx < 0) return true
                     vt?.addMovement(ev)
@@ -2404,8 +2446,12 @@ class NotificationCenterView(
                     val curRawY = cRawY(ev, idx)
                     val dx = curRawX - downRawX
                     val dy = curRawY - downRawY
+                    if (hypot(dx.toDouble(), dy.toDouble()) > touchSlop) {
+                        removeCallbacks(lpRunnable)
+                    }
                     if (!isDragging && abs(dx) > touchSlop && abs(dx) > abs(dy) * 1.1f) {
                         isDragging = true
+                        removeCallbacks(lpRunnable)
                         parent?.requestDisallowInterceptTouchEvent(true)
                     }
                     if (isDragging) {
@@ -2426,18 +2472,24 @@ class NotificationCenterView(
                         onSwipeProgress(this, if (cur.isDismissible) dragFrac.coerceIn(0f, 1f) else 0f)
                         invalidate()
                     } else if (abs(dy) > touchSlop) {
+                        removeCallbacks(lpRunnable)
                         animate().cancel()
                         onPressCancelled()
                     }
                     return true
                 }
                 MotionEvent.ACTION_POINTER_UP -> {
+                    removeCallbacks(lpRunnable)
                     if (ev.getPointerId(ev.actionIndex) == cardPtrId) {
                         cardPtrId = MotionEvent.INVALID_POINTER_ID
                         vt?.computeCurrentVelocity(1000)
                         val vx = vt?.xVelocity ?: 0f
                         vt?.recycle()
                         vt = null
+                        if (lpFired) {
+                            lpFired = false
+                            return true
+                        }
                         if (isDragging) {
                             isDragging = false
                             val w = max(1f, width.toFloat())
@@ -2457,6 +2509,7 @@ class NotificationCenterView(
                     return true
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    removeCallbacks(lpRunnable)
                     val idx = ev.findPointerIndex(cardPtrId).let { if (it >= 0) it else 0 }
                     val curRawX = cRawX(ev, idx)
                     val curRawY = cRawY(ev, idx)
@@ -2466,6 +2519,11 @@ class NotificationCenterView(
                     val vx = vt?.xVelocity ?: 0f
                     vt?.recycle()
                     vt = null
+
+                    if (lpFired) {
+                        lpFired = false
+                        return true
+                    }
 
                     if (isDragging) {
                         isDragging = false

@@ -628,7 +628,7 @@ test('pure native Kotlin Liquid Glass engine and UI parity stay intact', () => {
   assert.ok(shadeKt.includes('ShadeNotificationCard'));
   assert.ok(shadeKt.includes('RubberyShadeScrollView'));
   assert.ok(shadeKt.includes('ShadeGlassClearButton'));
-  assert.ok(shadeKt.includes('ShadeGlassAccessPill'));
+  assert.ok(shadeKt.includes('ShadeGlassPill'));
   assert.ok(shadeKt.includes('ShadeEmptyGlassCard'));
   assert.ok(shadeKt.includes('LiquidGlassCardHelper'));
   assert.ok(shadeKt.includes('useBlurredBackdrop = true'));
@@ -637,6 +637,32 @@ test('pure native Kotlin Liquid Glass engine and UI parity stay intact', () => {
   assert.ok(shadeKt.includes('runClearCascade'));
   assert.ok(shadeKt.includes('applyOpenCascade'));
   assert.ok(shadeKt.includes('playArrivePop'));
+
+  // 12-hour Notification Center clock, rubbery shade entrance, zero-delay bouncy dismiss & long-press mute popup
+  assert.ok(shadeKt.includes('"h:mm"'));
+  assert.ok(!shadeKt.includes('"HH:mm"'));
+  assert.ok(shadeKt.includes('shadeAmPmTv'));
+  assert.ok(mainKt.includes('SimpleDateFormat("h:mm", Locale.US)'));
+  assert.ok(!mainKt.includes('SimpleDateFormat("HH:mm", Locale.US)'));
+  assert.ok(shadeKt.includes('omega = if (opening) 13.6f else 18.8f'));
+  assert.ok(shadeKt.includes('zeta = if (opening) 0.56f else 0.94f'));
+  assert.ok(shadeKt.includes('dismissGhostLayer'));
+  assert.ok(shadeKt.includes('detachAndDismissCardImmediate'));
+  assert.ok(shadeKt.includes('triggerFollowersGapWave'));
+  assert.ok(shadeKt.includes('ShadeNotificationActionModal'));
+  assert.ok(shadeKt.includes('openExpandedStandalone'));
+  assert.ok(shadeKt.includes('كتم هذا التطبيق'));
+  assert.ok(shadeKt.includes('إغلاق'));
+  assert.ok(shadeKt.includes('onMuteApp'));
+  assert.ok(shadeKt.includes('onUnmuteAllApps'));
+  assert.ok(notifKt.includes('onLongPressCard'));
+  assert.ok(notifKt.includes('OvershootInterpolator(1.72f)'));
+  assert.ok(notifKt.includes('0.44f'));
+  assert.ok(hubKt.includes('mutedPackages'));
+  assert.ok(hubKt.includes('muteApp('));
+  assert.ok(hubKt.includes('unmuteAllApps()'));
+  assert.ok(mainKt.includes('openExpandedStandalone'));
+  assert.ok(mainKt.includes('notifHub.muteApp'));
 
   // Reference web checks still preserved
   assert.ok(html.includes('lg-glass-layer'));

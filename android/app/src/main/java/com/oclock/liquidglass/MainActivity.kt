@@ -735,6 +735,11 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
             onDisplayedCountChanged = {
                 updateMusicAndNotificationsLayout(animated = true)
             }
+            onLongPressCard = { item, origin ->
+                if (::notifShadeOverlay.isInitialized) {
+                    notifShadeOverlay.openExpandedStandalone(item, origin)
+                }
+            }
         }
         phoneShell.addView(notificationCenter)
 
@@ -1072,6 +1077,14 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
             }
             onDismissNotification = { id -> notifHub.dismiss(id) }
             onClearAll = { notifHub.clearAll() }
+            onMuteApp = { item ->
+                notifHub.muteApp(item.packageName)
+                island.pulse("تم كتم إشعارات ${item.appName}", item.accentColor, 1800L)
+            }
+            onUnmuteAllApps = {
+                notifHub.unmuteAllApps()
+                island.pulse("تم إلغاء كتم التطبيقات", 0xFF38BDF8.toInt(), 1500L)
+            }
             onCardTapped = { item ->
                 if (notifHub.openNotification(item)) {
                     closeAnimated()
@@ -2338,9 +2351,10 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
         val shortDate = sdf.format(cal.time)
         dateText.text = shortDate
         if (::notifShadeOverlay.isInitialized) {
-            val timeStr = SimpleDateFormat("HH:mm", Locale.US).format(cal.time)
+            val timeStr = SimpleDateFormat("h:mm", Locale.US).format(cal.time)
+            val amPmStr = if (cal.get(Calendar.AM_PM) == Calendar.PM) "م" else "ص"
             val fullDate = SimpleDateFormat("EEEE، d MMMM", Locale("ar")).format(cal.time)
-            notifShadeOverlay.updateClockAndDate(timeStr, fullDate)
+            notifShadeOverlay.updateClockAndDate(timeStr, fullDate, amPmStr)
         }
     }
 
