@@ -94,7 +94,7 @@ class ControlCenterExpandedModal(
     private var mediaTitleTv: TextView? = null
     private var mediaSubTv: TextView? = null
     private var mediaArtIv: ImageView? = null
-    private var mediaPlayBtn: TextView? = null
+    private var mediaPlayBtn: TransportGlyphButton? = null
     private var mediaSeekView: ModalSliderView? = null
     private var mediaTimeCurTv: TextView? = null
     private var mediaTimeRemTv: TextView? = null
@@ -114,11 +114,11 @@ class ControlCenterExpandedModal(
             lastFrameNs = frameTimeNanos
 
             val opening = targetProg > 0.5f
-            val omega = if (opening) 14.4f else 17.8f
-            val zeta = if (opening) 0.66f else 0.88f
+            val omega = if (opening) 13.0f else 16.4f
+            val zeta = if (opening) 0.58f else 0.84f
             val f = (targetProg - prog) * (omega * omega) - progVel * (2f * zeta * omega)
             progVel += f * dt
-            prog = (prog + progVel * dt).coerceIn(0f, 1.11f)
+            prog = (prog + progVel * dt).coerceIn(0f, 1.15f)
 
             applyMorphTransform()
             invalidate()
@@ -269,7 +269,7 @@ class ControlCenterExpandedModal(
         if (activeType != ControlType.MEDIA || visibility != VISIBLE) return
         mediaTitleTv?.text = track.title
         mediaSubTv?.text = track.artist
-        mediaPlayBtn?.text = if (playing) "⏸" else "▶"
+        mediaPlayBtn?.setTransportKind(if (playing) 1 else 0)
         mediaArtIv?.let { iv ->
             val key = "${track.title}|${track.c1}|${art != null}"
             if (art != null) {
@@ -522,22 +522,22 @@ class ControlCenterExpandedModal(
     private fun buildConnectivityDetail() {
         val specs = listOf(
             ConnRowSpec(ControlType.AIRPLANE, "وضع الطيران", { if (bridge.isAirplaneModeOn()) "مفعّل" else "متوقف" }, { bridge.isAirplaneModeOn() }, palette.orangeAccent) {
-                bridge.openAirplaneSettings()
+                bridge.toggleAirplane()
             },
             ConnRowSpec(ControlType.WIFI, "Wi-Fi", { bridge.wifiStatusLabel() }, { bridge.isWifiEnabled() }, palette.blueAccent) {
                 bridge.toggleWifiOrPanel()
             },
             ConnRowSpec(ControlType.CELLULAR, "البيانات الخلوية", { bridge.cellularStatusLabel() }, { bridge.isCellularConnected() }, palette.greenAccent) {
-                bridge.openCellularPanel()
+                bridge.toggleCellular()
             },
             ConnRowSpec(ControlType.BLUETOOTH, "البلوتوث", { bridge.bluetoothStatusLabel() }, { bridge.isBluetoothEnabled() }, palette.blueAccent) {
                 bridge.toggleBluetoothOrSettings()
             },
-            ConnRowSpec(ControlType.HOTSPOT, "نقطة الاتصال", { "مشاركة الشبكة لاسلكياً" }, { false }, palette.greenAccent) {
-                bridge.openHotspotSettings()
+            ConnRowSpec(ControlType.HOTSPOT, "نقطة الاتصال", { if (bridge.isHotspotEnabled()) "مفعّلة" else "مشاركة الشبكة لاسلكياً" }, { bridge.isHotspotEnabled() }, palette.greenAccent) {
+                bridge.toggleHotspot()
             },
             ConnRowSpec(ControlType.LOCATION, "خدمات الموقع", { if (bridge.isLocationEnabled()) "مفعّل" else "متوقف" }, { bridge.isLocationEnabled() }, palette.cyanAccent) {
-                bridge.openLocationSettings()
+                bridge.toggleLocation()
             }
         )
 
@@ -553,6 +553,16 @@ class ControlCenterExpandedModal(
             }
             contentBox.addView(makeConnectivityRow(spec))
         }
+
+        val sysSettingsPill = makeActionChip("إعدادات الشبكات والنظام ↗", false) {
+            onHaptic("pop")
+            bridge.openAirplaneSettings()
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, (42f * dens).roundToInt()).apply {
+                topMargin = (10f * dens).roundToInt()
+            }
+        }
+        contentBox.addView(sysSettingsPill)
     }
 
     private data class ConnRowSpec(
@@ -759,18 +769,16 @@ class ControlCenterExpandedModal(
                 topMargin = (16f * dens).roundToInt()
             }
         }
-        val prevBtn = makeActionChip("⏮", false) {
+        val prevBtn = TransportGlyphButton(-1, highlighted = false) {
             onHaptic("pop")
             media.prev()
         }
-        val playBtn = makeActionChip(if (media.isPlaying()) "⏸" else "▶", true) {
+        val playBtn = TransportGlyphButton(if (media.isPlaying()) 1 else 0, highlighted = true) {
             onHaptic("pop")
             media.togglePlay()
-        }.apply {
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
         }
         mediaPlayBtn = playBtn
-        val nextBtn = makeActionChip("⏭", false) {
+        val nextBtn = TransportGlyphButton(2, highlighted = false) {
             onHaptic("pop")
             media.next()
         }
@@ -1323,6 +1331,18 @@ class ControlCenterExpandedModal(
     }
 
     private fun buildDarkModeDetail() {
+        lateinit var darkToggle: TextView
+        darkToggle = makeActionChip(if (bridge.isDarkModeActive()) "الوضع الداكن — مفعّل" else "الوضع الداكن — متوقف", bridge.isDarkModeActive()) {
+            onHaptic("pop")
+            val on = bridge.toggleDarkMode()
+            styleActionChip(darkToggle, on)
+            darkToggle.text = if (on) "الوضع الداكن — مفعّل" else "الوضع الداكن — متوقف"
+            onRequestRefreshTiles()
+        }
+        contentBox.addView(darkToggle, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, (48f * dens).roundToInt()).apply {
+            bottomMargin = (10f * dens).roundToInt()
+        })
+
         lateinit var eyeToggle: TextView
         eyeToggle = makeActionChip(if (bridge.eyeComfortOn) "راحة العين (دافئ) — مفعّل" else "راحة العين (دافئ) — متوقف", bridge.eyeComfortOn) {
             onHaptic("pop")
@@ -1371,55 +1391,35 @@ class ControlCenterExpandedModal(
     }
 
     private fun buildGenericDeviceDetail(type: ControlType) {
-        val (statusText, active, actionLabel, onAction) = when (type) {
-            ControlType.WIFI -> QuadDetail(bridge.wifiStatusLabel(), bridge.isWifiEnabled(), "إعدادات Wi-Fi") {
-                bridge.toggleWifiOrPanel()
-            }
-            ControlType.BLUETOOTH -> QuadDetail(bridge.bluetoothStatusLabel(), bridge.isBluetoothEnabled(), "تبديل / إعدادات البلوتوث") {
-                bridge.toggleBluetoothOrSettings()
-            }
-            ControlType.CELLULAR -> QuadDetail(bridge.cellularStatusLabel(), bridge.isCellularConnected(), "إدارة البيانات والإنترنت") {
-                bridge.openCellularPanel()
-            }
-            ControlType.AIRPLANE -> QuadDetail(if (bridge.isAirplaneModeOn()) "وضع الطيران مفعّل" else "وضع الطيران متوقف", bridge.isAirplaneModeOn(), "فتح إعدادات الطيران") {
-                bridge.openAirplaneSettings()
-            }
-            ControlType.HOTSPOT -> QuadDetail("مشاركة الإنترنت لاسلكياً", false, "فتح نقطة الاتصال") {
-                bridge.openHotspotSettings()
-            }
-            ControlType.LOCATION -> QuadDetail(if (bridge.isLocationEnabled()) "خدمات الموقع مفعّلة" else "خدمات الموقع متوقفة", bridge.isLocationEnabled(), "فتح إعدادات الموقع") {
-                bridge.openLocationSettings()
-            }
-            ControlType.ROTATION -> QuadDetail(if (bridge.isRotationLocked()) "تدوير الشاشة مقفول" else "التدوير التلقائي مفعّل", bridge.isRotationLocked(), if (bridge.isRotationLocked()) "إلغاء قفل التدوير" else "قفل التدوير") {
-                bridge.toggleRotationLock()
-            }
+        val spec = when (type) {
+            ControlType.WIFI -> QuadDetail(bridge.wifiStatusLabel(), bridge.isWifiEnabled(), "إعدادات Wi-Fi", { bridge.toggleWifiOrPanel() }, { bridge.openWifiSettings() })
+            ControlType.BLUETOOTH -> QuadDetail(bridge.bluetoothStatusLabel(), bridge.isBluetoothEnabled(), if (bridge.isBluetoothEnabled()) "إيقاف البلوتوث" else "تشغيل البلوتوث", { bridge.toggleBluetoothOrSettings() }, { bridge.openBluetoothSettings() })
+            ControlType.CELLULAR -> QuadDetail(bridge.cellularStatusLabel(), bridge.isCellularConnected(), if (bridge.isCellularConnected()) "إيقاف البيانات" else "تشغيل البيانات", { bridge.toggleCellular() }, { bridge.openCellularPanel() })
+            ControlType.AIRPLANE -> QuadDetail(if (bridge.isAirplaneModeOn()) "وضع الطيران مفعّل" else "وضع الطيران متوقف", bridge.isAirplaneModeOn(), if (bridge.isAirplaneModeOn()) "إيقاف وضع الطيران" else "تشغيل وضع الطيران", { bridge.toggleAirplane() }, { bridge.openAirplaneSettings() })
+            ControlType.HOTSPOT -> QuadDetail(if (bridge.isHotspotEnabled()) "نقطة الاتصال مفعّلة" else "مشاركة الإنترنت لاسلكياً", bridge.isHotspotEnabled(), if (bridge.isHotspotEnabled()) "إيقاف نقطة الاتصال" else "تشغيل نقطة الاتصال", { bridge.toggleHotspot() }, { bridge.openHotspotSettings() })
+            ControlType.LOCATION -> QuadDetail(if (bridge.isLocationEnabled()) "خدمات الموقع مفعّلة" else "خدمات الموقع متوقفة", bridge.isLocationEnabled(), if (bridge.isLocationEnabled()) "إيقاف خدمات الموقع" else "تشغيل خدمات الموقع", { bridge.toggleLocation() }, { bridge.openLocationSettings() })
+            ControlType.ROTATION -> QuadDetail(if (bridge.isRotationLocked()) "تدوير الشاشة مقفول" else "التدوير التلقائي مفعّل", bridge.isRotationLocked(), if (bridge.isRotationLocked()) "إلغاء قفل التدوير" else "قفل التدوير", { bridge.toggleRotationLock() }, null)
             ControlType.BATTERY -> {
                 val b = bridge.readBatterySnapshot()
                 val info = "${b.pct}% · ${if (b.charging) "قيد الشحن" else "غير موصل"}${if (b.powerSave) " · توفير الطاقة" else ""}"
-                QuadDetail(info, b.charging || b.powerSave, "إعدادات البطارية") {
-                    bridge.openBatterySaverSettings()
-                }
+                QuadDetail(info, b.charging || b.powerSave, "إعدادات البطارية", { bridge.openBatterySaverSettings() }, null)
             }
-            ControlType.CAMERA -> QuadDetail("تشغيل الكاميرا الفورية", false, "فتح الكاميرا الآن") {
+            ControlType.CAMERA -> QuadDetail("تشغيل الكاميرا الفورية", false, "فتح الكاميرا الآن", {
                 close()
                 onCloseHostControlCenter()
                 bridge.openCameraShortcut()
-            }
-            ControlType.ALARM -> QuadDetail("عرض وإدارة المنبّهات", false, "فتح المنبّه") {
-                bridge.openSystemAlarms()
-            }
-            ControlType.KEEP_AWAKE -> QuadDetail(if (bridge.keepScreenOn) "الشاشة تبقى مضاءة دائماً" else "انطفاء الشاشة تلقائياً", bridge.keepScreenOn, if (bridge.keepScreenOn) "السماح بالإطفاء التلقائي" else "إبقاء الشاشة مضاءة") {
-                bridge.toggleKeepScreenOn()
-            }
-            ControlType.LOCK_CUSTOMIZE -> QuadDetail("تخصيص الساعة والخلفيات", false, "فتح محرر شاشة القفل") {
+            }, null)
+            ControlType.ALARM -> QuadDetail("عرض وإدارة المنبّهات", false, "فتح المنبّه", { bridge.openSystemAlarms() }, null)
+            ControlType.KEEP_AWAKE -> QuadDetail(if (bridge.keepScreenOn) "الشاشة تبقى مضاءة دائماً" else "انطفاء الشاشة تلقائياً", bridge.keepScreenOn, if (bridge.keepScreenOn) "السماح بالإطفاء التلقائي" else "إبقاء الشاشة مضاءة", { bridge.toggleKeepScreenOn() }, null)
+            ControlType.LOCK_CUSTOMIZE -> QuadDetail("تخصيص الساعة والخلفيات", false, "فتح محرر شاشة القفل", {
                 close()
                 onCloseHostControlCenter()
                 bridge.openLockCustomizerShortcut()
-            }
-            else -> QuadDetail(type.titleAr, false, "تنفيذ") {}
+            }, null)
+            else -> QuadDetail(type.titleAr, false, "تنفيذ", {}, null)
         }
 
-        val glyphWrap = makeSmallIconView(type, Color.WHITE, if (active) 1f else 0.5f).apply {
+        val glyphWrap = makeSmallIconView(type, Color.WHITE, if (spec.active) 1f else 0.5f).apply {
             layoutParams = LinearLayout.LayoutParams((62f * dens).roundToInt(), (62f * dens).roundToInt()).apply {
                 bottomMargin = (10f * dens).roundToInt()
             }
@@ -1427,7 +1427,7 @@ class ControlCenterExpandedModal(
         contentBox.addView(glyphWrap)
 
         val statusTv = TextView(context).apply {
-            text = statusText
+            text = spec.status
             setTextColor(Color.argb(220, 255, 255, 255))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f)
             gravity = Gravity.CENTER
@@ -1437,20 +1437,38 @@ class ControlCenterExpandedModal(
         }
         contentBox.addView(statusTv)
 
-        val actionBtn = makeActionChip(actionLabel, active) {
+        val actionBtn = makeActionChip(spec.actionLabel, spec.active) {
             onHaptic("pop")
-            onAction()
+            spec.onAction()
             onRequestRefreshTiles()
             if (type == ControlType.ROTATION || type == ControlType.KEEP_AWAKE) close()
+            else {
+                // Rebuild generic view in place to immediately reflect updated toggle status!
+                contentBox.removeAllViews()
+                buildGenericDeviceDetail(type)
+            }
         }
         contentBox.addView(actionBtn, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, (48f * dens).roundToInt()))
+
+        if (spec.settingsFallback != null) {
+            val sysPill = makeActionChip("فتح في إعدادات النظام ↗", false) {
+                onHaptic("pop")
+                spec.settingsFallback.invoke()
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, (42f * dens).roundToInt()).apply {
+                    topMargin = (10f * dens).roundToInt()
+                }
+            }
+            contentBox.addView(sysPill)
+        }
     }
 
     private data class QuadDetail(
         val status: String,
         val active: Boolean,
         val actionLabel: String,
-        val onAction: () -> Unit
+        val onAction: () -> Unit,
+        val settingsFallback: (() -> Unit)?
     )
 
     private fun makeFloatingCircleButton(
@@ -1717,8 +1735,12 @@ class ControlCenterExpandedModal(
                 }
                 MotionEvent.ACTION_MOVE -> {
                     val dy = startY - ev.y
-                    val raw = startLevel + dy / max(90f * dens, height * 0.86f)
-                    level = raw.coerceIn(0f, 1f)
+                    val raw = startLevel + dy / max(76f * dens, height * 0.72f)
+                    level = when {
+                        ev.y <= 14f * dens || raw >= 0.965f -> 1f
+                        ev.y >= height - 14f * dens || raw <= 0.025f -> 0f
+                        else -> raw.coerceIn(0f, 1f)
+                    }
                     overStretch = when {
                         raw > 1f -> ((raw - 1f) * 0.25f).coerceIn(0f, 0.085f)
                         raw < 0f -> (raw * 0.25f).coerceIn(-0.085f, 0f)
@@ -1875,6 +1897,46 @@ class ControlCenterExpandedModal(
 
             val iconCol = if (level >= 1) palette.orangeAccent else Color.WHITE
             iconDrawer.drawIcon(canvas, ControlType.FLASHLIGHT, w * 0.5f, h - w * 0.44f, w * 0.34f, iconCol, level > 0, 1f, iconCol)
+        }
+    }
+
+    private inner class TransportGlyphButton(
+        private var kind: Int,
+        private var highlighted: Boolean,
+        private val onTap: () -> Unit
+    ) : View(context) {
+        private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val rect = RectF()
+
+        fun setTransportKind(newKind: Int) {
+            if (kind != newKind) {
+                kind = newKind
+                invalidate()
+            }
+        }
+
+        init {
+            setOnClickListener {
+                springPop(this)
+                onTap()
+            }
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            val w = width.toFloat()
+            val h = height.toFloat()
+            rect.set(0f, 0f, w, h)
+            val rad = h * 0.5f
+            bgPaint.style = Paint.Style.FILL
+            bgPaint.color = if (highlighted) Color.argb(238, 250, 252, 255) else Color.argb(38, 255, 255, 255)
+            canvas.drawRoundRect(rect, rad, rad, bgPaint)
+            bgPaint.style = Paint.Style.STROKE
+            bgPaint.strokeWidth = 1f * dens
+            bgPaint.color = if (highlighted) Color.argb(120, 255, 255, 255) else Color.argb(56, 255, 255, 255)
+            canvas.drawRoundRect(rect, rad, rad, bgPaint)
+            bgPaint.style = Paint.Style.FILL
+            val ink = if (highlighted) Color.argb(242, 16, 20, 30) else Color.WHITE
+            iconDrawer.drawTransport(canvas, w * 0.5f, h * 0.5f, min(w, h) * 0.38f, kind, ink)
         }
     }
 }

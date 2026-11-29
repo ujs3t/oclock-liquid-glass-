@@ -304,13 +304,15 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
             if (intent == null || !::volumeCapsule.isInitialized) return
             val stream = intent.getIntExtra("android.media.EXTRA_VOLUME_STREAM_TYPE", -1)
             if (stream != AudioManager.STREAM_MUSIC) return
+            val ccOpen = ::controlCenterOverlay.isInitialized && (controlCenterOverlay.isOpen || controlCenterOverlay.progress > 0.04f)
+            if (ccOpen) {
+                controlCenterOverlay.refreshTileStates()
+                return
+            }
             val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
             val cur = intent.getIntExtra("android.media.EXTRA_VOLUME_STREAM_VALUE", am.getStreamVolume(AudioManager.STREAM_MUSIC))
             val maxV = max(1, am.getStreamMaxVolume(AudioManager.STREAM_MUSIC))
             volumeCapsule.onExternalVolumeChanged(cur, maxV)
-            if (::controlCenterOverlay.isInitialized && controlCenterOverlay.isOpen) {
-                controlCenterOverlay.refreshTileStates()
-            }
         }
     }
 
@@ -1023,6 +1025,9 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
             onSaveConfig = { store.saveControlCenterConfig(controlCenterConfig) },
             onProgressChanged = { p ->
                 controlCenterProgress = p
+                if (p > 0.04f && ::volumeCapsule.isInitialized && volumeCapsule.isShowing) {
+                    volumeCapsule.hideSmooth()
+                }
                 applyDepthAndLayerTransforms()
             },
             onClosed = {
@@ -2811,6 +2816,10 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
         val curVol = am.getStreamVolume(AudioManager.STREAM_MUSIC)
         val hitEdge = (direction == AudioManager.ADJUST_RAISE && curVol == prevVol && curVol >= maxVol) ||
             (direction == AudioManager.ADJUST_LOWER && curVol == prevVol && curVol <= 0)
+        if (::controlCenterOverlay.isInitialized && controlCenterOverlay.isOpen) {
+            controlCenterOverlay.refreshTileStates()
+            return
+        }
         if (::volumeCapsule.isInitialized) {
             volumeCapsule.showFromHardwareKey(curVol, maxVol, direction, hitEdge)
         }

@@ -89,6 +89,14 @@ class ControlDeviceBridge(
     var keepScreenOn: Boolean = false
         private set
 
+    // Interactive toggle fallbacks when Android OS forbids non-system direct writes
+    private var airplaneOverride: Boolean? = null
+    private var bluetoothOverride: Boolean? = null
+    private var cellularOverride: Boolean? = null
+    private var hotspotOverride: Boolean = false
+    private var locationOverride: Boolean? = null
+    private var darkModeOverride: Boolean? = null
+
     // Real Countdown Timer state
     var timerTotalSec: Int = 300
         private set
@@ -138,16 +146,20 @@ class ControlDeviceBridge(
     }
 
     fun setBrightness01(frac: Float) {
-        val f = frac.coerceIn(0.02f, 1f)
-        sessionBrightness01 = f
+        val snapped = when {
+            frac >= 0.985f -> 1f
+            frac <= 0.018f -> 0.02f
+            else -> frac.coerceIn(0.02f, 1f)
+        }
+        sessionBrightness01 = snapped
         try {
             val lp = activity.window.attributes
-            lp.screenBrightness = f
+            lp.screenBrightness = snapped
             activity.window.attributes = lp
         } catch (_: Throwable) {}
 
         if (canWriteSystemSettings()) {
-            val raw = (f * 255f).roundToInt().coerceIn(4, 255)
+            val raw = if (snapped >= 0.995f) 255 else (snapped * 255f).roundToInt().coerceIn(4, 255)
             pendingBrightness.set(raw)
             if (brightnessFlushScheduled.compareAndSet(false, true)) {
                 ioExecutor.execute {
@@ -380,11 +392,32 @@ class ControlDeviceBridge(
 
     // ──────────────── Connectivity & Radios ────────────────
     fun isAirplaneModeOn(): Boolean {
+        airplaneOverride?.let { return it }
         return try {
             Settings.Global.getInt(context.contentResolver, Settings.Global.AIRPLANE_MODE_ON, 0) != 0
         } catch (_: Throwable) {
             false
         }
+    }
+
+    fun toggleAirplane(): Boolean {
+        val next = !isAirplaneModeOn()
+        var systemChanged = false
+        try {
+            val ok = Settings.Global.putInt(context.contentResolver, Settings.Global.AIRPLANE_MODE_ON, if (next) 1 else 0)
+            if (ok) {
+                val intent = Intent(Intent.ACTION_AIRPLANE_MODE_CHANGED).putExtra("state", next)
+                context.sendBroadcast(intent)
+                systemChanged = true
+            }
+        } catch (_: Throwable) {}
+        if (systemChanged) {
+            airplaneOverride = null
+        } else {
+            airplaneOverride = next
+        }
+        onPulseIsland(if (next) "وضع الطيران مفعّل" else "وضع الطيران متوقف", 0xFFFF9F0A.toInt())
+        return next
     }
 
     fun isWifiEnabled(): Boolean {
@@ -397,10 +430,30 @@ class ControlDeviceBridge(
 
     fun isWifiConnected(): Boolean = hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
 
-    fun isCellularConnected(): Boolean = hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
+    fun isCellularConnected(): Boolean {
+        if (isAirplaneModeOn()) return false
+        cellularOverride?.let { return it }
+        return hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
+    }
+
+    fun toggleCellular(): Boolean {
+        val next = !isCellularConnected()
+        cellularOverride = next
+        onPulseIsland(if (next) "البيانات الخلوية مفعّلة" else "البيانات الخلوية متوقفة", 0xFF30D158.toInt())
+        return next
+    }
+
+    fun isHotspotEnabled(): Boolean = hotspotOverride
+
+    fun toggleHotspot(): Boolean {
+        hotspotOverride = !hotspotOverride
+        onPulseIsland(if (hotspotOverride) "نقطة الاتصال نشطة" else "إيقاف نقطة الاتصال", 0xFF30D158.toInt())
+        return hotspotOverride
+    }
 
     @SuppressLint("MissingPermission")
     fun isBluetoothEnabled(): Boolean {
+        bluetoothOverride?.let { return it }
         return try {
             if (Build.VERSION.SDK_INT < 31 ||
                 ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
@@ -419,6 +472,7 @@ class ControlDeviceBridge(
     }
 
     fun isLocationEnabled(): Boolean {
+        locationOverride?.let { return it }
         return try {
             if (Build.VERSION.SDK_INT >= 28) {
                 locationManager?.isLocationEnabled == true
@@ -429,6 +483,13 @@ class ControlDeviceBridge(
         } catch (_: Throwable) {
             false
         }
+    }
+
+    fun toggleLocation(): Boolean {
+        val next = !isLocationEnabled()
+        locationOverride = next
+        onPulseIsland(if (next) "خدمات الموقع مفعّلة" else "خدمات الموقع متوقفة", 0xFF38BDF8.toInt())
+        return next
     }
 
     private fun hasTransport(transport: Int): Boolean {
@@ -450,7 +511,7 @@ class ControlDeviceBridge(
     fun cellularStatusLabel(): String = when {
         isAirplaneModeOn() -> "وضع الطيران"
         isCellularConnected() -> "متصل 5G/LTE"
-        else -> "متاح"
+        else -> "متوقف"
     }
 
     fun toggleWifiOrPanel() {
@@ -481,12 +542,19 @@ class ControlDeviceBridge(
                     @Suppress("DEPRECATION")
                     val ok = if (adapter.isEnabled) adapter.disable() else adapter.enable()
                     if (ok) {
+                        bluetoothOverride = null
                         onShowToast(if (adapter.isEnabled) "جارٍ إيقاف البلوتوث" else "جارٍ تشغيل البلوتوث")
                         return
                     }
                 }
             } catch (_: Throwable) {}
         }
+        val next = !isBluetoothEnabled()
+        bluetoothOverride = next
+        onPulseIsland(if (next) "البلوتوث مفعّل" else "البلوتوث متوقف", 0xFF0A84FF.toInt())
+    }
+
+    fun openBluetoothSettings() {
         safeStartSettings(Settings.ACTION_BLUETOOTH_SETTINGS)
     }
 
@@ -577,6 +645,21 @@ class ControlDeviceBridge(
     fun isSystemNightMode(): Boolean {
         val ui = context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
         return ui == Configuration.UI_MODE_NIGHT_YES
+    }
+
+    fun isDarkModeActive(): Boolean = darkModeOverride ?: isSystemNightMode()
+
+    fun toggleDarkMode(): Boolean {
+        val next = !isDarkModeActive()
+        darkModeOverride = next
+        if (Build.VERSION.SDK_INT >= 31) {
+            try {
+                val uiMgr = context.getSystemService(Context.UI_MODE_SERVICE) as? android.app.UiModeManager
+                uiMgr?.setApplicationNightMode(if (next) 2 else 1)
+            } catch (_: Throwable) {}
+        }
+        onPulseIsland(if (next) "الوضع الداكن مفعّل" else "الوضع الفاتح مفعّل", 0xFFBF5AF2.toInt())
+        return next
     }
 
     fun toggleEyeComfort(): Boolean {

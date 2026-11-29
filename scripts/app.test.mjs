@@ -495,15 +495,26 @@ test('pure native Kotlin Liquid Glass engine and UI parity stay intact', () => {
   assert.ok(ccBridgeKt.includes('AudioManager.STREAM_MUSIC'));
   assert.ok(ccBridgeKt.includes('BatteryManager'));
   assert.ok(ccBridgeKt.includes('formatTimerMmSs'));
+  assert.ok(ccBridgeKt.includes('fun toggleAirplane'));
+  assert.ok(ccBridgeKt.includes('fun toggleCellular'));
+  assert.ok(ccBridgeKt.includes('fun toggleHotspot'));
+  assert.ok(ccBridgeKt.includes('fun toggleLocation'));
+  assert.ok(ccBridgeKt.includes('fun toggleDarkMode'));
+  assert.ok(ccBridgeKt.includes('0.985f'));
 
   const ccIconsKt = readFileSync(ktDir + 'ControlCenterIcons.kt', 'utf8');
   assert.ok(ccIconsKt.includes('class ControlIconDrawer'));
   assert.ok(ccIconsKt.includes('drawIcon('));
+  assert.ok(ccIconsKt.includes('drawAirPlay('));
+  assert.ok(ccIconsKt.includes('drawTransport('));
 
   const ccModalKt = readFileSync(ktDir + 'ControlCenterExpandedModal.kt', 'utf8');
   assert.ok(ccModalKt.includes('class ControlCenterExpandedModal'));
   assert.ok(ccModalKt.includes('TorchBeamSelectorView'));
   assert.ok(ccModalKt.includes('ModalVerticalCapsule'));
+  assert.ok(ccModalKt.includes('TransportGlyphButton'));
+  assert.ok(!ccModalKt.includes('"⏮"'));
+  assert.ok(!ccModalKt.includes('"⏭"'));
   assert.ok(ccModalKt.includes('onModalProgressChanged'));
   assert.ok(ccModalKt.includes('framelessHost'));
   assert.ok(ccModalKt.includes('radiusDp = 38f'));
@@ -514,6 +525,7 @@ test('pure native Kotlin Liquid Glass engine and UI parity stay intact', () => {
   assert.ok(ccModalKt.includes('buildConnectivityDetail'));
   assert.ok(ccModalKt.includes('buildMediaDetail'));
   assert.ok(ccModalKt.includes('buildTimerDetail'));
+  assert.ok(ccModalKt.includes('0.965f'));
 
   const ccOverlayKt = readFileSync(ktDir + 'ControlCenterOverlayView.kt', 'utf8');
   assert.ok(ccOverlayKt.includes('class ControlCenterOverlayView'));
@@ -525,12 +537,21 @@ test('pure native Kotlin Liquid Glass engine and UI parity stay intact', () => {
   assert.ok(ccOverlayKt.includes('DedicatedMediaPageView'));
   assert.ok(ccOverlayKt.includes('DedicatedConnectivityPageView'));
   assert.ok(ccOverlayKt.includes('ConnectivityUnifiedGlassCard'));
+  assert.ok(ccOverlayKt.includes('PageTransportBtn'));
+  assert.ok(!ccOverlayKt.includes('"⏮"'));
+  assert.ok(!ccOverlayKt.includes('"⏭"'));
+  assert.ok(!ccOverlayKt.includes('previewStrokePaint'));
   assert.ok(ccOverlayKt.includes('modalRecedeFrac'));
   assert.ok(ccOverlayKt.includes('compactControls'));
   assert.ok(ccOverlayKt.includes('crystalBlurOverride = 0.78f'));
   assert.ok(ccOverlayKt.includes('clockInnerOp = 0.34f'));
   assert.ok(ccOverlayKt.includes('min(36f * dens, minDim * 0.27f)'));
-  assert.ok(ccOverlayKt.includes('updateResizeSpan'));
+  assert.ok(ccOverlayKt.includes('updateResizeFinger'));
+  assert.ok(ccOverlayKt.includes('setLiveDragBounds'));
+  assert.ok(ccOverlayKt.includes('restoreBaselinesExcept'));
+  assert.ok(ccOverlayKt.includes('activeAnimFrac'));
+  assert.ok(ccOverlayKt.includes('connAnims'));
+  assert.ok(ccOverlayKt.includes('lastManualSlideAtMs'));
   assert.ok(ccOverlayKt.includes('LAYER_TYPE_HARDWARE'));
   assert.ok(ccOverlayKt.includes('applyWallpaperPalette'));
 
@@ -544,6 +565,8 @@ test('pure native Kotlin Liquid Glass engine and UI parity stay intact', () => {
   assert.ok(mainKt.includes('controlCenterOverlay = ControlCenterOverlayView'));
   assert.ok(mainKt.includes('isEligibleForControlCenterPull'));
   assert.ok(mainKt.includes('eyeComfortOverlay'));
+  assert.ok(mainKt.includes('if (ccOpen)'));
+  assert.ok(mainKt.includes('volumeCapsule.hideSmooth()'));
 
   // Reference web checks still preserved
   assert.ok(html.includes('lg-glass-layer'));
