@@ -918,6 +918,8 @@ class StatusBarView(context: Context) : FrameLayout(context) {
     private val batFill: View
     private val batShell: FrameLayout
     private val batTip: View
+    private val rightCluster: LinearLayout
+    private val ccGrabberPill: View
 
     private var uiInk = Color.WHITE
     private var batteryLevel = 92
@@ -954,7 +956,7 @@ class StatusBarView(context: Context) : FrameLayout(context) {
         val right = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.END or Gravity.CENTER_VERTICAL)
+            layoutParams = LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT)
         }
 
         sigBars = object : View(context) {
@@ -1046,7 +1048,30 @@ class StatusBarView(context: Context) : FrameLayout(context) {
         right.addView(batPct)
         right.addView(batShell)
         right.addView(batTip)
-        addView(right)
+        rightCluster = right
+
+        ccGrabberPill = View(context).apply {
+            layoutParams = LinearLayout.LayoutParams((32f * dens).roundToInt(), (2.8f * dens).roundToInt()).apply {
+                topMargin = (3.5f * dens).roundToInt()
+                gravity = Gravity.CENTER_HORIZONTAL
+            }
+            background = GradientDrawable().apply {
+                setColor(Color.argb(122, 255, 255, 255))
+                cornerRadius = 999f
+            }
+        }
+        val rightCol = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.END or Gravity.CENTER_VERTICAL)
+            addView(right)
+            addView(ccGrabberPill)
+        }
+        addView(rightCol)
+    }
+
+    fun setOnControlCenterTrigger(onTrigger: () -> Unit) {
+        (rightCluster.parent as? View)?.setOnClickListener { onTrigger() }
     }
 
     fun applyTheme(ink: Int, dndOn: Boolean) {
@@ -1055,6 +1080,9 @@ class StatusBarView(context: Context) : FrameLayout(context) {
         batPct.setTextColor(ink)
         dndIcon.visibility = if (dndOn) VISIBLE else GONE
         dndIcon.setColorFilter(ink)
+        (ccGrabberPill.background as? GradientDrawable)?.setColor(
+            Color.argb(122, Color.red(ink), Color.green(ink), Color.blue(ink))
+        )
         (batShell.background as? GradientDrawable)?.setStroke(
             (1.3f * dens).roundToInt(),
             Color.argb(140, Color.red(ink), Color.green(ink), Color.blue(ink))

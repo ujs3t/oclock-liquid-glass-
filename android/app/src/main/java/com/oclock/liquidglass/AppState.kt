@@ -343,4 +343,13 @@ class StateStore(context: Context) {
     fun clearCustomWall() {
         if (wallFile.exists()) wallFile.delete()
     }
+
+    fun loadControlCenterConfig(): ControlCenterConfig {
+        val raw = prefs.getString("control_center_v1", null)
+        return ControlCenterConfig.fromJsonString(raw)
+    }
+
+    fun saveControlCenterConfig(cfg: ControlCenterConfig) {
+        prefs.edit().putString("control_center_v1", cfg.toJsonString()).apply()
+    }
 }

@@ -1,0 +1,2912 @@
+package com.oclock.liquidglass
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.LinearGradient
+import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RectF
+import android.graphics.Shader
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.media.AudioManager
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.text.TextUtils
+import android.util.TypedValue
+import android.view.Choreographer
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.VelocityTracker
+import android.view.View
+import android.view.ViewConfiguration
+import android.view.animation.OvershootInterpolator
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import kotlin.math.abs
+import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+import kotlin.math.sin
+
+/**
+ * Full-featured, wallpaper-adaptive, rubbery iOS 18/26 Liquid Glass Control Center Overlay:
+ * - Interactive 1:1 top-right pull-down appear & swipe-up/tap disappear via Choreographer springs.
+ * - Wallpaper-adaptive tinted Liquid Glass refraction + fading white inner specular highlight.
+ * - Real device controls (Brightness + Night Shift, Multi-stream Volume, Torch + 4-level strength,
+ *   Wi-Fi, Bluetooth, Cellular, Airplane, Hotspot, Location, Rotation Lock, Mute/Ringer, Focus/DND,
+ *   Battery, Live Timer, Camera, Calculator, Keep Awake, Media playback & seek).
+ * - Long-press any tile to expand smoothly into full-screen interactive controls.
+ * - Edit mode (+ button or long-press empty space): resize ANY tile's width & height via curved corner grip,
+ *   drag-to-reorder, add/remove controls from gallery, and customize overall panel width & tile height.
+ * - Right-edge page rail (Main Grid ♥, Media ♪, Connectivity 📡).
+ */
+@SuppressLint("ClickableViewAccessibility")
+class ControlCenterOverlayView(
+    context: Context,
+    private val backdrop: LiquidGlassShaders.BackdropState,
+    private val perf: PerfMonitor,
+    private val bridge: ControlDeviceBridge,
+    private val media: MediaController,
+    private val ccConfig: ControlCenterConfig,
+    private val onSaveConfig: () -> Unit,
+    private val onProgressChanged: (Float) -> Unit,
+    private val onClosed: () -> Unit,
+    private val onHaptic: (String) -> Unit
+) : FrameLayout(context) {
+
+    private val dens = resources.displayMetrics.density
+    private val iconDrawer = ControlIconDrawer(dens)
+    private var palette = ControlCenterTheme.fromBitmap(null)
+    private val handler = Handler(Looper.getMainLooper())
+
+    private var safeTopPx = 0
+    private var safeBottomPx = 0
+    private var lastShellW = 0
+    private var lastShellH = 0
+
+    // Open/close spring state (0 = hidden, 1 = fully open)
+    var progress = 0f
+        private set
+    private var targetProg = 0f
+    private var progVel = 0f
+    private var springRunning = false
+    private var lastFrameNs = 0L
+    private var isInteractiveDragging = false
+    private var hardwareCascadeActive = false
+
+    val isOpen: Boolean
+        get() = visibility == VISIBLE && (targetProg > 0.5f || progress > 0.02f)
+
+    // Page navigation: 0 = Main Grid (♥), 1 = Media (♪), 2 = Connectivity (📡)
+    private var currentPage = 0
+    private var pageAnimFrac = 0f
+    private var targetPageFrac = 0f
+    private var pageVel = 0f
+    private var pageSpringRunning = false
+    private var lastPageNs = 0L
+
+    // Edit Mode state
+    var isEditMode = false
+        private set
+    private var jigglePhase = 0f
+    private var jiggleRunning = false
+    private var lastJiggleNs = 0L
+
+    // Backdrop drawing
+    private val wallMatrix = Matrix()
+    private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val scrimPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+
+    // UI layers
+    private val headerBar: FrameLayout
+    private val addBtn: HeaderGlassCircleBtn
+    private val headerHintPill: TextView
+    private val powerBtn: HeaderGlassCircleBtn
+    private val pageRail: VerticalPageRailView
+
+    private val pageHost: FrameLayout
+    private val gridScroll: RubberyGridScrollView
+    private val gridCanvas: ControlGridContainer
+    private val mediaPageView: DedicatedMediaPageView
+    private val connectivityPageView: DedicatedConnectivityPageView
+
+    // Edit bottom customization dock & Add Control sheet
+    private val editDock: EditCustomizeDock
+    private val addGalleryOverlay: AddControlGalleryOverlay
+    private val expandedModal: ControlCenterExpandedModal
+
+    // Cached media state
+    private var curTrack: TrackInfo = AppConstants.QUEUE[0]
+    private var curArt: Bitmap? = null
+    private var curPlaying = false
+    private var curPosSec = 0.0
+    private var curDurSec = 1.0
+    private val tmpWinLoc = IntArray(2)
+    private val tmpHostLoc = IntArray(2)
+
+    // Dismiss swipe tracking
+    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
+    private var dismissPtrId = MotionEvent.INVALID_POINTER_ID
+    private var dismissDownX = 0f
+    private var dismissDownY = 0f
+    private var dismissStartY = 0f
+    private var dismissingUp = false
+    private var dismissVt: VelocityTracker? = null
+
+    private val openSpringCallback = object : Choreographer.FrameCallback {
+        override fun doFrame(frameTimeNanos: Long) {
+            if (!springRunning) return
+            val dt = if (lastFrameNs == 0L) 0.016f
+            else ((frameTimeNanos - lastFrameNs) / 1_000_000_000f).coerceIn(0.004f, 0.032f)
+            lastFrameNs = frameTimeNanos
+
+            val opening = targetProg > 0.5f
+            val omega = if (opening) 15.6f else 18.0f
+            val zeta = if (opening) 0.78f else 0.91f
+            val f = (targetProg - progress) * (omega * omega) - progVel * (2f * zeta * omega)
+            progVel += f * dt
+            progress = (progress + progVel * dt).coerceIn(0f, 1.12f)
+
+            applyOpenProgressVisuals()
+
+            val settled = abs(targetProg - progress) < 0.0025f && abs(progVel) < 0.015f
+            if (settled) {
+                progress = targetProg
+                progVel = 0f
+                springRunning = false
+                lastFrameNs = 0L
+                setTileCascadeHardwareLayer(false)
+                applyOpenProgressVisuals()
+                if (targetProg <= 0.005f) {
+                    finishCloseCleanup()
+                }
+            } else {
+                Choreographer.getInstance().postFrameCallback(this)
+            }
+        }
+    }
+
+    private val pageSpringCallback = object : Choreographer.FrameCallback {
+        override fun doFrame(frameTimeNanos: Long) {
+            if (!pageSpringRunning) return
+            val dt = if (lastPageNs == 0L) 0.016f
+            else ((frameTimeNanos - lastPageNs) / 1_000_000_000f).coerceIn(0.004f, 0.032f)
+            lastPageNs = frameTimeNanos
+
+            val omega = 15.2f
+            val zeta = 0.82f
+            val f = (targetPageFrac - pageAnimFrac) * (omega * omega) - pageVel * (2f * zeta * omega)
+            pageVel += f * dt
+            pageAnimFrac += pageVel * dt
+            applyPageTransforms()
+
+            if (abs(targetPageFrac - pageAnimFrac) < 0.002f && abs(pageVel) < 0.015f) {
+                pageAnimFrac = targetPageFrac
+                pageVel = 0f
+                pageSpringRunning = false
+                lastPageNs = 0L
+                applyPageTransforms()
+            } else {
+                Choreographer.getInstance().postFrameCallback(this)
+            }
+        }
+    }
+
+    private val jiggleCallback = object : Choreographer.FrameCallback {
+        override fun doFrame(frameTimeNanos: Long) {
+            if (!jiggleRunning || !isEditMode || visibility != VISIBLE) {
+                jiggleRunning = false
+                return
+            }
+            val dt = if (lastJiggleNs == 0L) 0.016f
+            else ((frameTimeNanos - lastJiggleNs) / 1_000_000_000f).coerceIn(0.004f, 0.032f)
+            lastJiggleNs = frameTimeNanos
+            jigglePhase += dt * 11.5f
+            gridCanvas.applyEditJiggle(jigglePhase)
+            Choreographer.getInstance().postFrameCallback(this)
+        }
+    }
+
+    private val periodicRefresh = object : Runnable {
+        override fun run() {
+            if (visibility == VISIBLE && progress > 0.25f) {
+                refreshTileStates()
+                handler.postDelayed(this, 1100L)
+            }
+        }
+    }
+
+    init {
+        setWillNotDraw(false)
+        layoutDirection = LAYOUT_DIRECTION_LTR
+        clipChildren = false
+        clipToPadding = false
+        visibility = GONE
+        isClickable = true
+        isFocusable = true
+
+        pageHost = FrameLayout(context).apply {
+            clipChildren = false
+            clipToPadding = false
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
+        }
+        addView(pageHost)
+
+        gridCanvas = ControlGridContainer(context)
+        gridScroll = RubberyGridScrollView(context).apply {
+            clipChildren = false
+            clipToPadding = false
+            addView(gridCanvas, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
+        }
+        pageHost.addView(gridScroll)
+
+        mediaPageView = DedicatedMediaPageView(context).apply {
+            visibility = GONE
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
+        }
+        pageHost.addView(mediaPageView)
+
+        connectivityPageView = DedicatedConnectivityPageView(context).apply {
+            visibility = GONE
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
+        }
+        pageHost.addView(connectivityPageView)
+
+        // Header bar (+ Edit on top-left, Power/Lock on top-right)
+        headerBar = FrameLayout(context).apply {
+            layoutDirection = LAYOUT_DIRECTION_LTR
+            clipChildren = false
+            clipToPadding = false
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, (42f * dens).roundToInt(), Gravity.TOP)
+        }
+        addBtn = HeaderGlassCircleBtn(context, isPlus = true).apply {
+            layoutParams = LayoutParams((36f * dens).roundToInt(), (36f * dens).roundToInt(), Gravity.START or Gravity.CENTER_VERTICAL)
+            setOnClickListener {
+                onHaptic("pop")
+                toggleEditMode()
+            }
+        }
+        headerHintPill = TextView(context).apply {
+            text = "مركز التحكم"
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            setPadding((14f * dens).roundToInt(), (6f * dens).roundToInt(), (14f * dens).roundToInt(), (6f * dens).roundToInt())
+            background = GradientDrawable().apply {
+                setColor(Color.argb(44, 255, 255, 255))
+                cornerRadius = 999f
+                setStroke((0.8f * dens).roundToInt(), Color.argb(46, 255, 255, 255))
+            }
+            alpha = 0f
+            visibility = GONE
+            layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER)
+            setOnClickListener {
+                if (isEditMode) {
+                    onHaptic("pop")
+                    setEditMode(false)
+                }
+            }
+        }
+        powerBtn = HeaderGlassCircleBtn(context, isPlus = false).apply {
+            layoutParams = LayoutParams((36f * dens).roundToInt(), (36f * dens).roundToInt(), Gravity.END or Gravity.CENTER_VERTICAL)
+            setOnClickListener {
+                onHaptic("heavy")
+                closeAnimated {
+                    bridge.lockDeviceScreen()
+                }
+            }
+        }
+        headerBar.addView(addBtn)
+        headerBar.addView(headerHintPill)
+        headerBar.addView(powerBtn)
+        addView(headerBar)
+
+        // Right-edge vertical iOS page rail (♥ Main, ♪ Media, 📡 Connectivity)
+        pageRail = VerticalPageRailView(context).apply {
+            layoutParams = LayoutParams((26f * dens).roundToInt(), LayoutParams.WRAP_CONTENT, Gravity.END or Gravity.CENTER_VERTICAL).apply {
+                marginEnd = (4f * dens).roundToInt()
+            }
+        }
+        addView(pageRail)
+
+        // Bottom Edit Mode customization dock
+        editDock = EditCustomizeDock(context).apply {
+            visibility = GONE
+            alpha = 0f
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.BOTTOM)
+        }
+        addView(editDock)
+
+        // Add Control gallery sheet
+        addGalleryOverlay = AddControlGalleryOverlay(context).apply {
+            visibility = GONE
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
+        }
+        addView(addGalleryOverlay)
+
+        // Long-Press Haptic Touch Expanded Detail Modal
+        expandedModal = ControlCenterExpandedModal(
+            context = context,
+            backdrop = backdrop,
+            perf = perf,
+            bridge = bridge,
+            media = media,
+            iconDrawer = iconDrawer,
+            onRequestRefreshTiles = {
+                refreshTileStates()
+                connectivityPageView.refresh()
+                mediaPageView.syncMedia(curTrack, curArt, curPlaying, curPosSec, curDurSec)
+            },
+            onCloseHostControlCenter = { closeImmediate() },
+            onHaptic = onHaptic
+        ).apply {
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
+        }
+        addView(expandedModal)
+
+        bridge.setTimerTickListener {
+            refreshTimerTilesOnly()
+            expandedModal.notifyTimerTick()
+        }
+
+        gridCanvas.rebuildTileViews()
+    }
+
+    fun applySafeInsets(topPx: Int, bottomPx: Int) {
+        safeTopPx = topPx
+        safeBottomPx = bottomPx
+        updateLayoutMargins()
+    }
+
+    fun applyWallpaperPalette(bmp: Bitmap?) {
+        palette = ControlCenterTheme.fromBitmap(bmp)
+        addBtn.invalidate()
+        powerBtn.invalidate()
+        pageRail.invalidate()
+        gridCanvas.refreshPalette()
+        mediaPageView.refreshPalette()
+        connectivityPageView.refreshPalette()
+        editDock.refreshPalette()
+        addGalleryOverlay.refreshPalette()
+        expandedModal.applyPalette(palette)
+        invalidate()
+    }
+
+    fun refreshGlass() {
+        if (visibility != VISIBLE) return
+        addBtn.invalidate()
+        powerBtn.invalidate()
+        gridCanvas.invalidateAllTiles()
+        mediaPageView.invalidateGlass()
+        connectivityPageView.invalidateGlass()
+        if (expandedModal.isOpen) expandedModal.invalidate()
+        invalidate()
+    }
+
+    fun syncMediaState(track: TrackInfo, art: Bitmap?, playing: Boolean, posSec: Double, durSec: Double) {
+        curTrack = track
+        curArt = art
+        curPlaying = playing
+        curPosSec = posSec
+        curDurSec = durSec
+        gridCanvas.syncMediaTiles(track, art, playing)
+        mediaPageView.syncMedia(track, art, playing, posSec, durSec)
+        expandedModal.syncMediaState(track, art, playing, posSec, durSec)
+    }
+
+    fun refreshTileStates() {
+        gridCanvas.refreshAllTileStates()
+        connectivityPageView.refresh()
+        mediaPageView.refreshVolumeSlider()
+    }
+
+    private fun refreshTimerTilesOnly() {
+        gridCanvas.refreshType(ControlType.TIMER)
+    }
+
+    private fun updateLayoutMargins() {
+        val barTop = safeTopPx + (32f * dens).roundToInt()
+        (headerBar.layoutParams as LayoutParams).apply {
+            topMargin = barTop
+            leftMargin = (18f * dens).roundToInt()
+            rightMargin = (18f * dens).roundToInt()
+        }
+        val gridTopPad = barTop + (50f * dens).roundToInt()
+        val gridBotPad = safeBottomPx + (if (isEditMode) 172f else 34f).let { (it * dens).roundToInt() }
+        gridScroll.setPadding(0, gridTopPad, 0, gridBotPad)
+        mediaPageView.setPadding(0, gridTopPad, 0, safeBottomPx + (28f * dens).roundToInt())
+        connectivityPageView.setPadding(0, gridTopPad, 0, safeBottomPx + (28f * dens).roundToInt())
+        editDock.updateSafeBottom(safeBottomPx)
+        headerBar.requestLayout()
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        if (w > 0 && h > 0 && (w != oldw || h != oldh)) {
+            lastShellW = w
+            lastShellH = h
+            gridCanvas.relayoutGrid(animated = false)
+        }
+    }
+
+    // ──────────────── Open / Close / Interactive Pull ────────────────
+    fun setInteractiveProgress(rawP: Float) {
+        val effP = if (rawP <= 1f) rawP.coerceIn(0f, 1f) else (1f + (rawP - 1f) * 0.25f).coerceIn(1f, 1.09f)
+        if (visibility != VISIBLE && effP > 0.001f) {
+            prepareOpenSession()
+        }
+        if (springRunning) {
+            springRunning = false
+            Choreographer.getInstance().removeFrameCallback(openSpringCallback)
+        }
+        isInteractiveDragging = true
+        setTileCascadeHardwareLayer(true)
+        progress = effP
+        targetProg = effP
+        applyOpenProgressVisuals()
+    }
+
+    fun settleInteractive(vyPxPerSec: Float, draggedDownPx: Float = 0f) {
+        isInteractiveDragging = false
+        val shouldOpen = when {
+            vyPxPerSec > 180f * dens -> true
+            vyPxPerSec < -220f * dens -> false
+            else -> progress >= 0.22f || draggedDownPx >= 46f * dens
+        }
+        if (shouldOpen) openAnimated(vyPxPerSec) else closeAnimated(vyPxPerSec)
+    }
+
+    fun openAnimated(vyPxPerSec: Float = 0f) {
+        if (visibility != VISIBLE) prepareOpenSession()
+        targetProg = 1f
+        progVel = max(progVel, (vyPxPerSec / (900f * dens)).coerceIn(0f, 2.5f))
+        setTileCascadeHardwareLayer(true)
+        startOpenSpring()
+    }
+
+    fun closeAnimated(vyPxPerSec: Float = 0f, onDone: (() -> Unit)? = null) {
+        if (visibility != VISIBLE) {
+            onDone?.invoke()
+            return
+        }
+        if (expandedModal.isOpen) expandedModal.close()
+        if (addGalleryOverlay.isOpen) addGalleryOverlay.close()
+        if (isEditMode) setEditMode(false)
+        targetProg = 0f
+        if (vyPxPerSec < -100f * dens) {
+            progVel = min(progVel, (vyPxPerSec / (820f * dens)).coerceIn(-3f, 0f))
+        }
+        pendingCloseAction = onDone
+        setTileCascadeHardwareLayer(true)
+        startOpenSpring()
+    }
+
+    fun closeImmediate() {
+        springRunning = false
+        Choreographer.getInstance().removeFrameCallback(openSpringCallback)
+        progress = 0f
+        targetProg = 0f
+        progVel = 0f
+        setTileCascadeHardwareLayer(false)
+        finishCloseCleanup()
+    }
+
+    fun handleBackPressed(): Boolean {
+        if (visibility != VISIBLE) return false
+        return when {
+            addGalleryOverlay.isOpen -> {
+                addGalleryOverlay.close()
+                true
+            }
+            expandedModal.isOpen -> {
+                expandedModal.close()
+                true
+            }
+            isEditMode -> {
+                setEditMode(false)
+                true
+            }
+            currentPage != 0 -> {
+                switchToPage(0)
+                true
+            }
+            else -> {
+                closeAnimated()
+                true
+            }
+        }
+    }
+
+    private var pendingCloseAction: (() -> Unit)? = null
+
+    private fun prepareOpenSession() {
+        visibility = VISIBLE
+        currentPage = 0
+        pageAnimFrac = 0f
+        targetPageFrac = 0f
+        applyPageTransforms()
+        updateLayoutMargins()
+        refreshTileStates()
+        gridCanvas.relayoutGrid(animated = false)
+        handler.removeCallbacks(periodicRefresh)
+        handler.postDelayed(periodicRefresh, 1100L)
+    }
+
+    private fun finishCloseCleanup() {
+        handler.removeCallbacks(periodicRefresh)
+        setEditMode(false)
+        visibility = GONE
+        onProgressChanged(0f)
+        onClosed()
+        val act = pendingCloseAction
+        pendingCloseAction = null
+        act?.invoke()
+    }
+
+    private fun startOpenSpring() {
+        if (!springRunning) {
+            springRunning = true
+            lastFrameNs = 0L
+            Choreographer.getInstance().postFrameCallback(openSpringCallback)
+        }
+    }
+
+    private fun setTileCascadeHardwareLayer(enable: Boolean) {
+        if (hardwareCascadeActive == enable) return
+        hardwareCascadeActive = enable
+        gridCanvas.setTilesHardwareLayer(enable)
+    }
+
+    private fun applyOpenProgressVisuals() {
+        val raw = progress
+        val clamped = raw.coerceIn(0f, 1f)
+        val overshoot = max(0f, raw - 1f)
+
+        // Header glides down smoothly from top-right
+        val headT = (clamped / 0.78f).coerceIn(0f, 1f)
+        val headEase = headT * headT * (3f - 2f * headT)
+        headerBar.translationY = -(1f - headEase) * 28f * dens + overshoot * 14f * dens
+        headerBar.alpha = (headT / 0.55f).coerceIn(0f, 1f)
+
+        // Page rail enters smoothly from right
+        pageRail.translationX = (1f - headEase) * 22f * dens
+        pageRail.alpha = if (isEditMode) 0f else (clamped - 0.15f).coerceIn(0f, 1f)
+
+        // Staggered diagonal top-right wave across every tile in the grid
+        gridCanvas.applyOpenCascade(raw)
+
+        // Dedicated pages when open
+        if (currentPage != 0) {
+            pageHost.alpha = clamped
+            pageHost.scaleX = 0.90f + 0.10f * clamped
+            pageHost.scaleY = 0.90f + 0.10f * clamped
+        } else {
+            pageHost.alpha = 1f
+            pageHost.scaleX = 1f
+            pageHost.scaleY = 1f
+        }
+
+        onProgressChanged(clamped)
+        invalidate()
+    }
+
+    // ──────────────── Multi-Page Rail Switching ────────────────
+    fun switchToPage(pageIdx: Int) {
+        val next = pageIdx.coerceIn(0, 2)
+        if (isEditMode && next != 0) setEditMode(false)
+        currentPage = next
+        targetPageFrac = next.toFloat()
+        if (next == 1) mediaPageView.visibility = VISIBLE
+        if (next == 2) connectivityPageView.visibility = VISIBLE
+        pageRail.invalidate()
+        if (!pageSpringRunning) {
+            pageSpringRunning = true
+            lastPageNs = 0L
+            Choreographer.getInstance().postFrameCallback(pageSpringCallback)
+        }
+    }
+
+    private fun applyPageTransforms() {
+        val h = max(400f, height.toFloat())
+        val f = pageAnimFrac
+        val p0Dist = f
+        val p1Dist = f - 1f
+        val p2Dist = f - 2f
+
+        gridScroll.translationY = -p0Dist * h * 0.48f
+        gridScroll.alpha = (1f - abs(p0Dist) * 1.35f).coerceIn(0f, 1f)
+        gridScroll.scaleX = (1f - abs(p0Dist) * 0.08f).coerceIn(0.86f, 1f)
+        gridScroll.scaleY = gridScroll.scaleX
+        gridScroll.visibility = if (gridScroll.alpha > 0.02f) VISIBLE else GONE
+
+        mediaPageView.translationY = -p1Dist * h * 0.48f
+        mediaPageView.alpha = (1f - abs(p1Dist) * 1.35f).coerceIn(0f, 1f)
+        mediaPageView.scaleX = (1f - abs(p1Dist) * 0.08f).coerceIn(0.86f, 1f)
+        mediaPageView.scaleY = mediaPageView.scaleX
+        mediaPageView.visibility = if (mediaPageView.alpha > 0.02f) VISIBLE else GONE
+
+        connectivityPageView.translationY = -p2Dist * h * 0.48f
+        connectivityPageView.alpha = (1f - abs(p2Dist) * 1.35f).coerceIn(0f, 1f)
+        connectivityPageView.scaleX = (1f - abs(p2Dist) * 0.08f).coerceIn(0.86f, 1f)
+        connectivityPageView.scaleY = connectivityPageView.scaleX
+        connectivityPageView.visibility = if (connectivityPageView.alpha > 0.02f) VISIBLE else GONE
+    }
+
+    // ──────────────── Edit Mode (Width, Height, Content) ────────────────
+    fun toggleEditMode() {
+        setEditMode(!isEditMode)
+    }
+
+    fun setEditMode(enable: Boolean) {
+        if (isEditMode == enable) return
+        if (enable && currentPage != 0) switchToPage(0)
+        isEditMode = enable
+        addBtn.setEditActive(enable)
+        pageRail.visibility = if (enable) GONE else VISIBLE
+
+        headerHintPill.text = if (enable) "✓ تم — اسحب زاوية أي عنصر للتخصيص" else "مركز التحكم"
+        headerHintPill.visibility = if (enable) VISIBLE else GONE
+        headerHintPill.animate().cancel()
+        headerHintPill.animate().alpha(if (enable) 1f else 0f).setDuration(220L).start()
+
+        if (enable) {
+            editDock.syncFromConfig()
+            editDock.visibility = VISIBLE
+            editDock.translationY = 120f * dens
+            editDock.alpha = 0f
+            editDock.animate().translationY(0f).alpha(1f).setDuration(300L).setInterpolator(OvershootInterpolator(1.2f)).start()
+            if (!jiggleRunning) {
+                jiggleRunning = true
+                lastJiggleNs = 0L
+                Choreographer.getInstance().postFrameCallback(jiggleCallback)
+            }
+        } else {
+            editDock.animate().translationY(120f * dens).alpha(0f).setDuration(220L).withEndAction {
+                if (!isEditMode) editDock.visibility = GONE
+            }.start()
+            jiggleRunning = false
+            gridCanvas.clearEditJiggle()
+            onSaveConfig()
+        }
+        updateLayoutMargins()
+        gridCanvas.setEditModeVisuals(enable)
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        if (progress <= 0.002f || width <= 0 || height <= 0) return
+        val ease = progress.coerceIn(0f, 1f).let { it * it * (3f - 2f * it) }
+        val blurBmp = backdrop.blurredBitmap
+        if (blurBmp != null) {
+            val bw = max(1f, blurBmp.width.toFloat())
+            val bh = max(1f, blurBmp.height.toFloat())
+            val sc = max(width / bw, height / bh)
+            wallMatrix.reset()
+            wallMatrix.setScale(sc, sc)
+            wallMatrix.postTranslate((width - bw * sc) * 0.5f, (height - bh * sc) * 0.5f)
+            bgPaint.alpha = (ease * 228f).roundToInt().coerceIn(0, 255)
+            canvas.drawBitmap(blurBmp, wallMatrix, bgPaint)
+            bgPaint.alpha = 255
+        }
+        val baseScrimA = Color.alpha(palette.scrimColor)
+        val effA = (baseScrimA * ease).roundToInt().coerceIn(0, 220)
+        scrimPaint.color = Color.argb(
+            effA,
+            Color.red(palette.scrimColor),
+            Color.green(palette.scrimColor),
+            Color.blue(palette.scrimColor)
+        )
+        canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), scrimPaint)
+    }
+
+    // Touch handling for swipe-up dismiss from bottom/empty areas
+    private fun ptrRawY(ev: MotionEvent, idx: Int): Float = ev.getY(idx) + (ev.rawY - ev.y)
+    private fun ptrRawX(ev: MotionEvent, idx: Int): Float = ev.getX(idx) + (ev.rawX - ev.x)
+
+    override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
+        if (expandedModal.isOpen || addGalleryOverlay.isOpen || isEditMode) return false
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                dismissPtrId = ev.getPointerId(0)
+                dismissDownX = ev.rawX
+                dismissDownY = ev.rawY
+                dismissStartY = ev.rawY
+                dismissingUp = false
+                dismissVt?.recycle()
+                dismissVt = VelocityTracker.obtain().also {
+                    val copy = MotionEvent.obtain(ev)
+                    copy.offsetLocation(ev.rawX - ev.x, ev.rawY - ev.y)
+                    it.addMovement(copy)
+                    copy.recycle()
+                }
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val idx = ev.findPointerIndex(dismissPtrId)
+                if (idx < 0) return false
+                val copy = MotionEvent.obtain(ev)
+                copy.offsetLocation(ev.rawX - ev.x, ev.rawY - ev.y)
+                dismissVt?.addMovement(copy)
+                copy.recycle()
+                val dy = ptrRawY(ev, idx) - dismissDownY
+                val dx = ptrRawX(ev, idx) - dismissDownX
+                // Bottom home-bar area swipe-up always dismisses Control Center
+                val inBottomDismissZone = dismissDownY >= height - safeBottomPx - 56f * dens
+                if (inBottomDismissZone && -dy > touchSlop && -dy > abs(dx) * 1.1f) {
+                    dismissingUp = true
+                    dismissStartY = ptrRawY(ev, idx)
+                    return true
+                }
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                dismissVt?.recycle()
+                dismissVt = null
+                dismissPtrId = MotionEvent.INVALID_POINTER_ID
+            }
+        }
+        return super.onInterceptTouchEvent(ev)
+    }
+
+    override fun onTouchEvent(ev: MotionEvent): Boolean {
+        if (expandedModal.isOpen || addGalleryOverlay.isOpen) return super.onTouchEvent(ev)
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                dismissPtrId = ev.getPointerId(0)
+                dismissDownX = ev.rawX
+                dismissDownY = ev.rawY
+                dismissStartY = ev.rawY
+                dismissingUp = false
+                dismissVt?.recycle()
+                dismissVt = VelocityTracker.obtain().also {
+                    val copy = MotionEvent.obtain(ev)
+                    copy.offsetLocation(ev.rawX - ev.x, ev.rawY - ev.y)
+                    it.addMovement(copy)
+                    copy.recycle()
+                }
+                return true
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val idx = ev.findPointerIndex(dismissPtrId)
+                if (idx < 0) return true
+                val copy = MotionEvent.obtain(ev)
+                copy.offsetLocation(ev.rawX - ev.x, ev.rawY - ev.y)
+                dismissVt?.addMovement(copy)
+                copy.recycle()
+                val curY = ptrRawY(ev, idx)
+                val curX = ptrRawX(ev, idx)
+                val dy = curY - dismissDownY
+                val dx = curX - dismissDownX
+                if (!dismissingUp && -dy > touchSlop && -dy > abs(dx) * 1.1f) {
+                    dismissingUp = true
+                    dismissStartY = curY
+                }
+                if (dismissingUp) {
+                    val travel = max(180f * dens, height * 0.36f)
+                    val p = (1f - (dismissStartY - curY) / travel).coerceIn(0.05f, 1.05f)
+                    setInteractiveProgress(p)
+                }
+                return true
+            }
+            MotionEvent.ACTION_UP -> {
+                dismissVt?.computeCurrentVelocity(1000)
+                val vy = dismissVt?.yVelocity ?: 0f
+                dismissVt?.recycle()
+                dismissVt = null
+                val wasDismiss = dismissingUp
+                dismissingUp = false
+                dismissPtrId = MotionEvent.INVALID_POINTER_ID
+                if (wasDismiss) {
+                    if (vy < -180f * dens || progress < 0.72f) closeAnimated(vy) else openAnimated()
+                } else if (!isEditMode && abs(ev.rawY - dismissDownY) < touchSlop && abs(ev.rawX - dismissDownX) < touchSlop) {
+                    onHaptic("tick")
+                    closeAnimated()
+                }
+                return true
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                dismissVt?.recycle()
+                dismissVt = null
+                dismissingUp = false
+                dismissPtrId = MotionEvent.INVALID_POINTER_ID
+                if (progress < 0.99f) openAnimated()
+                return true
+            }
+        }
+        return super.onTouchEvent(ev)
+    }
+
+    // ─────────────── Header Circle Button (+ / ✓ and ⏻) ───────────────
+    private inner class HeaderGlassCircleBtn(
+        context: Context,
+        private val isPlus: Boolean
+    ) : View(context) {
+        private val glass = LiquidGlassCardHelper(
+            backdrop = backdrop,
+            perf = perf,
+            radiusDp = 18f,
+            bezelDp = 10f,
+            thickDp = 14f,
+            ior = 1.50f,
+            shadowInt = 0f,
+            innerShadow = 0f,
+            useBlurredBackdrop = false,
+            crystalGlassMode = true,
+            clockInnerOp = 0.92f,
+            clockInnerThick = 0.25f,
+            clockInnerAngleDeg = 48f,
+            clockInnerFade = 0.85f,
+            clockInnerColor = Color.WHITE,
+            crystalBlur = 0.26f
+        )
+        private var editActive = false
+        private val checkPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+            strokeWidth = 2.2f * dens
+        }
+
+        fun setEditActive(active: Boolean) {
+            editActive = active
+            invalidate()
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            val p = parent as? View
+            val ox = (p?.x ?: 0f) + x
+            val oy = (p?.y ?: 0f) + y + (p?.translationY ?: 0f)
+            val tint = if (isPlus && editActive) Color.argb(235, 255, 255, 255) else palette.tileGlassBg
+            glass.draw(this, canvas, tint, ox, oy)
+            val cx = width * 0.5f
+            val cy = height * 0.5f
+            if (isPlus) {
+                if (editActive) {
+                    checkPaint.color = palette.activeInk
+                    canvas.drawLine(cx - 5f * dens, cy + 0.5f * dens, cx - 1.2f * dens, cy + 4.2f * dens, checkPaint)
+                    canvas.drawLine(cx - 1.2f * dens, cy + 4.2f * dens, cx + 5.5f * dens, cy - 3.6f * dens, checkPaint)
+                } else {
+                    iconDrawer.drawPlus(canvas, cx, cy, 8.2f * dens, Color.WHITE)
+                }
+            } else {
+                iconDrawer.drawPower(canvas, cx, cy, 8.4f * dens, Color.WHITE)
+            }
+        }
+    }
+
+    // ─────────────── Right Edge Vertical Page Rail (♥ / ♪ / 📡) ───────────────
+    private inner class VerticalPageRailView(context: Context) : View(context) {
+        private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+
+        init {
+            setOnTouchListener { _, ev ->
+                if (ev.actionMasked == MotionEvent.ACTION_UP) {
+                    val slot = (ev.y / max(1f, height.toFloat()) * 3f).toInt().coerceIn(0, 2)
+                    onHaptic("tick")
+                    switchToPage(slot)
+                }
+                true
+            }
+        }
+
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            setMeasuredDimension((26f * dens).roundToInt(), (108f * dens).roundToInt())
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            val cx = width * 0.5f
+            val ys = floatArrayOf(height * 0.20f, height * 0.50f, height * 0.80f)
+            for (i in 0..2) {
+                val active = currentPage == i
+                val col = if (active) Color.WHITE else Color.argb(122, 255, 255, 255)
+                val r = (if (active) 7.2f else 5.6f) * dens
+                if (active) {
+                    dotPaint.color = Color.argb(46, 255, 255, 255)
+                    canvas.drawCircle(cx, ys[i], 10.5f * dens, dotPaint)
+                }
+                when (i) {
+                    0 -> iconDrawer.drawHeart(canvas, cx, ys[i], r * 0.86f, col)
+                    1 -> iconDrawer.drawMusicNote(canvas, cx, ys[i], r * 0.92f, col)
+                    else -> iconDrawer.drawAntenna(canvas, cx, ys[i], r * 0.92f, col)
+                }
+            }
+        }
+    }
+
+    // ─────────────── Rubbery Vertical ScrollView for Page 0 ───────────────
+    private inner class RubberyGridScrollView(context: Context) : ScrollView(context) {
+        private var activePtr = MotionEvent.INVALID_POINTER_ID
+        private var lastY = 0f
+        private var rubberY = 0f
+        private var rubberVel = 0f
+        private var rubberRunning = false
+        private var lastNs = 0L
+        private var downY = 0f
+        private var downX = 0f
+        private var pullingDismiss = false
+        private var vt: VelocityTracker? = null
+        private var emptyLpArmed = false
+        private val emptyScrollLp = Runnable {
+            if (emptyLpArmed && !isEditMode && progress > 0.9f && !expandedModal.isOpen && !pullingDismiss) {
+                emptyLpArmed = false
+                onHaptic("heavy")
+                setEditMode(true)
+            }
+        }
+
+        private val rubberSpring = object : Choreographer.FrameCallback {
+            override fun doFrame(frameTimeNanos: Long) {
+                if (!rubberRunning) return
+                val dt = if (lastNs == 0L) 0.016f
+                else ((frameTimeNanos - lastNs) / 1_000_000_000f).coerceIn(0.004f, 0.032f)
+                lastNs = frameTimeNanos
+                val omega = 16.5f
+                val zeta = 0.72f
+                val f = -rubberY * (omega * omega) - rubberVel * (2f * zeta * omega)
+                rubberVel += f * dt
+                rubberY += rubberVel * dt
+                applyRubber()
+                if (abs(rubberY) < 0.4f && abs(rubberVel) < 2f) {
+                    rubberY = 0f
+                    rubberVel = 0f
+                    rubberRunning = false
+                    lastNs = 0L
+                    applyRubber()
+                } else {
+                    Choreographer.getInstance().postFrameCallback(this)
+                }
+            }
+        }
+
+        private fun applyRubber() {
+            gridCanvas.translationY = rubberY
+            val stretch = (abs(rubberY) / (720f * dens)).coerceIn(0f, 0.055f)
+            gridCanvas.scaleY = 1f + stretch
+            gridCanvas.scaleX = 1f - stretch * 0.25f
+            gridCanvas.pivotY = if (rubberY >= 0f) 0f else gridCanvas.height.toFloat()
+            gridCanvas.pivotX = gridCanvas.width * 0.5f
+        }
+
+        init {
+            isVerticalScrollBarEnabled = false
+            overScrollMode = OVER_SCROLL_NEVER
+            isFillViewport = true
+        }
+
+        override fun onScrollChanged(l: Int, t: Int, oldl: Int, oldt: Int) {
+            super.onScrollChanged(l, t, oldl, oldt)
+            gridCanvas.invalidateAllTiles()
+        }
+
+        override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
+            if (gridCanvas.isResizingOrReordering) return false
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    activePtr = ev.getPointerId(0)
+                    downX = ev.rawX
+                    downY = ev.rawY
+                    lastY = ev.rawY
+                    pullingDismiss = false
+                    if (rubberRunning) {
+                        rubberRunning = false
+                        Choreographer.getInstance().removeFrameCallback(rubberSpring)
+                    }
+                    vt?.recycle()
+                    vt = VelocityTracker.obtain().also { it.addMovement(ev) }
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (!isEditMode && abs(ev.rawY - downY) > touchSlop && abs(ev.rawY - downY) > abs(ev.rawX - downX) * 1.1f) {
+                        val maxScroll = max(0, gridCanvas.height - (height - paddingTop - paddingBottom))
+                        val draggingUp = (ev.rawY - downY) < 0f
+                        // If grid already at bottom (or fits without scrolling) and swiping UP -> dismiss Control Center 1:1!
+                        if (draggingUp && scrollY >= maxScroll - 2) {
+                            pullingDismiss = true
+                            dismissStartY = ev.rawY
+                            return true
+                        }
+                    }
+                }
+            }
+            return super.onInterceptTouchEvent(ev)
+        }
+
+        override fun onTouchEvent(ev: MotionEvent): Boolean {
+            if (gridCanvas.isResizingOrReordering) return false
+            vt?.addMovement(ev)
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    activePtr = ev.getPointerId(0)
+                    downX = ev.rawX
+                    downY = ev.rawY
+                    lastY = ev.rawY
+                    pullingDismiss = false
+                    emptyLpArmed = !isEditMode
+                    if (emptyLpArmed) {
+                        handler.removeCallbacks(emptyScrollLp)
+                        handler.postDelayed(emptyScrollLp, 420L)
+                    }
+                    super.onTouchEvent(ev)
+                    return true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val idx = ev.findPointerIndex(activePtr)
+                    val ry = if (idx >= 0) ev.getY(idx) + (ev.rawY - ev.y) else ev.rawY
+                    val rx = if (idx >= 0) ev.getX(idx) + (ev.rawX - ev.x) else ev.rawX
+                    if (emptyLpArmed && hypot(rx - downX, ry - downY) > touchSlop) {
+                        emptyLpArmed = false
+                        handler.removeCallbacks(emptyScrollLp)
+                    }
+                    val dy = ry - lastY
+                    lastY = ry
+
+                    val maxScroll = max(0, gridCanvas.height - (height - paddingTop - paddingBottom))
+                    if (pullingDismiss) {
+                        val travel = max(180f * dens, height * 0.36f)
+                        val p = (1f - (dismissStartY - ry) / travel).coerceIn(0.05f, 1.05f)
+                        setInteractiveProgress(p)
+                        return true
+                    }
+                    if (!isEditMode && dy < 0f && scrollY >= maxScroll - 2 && (downY - ry) > 22f * dens) {
+                        pullingDismiss = true
+                        dismissStartY = ry
+                        return true
+                    }
+                    if (scrollY <= 0 && dy > 0f) {
+                        rubberY = (rubberY + dy * 0.42f).coerceIn(0f, 90f * dens)
+                        applyRubber()
+                        return true
+                    } else if (scrollY >= maxScroll && dy < 0f && isEditMode) {
+                        rubberY = (rubberY + dy * 0.42f).coerceIn(-90f * dens, 0f)
+                        applyRubber()
+                        return true
+                    } else if (abs(rubberY) > 0.5f) {
+                        rubberY = 0f
+                        applyRubber()
+                    }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    val wasEmptyLpArmed = emptyLpArmed
+                    emptyLpArmed = false
+                    handler.removeCallbacks(emptyScrollLp)
+                    vt?.computeCurrentVelocity(1000)
+                    val vy = vt?.yVelocity ?: 0f
+                    vt?.recycle()
+                    vt = null
+                    activePtr = MotionEvent.INVALID_POINTER_ID
+                    if (pullingDismiss) {
+                        pullingDismiss = false
+                        if (vy < -180f * dens || progress < 0.72f) closeAnimated(vy) else openAnimated()
+                        return true
+                    }
+                    if (abs(rubberY) > 0.5f) {
+                        rubberVel = vy * 0.15f
+                        if (!rubberRunning) {
+                            rubberRunning = true
+                            lastNs = 0L
+                            Choreographer.getInstance().postFrameCallback(rubberSpring)
+                        }
+                    }
+                    if (wasEmptyLpArmed && !isEditMode && abs(ryDiff(ev)) < touchSlop && abs(rxDiff(ev)) < touchSlop &&
+                        ev.actionMasked == MotionEvent.ACTION_UP
+                    ) {
+                        onHaptic("tick")
+                        closeAnimated()
+                        return true
+                    }
+                }
+            }
+            return super.onTouchEvent(ev)
+        }
+
+        private fun ryDiff(ev: MotionEvent): Float = ev.rawY - downY
+        private fun rxDiff(ev: MotionEvent): Float = ev.rawX - downX
+    }
+
+    // ─────────────── 4-Column Spring Grid Container ───────────────
+    private inner class ControlGridContainer(context: Context) : FrameLayout(context) {
+        private val tileViews = LinkedHashMap<String, ControlTileView>()
+        private var gridStartX = 0f
+        private var gridColW = 72f * dens
+        private var gridRowH = 72f * dens
+        private var gridGap = 11.5f * dens
+
+        // Live resize / reorder preview state
+        var isResizingOrReordering = false
+            private set
+        private var previewItem: ControlTileItem? = null
+        private var previewCol = 0
+        private var previewRow = 0
+        private var previewSpanW = 1
+        private var previewSpanH = 1
+        private val previewRect = RectF()
+        private val previewFillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val previewStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 2f * dens
+        }
+        private val previewBadgePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val previewTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            textAlign = Paint.Align.CENTER
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            textSize = 12f * dens
+            color = Color.WHITE
+        }
+
+        // Long-press empty space to enter Edit Mode
+        private var emptyLpDownX = 0f
+        private var emptyLpDownY = 0f
+        private var emptyLpPending = false
+        private val emptyLpRunnable = Runnable {
+            if (emptyLpPending && !isEditMode && progress > 0.9f && !expandedModal.isOpen) {
+                emptyLpPending = false
+                onHaptic("heavy")
+                setEditMode(true)
+            }
+        }
+
+        // Tile spring morphing after resize/reorder
+        private var tileSpringRunning = false
+        private var tileSpringNs = 0L
+        private val tileSpringCallback = object : Choreographer.FrameCallback {
+            override fun doFrame(frameTimeNanos: Long) {
+                if (!tileSpringRunning) return
+                val dt = if (tileSpringNs == 0L) 0.016f
+                else ((frameTimeNanos - tileSpringNs) / 1_000_000_000f).coerceIn(0.004f, 0.032f)
+                tileSpringNs = frameTimeNanos
+
+                var anyMoving = false
+                val omega = 17.5f
+                val zeta = 0.80f
+                val k = omega * omega
+                val d = 2f * zeta * omega
+
+                for (tv in tileViews.values) {
+                    if (tv.stepLayoutSpring(dt, k, d)) anyMoving = true
+                }
+                if (anyMoving) {
+                    Choreographer.getInstance().postFrameCallback(this)
+                } else {
+                    tileSpringRunning = false
+                    tileSpringNs = 0L
+                }
+            }
+        }
+
+        init {
+            setWillNotDraw(false)
+            clipChildren = false
+            clipToPadding = false
+        }
+
+        override fun onTouchEvent(ev: MotionEvent): Boolean {
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    emptyLpDownX = ev.rawX
+                    emptyLpDownY = ev.rawY
+                    emptyLpPending = !isEditMode
+                    if (emptyLpPending) {
+                        handler.removeCallbacks(emptyLpRunnable)
+                        handler.postDelayed(emptyLpRunnable, 420L)
+                    }
+                    return false
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (emptyLpPending && hypot(ev.rawX - emptyLpDownX, ev.rawY - emptyLpDownY) > touchSlop) {
+                        emptyLpPending = false
+                        handler.removeCallbacks(emptyLpRunnable)
+                    }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    emptyLpPending = false
+                    handler.removeCallbacks(emptyLpRunnable)
+                }
+            }
+            return super.onTouchEvent(ev)
+        }
+
+        fun rebuildTileViews() {
+            removeAllViews()
+            tileViews.clear()
+            for (item in ccConfig.tiles) {
+                val tv = ControlTileView(context, item)
+                tileViews[item.id] = tv
+                addView(tv)
+            }
+            relayoutGrid(animated = false)
+            syncMediaTiles(curTrack, curArt, curPlaying)
+            refreshAllTileStates()
+        }
+
+        fun addControlItem(type: ControlType) {
+            val (c, r) = ControlGridSolver.nextFreePosition(ccConfig.tiles, type.defaultColSpan, type.defaultRowSpan)
+            val newId = "cc_${type.id}_${SystemClock.uptimeMillis()}"
+            val item = ControlTileItem(newId, type, c, r, type.defaultColSpan, type.defaultRowSpan)
+            ccConfig.tiles.add(item)
+            ControlGridSolver.packGrid(ccConfig.tiles, priorityId = newId)
+            val tv = ControlTileView(context, item)
+            tileViews[newId] = tv
+            addView(tv)
+            relayoutGrid(animated = true)
+            tv.scaleX = 0.55f
+            tv.scaleY = 0.55f
+            tv.alpha = 0f
+            tv.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(380L).setInterpolator(OvershootInterpolator(1.8f)).start()
+            tv.refreshLiveState()
+            if (type == ControlType.MEDIA) tv.syncMedia(curTrack, curArt, curPlaying)
+            onSaveConfig()
+            // Scroll down gently if needed to reveal new item
+            post {
+                val targetY = max(0, (tv.targetTop - gridScroll.height * 0.45f).roundToInt())
+                gridScroll.smoothScrollTo(0, targetY)
+            }
+        }
+
+        fun removeControlItem(item: ControlTileItem) {
+            onHaptic("pop")
+            val tv = tileViews.remove(item.id)
+            ccConfig.tiles.removeAll { it.id == item.id }
+            ControlGridSolver.packGrid(ccConfig.tiles)
+            if (tv != null) {
+                tv.animate().scaleX(0.4f).scaleY(0.4f).alpha(0f).setDuration(200L).withEndAction {
+                    removeView(tv)
+                }.start()
+            }
+            relayoutGrid(animated = true)
+            onSaveConfig()
+        }
+
+        fun applyPreset(preset: ControlLayoutPreset) {
+            ccConfig.tiles = ControlGridSolver.defaultTiles(preset)
+            ccConfig.clamp()
+            rebuildTileViews()
+            setEditModeVisuals(isEditMode)
+            onSaveConfig()
+        }
+
+        fun computeGridMetrics() {
+            val hostW = (lastShellW.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels).toFloat()
+            val rightRailReserve = 28f * dens
+            val sideInset = 18f * dens
+            val maxAvailW = max(210f * dens, hostW - sideInset - rightRailReserve)
+            val desiredW = (hostW * (ccConfig.panelWidthPct / 100f)).coerceIn(210f * dens, maxAvailW)
+            gridGap = ccConfig.tileGapDp * dens
+            gridColW = ((desiredW - gridGap * 3f) / 4f).coerceAtLeast(46f * dens)
+            gridRowH = gridColW * (ccConfig.tileHeightScalePct / 100f)
+            gridStartX = ((hostW - rightRailReserve * 0.45f) - desiredW) * 0.5f
+        }
+
+        fun relayoutGrid(animated: Boolean) {
+            computeGridMetrics()
+            val rows = ControlGridSolver.totalRows(ccConfig.tiles)
+            val totalH = (rows * gridRowH + max(0, rows - 1) * gridGap + 18f * dens).roundToInt()
+            val lp = layoutParams as? LayoutParams ?: LayoutParams(LayoutParams.MATCH_PARENT, totalH)
+            if (lp.height != totalH) {
+                lp.height = totalH
+                layoutParams = lp
+            }
+            var needSpring = false
+            for (item in ccConfig.tiles) {
+                val tv = tileViews[item.id] ?: continue
+                val tx = gridStartX + item.col * (gridColW + gridGap)
+                val ty = item.row * (gridRowH + gridGap)
+                val tw = item.colSpan * gridColW + (item.colSpan - 1) * gridGap
+                val th = item.rowSpan * gridRowH + (item.rowSpan - 1) * gridGap
+                if (tv.setTargetBounds(tx, ty, tw, th, animated)) {
+                    needSpring = true
+                }
+            }
+            if (needSpring && animated && !tileSpringRunning) {
+                tileSpringRunning = true
+                tileSpringNs = 0L
+                Choreographer.getInstance().postFrameCallback(tileSpringCallback)
+            }
+        }
+
+        fun beginResizeOrDrag(item: ControlTileItem) {
+            isResizingOrReordering = true
+            previewItem = item
+            previewCol = item.col
+            previewRow = item.row
+            previewSpanW = item.colSpan
+            previewSpanH = item.rowSpan
+            updatePreviewRect()
+            invalidate()
+        }
+
+        fun updateResizeSpan(rawLocalRight: Float, rawLocalBottom: Float, leftEdge: Float, topEdge: Float) {
+            val item = previewItem ?: return
+            val wSpan = (((rawLocalRight - leftEdge + gridGap * 0.5f) / (gridColW + gridGap)).roundToInt())
+                .coerceIn(1, ControlGridSolver.COLS - item.col)
+            val hSpan = (((rawLocalBottom - topEdge + gridGap * 0.5f) / (gridRowH + gridGap)).roundToInt())
+                .coerceIn(1, 3)
+            if (wSpan != previewSpanW || hSpan != previewSpanH) {
+                previewSpanW = wSpan
+                previewSpanH = hSpan
+                onHaptic("tick")
+                updatePreviewRect()
+                invalidate()
+            }
+        }
+
+        fun updateMoveTarget(centerX: Float, centerY: Float, wSpan: Int, hSpan: Int) {
+            val c = (((centerX - gridStartX) / (gridColW + gridGap)) - wSpan * 0.5f + 0.5f).roundToInt()
+                .coerceIn(0, ControlGridSolver.COLS - wSpan)
+            val r = max(0, ((centerY / (gridRowH + gridGap)) - hSpan * 0.5f + 0.5f).roundToInt())
+            if (c != previewCol || r != previewRow) {
+                previewCol = c
+                previewRow = r
+                onHaptic("tick")
+                updatePreviewRect()
+                invalidate()
+            }
+        }
+
+        fun commitResizeOrDrag(isResize: Boolean) {
+            val item = previewItem
+            isResizingOrReordering = false
+            previewItem = null
+            if (item != null) {
+                if (isResize) {
+                    item.colSpan = previewSpanW
+                    item.rowSpan = previewSpanH
+                } else {
+                    item.col = previewCol
+                    item.row = previewRow
+                }
+                ControlGridSolver.packGrid(ccConfig.tiles, priorityId = item.id)
+                relayoutGrid(animated = true)
+                onSaveConfig()
+            }
+            invalidate()
+        }
+
+        private fun updatePreviewRect() {
+            val x = gridStartX + previewCol * (gridColW + gridGap)
+            val y = previewRow * (gridRowH + gridGap)
+            val w = previewSpanW * gridColW + (previewSpanW - 1) * gridGap
+            val h = previewSpanH * gridRowH + (previewSpanH - 1) * gridGap
+            previewRect.set(x, y, x + w, y + h)
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            if (isResizingOrReordering && previewItem != null) {
+                val r = min(26f * dens, min(previewRect.width(), previewRect.height()) * 0.5f)
+                previewFillPaint.color = Color.argb(46, 255, 255, 255)
+                canvas.drawRoundRect(previewRect, r, r, previewFillPaint)
+                previewStrokePaint.color = Color.argb(215, 255, 255, 255)
+                canvas.drawRoundRect(previewRect, r, r, previewStrokePaint)
+
+                // Live size pill ("2×1", "4×1", etc.)
+                val label = "${previewSpanW}×${previewSpanH}"
+                val bw = 46f * dens
+                val bh = 22f * dens
+                val bx = previewRect.centerX() - bw * 0.5f
+                val by = previewRect.top - bh - 6f * dens
+                previewBadgePaint.color = Color.argb(210, 18, 22, 30)
+                canvas.drawRoundRect(bx, by, bx + bw, by + bh, bh * 0.5f, bh * 0.5f, previewBadgePaint)
+                canvas.drawText(label, previewRect.centerX(), by + bh * 0.68f, previewTextPaint)
+            }
+        }
+
+        fun setTilesHardwareLayer(enable: Boolean) {
+            val type = if (enable) LAYER_TYPE_HARDWARE else LAYER_TYPE_NONE
+            for (tv in tileViews.values) {
+                if (tv.layerType != type) tv.setLayerType(type, null)
+            }
+        }
+
+        fun applyOpenCascade(rawProgress: Float) {
+            for (tv in tileViews.values) {
+                tv.applyCascade(rawProgress)
+            }
+        }
+
+        fun setEditModeVisuals(editing: Boolean) {
+            for (tv in tileViews.values) tv.invalidate()
+        }
+
+        fun applyEditJiggle(phase: Float) {
+            var idx = 0
+            for (tv in tileViews.values) {
+                if (!tv.isDraggingSelf) {
+                    tv.rotation = sin(phase + idx * 0.9f) * 0.85f
+                } else {
+                    tv.rotation = 0f
+                }
+                idx++
+            }
+        }
+
+        fun clearEditJiggle() {
+            for (tv in tileViews.values) {
+                tv.rotation = 0f
+            }
+        }
+
+        fun refreshPalette() {
+            for (tv in tileViews.values) tv.invalidate()
+        }
+
+        fun invalidateAllTiles() {
+            for (tv in tileViews.values) tv.invalidate()
+        }
+
+        fun syncMediaTiles(track: TrackInfo, art: Bitmap?, playing: Boolean) {
+            for (tv in tileViews.values) {
+                if (tv.item.type == ControlType.MEDIA) tv.syncMedia(track, art, playing)
+            }
+        }
+
+        fun refreshAllTileStates() {
+            for (tv in tileViews.values) tv.refreshLiveState()
+        }
+
+        fun refreshType(type: ControlType) {
+            for (tv in tileViews.values) {
+                if (tv.item.type == type) tv.refreshLiveState()
+            }
+        }
+    }
+
+    // ─────────────── Individual Liquid Glass Tile View ───────────────
+    private inner class ControlTileView(
+        context: Context,
+        val item: ControlTileItem
+    ) : View(context) {
+
+        private val glass = LiquidGlassCardHelper(
+            backdrop = backdrop,
+            perf = perf,
+            radiusDp = 28f,
+            bezelDp = 13f,
+            thickDp = 17f,
+            ior = 1.52f,
+            shadowInt = 0f,
+            innerShadow = 0f,
+            useBlurredBackdrop = false,
+            crystalGlassMode = true,
+            clockInnerOp = 0.94f,
+            clockInnerThick = 0.25f,
+            clockInnerAngleDeg = 60f,
+            clockInnerFade = 0.96f,
+            clockInnerColor = Color.WHITE,
+            crystalBlur = 0.28f
+        )
+
+        // Layout spring bounds
+        private var curLeft = 0f
+        private var curTop = 0f
+        var targetLeft = 0f
+            private set
+        var targetTop = 0f
+            private set
+        private var curW = 0f
+        private var curH = 0f
+        private var targetW = 0f
+        private var targetH = 0f
+        private var velL = 0f
+        private var velT = 0f
+        private var velW = 0f
+        private var velH = 0f
+
+        // Live control state
+        private var isActive = false
+        private var sliderFrac = 0.5f
+        private var rubberStretch = 0f
+        private var pressScale = 1f
+        private var mediaArtBmp: Bitmap? = null
+        private var mediaTrack: TrackInfo = curTrack
+        private var mediaPlaying = curPlaying
+
+        // Touch tracking
+        private var ptrId = MotionEvent.INVALID_POINTER_ID
+        private var downX = 0f
+        private var downY = 0f
+        private var downRawX = 0f
+        private var downRawY = 0f
+        private var dragStartLevel = 0.5f
+        private var sliding = false
+        private var resizingCorner = false
+        private var movingTile = false
+        var isDraggingSelf = false
+            private set
+        private var lpFired = false
+        private val lpRunnable = Runnable {
+            if (!lpFired && !sliding && !isEditMode && !resizingCorner && !movingTile) {
+                lpFired = true
+                onHaptic("heavy")
+                val loc = IntArray(2)
+                getLocationInWindow(loc)
+                val hostLoc = IntArray(2)
+                this@ControlCenterOverlayView.getLocationInWindow(hostLoc)
+                val rx = (loc[0] - hostLoc[0]).toFloat()
+                val ry = (loc[1] - hostLoc[1]).toFloat()
+                expandedModal.open(item.type, RectF(rx, ry, rx + width, ry + height))
+            }
+        }
+
+        // Pre-allocated drawing objects
+        private val rect = RectF()
+        private val clipPath = Path()
+        private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val sheenPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val gripPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+            strokeWidth = 3.2f * dens
+        }
+        private val titlePaint = android.text.TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            setShadowLayer(3f * dens, 0f, 0.8f * dens, Color.argb(90, 0, 0, 0))
+        }
+        private val subPaint = android.text.TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(195, 255, 255, 255)
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
+            setShadowLayer(2.5f * dens, 0f, 0.6f * dens, Color.argb(80, 0, 0, 0))
+        }
+        private val artBmpPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        private val artSrcRect = android.graphics.Rect()
+
+        init {
+            setWillNotDraw(false)
+            refreshLiveState()
+        }
+
+        fun setTargetBounds(l: Float, t: Float, w: Float, h: Float, animated: Boolean): Boolean {
+            targetLeft = l
+            targetTop = t
+            targetW = w
+            targetH = h
+            if (!animated || curW <= 1f) {
+                curLeft = l; curTop = t; curW = w; curH = h
+                velL = 0f; velT = 0f; velW = 0f; velH = 0f
+                applyBoundsToLayout()
+                return false
+            }
+            return abs(targetLeft - curLeft) > 0.5f || abs(targetTop - curTop) > 0.5f ||
+                abs(targetW - curW) > 0.5f || abs(targetH - curH) > 0.5f
+        }
+
+        fun stepLayoutSpring(dt: Float, k: Float, d: Float): Boolean {
+            val aL = (targetLeft - curLeft) * k - velL * d
+            val aT = (targetTop - curTop) * k - velT * d
+            val aW = (targetW - curW) * k - velW * d
+            val aH = (targetH - curH) * k - velH * d
+            velL += aL * dt; curLeft += velL * dt
+            velT += aT * dt; curTop += velT * dt
+            velW += aW * dt; curW = max(32f * dens, curW + velW * dt)
+            velH += aH * dt; curH = max(32f * dens, curH + velH * dt)
+            applyBoundsToLayout()
+            val moving = abs(targetLeft - curLeft) > 0.4f || abs(velL) > 2f ||
+                abs(targetTop - curTop) > 0.4f || abs(velT) > 2f ||
+                abs(targetW - curW) > 0.4f || abs(velW) > 2f ||
+                abs(targetH - curH) > 0.4f || abs(velH) > 2f
+            if (!moving) {
+                curLeft = targetLeft; curTop = targetTop; curW = targetW; curH = targetH
+                velL = 0f; velT = 0f; velW = 0f; velH = 0f
+                applyBoundsToLayout()
+            }
+            return moving
+        }
+
+        private fun applyBoundsToLayout() {
+            val lp = (layoutParams as? FrameLayout.LayoutParams)
+                ?: FrameLayout.LayoutParams(curW.roundToInt(), curH.roundToInt())
+            lp.width = curW.roundToInt().coerceAtLeast(1)
+            lp.height = curH.roundToInt().coerceAtLeast(1)
+            lp.leftMargin = curLeft.roundToInt()
+            lp.topMargin = curTop.roundToInt()
+            layoutParams = lp
+            invalidate()
+        }
+
+        fun applyCascade(rawProgress: Float) {
+            val delay = (item.row * 0.030f + (3 - item.col) * 0.014f).coerceIn(0f, 0.26f)
+            val localT = ((rawProgress - delay) / (1f - delay * 0.72f)).coerceIn(0f, 1.12f)
+            val clamped = localT.coerceIn(0f, 1f)
+            translationY = -(1f - localT) * 52f * dens
+            translationX = (1f - localT) * 18f * dens
+            val sc = (0.76f + 0.24f * localT) * pressScale
+            scaleX = sc
+            scaleY = sc
+            alpha = (clamped / 0.52f).coerceIn(0f, 1f)
+        }
+
+        fun syncMedia(track: TrackInfo, art: Bitmap?, playing: Boolean) {
+            mediaTrack = track
+            mediaArtBmp = art
+            mediaPlaying = playing
+            invalidate()
+        }
+
+        fun refreshLiveState() {
+            when (item.type) {
+                ControlType.BRIGHTNESS -> sliderFrac = bridge.readBrightness01()
+                ControlType.VOLUME -> sliderFrac = bridge.readStream01(AudioManager.STREAM_MUSIC)
+                ControlType.WIFI -> isActive = bridge.isWifiEnabled()
+                ControlType.BLUETOOTH -> isActive = bridge.isBluetoothEnabled()
+                ControlType.CELLULAR -> isActive = bridge.isCellularConnected()
+                ControlType.AIRPLANE -> isActive = bridge.isAirplaneModeOn()
+                ControlType.LOCATION -> isActive = bridge.isLocationEnabled()
+                ControlType.ROTATION -> isActive = bridge.isRotationLocked()
+                ControlType.MUTE -> isActive = bridge.isMutedOrVibrate()
+                ControlType.FLASHLIGHT -> isActive = bridge.isTorchOn()
+                ControlType.FOCUS -> isActive = bridge.isFocusOn()
+                ControlType.BATTERY -> {
+                    val b = bridge.readBatterySnapshot()
+                    sliderFrac = b.pct / 100f
+                    isActive = b.charging || b.powerSave
+                }
+                ControlType.TIMER -> isActive = bridge.timerRunning
+                ControlType.DARK_MODE -> isActive = bridge.eyeComfortOn || bridge.isSystemNightMode()
+                ControlType.KEEP_AWAKE -> isActive = bridge.keepScreenOn
+                else -> isActive = false
+            }
+            invalidate()
+        }
+
+        private fun isSliderTile(): Boolean =
+            (item.type == ControlType.BRIGHTNESS || item.type == ControlType.VOLUME) &&
+                (item.colSpan >= 2 || item.rowSpan >= 2)
+
+        override fun onTouchEvent(ev: MotionEvent): Boolean {
+            if (progress < 0.7f || expandedModal.isOpen || addGalleryOverlay.isOpen) return false
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    ptrId = ev.getPointerId(0)
+                    downX = ev.x
+                    downY = ev.y
+                    downRawX = ev.rawX
+                    downRawY = ev.rawY
+                    sliding = false
+                    resizingCorner = false
+                    movingTile = false
+                    lpFired = false
+                    if (isEditMode || isSliderTile()) {
+                        parent?.requestDisallowInterceptTouchEvent(true)
+                    }
+
+                    if (isEditMode) {
+                        // Top-left (-) remove badge hit check
+                        if (ev.x <= 32f * dens && ev.y <= 32f * dens) {
+                            gridCanvas.removeControlItem(item)
+                            return true
+                        }
+                        // Bottom-right curved resize handle hit check
+                        if (ev.x >= width - 34f * dens && ev.y >= height - 34f * dens) {
+                            resizingCorner = true
+                            isDraggingSelf = true
+                            gridCanvas.beginResizeOrDrag(item)
+                            onHaptic("pop")
+                            return true
+                        }
+                        // Drag to move tile
+                        movingTile = true
+                        isDraggingSelf = true
+                        bringToFront()
+                        gridCanvas.beginResizeOrDrag(item)
+                        animate().scaleX(1.06f).scaleY(1.06f).setDuration(140L).start()
+                        return true
+                    }
+
+                    // Normal mode: start long-press timer & subtle press squish
+                    dragStartLevel = sliderFrac
+                    animate().cancel()
+                    animate().scaleX(0.95f).scaleY(0.95f).setDuration(110L).start()
+                    handler.removeCallbacks(lpRunnable)
+                    handler.postDelayed(lpRunnable, 370L)
+                    return true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val idx = ev.findPointerIndex(ptrId)
+                    if (idx < 0) return true
+                    val dx = ev.getX(idx) - downX
+                    val dy = ev.getY(idx) - downY
+
+                    if (resizingCorner) {
+                        gridCanvas.updateResizeSpan(
+                            left + ev.getX(idx),
+                            top + ev.getY(idx),
+                            left.toFloat(),
+                            top.toFloat()
+                        )
+                        return true
+                    }
+                    if (movingTile) {
+                        translationX = ev.rawX - downRawX
+                        translationY = ev.rawY - downRawY
+                        gridCanvas.updateMoveTarget(
+                            left + width * 0.5f + translationX,
+                            top + height * 0.5f + translationY,
+                            item.colSpan,
+                            item.rowSpan
+                        )
+                        return true
+                    }
+
+                    if (hypot(dx, dy) > touchSlop) {
+                        handler.removeCallbacks(lpRunnable)
+                        if (isSliderTile()) {
+                            sliding = true
+                            val isVert = item.rowSpan >= item.colSpan
+                            val travel = max(84f * dens, if (isVert) height * 0.86f else width * 0.86f)
+                            val delta = if (isVert) -dy else dx
+                            val raw = dragStartLevel + delta / travel
+                            sliderFrac = raw.coerceIn(0f, 1f)
+                            rubberStretch = when {
+                                raw > 1f -> ((raw - 1f) * 0.25f).coerceIn(0f, 0.085f)
+                                raw < 0f -> (raw * 0.25f).coerceIn(-0.085f, 0f)
+                                else -> 0f
+                            }
+                            if (isVert) {
+                                scaleY = 1f + abs(rubberStretch)
+                                scaleX = 1f - abs(rubberStretch) * 0.42f
+                            } else {
+                                scaleX = 1f + abs(rubberStretch)
+                                scaleY = 1f - abs(rubberStretch) * 0.42f
+                            }
+                            if (item.type == ControlType.BRIGHTNESS) {
+                                bridge.setBrightness01(sliderFrac)
+                            } else {
+                                bridge.setStream01Async(AudioManager.STREAM_MUSIC, sliderFrac)
+                            }
+                            invalidate()
+                        } else if (!lpFired) {
+                            parent?.requestDisallowInterceptTouchEvent(false)
+                        }
+                    }
+                    return true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    handler.removeCallbacks(lpRunnable)
+                    ptrId = MotionEvent.INVALID_POINTER_ID
+                    if (resizingCorner) {
+                        resizingCorner = false
+                        isDraggingSelf = false
+                        gridCanvas.commitResizeOrDrag(isResize = true)
+                        return true
+                    }
+                    if (movingTile) {
+                        movingTile = false
+                        isDraggingSelf = false
+                        animate().scaleX(1f).scaleY(1f).translationX(0f).translationY(0f).setDuration(260L)
+                            .setInterpolator(OvershootInterpolator(1.4f)).start()
+                        gridCanvas.commitResizeOrDrag(isResize = false)
+                        return true
+                    }
+
+                    rubberStretch = 0f
+                    animate().cancel()
+                    animate().scaleX(1f).scaleY(1f).setDuration(340L).setInterpolator(OvershootInterpolator(1.9f)).start()
+
+                    if (!lpFired && !sliding && ev.actionMasked == MotionEvent.ACTION_UP &&
+                        hypot(ev.rawX - downRawX, ev.rawY - downRawY) < touchSlop * 1.4f
+                    ) {
+                        handleSingleTap(ev.x, ev.y)
+                    }
+                    sliding = false
+                    return true
+                }
+            }
+            return super.onTouchEvent(ev)
+        }
+
+        private fun handleSingleTap(localX: Float, localY: Float) {
+            onHaptic("pop")
+            when (item.type) {
+                ControlType.CONNECTIVITY -> {
+                    val leftSide = localX < width * 0.5f
+                    val topSide = localY < height * 0.5f
+                    when {
+                        item.rowSpan == 1 -> {
+                            val q = (localX / max(1f, width.toFloat()) * 4f).toInt().coerceIn(0, 3)
+                            when (q) {
+                                0 -> bridge.openAirplaneSettings()
+                                1 -> bridge.openHotspotSettings()
+                                2 -> bridge.toggleWifiOrPanel()
+                                else -> openExpandedFromThisTile()
+                            }
+                        }
+                        leftSide && topSide -> bridge.openAirplaneSettings()
+                        !leftSide && topSide -> bridge.openHotspotSettings()
+                        leftSide && !topSide -> bridge.toggleWifiOrPanel()
+                        else -> openExpandedFromThisTile()
+                    }
+                }
+                ControlType.MEDIA -> {
+                    val bottomArea = item.rowSpan >= 2 && localY > height * 0.62f
+                    val rightArea = item.rowSpan == 1 && localX > width * 0.52f
+                    if (bottomArea) {
+                        val third = (localX / max(1f, width.toFloat()) * 3f).toInt().coerceIn(0, 2)
+                        when (third) {
+                            0 -> media.prev()
+                            1 -> media.togglePlay()
+                            else -> media.next()
+                        }
+                    } else if (rightArea) {
+                        val half = localX < width * 0.76f
+                        if (half) media.togglePlay() else media.next()
+                    } else {
+                        openExpandedFromThisTile()
+                    }
+                }
+                ControlType.BRIGHTNESS, ControlType.VOLUME -> openExpandedFromThisTile()
+                ControlType.FLASHLIGHT -> bridge.setTorchState(!bridge.isTorchOn(), bridge.torchLevel)
+                ControlType.FOCUS -> bridge.setFocusOn(!bridge.isFocusOn())
+                ControlType.ROTATION -> bridge.toggleRotationLock()
+                ControlType.MUTE -> { bridge.cycleRingerMode(); Unit }
+                ControlType.WIFI -> bridge.toggleWifiOrPanel()
+                ControlType.BLUETOOTH -> bridge.toggleBluetoothOrSettings()
+                ControlType.CELLULAR -> bridge.openCellularPanel()
+                ControlType.AIRPLANE -> bridge.openAirplaneSettings()
+                ControlType.HOTSPOT -> bridge.openHotspotSettings()
+                ControlType.LOCATION -> bridge.openLocationSettings()
+                ControlType.BATTERY -> bridge.openBatterySaverSettings()
+                ControlType.TIMER -> openExpandedFromThisTile()
+                ControlType.CAMERA -> {
+                    closeAnimated { bridge.openCameraShortcut() }
+                }
+                ControlType.CALCULATOR -> openExpandedFromThisTile()
+                ControlType.DARK_MODE -> bridge.toggleEyeComfort()
+                ControlType.ALARM -> bridge.openSystemAlarms()
+                ControlType.KEEP_AWAKE -> bridge.toggleKeepScreenOn()
+                ControlType.LOCK_CUSTOMIZE -> {
+                    closeAnimated { bridge.openLockCustomizerShortcut() }
+                }
+            }
+            refreshTileStates()
+        }
+
+        private fun openExpandedFromThisTile() {
+            val loc = IntArray(2)
+            getLocationInWindow(loc)
+            val hostLoc = IntArray(2)
+            this@ControlCenterOverlayView.getLocationInWindow(hostLoc)
+            val rx = (loc[0] - hostLoc[0]).toFloat()
+            val ry = (loc[1] - hostLoc[1]).toFloat()
+            expandedModal.open(item.type, RectF(rx, ry, rx + width, ry + height))
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            val w = width.toFloat()
+            val h = height.toFloat()
+            if (w <= 1f || h <= 1f) return
+
+            // Resting screen-space origin so HARDWARE cascade FBOs capture accurate glass refraction without offset drift.
+            val shaderOx = targetLeft - gridScroll.scrollX
+            val shaderOy = targetTop + gridScroll.paddingTop - gridScroll.scrollY
+
+            val minDim = min(w, h)
+            val radiusPx = when {
+                item.colSpan == 1 && item.rowSpan == 1 -> minDim * 0.5f
+                item.rowSpan == 1 || item.colSpan == 1 -> min(28f * dens, minDim * 0.5f)
+                else -> min(28f * dens, minDim * 0.24f)
+            }
+
+            // Glass body tint: adaptive wallpaper tint, or pure white when active toggle, or group tint
+            val solidWhiteActive = isActive && item.type in listOf(
+                ControlType.WIFI, ControlType.BLUETOOTH, ControlType.ROTATION,
+                ControlType.FLASHLIGHT, ControlType.MUTE, ControlType.DARK_MODE, ControlType.KEEP_AWAKE
+            )
+            val bgTint = when {
+                item.type == ControlType.CONNECTIVITY || item.type == ControlType.MEDIA -> palette.groupGlassBg
+                item.type == ControlType.FOCUS && isActive -> Color.argb(190, 128, 64, 210)
+                solidWhiteActive -> palette.activeGlassBg
+                else -> palette.tileGlassBg
+            }
+
+            glass.drawRect(
+                view = this,
+                canvas = canvas,
+                glassBgColor = bgTint,
+                localLeft = 0f,
+                localTop = 0f,
+                localW = w,
+                localH = h,
+                radiusPx = radiusPx,
+                originX = shaderOx,
+                originY = shaderOy,
+                bezelPxOverride = min(14f * dens, minDim * 0.24f),
+                thickPxOverride = min(17f * dens, minDim * 0.28f),
+                crystalBlurOverride = 0.28f
+            )
+
+            // Draw control content inside tile
+            when {
+                isSliderTile() -> drawSliderContent(canvas, w, h, radiusPx)
+                item.type == ControlType.CONNECTIVITY -> drawConnectivityContent(canvas, w, h)
+                item.type == ControlType.MEDIA -> drawMediaContent(canvas, w, h)
+                else -> drawToggleOrUtilityContent(canvas, w, h, solidWhiteActive)
+            }
+
+            // Edit Mode badges (- remove at top-left, curved resize arc at bottom-right)
+            if (isEditMode) {
+                drawEditChrome(canvas, w, h, radiusPx)
+            }
+        }
+
+        private fun drawSliderContent(canvas: Canvas, w: Float, h: Float, r: Float) {
+            val isVert = item.rowSpan >= item.colSpan
+            rect.set(0f, 0f, w, h)
+            clipPath.reset()
+            clipPath.addRoundRect(rect, r, r, Path.Direction.CW)
+
+            canvas.save()
+            canvas.clipPath(clipPath)
+            fillPaint.color = palette.sliderFillBg
+            if (isVert) {
+                val fillTop = h * (1f - sliderFrac.coerceIn(0f, 1f))
+                if (sliderFrac > 0.01f) {
+                    canvas.drawRect(0f, fillTop, w, h, fillPaint)
+                    if (sliderFrac < 0.99f) {
+                        sheenPaint.color = Color.argb(92, 255, 255, 255)
+                        canvas.drawRect(0f, fillTop, w, fillTop + 1.6f * dens, sheenPaint)
+                    }
+                }
+                val iconY = h - min(w, h) * 0.44f
+                val covered = fillTop <= iconY
+                val glyphTint = if (covered) {
+                    if (item.type == ControlType.BRIGHTNESS) palette.orangeAccent else palette.blueAccent
+                } else Color.WHITE
+                val waveTint = if (covered) Color.argb(180, Color.red(glyphTint), Color.green(glyphTint), Color.blue(glyphTint)) else Color.argb(190, 255, 255, 255)
+                iconDrawer.drawIcon(canvas, item.type, w * 0.5f, iconY, min(w, h) * 0.34f, glyphTint, true, sliderFrac, waveTint)
+            } else {
+                val fillRight = w * sliderFrac.coerceIn(0f, 1f)
+                if (sliderFrac > 0.01f) {
+                    canvas.drawRect(0f, 0f, fillRight, h, fillPaint)
+                }
+                val iconX = h * 0.52f
+                val covered = fillRight >= iconX
+                val glyphTint = if (covered) {
+                    if (item.type == ControlType.BRIGHTNESS) palette.orangeAccent else palette.blueAccent
+                } else Color.WHITE
+                iconDrawer.drawIcon(canvas, item.type, iconX, h * 0.5f, h * 0.40f, glyphTint, true, sliderFrac, glyphTint)
+            }
+            canvas.restore()
+        }
+
+        private fun drawConnectivityContent(canvas: Canvas, w: Float, h: Float) {
+            val wifiOn = bridge.isWifiEnabled()
+            val btOn = bridge.isBluetoothEnabled()
+            val cellOn = bridge.isCellularConnected()
+            val airOn = bridge.isAirplaneModeOn()
+            val locOn = bridge.isLocationEnabled()
+
+            if (item.rowSpan == 1) {
+                // 4 horizontal circles (4x1 or 2x1)
+                val step = w / 4f
+                val cy = h * 0.5f
+                val rad = min(step * 0.36f, h * 0.36f)
+                val specs = listOf(
+                    Triple(ControlType.AIRPLANE, airOn, palette.orangeAccent),
+                    Triple(ControlType.HOTSPOT, false, palette.greenAccent),
+                    Triple(ControlType.WIFI, wifiOn, palette.blueAccent),
+                    Triple(ControlType.BLUETOOTH, btOn, palette.blueAccent)
+                )
+                for ((i, s) in specs.withIndex()) {
+                    val cx = step * (i + 0.5f)
+                    fillPaint.color = if (s.second) s.third else Color.argb(46, 255, 255, 255)
+                    canvas.drawCircle(cx, cy, rad, fillPaint)
+                    iconDrawer.drawIcon(canvas, s.first, cx, cy, rad * 1.05f, Color.WHITE, s.second, 0.8f, Color.WHITE)
+                }
+                return
+            }
+
+            // Classic 2x2 Connectivity grid matching iOS Images 2 & 3
+            val pad = min(w, h) * 0.10f
+            val subRad = min((w - pad * 3f) * 0.25f, (h - pad * 3f) * 0.25f)
+            val cxL = w * 0.29f
+            val cxR = w * 0.71f
+            val cyT = h * 0.29f
+            val cyB = h * 0.71f
+
+            // 1. Top-Left: Airplane
+            fillPaint.color = if (airOn) palette.orangeAccent else Color.argb(44, 255, 255, 255)
+            canvas.drawCircle(cxL, cyT, subRad, fillPaint)
+            iconDrawer.drawIcon(canvas, ControlType.AIRPLANE, cxL, cyT, subRad * 1.05f, Color.WHITE, airOn, 1f, Color.WHITE)
+
+            // 2. Top-Right: Hotspot / AirDrop
+            fillPaint.color = Color.argb(44, 255, 255, 255)
+            canvas.drawCircle(cxR, cyT, subRad, fillPaint)
+            iconDrawer.drawIcon(canvas, ControlType.HOTSPOT, cxR, cyT, subRad * 1.02f, Color.WHITE, false, 1f, Color.WHITE)
+
+            // 3. Bottom-Left: Wi-Fi
+            fillPaint.color = if (wifiOn) palette.blueAccent else Color.argb(44, 255, 255, 255)
+            canvas.drawCircle(cxL, cyB, subRad, fillPaint)
+            iconDrawer.drawIcon(canvas, ControlType.WIFI, cxL, cyB, subRad * 1.04f, Color.WHITE, wifiOn, 1f, Color.WHITE)
+
+            // 4. Bottom-Right: 2x2 Mini-Cluster (Cellular, Bluetooth, Location, Battery/Net)
+            fillPaint.color = Color.argb(38, 255, 255, 255)
+            canvas.drawCircle(cxR, cyB, subRad, fillPaint)
+            val mOff = subRad * 0.36f
+            val mRad = subRad * 0.27f
+            // Mini Cellular
+            fillPaint.color = if (cellOn) palette.greenAccent else Color.argb(72, 255, 255, 255)
+            canvas.drawCircle(cxR - mOff, cyB - mOff, mRad, fillPaint)
+            iconDrawer.drawCellular(canvas, cxR - mOff, cyB - mOff, mRad * 0.65f, cellOn)
+            // Mini Bluetooth
+            fillPaint.color = if (btOn) palette.blueAccent else Color.argb(72, 255, 255, 255)
+            canvas.drawCircle(cxR + mOff, cyB - mOff, mRad, fillPaint)
+            iconDrawer.drawBluetooth(canvas, cxR + mOff, cyB - mOff, mRad * 0.62f)
+            // Mini Location
+            fillPaint.color = if (locOn) palette.cyanAccent else Color.argb(72, 255, 255, 255)
+            canvas.drawCircle(cxR - mOff, cyB + mOff, mRad, fillPaint)
+            iconDrawer.drawLocation(canvas, cxR - mOff, cyB + mOff, mRad * 0.62f)
+            // Mini Hotspot/Signal
+            fillPaint.color = Color.argb(72, 255, 255, 255)
+            canvas.drawCircle(cxR + mOff, cyB + mOff, mRad, fillPaint)
+            iconDrawer.drawAntenna(canvas, cxR + mOff, cyB + mOff, mRad * 0.58f, Color.WHITE)
+        }
+
+        private fun drawMediaContent(canvas: Canvas, w: Float, h: Float) {
+            val pad = 13f * dens
+            if (item.rowSpan == 1) {
+                // Horizontal iOS 26 style Now Playing bar (4x1 / 2x1, Image 5)
+                val artSz = max(24f * dens, h - pad * 1.4f)
+                val artLeft = pad * 0.85f
+                val artTop = (h - artSz) * 0.5f
+                drawTrackArtRounded(canvas, artLeft, artTop, artSz, 11f * dens)
+
+                val ctrlAreaW = if (item.colSpan >= 3) 96f * dens else 54f * dens
+                val textLeft = artLeft + artSz + 10f * dens
+                val textRight = w - ctrlAreaW - 8f * dens
+                val availW = max(24f * dens, textRight - textLeft)
+
+                titlePaint.color = Color.WHITE
+                titlePaint.textAlign = Paint.Align.LEFT
+                titlePaint.textSize = 13f * dens
+                val tStr = TextUtils.ellipsize(mediaTrack.title, titlePaint, availW, TextUtils.TruncateAt.END).toString()
+                canvas.drawText(tStr, textLeft, h * 0.45f, titlePaint)
+
+                subPaint.color = Color.argb(196, 255, 255, 255)
+                subPaint.textAlign = Paint.Align.LEFT
+                subPaint.textSize = 11f * dens
+                val aStr = TextUtils.ellipsize(mediaTrack.artist, subPaint, availW, TextUtils.TruncateAt.END).toString()
+                canvas.drawText(aStr, textLeft, h * 0.72f, subPaint)
+
+                // Play/Pause + Next (+ AirPlay on 4x1)
+                val playX = w - (if (item.colSpan >= 3) 74f else 34f) * dens
+                iconDrawer.drawTransport(canvas, playX, h * 0.5f, 12f * dens, if (mediaPlaying) 1 else 0, Color.WHITE)
+                if (item.colSpan >= 3) {
+                    iconDrawer.drawTransport(canvas, w - 44f * dens, h * 0.5f, 11f * dens, 2, Color.WHITE)
+                    iconDrawer.drawAirPlay(canvas, w - 18f * dens, h * 0.5f, 9f * dens, Color.argb(215, 255, 255, 255))
+                }
+                return
+            }
+
+            // 2x2 / 4x2 Square iOS Media Card (Images 2 & 3)
+            val artSz = min(w * 0.34f, h * 0.34f)
+            drawTrackArtRounded(canvas, pad, pad, artSz, 11f * dens)
+
+            // AirPlay circular badge at top-right
+            val apR = 13f * dens
+            fillPaint.color = Color.argb(38, 255, 255, 255)
+            canvas.drawCircle(w - pad - apR, pad + apR, apR, fillPaint)
+            iconDrawer.drawAirPlay(canvas, w - pad - apR, pad + apR, apR * 0.62f, Color.WHITE)
+
+            // Track Title & Artist
+            val availW = max(40f * dens, w - pad * 2f)
+            titlePaint.color = Color.WHITE
+            titlePaint.textAlign = Paint.Align.LEFT
+            titlePaint.textSize = 13.5f * dens
+            val tStr = TextUtils.ellipsize(mediaTrack.title, titlePaint, availW, TextUtils.TruncateAt.END).toString()
+            canvas.drawText(tStr, pad, pad + artSz + 20f * dens, titlePaint)
+
+            subPaint.color = Color.argb(190, 255, 255, 255)
+            subPaint.textAlign = Paint.Align.LEFT
+            subPaint.textSize = 11.5f * dens
+            val aStr = TextUtils.ellipsize(mediaTrack.artist, subPaint, availW, TextUtils.TruncateAt.END).toString()
+            canvas.drawText(aStr, pad, pad + artSz + 36f * dens, subPaint)
+
+            // Prev / Play-Pause / Next row
+            val btnY = h - pad - 11f * dens
+            iconDrawer.drawTransport(canvas, w * 0.22f, btnY, 11f * dens, -1, Color.argb(215, 255, 255, 255))
+            iconDrawer.drawTransport(canvas, w * 0.50f, btnY, 14f * dens, if (mediaPlaying) 1 else 0, Color.WHITE)
+            iconDrawer.drawTransport(canvas, w * 0.78f, btnY, 11f * dens, 2, Color.argb(215, 255, 255, 255))
+        }
+
+        private fun drawTrackArtRounded(canvas: Canvas, x: Float, y: Float, sz: Float, cr: Float) {
+            rect.set(x, y, x + sz, y + sz)
+            clipPath.reset()
+            clipPath.addRoundRect(rect, cr, cr, Path.Direction.CW)
+            canvas.save()
+            canvas.clipPath(clipPath)
+            val bmp = mediaArtBmp
+            if (bmp != null && !bmp.isRecycled) {
+                artSrcRect.set(0, 0, bmp.width, bmp.height)
+                canvas.drawBitmap(bmp, artSrcRect, rect, artBmpPaint)
+            } else {
+                fillPaint.shader = LinearGradient(
+                    x, y, x + sz, y + sz,
+                    intArrayOf(mediaTrack.c1, mediaTrack.c2, mediaTrack.c3),
+                    null,
+                    Shader.TileMode.CLAMP
+                )
+                canvas.drawRect(rect, fillPaint)
+                fillPaint.shader = null
+            }
+            canvas.restore()
+        }
+
+        private fun drawToggleOrUtilityContent(canvas: Canvas, w: Float, h: Float, solidWhiteActive: Boolean) {
+            val activeAccent = when (item.type) {
+                ControlType.WIFI, ControlType.BLUETOOTH, ControlType.LOCATION -> palette.blueAccent
+                ControlType.ROTATION, ControlType.MUTE -> palette.redAccent
+                ControlType.FLASHLIGHT -> palette.orangeAccent
+                ControlType.DARK_MODE, ControlType.KEEP_AWAKE -> palette.activeInk
+                ControlType.CELLULAR, ControlType.HOTSPOT, ControlType.BATTERY -> palette.greenAccent
+                else -> Color.WHITE
+            }
+            val iconCol = if (solidWhiteActive) activeAccent else Color.WHITE
+            val textPrimary = if (solidWhiteActive) palette.activeInk else Color.WHITE
+            val textSub = if (solidWhiteActive) Color.argb(175, 18, 22, 30) else Color.argb(192, 255, 255, 255)
+
+            if (item.colSpan == 1 && item.rowSpan == 1) {
+                val glyphSz = min(w, h) * 0.44f
+                val secCol = if (item.type == ControlType.CALCULATOR && !solidWhiteActive) palette.orangeAccent else iconCol
+                iconDrawer.drawIcon(canvas, item.type, w * 0.5f, h * 0.5f, glyphSz, iconCol, isActive, sliderFrac, secCol)
+                if (item.type == ControlType.TIMER && bridge.timerRunning) {
+                    subPaint.color = palette.orangeAccent
+                    subPaint.textAlign = Paint.Align.CENTER
+                    subPaint.textSize = 9.5f * dens
+                    canvas.drawText(bridge.formatTimerMmSs(), w * 0.5f, h - 7f * dens, subPaint)
+                }
+                return
+            }
+
+            if (item.colSpan >= 2 && item.rowSpan == 1) {
+                // Wide pill capsule (2x1 / 4x1 matching Image 2/3 Focus & Image 5 Wi-Fi/BT)
+                val badgeR = min(h * 0.34f, 18f * dens)
+                val badgeCx = badgeR + 12f * dens
+                val badgeCy = h * 0.5f
+                if (item.type == ControlType.FOCUS && isActive) {
+                    fillPaint.color = Color.argb(68, 255, 255, 255)
+                    canvas.drawCircle(badgeCx, badgeCy, badgeR, fillPaint)
+                } else if (!solidWhiteActive) {
+                    fillPaint.color = Color.argb(38, 255, 255, 255)
+                    canvas.drawCircle(badgeCx, badgeCy, badgeR, fillPaint)
+                }
+                iconDrawer.drawIcon(canvas, item.type, badgeCx, badgeCy, badgeR * 1.18f, iconCol, isActive, sliderFrac, iconCol)
+
+                val tx = badgeCx + badgeR + 10f * dens
+                val availW = max(30f * dens, w - tx - 12f * dens)
+                titlePaint.color = textPrimary
+                titlePaint.textAlign = Paint.Align.LEFT
+                titlePaint.textSize = 13f * dens
+                val titleStr = TextUtils.ellipsize(item.type.shortTitleAr, titlePaint, availW, TextUtils.TruncateAt.END).toString()
+                canvas.drawText(titleStr, tx, h * 0.45f, titlePaint)
+
+                subPaint.color = textSub
+                subPaint.textAlign = Paint.Align.LEFT
+                subPaint.textSize = 11f * dens
+                val subStr = TextUtils.ellipsize(liveStatusText(), subPaint, availW, TextUtils.TruncateAt.END).toString()
+                canvas.drawText(subStr, tx, h * 0.72f, subPaint)
+                return
+            }
+
+            // Tall (1x2) or Large Square (2x2 / 4x2) card
+            val glyphSz = min(w, h) * 0.32f
+            iconDrawer.drawIcon(canvas, item.type, w * 0.5f, h * 0.38f, glyphSz, iconCol, isActive, sliderFrac, iconCol)
+            titlePaint.color = textPrimary
+            titlePaint.textAlign = Paint.Align.CENTER
+            titlePaint.textSize = 12.5f * dens
+            canvas.drawText(item.type.shortTitleAr, w * 0.5f, h * 0.68f, titlePaint)
+            subPaint.color = textSub
+            subPaint.textAlign = Paint.Align.CENTER
+            subPaint.textSize = 10.5f * dens
+            canvas.drawText(liveStatusText(), w * 0.5f, h * 0.83f, subPaint)
+        }
+
+        private fun liveStatusText(): String = when (item.type) {
+            ControlType.WIFI -> bridge.wifiStatusLabel()
+            ControlType.BLUETOOTH -> bridge.bluetoothStatusLabel()
+            ControlType.CELLULAR -> bridge.cellularStatusLabel()
+            ControlType.AIRPLANE -> if (bridge.isAirplaneModeOn()) "مفعّل" else "متوقف"
+            ControlType.LOCATION -> if (bridge.isLocationEnabled()) "مفعّل" else "متوقف"
+            ControlType.FOCUS -> if (bridge.isFocusOn()) "مفعّل" else "متوقف"
+            ControlType.ROTATION -> if (bridge.isRotationLocked()) "مقفول" else "تلقائي"
+            ControlType.MUTE -> bridge.ringerLabelAr()
+            ControlType.FLASHLIGHT -> if (bridge.isTorchOn()) "مضاء (${bridge.torchLevel})" else "مطفأ"
+            ControlType.BATTERY -> "${bridge.readBatterySnapshot().pct}%"
+            ControlType.TIMER -> bridge.formatTimerMmSs()
+            ControlType.DARK_MODE -> if (bridge.eyeComfortOn) "راحة العين" else "عادي"
+            ControlType.KEEP_AWAKE -> if (bridge.keepScreenOn) "مضاء دائماً" else "تلقائي"
+            else -> item.type.category.titleAr
+        }
+
+        private fun drawEditChrome(canvas: Canvas, w: Float, h: Float, r: Float) {
+            // Top-left (-) remove badge
+            val br = 11f * dens
+            val bx = br + 4f * dens
+            val by = br + 4f * dens
+            fillPaint.color = Color.argb(230, 226, 232, 240)
+            canvas.drawCircle(bx, by, br, fillPaint)
+            fillPaint.color = Color.rgb(24, 28, 36)
+            canvas.drawRoundRect(bx - 5f * dens, by - 1.3f * dens, bx + 5f * dens, by + 1.3f * dens, 2f, 2f, fillPaint)
+
+            // Bottom-right curved iOS 18 Resize Handle
+            gripPaint.color = Color.argb(235, 255, 255, 255)
+            val arcR = min(min(w, h) * 0.38f, 20f * dens)
+            rect.set(w - arcR * 2f - 4f * dens, h - arcR * 2f - 4f * dens, w - 4f * dens, h - 4f * dens)
+            canvas.drawArc(rect, 8f, 74f, false, gripPaint)
+        }
+    }
+
+    // ─────────────── Page 1: Full Media & Audio Page (♪) ───────────────
+    private inner class DedicatedMediaPageView(context: Context) : FrameLayout(context) {
+        private val card = MediaFullGlassCard(context)
+        private val artIv: ImageView
+        private val titleTv: TextView
+        private val artistTv: TextView
+        private val playBtn: TextView
+        private val curTv: TextView
+        private val remTv: TextView
+        private val seekBar: PageHorizontalSlider
+        private val volBar: PageHorizontalSlider
+
+        init {
+            val box = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_HORIZONTAL
+                setPadding((22f * dens).roundToInt(), (24f * dens).roundToInt(), (22f * dens).roundToInt(), (22f * dens).roundToInt())
+            }
+            artIv = ImageView(context).apply {
+                val sz = (176f * dens).roundToInt()
+                layoutParams = LinearLayout.LayoutParams(sz, sz).apply { bottomMargin = (18f * dens).roundToInt() }
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                clipToOutline = true
+                outlineProvider = object : android.view.ViewOutlineProvider() {
+                    override fun getOutline(v: View, outline: android.graphics.Outline) {
+                        outline.setRoundRect(0, 0, v.width, v.height, 24f * dens)
+                    }
+                }
+            }
+            titleTv = TextView(context).apply {
+                setTextColor(Color.WHITE)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 19f)
+                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                gravity = Gravity.CENTER
+                isSingleLine = true
+                ellipsize = TextUtils.TruncateAt.END
+            }
+            artistTv = TextView(context).apply {
+                setTextColor(Color.argb(190, 255, 255, 255))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                gravity = Gravity.CENTER
+                isSingleLine = true
+                ellipsize = TextUtils.TruncateAt.END
+                layoutParams = LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+                    bottomMargin = (16f * dens).roundToInt()
+                }
+            }
+            seekBar = PageHorizontalSlider(context) { r -> media.seekRatio(r) }.apply {
+                layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, (20f * dens).roundToInt())
+            }
+            val tRow = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                    bottomMargin = (16f * dens).roundToInt()
+                }
+            }
+            curTv = TextView(context).apply {
+                text = "0:00"
+                setTextColor(Color.argb(175, 255, 255, 255))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                layoutParams = LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
+            }
+            remTv = TextView(context).apply {
+                text = "-0:00"
+                gravity = Gravity.END
+                setTextColor(Color.argb(175, 255, 255, 255))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                layoutParams = LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
+            }
+            tRow.addView(curTv)
+            tRow.addView(remTv)
+
+            val ctrlRow = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER
+                layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                    bottomMargin = (18f * dens).roundToInt()
+                }
+            }
+            val prev = makePill("⏮", false) { onHaptic("pop"); media.prev() }
+            playBtn = makePill("▶ تشغيل", true) { onHaptic("pop"); media.togglePlay() }
+            val next = makePill("⏭", false) { onHaptic("pop"); media.next() }
+            ctrlRow.addView(prev, LinearLayout.LayoutParams(0, (46f * dens).roundToInt(), 1f).apply { marginEnd = (10f * dens).roundToInt() })
+            ctrlRow.addView(playBtn, LinearLayout.LayoutParams(0, (46f * dens).roundToInt(), 1.5f).apply { marginEnd = (10f * dens).roundToInt() })
+            ctrlRow.addView(next, LinearLayout.LayoutParams(0, (46f * dens).roundToInt(), 1f))
+
+            volBar = PageHorizontalSlider(context) { r ->
+                bridge.setStream01Async(AudioManager.STREAM_MUSIC, r)
+                gridCanvas.refreshType(ControlType.VOLUME)
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, (26f * dens).roundToInt()).apply {
+                    bottomMargin = (14f * dens).roundToInt()
+                }
+            }
+            val libBtn = makePill("فتح مكتبة الموسيقى ↗", false) {
+                onHaptic("pop")
+                closeAnimated { bridge.openMusicLibraryShortcut() }
+            }
+
+            box.addView(artIv)
+            box.addView(titleTv)
+            box.addView(artistTv)
+            box.addView(seekBar)
+            box.addView(tRow)
+            box.addView(ctrlRow)
+            box.addView(volBar)
+            box.addView(libBtn, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, (42f * dens).roundToInt()))
+            card.addView(box)
+
+            addView(card, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER).apply {
+                leftMargin = (20f * dens).roundToInt()
+                rightMargin = (36f * dens).roundToInt()
+            })
+        }
+
+        private fun makePill(label: String, solid: Boolean, onClick: () -> Unit): TextView = TextView(context).apply {
+            text = label
+            setTextColor(if (solid) palette.activeInk else Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            background = GradientDrawable().apply {
+                setColor(if (solid) Color.argb(240, 255, 255, 255) else Color.argb(42, 255, 255, 255))
+                cornerRadius = 999f
+            }
+            setOnClickListener { onClick() }
+        }
+
+        private var lastMediaArtKey: String? = null
+        private var lastAppliedArt: Bitmap? = null
+
+        fun refreshPalette() = card.invalidate()
+        fun invalidateGlass() = card.invalidate()
+
+        fun refreshVolumeSlider() {
+            if (!volBar.dragging) volBar.setRatio(bridge.readStream01(AudioManager.STREAM_MUSIC))
+        }
+
+        fun syncMedia(track: TrackInfo, art: Bitmap?, playing: Boolean, posSec: Double, durSec: Double) {
+            titleTv.text = track.title
+            artistTv.text = track.artist
+            playBtn.text = if (playing) "⏸ إيقاف" else "▶ تشغيل"
+            val key = "${track.title}|${track.c1}|${art != null}"
+            if (art != null) {
+                if (lastAppliedArt !== art || lastMediaArtKey != key) {
+                    artIv.setImageBitmap(art)
+                    lastAppliedArt = art
+                    lastMediaArtKey = key
+                }
+            } else if (lastMediaArtKey != key) {
+                val sz = (120f * dens).roundToInt()
+                val b = Bitmap.createBitmap(sz, sz, Bitmap.Config.ARGB_8888)
+                val c = Canvas(b)
+                val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    shader = LinearGradient(0f, 0f, sz.toFloat(), sz.toFloat(), intArrayOf(track.c1, track.c2, track.c3), null, Shader.TileMode.CLAMP)
+                }
+                c.drawRect(0f, 0f, sz.toFloat(), sz.toFloat(), p)
+                artIv.setImageBitmap(b)
+                lastAppliedArt = b
+                lastMediaArtKey = key
+            }
+            val dur = max(1.0, durSec)
+            if (!seekBar.dragging) seekBar.setRatio((posSec / dur).toFloat())
+            curTv.text = "${posSec.roundToInt() / 60}:${(posSec.roundToInt() % 60).toString().padStart(2, '0')}"
+            val rem = max(0, (dur - posSec).roundToInt())
+            remTv.text = "-${rem / 60}:${(rem % 60).toString().padStart(2, '0')}"
+            refreshVolumeSlider()
+        }
+
+        private inner class MediaFullGlassCard(context: Context) : FrameLayout(context) {
+            private val glass = LiquidGlassCardHelper(
+                backdrop, perf, 30f, 18f, 18f, 1.50f, 0f, 0f,
+                useBlurredBackdrop = false, crystalGlassMode = true,
+                clockInnerOp = 0.94f, clockInnerThick = 0.28f, clockInnerAngleDeg = 58f, clockInnerFade = 0.96f,
+                clockInnerColor = Color.WHITE, crystalBlur = 0.34f
+            )
+            init { setWillNotDraw(false) }
+            override fun onDraw(canvas: Canvas) {
+                glass.draw(this, canvas, palette.groupGlassBg, x, y)
+            }
+        }
+    }
+
+    // ─────────────── Page 2: Full Connectivity Page (📡) ───────────────
+    private inner class DedicatedConnectivityPageView(context: Context) : ScrollView(context) {
+        private val col = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutDirection = LAYOUT_DIRECTION_RTL
+            setPadding((20f * dens).roundToInt(), (10f * dens).roundToInt(), (36f * dens).roundToInt(), (20f * dens).roundToInt())
+        }
+        private val cardViews = ArrayList<ConnectivityRowGlassCard>()
+
+        init {
+            isVerticalScrollBarEnabled = false
+            addView(col, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+            buildRows()
+        }
+
+        private fun buildRows() {
+            col.removeAllViews()
+            cardViews.clear()
+            val types = listOf(
+                ControlType.AIRPLANE,
+                ControlType.WIFI,
+                ControlType.CELLULAR,
+                ControlType.BLUETOOTH,
+                ControlType.HOTSPOT,
+                ControlType.LOCATION
+            )
+            for ((idx, t) in types.withIndex()) {
+                val card = ConnectivityRowGlassCard(context, t).apply {
+                    layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, (68f * dens).roundToInt()).apply {
+                        if (idx > 0) topMargin = (11f * dens).roundToInt()
+                    }
+                }
+                cardViews.add(card)
+                col.addView(card)
+            }
+        }
+
+        fun refresh() = cardViews.forEach { it.refresh() }
+        fun refreshPalette() = cardViews.forEach { it.invalidate() }
+        fun invalidateGlass() = cardViews.forEach { it.invalidate() }
+
+        private inner class ConnectivityRowGlassCard(
+            context: Context,
+            private val type: ControlType
+        ) : FrameLayout(context) {
+            private val glass = LiquidGlassCardHelper(
+                backdrop, perf, 24f, 14f, 16f, 1.50f, 0f, 0f,
+                useBlurredBackdrop = false, crystalGlassMode = true,
+                clockInnerOp = 0.92f, clockInnerThick = 0.25f, clockInnerAngleDeg = 60f, clockInnerFade = 0.94f,
+                clockInnerColor = Color.WHITE, crystalBlur = 0.28f
+            )
+            private val iconV: View
+            private val titleTv: TextView
+            private val statusTv: TextView
+            private var active = false
+
+            init {
+                setWillNotDraw(false)
+                val row = LinearLayout(context).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    layoutDirection = LAYOUT_DIRECTION_RTL
+                    setPadding((14f * dens).roundToInt(), 0, (14f * dens).roundToInt(), 0)
+                }
+                iconV = object : View(context) {
+                    private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+                    override fun onDraw(canvas: Canvas) {
+                        val accent = when (type) {
+                            ControlType.AIRPLANE -> palette.orangeAccent
+                            ControlType.CELLULAR, ControlType.HOTSPOT -> palette.greenAccent
+                            ControlType.LOCATION -> palette.cyanAccent
+                            else -> palette.blueAccent
+                        }
+                        p.color = if (active) accent else Color.argb(46, 255, 255, 255)
+                        canvas.drawCircle(width * 0.5f, height * 0.5f, min(width, height) * 0.5f, p)
+                        iconDrawer.drawIcon(canvas, type, width * 0.5f, height * 0.5f, min(width, height) * 0.55f, Color.WHITE, active, 1f, Color.WHITE)
+                    }
+                }.apply {
+                    val s = (42f * dens).roundToInt()
+                    layoutParams = LinearLayout.LayoutParams(s, s).apply { marginEnd = (12f * dens).roundToInt() }
+                }
+                val textCol = LinearLayout(context).apply {
+                    orientation = LinearLayout.VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
+                }
+                titleTv = TextView(context).apply {
+                    text = type.titleAr
+                    setTextColor(Color.WHITE)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                    typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                }
+                statusTv = TextView(context).apply {
+                    setTextColor(Color.argb(190, 255, 255, 255))
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                }
+                textCol.addView(titleTv)
+                textCol.addView(statusTv)
+                row.addView(iconV)
+                row.addView(textCol)
+                addView(row, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+
+                setOnClickListener {
+                    onHaptic("pop")
+                    when (type) {
+                        ControlType.AIRPLANE -> bridge.openAirplaneSettings()
+                        ControlType.WIFI -> bridge.toggleWifiOrPanel()
+                        ControlType.CELLULAR -> bridge.openCellularPanel()
+                        ControlType.BLUETOOTH -> bridge.toggleBluetoothOrSettings()
+                        ControlType.HOTSPOT -> bridge.openHotspotSettings()
+                        ControlType.LOCATION -> bridge.openLocationSettings()
+                        else -> {}
+                    }
+                    refresh()
+                }
+                refresh()
+            }
+
+            fun refresh() {
+                val (a, sub) = when (type) {
+                    ControlType.AIRPLANE -> bridge.isAirplaneModeOn() to if (bridge.isAirplaneModeOn()) "مفعّل" else "متوقف"
+                    ControlType.WIFI -> bridge.isWifiEnabled() to bridge.wifiStatusLabel()
+                    ControlType.CELLULAR -> bridge.isCellularConnected() to bridge.cellularStatusLabel()
+                    ControlType.BLUETOOTH -> bridge.isBluetoothEnabled() to bridge.bluetoothStatusLabel()
+                    ControlType.HOTSPOT -> false to "إدارة نقطة الاتصال"
+                    ControlType.LOCATION -> bridge.isLocationEnabled() to if (bridge.isLocationEnabled()) "مفعّل" else "متوقف"
+                    else -> false to ""
+                }
+                active = a
+                statusTv.text = sub
+                iconV.invalidate()
+            }
+
+            override fun onDraw(canvas: Canvas) {
+                getLocationInWindow(tmpWinLoc)
+                this@ControlCenterOverlayView.getLocationInWindow(tmpHostLoc)
+                glass.draw(this, canvas, palette.tileGlassBg, (tmpWinLoc[0] - tmpHostLoc[0]).toFloat(), (tmpWinLoc[1] - tmpHostLoc[1]).toFloat())
+            }
+        }
+    }
+
+    // ─────────────── Edit Customization Bottom Dock (Width, Height, Content) ───────────────
+    private inner class EditCustomizeDock(context: Context) : FrameLayout(context) {
+        private val widthSeek: PageHorizontalSlider
+        private val heightSeek: PageHorizontalSlider
+        private val widthLbl: TextView
+        private val heightLbl: TextView
+
+        init {
+            setWillNotDraw(false)
+            val box = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutDirection = LAYOUT_DIRECTION_RTL
+                setPadding((14f * dens).roundToInt(), (12f * dens).roundToInt(), (14f * dens).roundToInt(), (12f * dens).roundToInt())
+                background = GradientDrawable().apply {
+                    setColor(Color.argb(214, 18, 22, 32))
+                    cornerRadius = 26f * dens
+                    setStroke((0.9f * dens).roundToInt(), Color.argb(62, 255, 255, 255))
+                }
+            }
+
+            // Row 1: Add Control + Layout Presets
+            val topRow = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                    bottomMargin = (10f * dens).roundToInt()
+                }
+            }
+            val addCtrlBtn = TextView(context).apply {
+                text = "+ إضافة عنصر"
+                setTextColor(Color.rgb(18, 22, 30))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                gravity = Gravity.CENTER
+                setPadding((12f * dens).roundToInt(), (8f * dens).roundToInt(), (12f * dens).roundToInt(), (8f * dens).roundToInt())
+                background = GradientDrawable().apply {
+                    setColor(Color.WHITE)
+                    cornerRadius = 999f
+                }
+                setOnClickListener {
+                    onHaptic("pop")
+                    addGalleryOverlay.open()
+                }
+            }
+            topRow.addView(addCtrlBtn, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+                marginEnd = (8f * dens).roundToInt()
+            })
+
+            for (preset in ControlLayoutPreset.entries) {
+                val chip = TextView(context).apply {
+                    text = preset.labelAr
+                    setTextColor(Color.WHITE)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                    typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                    gravity = Gravity.CENTER
+                    setPadding((10f * dens).roundToInt(), (7f * dens).roundToInt(), (10f * dens).roundToInt(), (7f * dens).roundToInt())
+                    background = GradientDrawable().apply {
+                        setColor(Color.argb(38, 255, 255, 255))
+                        cornerRadius = 999f
+                    }
+                    setOnClickListener {
+                        onHaptic("pop")
+                        gridCanvas.applyPreset(preset)
+                    }
+                }
+                topRow.addView(chip, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginEnd = (6f * dens).roundToInt()
+                })
+            }
+            box.addView(topRow)
+
+            // Row 2: Live Panel Width + Tile Height sliders
+            val slidersRow = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
+            }
+            val wCol = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginEnd = (10f * dens).roundToInt()
+                }
+            }
+            widthLbl = TextView(context).apply {
+                setTextColor(Color.argb(220, 255, 255, 255))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            }
+            widthSeek = PageHorizontalSlider(context) { r ->
+                ccConfig.panelWidthPct = (72 + (r * 28f)).roundToInt().coerceIn(72, 100)
+                widthLbl.text = "العرض: ${ccConfig.panelWidthPct}%"
+                gridCanvas.relayoutGrid(animated = false)
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, (20f * dens).roundToInt()).apply {
+                    topMargin = (4f * dens).roundToInt()
+                }
+            }
+            wCol.addView(widthLbl)
+            wCol.addView(widthSeek)
+
+            val hCol = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
+            }
+            heightLbl = TextView(context).apply {
+                setTextColor(Color.argb(220, 255, 255, 255))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            }
+            heightSeek = PageHorizontalSlider(context) { r ->
+                ccConfig.tileHeightScalePct = (76 + (r * 58f)).roundToInt().coerceIn(76, 134)
+                heightLbl.text = "الطول: ${ccConfig.tileHeightScalePct}%"
+                gridCanvas.relayoutGrid(animated = false)
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, (20f * dens).roundToInt()).apply {
+                    topMargin = (4f * dens).roundToInt()
+                }
+            }
+            hCol.addView(heightLbl)
+            hCol.addView(heightSeek)
+
+            slidersRow.addView(wCol)
+            slidersRow.addView(hCol)
+            box.addView(slidersRow)
+
+            addView(box, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                leftMargin = (14f * dens).roundToInt()
+                rightMargin = (14f * dens).roundToInt()
+            })
+            syncFromConfig()
+        }
+
+        fun updateSafeBottom(bottomPx: Int) {
+            setPadding(0, 0, 0, bottomPx + (12f * dens).roundToInt())
+        }
+
+        fun syncFromConfig() {
+            widthLbl.text = "العرض: ${ccConfig.panelWidthPct}%"
+            heightLbl.text = "الطول: ${ccConfig.tileHeightScalePct}%"
+            widthSeek.setRatio((ccConfig.panelWidthPct - 72) / 28f)
+            heightSeek.setRatio((ccConfig.tileHeightScalePct - 76) / 58f)
+        }
+
+        fun refreshPalette() = invalidate()
+    }
+
+    // ─────────────── Add a Control Gallery Sheet ───────────────
+    private inner class AddControlGalleryOverlay(context: Context) : FrameLayout(context) {
+        private val sheet = LinearLayout(context)
+        val isOpen: Boolean get() = visibility == VISIBLE
+
+        init {
+            setBackgroundColor(Color.argb(145, 6, 8, 14))
+            isClickable = true
+            sheet.orientation = LinearLayout.VERTICAL
+            sheet.layoutDirection = LAYOUT_DIRECTION_RTL
+            sheet.setPadding((16f * dens).roundToInt(), (16f * dens).roundToInt(), (16f * dens).roundToInt(), (18f * dens).roundToInt())
+            sheet.background = GradientDrawable().apply {
+                setColor(Color.argb(236, 20, 24, 34))
+                cornerRadii = floatArrayOf(28f * dens, 28f * dens, 28f * dens, 28f * dens, 0f, 0f, 0f, 0f)
+                setStroke((1f * dens).roundToInt(), Color.argb(54, 255, 255, 255))
+            }
+
+            val topBar = FrameLayout(context).apply {
+                layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                    bottomMargin = (12f * dens).roundToInt()
+                }
+                val title = TextView(context).apply {
+                    text = "إضافة عنصر إلى مركز التحكم"
+                    setTextColor(Color.WHITE)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+                    typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                    layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.START or Gravity.CENTER_VERTICAL)
+                }
+                val close = TextView(context).apply {
+                    text = "إغلاق"
+                    setTextColor(Color.WHITE)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                    typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                    setPadding((12f * dens).roundToInt(), (6f * dens).roundToInt(), (12f * dens).roundToInt(), (6f * dens).roundToInt())
+                    background = GradientDrawable().apply {
+                        setColor(Color.argb(42, 255, 255, 255))
+                        cornerRadius = 999f
+                    }
+                    layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.END or Gravity.CENTER_VERTICAL)
+                    setOnClickListener { close() }
+                }
+                addView(title)
+                addView(close)
+            }
+            sheet.addView(topBar)
+
+            val scroll = ScrollView(context).apply {
+                isVerticalScrollBarEnabled = false
+                layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, (380f * dens).roundToInt())
+            }
+            val listCol = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+            }
+            for (cat in ControlCategory.entries) {
+                val catHdr = TextView(context).apply {
+                    text = cat.titleAr
+                    setTextColor(Color.argb(175, 255, 255, 255))
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                    typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                    layoutParams = LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+                        topMargin = (10f * dens).roundToInt()
+                        bottomMargin = (6f * dens).roundToInt()
+                    }
+                }
+                listCol.addView(catHdr)
+
+                val catItems = ControlType.entries.filter { it.category == cat }
+                for (i in catItems.indices step 2) {
+                    val row = LinearLayout(context).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                            bottomMargin = (8f * dens).roundToInt()
+                        }
+                    }
+                    for (j in 0..1) {
+                        if (i + j < catItems.size) {
+                            val type = catItems[i + j]
+                            row.addView(makeGalleryItem(type), LinearLayout.LayoutParams(0, (56f * dens).roundToInt(), 1f).apply {
+                                if (j == 0) marginEnd = (8f * dens).roundToInt()
+                            })
+                        } else {
+                            row.addView(View(context), LinearLayout.LayoutParams(0, (56f * dens).roundToInt(), 1f))
+                        }
+                    }
+                    listCol.addView(row)
+                }
+            }
+            scroll.addView(listCol)
+            sheet.addView(scroll)
+
+            addView(sheet, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
+            setOnClickListener { close() }
+            sheet.setOnClickListener { }
+        }
+
+        private fun makeGalleryItem(type: ControlType): View {
+            return LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding((10f * dens).roundToInt(), 0, (10f * dens).roundToInt(), 0)
+                background = GradientDrawable().apply {
+                    setColor(Color.argb(30, 255, 255, 255))
+                    cornerRadius = 18f * dens
+                    setStroke((0.8f * dens).roundToInt(), Color.argb(34, 255, 255, 255))
+                }
+                val ico = object : View(context) {
+                    override fun onDraw(canvas: Canvas) {
+                        iconDrawer.drawIcon(canvas, type, width * 0.5f, height * 0.5f, min(width, height) * 0.72f, Color.WHITE, true, 0.7f, palette.orangeAccent)
+                    }
+                }.apply {
+                    val s = (30f * dens).roundToInt()
+                    layoutParams = LinearLayout.LayoutParams(s, s).apply { marginEnd = (8f * dens).roundToInt() }
+                }
+                val lbl = TextView(context).apply {
+                    text = type.shortTitleAr
+                    setTextColor(Color.WHITE)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                    typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                }
+                addView(ico)
+                addView(lbl)
+                setOnClickListener {
+                    onHaptic("pop")
+                    gridCanvas.addControlItem(type)
+                    close()
+                }
+            }
+        }
+
+        fun open() {
+            visibility = VISIBLE
+            sheet.translationY = 380f * dens
+            alpha = 0f
+            animate().alpha(1f).setDuration(200L).start()
+            sheet.animate().translationY(0f).setDuration(300L).setInterpolator(OvershootInterpolator(1.05f)).start()
+        }
+
+        fun close() {
+            if (visibility != VISIBLE) return
+            animate().alpha(0f).setDuration(180L).start()
+            sheet.animate().translationY(380f * dens).setDuration(190L).withEndAction {
+                visibility = GONE
+            }.start()
+        }
+
+        fun refreshPalette() = invalidate()
+    }
+
+    // ─────────────── Reusable Smooth Horizontal Slider ───────────────
+    private class PageHorizontalSlider(
+        context: Context,
+        private val onChange: (Float) -> Unit
+    ) : View(context) {
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val rect = RectF()
+        private val path = Path()
+        private var ratio = 0.5f
+        var dragging = false
+            private set
+
+        fun setRatio(r: Float) {
+            ratio = r.coerceIn(0f, 1f)
+            invalidate()
+        }
+
+        override fun onTouchEvent(ev: MotionEvent): Boolean {
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
+                    dragging = true
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                    ratio = (ev.x / max(1f, width.toFloat())).coerceIn(0f, 1f)
+                    onChange(ratio)
+                    invalidate()
+                    return true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    dragging = false
+                    return true
+                }
+            }
+            return super.onTouchEvent(ev)
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            val r = height * 0.5f
+            rect.set(0f, 0f, width.toFloat(), height.toFloat())
+            paint.color = Color.argb(46, 255, 255, 255)
+            canvas.drawRoundRect(rect, r, r, paint)
+            path.reset()
+            path.addRoundRect(rect, r, r, Path.Direction.CW)
+            canvas.save()
+            canvas.clipPath(path)
+            paint.color = Color.WHITE
+            canvas.drawRect(0f, 0f, width * ratio, height.toFloat(), paint)
+            canvas.restore()
+        }
+    }
+}

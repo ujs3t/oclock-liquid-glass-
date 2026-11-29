@@ -475,6 +475,63 @@ test('pure native Kotlin Liquid Glass engine and UI parity stay intact', () => {
   assert.ok(mainKt.includes('KeyEvent.KEYCODE_VOLUME_UP'));
   assert.ok(mainKt.includes('KeyEvent.KEYCODE_VOLUME_DOWN'));
 
+  // iOS Liquid Glass Control Center (rubbery springs, wallpaper-adaptive glass, Haptic-Touch expansion, live resize/edit customization, real Android device controls)
+  const ccModelsKt = readFileSync(ktDir + 'ControlCenterModels.kt', 'utf8');
+  assert.ok(ccModelsKt.includes('enum class ControlType'));
+  assert.ok(ccModelsKt.includes('object ControlGridSolver'));
+  assert.ok(ccModelsKt.includes('object ControlCenterTheme'));
+  assert.ok(ccModelsKt.includes('fun fromBitmap('));
+  assert.ok(ccModelsKt.includes('fun packGrid('));
+  assert.ok(ccModelsKt.includes('panelWidthPct'));
+  assert.ok(ccModelsKt.includes('tileHeightScalePct'));
+
+  const ccBridgeKt = readFileSync(ktDir + 'ControlDeviceBridge.kt', 'utf8');
+  assert.ok(ccBridgeKt.includes('class ControlDeviceBridge'));
+  assert.ok(ccBridgeKt.includes('turnOnTorchWithStrengthLevel'));
+  assert.ok(ccBridgeKt.includes('Settings.Panel.ACTION_WIFI'));
+  assert.ok(ccBridgeKt.includes('Settings.System.SCREEN_BRIGHTNESS'));
+  assert.ok(ccBridgeKt.includes('NotificationManager.INTERRUPTION_FILTER_PRIORITY'));
+  assert.ok(ccBridgeKt.includes('AudioManager.STREAM_MUSIC'));
+  assert.ok(ccBridgeKt.includes('BatteryManager'));
+  assert.ok(ccBridgeKt.includes('formatTimerMmSs'));
+
+  const ccIconsKt = readFileSync(ktDir + 'ControlCenterIcons.kt', 'utf8');
+  assert.ok(ccIconsKt.includes('class ControlIconDrawer'));
+  assert.ok(ccIconsKt.includes('drawIcon('));
+
+  const ccModalKt = readFileSync(ktDir + 'ControlCenterExpandedModal.kt', 'utf8');
+  assert.ok(ccModalKt.includes('class ControlCenterExpandedModal'));
+  assert.ok(ccModalKt.includes('TorchBeamSelectorView'));
+  assert.ok(ccModalKt.includes('ModalVerticalCapsule'));
+  assert.ok(ccModalKt.includes('buildCalculatorDetail'));
+  assert.ok(ccModalKt.includes('buildConnectivityDetail'));
+  assert.ok(ccModalKt.includes('buildMediaDetail'));
+  assert.ok(ccModalKt.includes('buildTimerDetail'));
+
+  const ccOverlayKt = readFileSync(ktDir + 'ControlCenterOverlayView.kt', 'utf8');
+  assert.ok(ccOverlayKt.includes('class ControlCenterOverlayView'));
+  assert.ok(ccOverlayKt.includes('ControlGridContainer'));
+  assert.ok(ccOverlayKt.includes('ControlTileView'));
+  assert.ok(ccOverlayKt.includes('RubberyGridScrollView'));
+  assert.ok(ccOverlayKt.includes('EditCustomizeDock'));
+  assert.ok(ccOverlayKt.includes('AddControlGalleryOverlay'));
+  assert.ok(ccOverlayKt.includes('DedicatedMediaPageView'));
+  assert.ok(ccOverlayKt.includes('DedicatedConnectivityPageView'));
+  assert.ok(ccOverlayKt.includes('updateResizeSpan'));
+  assert.ok(ccOverlayKt.includes('LAYER_TYPE_HARDWARE'));
+  assert.ok(ccOverlayKt.includes('applyWallpaperPalette'));
+
+  assert.ok(manifest.includes('ACCESS_WIFI_STATE'));
+  assert.ok(manifest.includes('CHANGE_WIFI_STATE'));
+  assert.ok(manifest.includes('BLUETOOTH_CONNECT'));
+  assert.ok(manifest.includes('ACCESS_NOTIFICATION_POLICY'));
+  assert.ok(manifest.includes('WRITE_SETTINGS'));
+  assert.ok(stateKt.includes('control_center_v1'));
+  assert.ok(viewsKt.includes('setOnControlCenterTrigger'));
+  assert.ok(mainKt.includes('controlCenterOverlay = ControlCenterOverlayView'));
+  assert.ok(mainKt.includes('isEligibleForControlCenterPull'));
+  assert.ok(mainKt.includes('eyeComfortOverlay'));
+
   // Reference web checks still preserved
   assert.ok(html.includes('lg-glass-layer'));
   assert.ok(html.includes('fullWidthSize'));
