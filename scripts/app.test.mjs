@@ -705,6 +705,12 @@ test('pure native Kotlin Liquid Glass engine and UI parity stay intact', () => {
   assert.ok(photonicCpp.includes('processPhotonicBurst'));
   assert.ok(photonicCpp.includes('DeleteLocalRef'));
   assert.ok(photonicCpp.includes('autoGain'));
+  assert.ok(photonicCpp.includes('sampleYCatmullRom'));
+  assert.ok(photonicCpp.includes('buildSubpixelFlowGrid'));
+  assert.ok(photonicCpp.includes('estimateLumaNoiseSigma'));
+  assert.ok(photonicCpp.includes('edgeGuidedLumaDenoise'));
+  assert.ok(photonicCpp.includes('opticalDeconvolveLuma'));
+  assert.ok(photonicCpp.includes('coringThresh'));
   assert.ok(nativeKt.includes('blurRgbaBitmap'));
   assert.ok(nativeKt.includes('computeHistogram'));
   assert.ok(nativeKt.includes('extractYuv420Tight'));
@@ -721,6 +727,7 @@ test('pure native Kotlin Liquid Glass engine and UI parity stay intact', () => {
   assert.ok(camEngineKt.includes('DngCreator'));
   assert.ok(camEngineKt.includes('SubjectSegmentation'));
   assert.ok(camEngineKt.includes('LENS_OPTICAL_STABILIZATION_MODE_ON'));
+  assert.ok(camEngineKt.includes('NOISE_REDUCTION_MODE_MINIMAL'));
   assert.ok(camEngineKt.includes('NativeGlass.processPhotonicBurst'));
   assert.ok(camEngineKt.includes('ExifInterface'));
 

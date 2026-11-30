@@ -98,6 +98,8 @@ class PhotonicCameraEngine(
     private var zoomRatioRange: Range<Float>? = null
     private var hasFlash = false
     private var hasOis = false
+    private var supportsMinimalNr = false
+    private var supportsEdgeOff = false
     private var deviceOrientationDeg = 0
 
     @Volatile var settings: CameraSettingsStore = CameraSettingsStore(context)
@@ -425,6 +427,10 @@ class PhotonicCameraEngine(
                 hasFlash = chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
                 val oisModes = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION)
                 hasOis = oisModes?.contains(CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON) == true
+                val nrModes = chars.get(CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES)
+                supportsMinimalNr = nrModes?.contains(CameraMetadata.NOISE_REDUCTION_MODE_MINIMAL) == true
+                val edgeModes = chars.get(CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES)
+                supportsEdgeOff = edgeModes?.contains(CameraMetadata.EDGE_MODE_OFF) == true
 
                 val caps = chars.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES) ?: IntArray(0)
                 val supportsManualSensor = caps.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR)
@@ -539,7 +545,7 @@ class PhotonicCameraEngine(
         previewSurface = pSurf
 
         yuvReader?.close()
-        yuvReader = ImageReader.newInstance(captureSize.width, captureSize.height, ImageFormat.YUV_420_888, 6).apply {
+        yuvReader = ImageReader.newInstance(captureSize.width, captureSize.height, ImageFormat.YUV_420_888, 8).apply {
             setOnImageAvailableListener({ reader ->
                 val img = try { reader.acquireNextImage() } catch (_: Throwable) { null } ?: return@setOnImageAvailableListener
                 handleYuvFrameArrived(img)
@@ -673,9 +679,15 @@ class PhotonicCameraEngine(
         if (isCapture) {
             b.set(CaptureRequest.CONTROL_CAPTURE_INTENT, CaptureRequest.CONTROL_CAPTURE_INTENT_STILL_CAPTURE)
             if (settings.aiEnabled) {
-                // Keep sensor micro-detail intact so C++ Deep Fusion denoises cleanly without ISP watercolor smoothing!
-                b.set(CaptureRequest.EDGE_MODE, CaptureRequest.EDGE_MODE_FAST)
-                b.set(CaptureRequest.NOISE_REDUCTION_MODE, CaptureRequest.NOISE_REDUCTION_MODE_FAST)
+                // Keep raw micro-texture intact (zero ISP watercolor smearing) so C++ Deep Fusion + Deconvolution cleans noise!
+                b.set(
+                    CaptureRequest.EDGE_MODE,
+                    if (supportsEdgeOff) CaptureRequest.EDGE_MODE_OFF else CaptureRequest.EDGE_MODE_FAST
+                )
+                b.set(
+                    CaptureRequest.NOISE_REDUCTION_MODE,
+                    if (supportsMinimalNr) CaptureRequest.NOISE_REDUCTION_MODE_MINIMAL else CaptureRequest.NOISE_REDUCTION_MODE_FAST
+                )
             } else {
                 b.set(CaptureRequest.EDGE_MODE, CaptureRequest.EDGE_MODE_HIGH_QUALITY)
                 b.set(CaptureRequest.NOISE_REDUCTION_MODE, CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY)
@@ -748,10 +760,10 @@ class PhotonicCameraEngine(
 
         val evOffsets: FloatArray = when {
             !aiOn || useLegacySingle -> floatArrayOf(0f)
-            mode == CameraMode.NIGHT -> if (isManualExp) floatArrayOf(0f, 0f, 0f, 0f) else floatArrayOf(0f, -0.8f, 0f, +0.9f, +0.9f)
-            mode == CameraMode.PORTRAIT -> floatArrayOf(0f, 0f, 0f)
-            isManualExp -> floatArrayOf(0f, 0f, 0f)
-            else -> floatArrayOf(0f, -1.0f, 0f, +0.65f)
+            mode == CameraMode.NIGHT -> if (isManualExp) floatArrayOf(0f, 0f, 0f, 0f, 0f) else floatArrayOf(0f, 0f, -0.8f, 0f, +0.9f, +0.9f)
+            mode == CameraMode.PORTRAIT -> floatArrayOf(0f, 0f, 0f, -0.7f)
+            isManualExp -> floatArrayOf(0f, 0f, 0f, 0f)
+            else -> floatArrayOf(0f, 0f, 0f, -1.0f, +0.5f)
         }
 
         val rotDeg = computeOutputRotationDeg()
@@ -804,7 +816,7 @@ class PhotonicCameraEngine(
                         finalizeBurst(burst)
                     }
                 }
-                mainHandler.postDelayed(burstTimeoutRunnable!!, 3200L)
+                mainHandler.postDelayed(burstTimeoutRunnable!!, 3800L)
 
                 session.captureBurst(requests, object : CameraCaptureSession.CaptureCallback() {
                     override fun onCaptureCompleted(
@@ -937,13 +949,21 @@ class PhotonicCameraEngine(
                 rawImg?.close()
 
                 val frameArr = burst.frames.toTypedArray()
-                // Preview bitmap for Before/After comparison (fast ~720px long edge)
+                // Preview bitmap for Before/After comparison matching exact cropped aspect ratio
                 val isPortraitOrient = (burst.rotDeg == 90 || burst.rotDeg == 270)
-                val baseW = if (isPortraitOrient) burst.srcH else burst.srcW
-                val baseH = if (isPortraitOrient) burst.srcW else burst.srcH
-                val cmpScale = min(1f, 720f / max(baseW, baseH).toFloat())
-                val cmpW = max(16, (baseW * cmpScale).roundToInt())
-                val cmpH = max(16, (baseH * cmpScale).roundToInt())
+                val rotW = if (isPortraitOrient) burst.srcH else burst.srcW
+                val rotH = if (isPortraitOrient) burst.srcW else burst.srcH
+                var cropW = rotW
+                var cropH = rotH
+                if (burst.targetAspect > 0.1f) {
+                    val desired = if (rotW < rotH) 1.0f / burst.targetAspect else burst.targetAspect
+                    val cur = rotW.toFloat() / rotH.toFloat()
+                    if (cur > desired * 1.01f) cropW = max(16, (rotH * desired).roundToInt())
+                    else if (cur < desired * 0.99f) cropH = max(16, (rotW / desired).roundToInt())
+                }
+                val cmpScale = min(1f, 960f / max(cropW, cropH).toFloat())
+                val cmpW = max(16, (cropW * cmpScale).roundToInt())
+                val cmpH = max(16, (cropH * cmpScale).roundToInt())
                 val rawCompareBmp = Bitmap.createBitmap(cmpW, cmpH, Bitmap.Config.ARGB_8888)
 
                 // Step A: Run optional on-device ML Kit Subject Segmentation for Portrait Bokeh or AI Subject Relighting
@@ -963,8 +983,8 @@ class PhotonicCameraEngine(
                     }
                 }
 
-                // Step B: Run full-resolution C++ Photonic Engine Fusion + Tone Mapping + Detail + Color Science
-                val maxOut = 3264 // Crisp ~8–10MP full-clarity output with snappy < 450ms runtime
+                // Step B: Run full-resolution Apple-Grade Deep Fusion + Super-Res C++ Photonic Engine
+                val maxOut = 4200
                 val enhancedBmp = if (NativeGlass.available) {
                     NativeGlass.processPhotonicBurst(
                         frameArr, burst.srcW, burst.srcH,
@@ -980,6 +1000,7 @@ class PhotonicCameraEngine(
                         rawCompareBmp
                     )
                 } else null
+                burst.frames.clear()
                 subjectMask?.recycle()
 
                 if (enhancedBmp == null) {
