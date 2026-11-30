@@ -1406,6 +1406,7 @@ class ControlCenterOverlayView(
                 val d = 2f * zeta * omega
 
                 for (tv in tileViews.values) {
+                    if (tv.isDraggingSelf) continue
                     if (tv.stepLayoutSpring(dt, k, d)) anyMoving = true
                 }
                 if (anyMoving) {
@@ -1592,6 +1593,7 @@ class ControlCenterOverlayView(
                 dragBaselines[t.id] = TileBaseline(t.col, t.row, t.colSpan, t.rowSpan)
             }
             tileViews[item.id]?.let { tv ->
+                tv.clearLayoutVelocities()
                 tv.elevation = 16f * dens
                 tv.rotation = 0f
                 tv.animate().cancel()
@@ -1619,29 +1621,43 @@ class ControlCenterOverlayView(
             val anchorTop = dragAnchorRow * (gridRowH + gridGap)
             val anchorRight = anchorLeft + dragAnchorW * gridColW + (dragAnchorW - 1) * gridGap
             val rightBound = gridBoundsRight()
+            val leftExpandThresh = anchorLeft + gridColW * (if (previewCol < dragAnchorCol) 0.34f else 0.24f)
 
             val newCol: Int
             val newSpanW: Int
             val liveLeft: Float
             val liveWidth: Float
-            if (dragAnchorCol > 0 && dragAnchorW == 1 && fingerGridX < anchorLeft + gridColW * 0.28f) {
-                val extraLeft = (((anchorLeft + gridColW * 0.55f) - fingerGridX) / (gridColW + gridGap)).roundToInt()
-                    .coerceIn(0, dragAnchorCol)
+            if (dragAnchorCol > 0 && dragAnchorW == 1 && fingerGridX < leftExpandThresh) {
+                val rawExtra = ((anchorLeft + gridColW * 0.55f) - fingerGridX) / (gridColW + gridGap)
+                val curExtra = (dragAnchorCol - previewCol).coerceIn(0, dragAnchorCol)
+                val extraLeft = if (previewCol < dragAnchorCol && abs(rawExtra - curExtra) < 0.58f) {
+                    curExtra
+                } else {
+                    rawExtra.roundToInt().coerceIn(0, dragAnchorCol)
+                }
                 newCol = dragAnchorCol - extraLeft
                 newSpanW = 1 + extraLeft
                 liveLeft = fingerGridX.coerceIn(gridStartX, anchorLeft)
                 liveWidth = (anchorRight - liveLeft).coerceIn(gridColW * 0.85f, rightBound - gridStartX)
             } else {
                 newCol = dragAnchorCol
-                newSpanW = (((fingerGridX - anchorLeft + gridGap * 0.45f) / (gridColW + gridGap)).roundToInt())
-                    .coerceIn(1, ControlGridSolver.COLS - dragAnchorCol)
+                val rawCols = (fingerGridX - anchorLeft + gridGap * 0.45f) / (gridColW + gridGap)
+                newSpanW = if (previewCol == dragAnchorCol && abs(rawCols - previewSpanW) < 0.58f) {
+                    previewSpanW.coerceIn(1, ControlGridSolver.COLS - dragAnchorCol)
+                } else {
+                    rawCols.roundToInt().coerceIn(1, ControlGridSolver.COLS - dragAnchorCol)
+                }
                 val maxRightW = max(gridColW, rightBound - anchorLeft)
                 liveLeft = anchorLeft
                 liveWidth = (fingerGridX - anchorLeft).coerceIn(gridColW * 0.85f, maxRightW)
             }
 
-            val newSpanH = (((fingerGridY - anchorTop + gridGap * 0.45f) / (gridRowH + gridGap)).roundToInt())
-                .coerceIn(1, 3)
+            val rawRows = (fingerGridY - anchorTop + gridGap * 0.45f) / (gridRowH + gridGap)
+            val newSpanH = if (abs(rawRows - previewSpanH) < 0.58f) {
+                previewSpanH.coerceIn(1, 3)
+            } else {
+                rawRows.roundToInt().coerceIn(1, 3)
+            }
             val maxDownH = 3f * gridRowH + 2f * gridGap
             val liveHeight = (fingerGridY - anchorTop).coerceIn(gridRowH * 0.85f, maxDownH)
 
@@ -1946,7 +1962,17 @@ class ControlCenterOverlayView(
             targetH = h
         }
 
+        fun clearLayoutVelocities() {
+            velL = 0f; velT = 0f; velW = 0f; velH = 0f
+        }
+
         fun setLiveDragBounds(l: Float, t: Float, w: Float, h: Float) {
+            if (abs(curLeft - l) < 0.25f && abs(curTop - t) < 0.25f &&
+                abs(curW - w) < 0.25f && abs(curH - h) < 0.25f
+            ) {
+                velL = 0f; velT = 0f; velW = 0f; velH = 0f
+                return
+            }
             curLeft = l; curTop = t; curW = w; curH = h
             velL = 0f; velT = 0f; velW = 0f; velH = 0f
             applyBoundsToLayout()
@@ -2288,18 +2314,21 @@ class ControlCenterOverlayView(
                     val dx = ev.getX(idx) - downX
                     val dy = ev.getY(idx) - downY
 
+                    val curRawX = ev.getX(idx) + (ev.rawX - ev.x)
+                    val curRawY = ev.getY(idx) + (ev.rawY - ev.y)
+
                     if (resizingCorner) {
                         val scrollDelta = (gridScroll.scrollY - dragScrollStartY).toFloat()
-                        val fgx = dragStartLeft + dragStartW + (ev.rawX - downRawX)
-                        val fgy = dragStartTop + dragStartH + (ev.rawY - downRawY) + scrollDelta
+                        val fgx = dragStartLeft + dragStartW + (curRawX - downRawX)
+                        val fgy = dragStartTop + dragStartH + (curRawY - downRawY) + scrollDelta
                         gridCanvas.updateResizeFinger(fgx, fgy)
                         return true
                     }
                     if (movingTile) {
-                        gridCanvas.handleEdgeAutoScroll(ev.rawY)
+                        gridCanvas.handleEdgeAutoScroll(curRawY)
                         val scrollDelta = (gridScroll.scrollY - dragScrollStartY).toFloat()
-                        val rawX = dragStartLeft + (ev.rawX - downRawX)
-                        val rawY = dragStartTop + (ev.rawY - downRawY) + scrollDelta
+                        val rawX = dragStartLeft + (curRawX - downRawX)
+                        val rawY = dragStartTop + (curRawY - downRawY) + scrollDelta
                         val minX = gridCanvas.gridBoundsLeft()
                         val maxX = max(minX, gridCanvas.gridBoundsRight() - curW)
                         val maxY = max(0f, gridCanvas.gridCanvasHeight() - curH + gridCanvas.gridRowStep() * 0.35f)

@@ -664,6 +664,11 @@ test('pure native Kotlin Liquid Glass engine and UI parity stay intact', () => {
   assert.ok(mainKt.includes('openExpandedStandalone'));
   assert.ok(mainKt.includes('notifHub.muteApp'));
 
+  // Control Center resize handle must never oscillate while holding finger stationary
+  assert.ok(ccOverlayKt.includes('if (tv.isDraggingSelf) continue'));
+  assert.ok(ccOverlayKt.includes('clearLayoutVelocities()'));
+  assert.ok(ccOverlayKt.includes('0.58f'));
+
   // Reference web checks still preserved
   assert.ok(html.includes('lg-glass-layer'));
   assert.ok(html.includes('fullWidthSize'));
