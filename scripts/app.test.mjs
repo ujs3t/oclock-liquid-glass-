@@ -695,32 +695,64 @@ test('pure native Kotlin Liquid Glass engine and UI parity stay intact', () => {
   assert.ok(notifKt.includes('OvershootInterpolator(1.65f)'));
   assert.ok(notifKt.includes('rubStretch'));
 
-  // iOS 26 Liquid Glass Pro Camera & Photonic On-Device Computational Photography Engine
+  // iOS 26 Liquid Glass Pro Camera & 4-Stage On-Device Neural Photonic AI Engine
+  const appGradle = readFileSync('android/app/build.gradle', 'utf8');
+  assert.ok(appGradle.includes("noCompress 'tflite', 'bin'"));
+  assert.ok(appGradle.includes('org.tensorflow:tensorflow-lite:'));
+  assert.ok(appGradle.includes('org.tensorflow:tensorflow-lite-gpu:'));
+  for (const m of [
+    'ai_sr_fsrcnn_x2.tflite',
+    'ai_lighting_zerodce.tflite',
+    'ai_color_3dlut_cls.tflite',
+    'ai_color_3dlut_basis.bin',
+    'ai_critic_nima.tflite'
+  ]) {
+    assert.ok(existsSync('android/app/src/main/assets/models/' + m), 'missing AI model ' + m);
+  }
+
   const cmakeTxt = readFileSync('android/app/src/main/cpp/CMakeLists.txt', 'utf8');
   assert.ok(cmakeTxt.includes('photonic_engine.cpp'));
   const photonicCpp = readFileSync('android/app/src/main/cpp/photonic_engine.cpp', 'utf8');
   assert.ok(photonicCpp.includes('blurRgbaBitmap'));
   assert.ok(photonicCpp.includes('computeHistogram'));
   assert.ok(photonicCpp.includes('extractYuv420Tight'));
-  assert.ok(photonicCpp.includes('processPhotonicBurst'));
-  assert.ok(photonicCpp.includes('DeleteLocalRef'));
-  assert.ok(photonicCpp.includes('autoGain'));
-  assert.ok(photonicCpp.includes('sampleYCatmullRom'));
-  assert.ok(photonicCpp.includes('buildSubpixelFlowGrid'));
-  assert.ok(photonicCpp.includes('estimateLumaNoiseSigma'));
-  assert.ok(photonicCpp.includes('edgeGuidedLumaDenoise'));
-  assert.ok(photonicCpp.includes('opticalDeconvolveLuma'));
-  assert.ok(photonicCpp.includes('coringThresh'));
+  assert.ok(photonicCpp.includes('fuseBurst6Frames'));
+  assert.ok(photonicCpp.includes('prepareSrGrid'));
+  assert.ok(photonicCpp.includes('copySrTileInput'));
+  assert.ok(photonicCpp.includes('commitSrTileOutput'));
+  assert.ok(photonicCpp.includes('applyStage2LightingAnd3dLut'));
+  assert.ok(photonicCpp.includes('apply3dLutTrilinear'));
+  assert.ok(photonicCpp.includes('prepareCriticSample224'));
+  assert.ok(photonicCpp.includes('finalizePhotonicOutput'));
+  assert.ok(photonicCpp.includes('std::thread'));
+  assert.ok(photonicCpp.includes('buildSubpixelFlowGridMT'));
+  assert.ok(!photonicCpp.includes('edgeGuidedLumaDenoise'));
+  assert.ok(!photonicCpp.includes('opticalDeconvolveLuma'));
   assert.ok(nativeKt.includes('blurRgbaBitmap'));
   assert.ok(nativeKt.includes('computeHistogram'));
   assert.ok(nativeKt.includes('extractYuv420Tight'));
-  assert.ok(nativeKt.includes('processPhotonicBurst'));
+  assert.ok(nativeKt.includes('fuseBurst6Frames'));
+  assert.ok(nativeKt.includes('applyStage2LightingAnd3dLut'));
+  assert.ok(nativeKt.includes('finalizePhotonicOutput'));
   assert.ok(manifestXml.includes('WRITE_EXTERNAL_STORAGE'));
+
+  const neuralKt = readFileSync(ktDir + 'NeuralPhotonicProcessor.kt', 'utf8');
+  assert.ok(neuralKt.includes('class NeuralPhotonicProcessor'));
+  assert.ok(neuralKt.includes('ai_sr_fsrcnn_x2.tflite'));
+  assert.ok(neuralKt.includes('ai_lighting_zerodce.tflite'));
+  assert.ok(neuralKt.includes('ai_color_3dlut_cls.tflite'));
+  assert.ok(neuralKt.includes('ai_color_3dlut_basis.bin'));
+  assert.ok(neuralKt.includes('ai_critic_nima.tflite'));
+  assert.ok(neuralKt.includes('GpuDelegate'));
+  assert.ok(neuralKt.includes('CompatibilityList'));
+  assert.ok(neuralKt.includes('scoreCriticSample'));
 
   const camModelsKt = readFileSync(ktDir + 'CameraModels.kt', 'utf8');
   assert.ok(camModelsKt.includes('enum class CameraMode'));
   assert.ok(camModelsKt.includes('enum class PhotographicStyle'));
   assert.ok(camModelsKt.includes('class CameraSettingsStore'));
+  assert.ok(camModelsKt.includes('criticScore'));
+  assert.ok(camModelsKt.includes('aiSummary'));
 
   const camEngineKt = readFileSync(ktDir + 'PhotonicCameraEngine.kt', 'utf8');
   assert.ok(camEngineKt.includes('class PhotonicCameraEngine'));
@@ -728,7 +760,8 @@ test('pure native Kotlin Liquid Glass engine and UI parity stay intact', () => {
   assert.ok(camEngineKt.includes('SubjectSegmentation'));
   assert.ok(camEngineKt.includes('LENS_OPTICAL_STABILIZATION_MODE_ON'));
   assert.ok(camEngineKt.includes('NOISE_REDUCTION_MODE_MINIMAL'));
-  assert.ok(camEngineKt.includes('NativeGlass.processPhotonicBurst'));
+  assert.ok(camEngineKt.includes('NativeGlass.fuseBurst6Frames'));
+  assert.ok(camEngineKt.includes('NeuralPhotonicProcessor'));
   assert.ok(camEngineKt.includes('ExifInterface'));
 
   const camViewsKt = readFileSync(ktDir + 'CameraGlassViews.kt', 'utf8');

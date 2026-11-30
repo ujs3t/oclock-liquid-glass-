@@ -114,6 +114,10 @@ data class CapturedPhotoRecord(
     val aiApplied: Boolean,
     val subjectUsed: Boolean,
     val rawSaved: Boolean,
+    val criticScore: Float = 0f,
+    val criticAdjusted: Boolean = false,
+    val aiSummary: String = "",
+    val processingMs: Long = 0L,
     val timestampMs: Long = System.currentTimeMillis()
 )
 

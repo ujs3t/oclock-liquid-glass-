@@ -73,6 +73,7 @@ class PhotonicCameraEngine(
     private val cameraMgr = context.getSystemService(Context.CAMERA_SERVICE) as? CameraManager
     private val sessionGen = AtomicInteger(0)
     private val isCapturing = AtomicBoolean(false)
+    private val neuralAi = NeuralPhotonicProcessor(context)
 
     private var surfaceTexture: SurfaceTexture? = null
     private var previewSurface: Surface? = null
@@ -213,6 +214,7 @@ class PhotonicCameraEngine(
             return
         }
         startThread()
+        procExecutor.execute { neuralAi.warmupOnCurrentThread() }
         val targetId = if (isFrontCamera) (frontCamId ?: backMainCamId) else (activeCamId ?: backMainCamId)
         if (targetId != null) {
             openCamera(targetId)
@@ -545,7 +547,7 @@ class PhotonicCameraEngine(
         previewSurface = pSurf
 
         yuvReader?.close()
-        yuvReader = ImageReader.newInstance(captureSize.width, captureSize.height, ImageFormat.YUV_420_888, 8).apply {
+        yuvReader = ImageReader.newInstance(captureSize.width, captureSize.height, ImageFormat.YUV_420_888, 10).apply {
             setOnImageAvailableListener({ reader ->
                 val img = try { reader.acquireNextImage() } catch (_: Throwable) { null } ?: return@setOnImageAvailableListener
                 handleYuvFrameArrived(img)
@@ -760,10 +762,10 @@ class PhotonicCameraEngine(
 
         val evOffsets: FloatArray = when {
             !aiOn || useLegacySingle -> floatArrayOf(0f)
-            mode == CameraMode.NIGHT -> if (isManualExp) floatArrayOf(0f, 0f, 0f, 0f, 0f) else floatArrayOf(0f, 0f, -0.8f, 0f, +0.9f, +0.9f)
-            mode == CameraMode.PORTRAIT -> floatArrayOf(0f, 0f, 0f, -0.7f)
-            isManualExp -> floatArrayOf(0f, 0f, 0f, 0f)
-            else -> floatArrayOf(0f, 0f, 0f, -1.0f, +0.5f)
+            mode == CameraMode.NIGHT -> if (isManualExp) floatArrayOf(0f, 0f, 0f, 0f, 0f, 0f) else floatArrayOf(0f, 0f, -0.8f, 0f, +0.9f, +0.9f)
+            mode == CameraMode.PORTRAIT -> floatArrayOf(0f, 0f, 0f, 0f, -0.7f, +0.4f)
+            isManualExp -> floatArrayOf(0f, 0f, 0f, 0f, 0f, 0f)
+            else -> floatArrayOf(0f, 0f, 0f, 0f, -1.0f, +0.6f)
         }
 
         val rotDeg = computeOutputRotationDeg()
@@ -966,46 +968,63 @@ class PhotonicCameraEngine(
                 val cmpH = max(16, (cropH * cmpScale).roundToInt())
                 val rawCompareBmp = Bitmap.createBitmap(cmpW, cmpH, Bitmap.Config.ARGB_8888)
 
-                // Step A: Run optional on-device ML Kit Subject Segmentation for Portrait Bokeh or AI Subject Relighting
-                var subjectMask: Bitmap? = null
-                if ((burst.mode == CameraMode.PORTRAIT || (burst.aiStrength > 0.35f && burst.mode != CameraMode.PRO)) &&
-                    subjectModuleReady
-                ) {
-                    // Quick fast single-frame preview for segmentation input (~540px)
-                    val segIn = NativeGlass.processPhotonicBurst(
-                        arrayOf(frameArr[0]), burst.srcW, burst.srcH,
-                        burst.rotDeg, burst.mirrorX, floatArrayOf(0f), null,
-                        0, 0, 0f, 0f, burst.targetAspect, 540, null
-                    )
-                    if (segIn != null) {
-                        subjectMask = runSubjectMaskSync(segIn)
-                        segIn.recycle()
-                    }
-                }
-
-                // Step B: Run full-resolution Apple-Grade Deep Fusion + Super-Res C++ Photonic Engine
-                val maxOut = 4200
-                val enhancedBmp = if (NativeGlass.available) {
-                    NativeGlass.processPhotonicBurst(
+                // Step 0: Multi-threaded Native C++17 6-Frame Alignment & Burst Fusion
+                val maxOut = 4032
+                val dims4 = IntArray(4)
+                val stats4 = FloatArray(4)
+                val aiEnabled = burst.aiStrength > 0.2f
+                val sessionPtr = if (NativeGlass.available) {
+                    NativeGlass.fuseBurst6Frames(
                         frameArr, burst.srcW, burst.srcH,
                         burst.rotDeg, burst.mirrorX,
                         burst.evOffsets.copyOf(frameArr.size),
-                        subjectMask,
                         burst.mode.engineId,
-                        burst.style.id,
-                        burst.aiStrength,
-                        burst.bokehStrength,
+                        aiEnabled,
                         burst.targetAspect,
                         maxOut,
-                        rawCompareBmp
+                        rawCompareBmp,
+                        dims4,
+                        stats4
                     )
-                } else null
+                } else 0L
                 burst.frames.clear()
+
+                if (sessionPtr == 0L) {
+                    rawCompareBmp.recycle()
+                    mainHandler.post { onError("تعذر دمج إطارات المستشعر") }
+                    return@execute
+                }
+
+                // Step A: Optional on-device ML Kit Subject Segmentation from aligned comparison frame
+                var subjectMask: Bitmap? = null
+                if ((burst.mode == CameraMode.PORTRAIT || (aiEnabled && burst.mode != CameraMode.PRO)) &&
+                    subjectModuleReady
+                ) {
+                    subjectMask = runSubjectMaskSync(rawCompareBmp)
+                }
+
+                // Step B: 3 Real On-Device AI Stages (FSRCNN_x2 SR -> Zero-DCE++ + 3D LUT Color -> NIMA Critic Auto-Refiner)
+                val aiRes = neuralAi.processSession(
+                    sessionPtr = sessionPtr,
+                    baseW = dims4[0],
+                    baseH = dims4[1],
+                    outW = dims4[2],
+                    outH = dims4[3],
+                    initialMeanY = stats4[0],
+                    framesFused = frameArr.size,
+                    mode = burst.mode,
+                    style = burst.style,
+                    aiEnabled = aiEnabled,
+                    aiStrength = burst.aiStrength,
+                    bokehStrength = burst.bokehStrength,
+                    subjectMask = subjectMask
+                )
+                val enhancedBmp = aiRes.bitmap
                 subjectMask?.recycle()
 
                 if (enhancedBmp == null) {
                     rawCompareBmp.recycle()
-                    mainHandler.post { onError("تعذر معالجة الصورة") }
+                    mainHandler.post { onError("تعذر معالجة الصورة بالذكاء الاصطناعي") }
                     return@execute
                 }
 
@@ -1037,9 +1056,13 @@ class PhotonicCameraEngine(
                     shutterText = burst.shutterSnapshot,
                     lensLabel = burst.lensLabel,
                     framesFused = frameArr.size,
-                    aiApplied = burst.aiStrength > 0.2f,
+                    aiApplied = aiEnabled,
                     subjectUsed = subjectMask != null,
-                    rawSaved = rawSaved
+                    rawSaved = rawSaved,
+                    criticScore = aiRes.criticScore,
+                    criticAdjusted = aiRes.criticAdjusted,
+                    aiSummary = aiRes.aiSummary,
+                    processingMs = aiRes.elapsedMs
                 )
                 mainHandler.post { onCaptureSaved(rec) }
             } catch (_: Throwable) {
@@ -1189,6 +1212,7 @@ class PhotonicCameraEngine(
     fun shutdown() {
         stop()
         try { segmenter.close() } catch (_: Throwable) {}
-        procExecutor.shutdownNow()
+        procExecutor.execute { neuralAi.close() }
+        procExecutor.shutdown()
     }
 }

@@ -1,6 +1,7 @@
 package com.oclock.liquidglass
 
 import android.graphics.Bitmap
+import java.nio.ByteBuffer
 
 object NativeGlass {
     val available: Boolean
@@ -115,10 +116,10 @@ object NativeGlass {
 
     @JvmStatic
     external fun extractYuv420Tight(
-        yBuf: java.nio.ByteBuffer,
+        yBuf: ByteBuffer,
         yRowStride: Int,
-        uBuf: java.nio.ByteBuffer,
-        vBuf: java.nio.ByteBuffer,
+        uBuf: ByteBuffer,
+        vBuf: ByteBuffer,
         uvRowStride: Int,
         uvPixStride: Int,
         w: Int,
@@ -126,21 +127,84 @@ object NativeGlass {
         outPacked: ByteArray
     ): Boolean
 
+    // Stage 0: Multi-threaded 6-frame sub-pixel alignment & exposure burst fusion
     @JvmStatic
-    external fun processPhotonicBurst(
+    external fun fuseBurst6Frames(
         packedFrames: Array<ByteArray>,
         srcW: Int,
         srcH: Int,
         rotDeg: Int,
         mirrorX: Boolean,
         evOffsets: FloatArray,
+        mode: Int,
+        aiEnabled: Boolean,
+        targetAspect: Float,
+        maxOutDim: Int,
+        outOriginalPreviewBmp: Bitmap?,
+        outDims4: IntArray,
+        outStats4: FloatArray
+    ): Long
+
+    // Stage 1 AI (FSRCNN_x2 Super-Resolution) native grid & zero-seam halo tiles
+    @JvmStatic
+    external fun prepareSrGrid(
+        sessionPtr: Long,
+        srInW: Int,
+        srInH: Int
+    ): Boolean
+
+    @JvmStatic
+    external fun copySrTileInput(
+        sessionPtr: Long,
+        tileX: Int,
+        tileY: Int,
+        outTile528FloatBuf: ByteBuffer
+    ): Boolean
+
+    @JvmStatic
+    external fun commitSrTileOutput(
+        sessionPtr: Long,
+        tileX: Int,
+        tileY: Int,
+        inTile1056FloatBuf: ByteBuffer
+    ): Boolean
+
+    // Stage 2 AI (Zero-DCE++ lighting + Image-Adaptive-3DLUT realistic color)
+    @JvmStatic
+    external fun fillRgb256Sample(
+        sessionPtr: Long,
+        fromStage: Int,
+        out256FloatBuf: ByteBuffer,
+        outStats4: FloatArray
+    ): Boolean
+
+    @JvmStatic
+    external fun applyStage2LightingAnd3dLut(
+        sessionPtr: Long,
+        dceCurves256FloatBuf: ByteBuffer?,
+        dceAlpha: Float,
+        fusedLut33Arr: FloatArray?,
+        lutBlend: Float
+    ): Boolean
+
+    // Stage 3 AI (NIMA Quality Critic & Auto-Refiner) + final render
+    @JvmStatic
+    external fun prepareCriticSample224(
+        sessionPtr: Long,
+        applyRefinementCandidate: Boolean,
+        out224FloatBuf: ByteBuffer
+    ): Boolean
+
+    @JvmStatic
+    external fun finalizePhotonicOutput(
+        sessionPtr: Long,
+        applyCriticRefinement: Boolean,
         subjectMaskBmp: Bitmap?,
         mode: Int,
         style: Int,
-        aiStrength: Float,
-        bokehStrength: Float,
-        targetAspect: Float,
-        maxOutDim: Int,
-        outOriginalPreviewBmp: Bitmap?
+        bokehStrength: Float
     ): Bitmap?
+
+    @JvmStatic
+    external fun releasePhotonicSession(sessionPtr: Long)
 }

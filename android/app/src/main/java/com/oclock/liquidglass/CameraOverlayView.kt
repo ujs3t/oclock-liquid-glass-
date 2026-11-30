@@ -180,7 +180,13 @@ class CameraOverlayView(
                 thumbCard.animate().scaleX(1.12f).scaleY(1.12f).setDuration(140L).withEndAction {
                     thumbCard.animate().scaleX(1f).scaleY(1f).setDuration(260L).setInterpolator(OvershootInterpolator(1.6f)).start()
                 }.start()
-                val note = if (rec.aiApplied) "تم الحفظ • Photonic ${rec.framesFused}x AI" else "تم الحفظ"
+                val note = if (rec.aiApplied && rec.aiSummary.isNotBlank()) {
+                    "تم الحفظ • ${rec.aiSummary}"
+                } else if (rec.aiApplied) {
+                    "تم الحفظ • Photonic ${rec.framesFused}x AI"
+                } else {
+                    "تم الحفظ"
+                }
                 showTransientStatus(note)
             },
             onError = { err ->

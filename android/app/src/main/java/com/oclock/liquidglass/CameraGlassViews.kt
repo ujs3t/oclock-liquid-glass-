@@ -1415,10 +1415,11 @@ class CameraPhotoViewerOverlay(
         val mp = (rec.width * rec.height) / 1_000_000f
         val rawNote = if (rec.rawSaved) " • +DNG RAW" else ""
         val subjNote = if (rec.subjectUsed) " • عزل AI" else ""
+        val aiNote = if (rec.aiSummary.isNotBlank()) "\n${rec.aiSummary}" else ""
         metaTv.text = String.format(
             java.util.Locale.US,
-            "%.1fMP • %s • %s • ISO %d • %s • %d إطارات%s%s",
-            mp, rec.lensLabel, rec.shutterText, rec.iso, rec.styleLabel, rec.framesFused, subjNote, rawNote
+            "%.1fMP • %s • %s • ISO %d • %s%s%s%s",
+            mp, rec.lensLabel, rec.shutterText, rec.iso, rec.styleLabel, subjNote, rawNote, aiNote
         )
         updateCompareBadge()
         visibility = VISIBLE
