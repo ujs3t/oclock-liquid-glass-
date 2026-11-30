@@ -1206,6 +1206,7 @@ class ControlCenterOverlayView(
             gridCanvas.scaleX = 1f - stretch * 0.25f
             gridCanvas.pivotY = if (rubberY >= 0f) 0f else gridCanvas.height.toFloat()
             gridCanvas.pivotX = gridCanvas.width * 0.5f
+            gridCanvas.invalidateAllTiles()
         }
 
         init {
@@ -2521,7 +2522,7 @@ class ControlCenterOverlayView(
 
             // Exact screen-space origin using View.x / View.y so refraction stays pixel-locked during drag, resize, cascade & scroll
             val shaderOx = x - gridScroll.scrollX
-            val shaderOy = y + gridScroll.paddingTop - gridScroll.scrollY
+            val shaderOy = y + gridScroll.paddingTop + gridCanvas.translationY - gridScroll.scrollY
 
             val minDim = min(w, h)
             val radiusPx = when {

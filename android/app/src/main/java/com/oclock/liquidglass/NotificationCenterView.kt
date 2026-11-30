@@ -20,6 +20,7 @@ import android.view.MotionEvent
 import android.view.VelocityTracker
 import android.view.View
 import android.view.ViewConfiguration
+import android.view.ViewGroup
 import android.view.animation.DecelerateInterpolator
 import android.view.animation.OvershootInterpolator
 import android.view.animation.PathInterpolator
@@ -31,6 +32,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.exp
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
@@ -1490,8 +1492,15 @@ class NotificationCenterView(
             val enterFadeT = (efClamped / 0.52f).coerceIn(0f, 1f)
             val enterAlpha = enterFadeT * enterFadeT * (3f - 2f * enterFadeT)
 
+            val rubFrac = (rubberY / (46f * dens)).coerceIn(-1f, 1f)
+            val rubStretch = abs(rubFrac) * 0.032f
+            val rubRx = if (expandFrac < 0.05f && abs(rubberY) > 0.2f) rubFrac * -4.8f else 0f
+            if (expandFrac < 0.05f && abs(rubberY) > 0.2f) {
+                pivotRatioY = if (rubberY < 0f) 0.18f else 0.82f
+            }
+
             val finalSc = min(restSc, scrSc) * enterSc
-            val finalRx = restRx + scrRx + enterRx
+            val finalRx = restRx + scrRx + enterRx + rubRx
             val finalTy = restTy + scrTy + enterTy
             val finalAlpha = (min(restAlpha, scrAlpha) * enterAlpha).coerceIn(0f, 1f)
             val finalZ = if (ef < 0.995f && i == 0) 36f * dens else restZ
@@ -1504,8 +1513,9 @@ class NotificationCenterView(
             row.pivotX = row.width * 0.5f
             row.pivotY = row.height * pivotRatioY
             val gapStretch = if (gapSpringRunning) (abs(row.gapSpringVel) / (1550f * dens)).coerceIn(0f, 0.052f) else 0f
-            row.scaleX = finalSc * (1f - gapStretch * 0.42f)
-            row.scaleY = finalSc * (1f + gapStretch)
+            val totalStretch = gapStretch + rubStretch
+            row.scaleX = finalSc * (1f - totalStretch * 0.42f)
+            row.scaleY = finalSc * (1f + totalStretch)
             row.translationY = finalTy
             row.translationZ = finalZ
             row.rotationX = finalRx
@@ -1720,11 +1730,14 @@ class NotificationCenterView(
         private fun setRubber(y: Float) {
             rubberBotY = y
             getChildAt(0)?.translationY = y
+            if (!canExpandFn()) {
+                onPullOverscroll?.invoke((y * 0.24f).coerceIn(-12f * dens, 14f * dens))
+            }
             onRubberChanged?.invoke()
             invalidate()
         }
 
-        private val rubberEase = PathInterpolator(0.22f, 1f, 0.36f, 1f)
+        private val rubberEase = OvershootInterpolator(1.65f)
 
         private fun springBackRubber() {
             if (!scroller.isFinished) scroller.abortAnimation()
@@ -1735,7 +1748,7 @@ class NotificationCenterView(
             rubberAnim?.cancel()
             val start = rubberBotY
             rubberAnim = ValueAnimator.ofFloat(start, 0f).apply {
-                duration = 300L
+                duration = 360L
                 interpolator = rubberEase
                 addUpdateListener { a -> setRubber(a.animatedValue as Float) }
                 addListener(object : AnimatorListenerAdapter() {
@@ -1818,31 +1831,43 @@ class NotificationCenterView(
             }
             if (curExp >= 0.999f || !canExp) {
                 val maxScroll = max(0, (getChildAt(0)?.height ?: 0) - height)
-                if (rubberBotY < -0.5f && dy > 0f) {
-                    val absorb = min(-rubberBotY, dy)
+                var remDy = dy
+                if (rubberBotY < -0.5f && remDy > 0f) {
+                    val absorb = min(-rubberBotY, remDy)
                     setRubber(rubberBotY + absorb)
-                    val rem = dy - absorb
-                    if (rem > 0f && scrollY > 0) scrollBy(0, -min(scrollY, rem.roundToInt()))
-                } else if (dy < 0f) {
+                    remDy -= absorb
+                    if (remDy <= 0.01f) return
+                } else if (rubberBotY > 0.5f && remDy < 0f) {
+                    val absorb = min(rubberBotY, -remDy)
+                    setRubber(rubberBotY - absorb)
+                    remDy += absorb
+                    if (remDy >= -0.01f) return
+                }
+                if (remDy < 0f) {
                     val avail = max(0, maxScroll - scrollY)
                     if (avail > 0) {
-                        val used = min(avail.toFloat(), -dy)
+                        val used = min(avail.toFloat(), -remDy)
                         scrollBy(0, used.roundToInt())
-                        val left = (-dy) - used
+                        val left = (-remDy) - used
                         if (left > 0.5f) {
-                            val resist = (1f - abs(rubberBotY) / (48f * dens)).coerceIn(0.14f, 1f)
-                            setRubber(max(-44f * dens, rubberBotY - left * 0.36f * resist))
+                            val resist = exp(-abs(rubberBotY) / (30f * dens)).coerceIn(0.10f, 1f)
+                            setRubber(max(-46f * dens, rubberBotY - left * 0.44f * resist))
                         }
                     } else {
-                        val resist = (1f - abs(rubberBotY) / (48f * dens)).coerceIn(0.14f, 1f)
-                        setRubber(max(-44f * dens, rubberBotY + dy * 0.36f * resist))
+                        val resist = exp(-abs(rubberBotY) / (30f * dens)).coerceIn(0.10f, 1f)
+                        setRubber(max(-46f * dens, rubberBotY + remDy * 0.44f * resist))
                     }
-                } else if (dy > 0f && scrollY > 0) {
-                    val used = min(scrollY.toFloat(), dy)
-                    scrollBy(0, -used.roundToInt())
-                    val left = dy - used
-                    if (left > 0.5f && canExp) {
-                        setExpandFn((curExp - left / travel).coerceIn(0f, 1f))
+                } else if (remDy > 0f) {
+                    if (scrollY > 0) {
+                        val used = min(scrollY.toFloat(), remDy)
+                        scrollBy(0, -used.roundToInt())
+                        val left = remDy - used
+                        if (left > 0.5f && canExp) {
+                            setExpandFn((curExp - left / travel).coerceIn(0f, 1f))
+                        }
+                    } else if (!canExp && !canCycleDeckFn()) {
+                        val resist = exp(-abs(rubberBotY) / (28f * dens)).coerceIn(0.10f, 1f)
+                        setRubber(min(38f * dens, rubberBotY + remDy * 0.42f * resist))
                     }
                 }
                 return
@@ -1880,10 +1905,13 @@ class NotificationCenterView(
                     val dy = curRawY - startRawY
                     val curExp = getExpandFn()
                     val canExp = canExpandFn()
+                    val hasCards = ((getChildAt(0) as? ViewGroup)?.childCount ?: 0) > 0
                     val cyclePossible = !startedExpanded && curExp <= 0.001f && dy > 0f && canCycleDeckFn()
-                    val slopReq = if (cyclePossible || (canExp && curExp < 0.999f)) vertSlop else touchSlop
+                    val unexpandableRubber = !canExp && hasCards && curExp <= 0.001f && (dy < 0f || !canCycleDeckFn())
+                    val slopReq = if (cyclePossible || unexpandableRubber || (canExp && curExp < 0.999f)) vertSlop else touchSlop
                     if (abs(dy) > slopReq && abs(dy) > abs(dx) * 1.05f) {
                         if (cyclePossible ||
+                            unexpandableRubber ||
                             (canExp && ((dy < 0f && curExp < 0.999f) || (dy > 0f && scrollY <= 0 && curExp > 0.001f))) ||
                             curExp >= 0.999f ||
                             canScrollVertically(1) ||
@@ -1975,8 +2003,11 @@ class NotificationCenterView(
                         val totalDy = curRawY - startRawY
                         val totalDx = curRawX - startRawX
                         val curExp = getExpandFn()
+                        val canExp = canExpandFn()
+                        val hasCards = ((getChildAt(0) as? ViewGroup)?.childCount ?: 0) > 0
                         val cyclePossible = !startedExpanded && curExp <= 0.001f && totalDy > 0f && canCycleDeckFn()
-                        val slopReq = if (cyclePossible || (canExpandFn() && curExp < 0.999f)) vertSlop else touchSlop
+                        val unexpandableRubber = !canExp && hasCards && curExp <= 0.001f && (totalDy < 0f || !canCycleDeckFn())
+                        val slopReq = if (cyclePossible || unexpandableRubber || (canExp && curExp < 0.999f)) vertSlop else touchSlop
                         if (abs(totalDy) > slopReq && abs(totalDy) > abs(totalDx) * 1.05f) {
                             dragActive = true
                             val initialDy = curRawY - lastRawY
@@ -2001,7 +2032,9 @@ class NotificationCenterView(
                         val vy = vt?.yVelocity ?: 0f
                         vt?.recycle()
                         vt = null
-                        onPullOverscroll?.invoke(0f)
+                        if (canExpandFn() || abs(rubberBotY) <= 0.5f) {
+                            onPullOverscroll?.invoke(0f)
+                        }
                         val curExp = getExpandFn()
                         val netTotalDy = curRawY - startRawY
                         dragActive = false
@@ -2024,7 +2057,9 @@ class NotificationCenterView(
                     val vy = vt?.yVelocity ?: 0f
                     vt?.recycle()
                     vt = null
-                    onPullOverscroll?.invoke(0f)
+                    if (canExpandFn() || abs(rubberBotY) <= 0.5f) {
+                        onPullOverscroll?.invoke(0f)
+                    }
                     val curExp = getExpandFn()
                     val canExp = canExpandFn()
                     val wasDrag = dragActive

@@ -88,6 +88,8 @@ class NotificationShadeOverlayView(
     private var appliedPadTop = -1
     private var appliedPadBot = -1
     private var lastGlassScrollY = 0f
+    private val useHardwareMotionCache: Boolean
+        get() = Build.VERSION.SDK_INT < 33
 
     val isOpen: Boolean
         get() = visibility == VISIBLE && (modalOnlyMode || targetProg > 0.5f || progress > 0.02f)
@@ -207,6 +209,7 @@ class NotificationShadeOverlayView(
                 }
             }
             updateCardTransforms()
+            if (!useHardwareMotionCache) refreshVisibleGlass()
             if (anyMoving) {
                 Choreographer.getInstance().postFrameCallback(this)
             } else {
@@ -565,10 +568,11 @@ class NotificationShadeOverlayView(
     }
 
     private fun setCardsHardwareLayer(enable: Boolean) {
-        if (hardwareCardsActive == enable && !enable) return
-        hardwareCardsActive = enable
+        val effEnable = enable && useHardwareMotionCache
+        if (hardwareCardsActive == effEnable && !effEnable) return
+        hardwareCardsActive = effEnable
         fun applyLayer(v: View) {
-            if (enable) {
+            if (effEnable) {
                 if (v.visibility == VISIBLE && v.width > 0 && v.height > 0 && v.layerType != LAYER_TYPE_HARDWARE) {
                     v.setLayerType(LAYER_TYPE_HARDWARE, null)
                 }
@@ -589,7 +593,7 @@ class NotificationShadeOverlayView(
         val marginBot = 160f * dens
         for (c in cardViews) {
             if (c.isDismissing) continue
-            if (enable) {
+            if (effEnable) {
                 val topInView = listTop + c.top - scrollTop
                 val botInView = listTop + c.bottom - scrollTop
                 val nearViewport = c.width > 0 && c.height > 0 && botInView >= -marginTop && topInView <= viewH + marginBot
@@ -601,18 +605,45 @@ class NotificationShadeOverlayView(
         }
     }
 
+    private fun computeGlassOrigin(
+        v: View,
+        winLoc: IntArray,
+        hostLoc: IntArray,
+        out: FloatArray,
+        forceRest: Boolean = false
+    ) {
+        if (useHardwareMotionCache && (hardwareCardsActive || forceRest)) {
+            var ox = 0f
+            var oy = 0f
+            var cur: View? = v
+            while (cur != null && cur !== this@NotificationShadeOverlayView) {
+                ox += cur.left - cur.scrollX
+                oy += cur.top - cur.scrollY
+                cur = cur.parent as? View
+            }
+            out[0] = ox
+            out[1] = oy
+            return
+        }
+        v.getLocationInWindow(winLoc)
+        this@NotificationShadeOverlayView.getLocationInWindow(hostLoc)
+        out[0] = (winLoc[0] - hostLoc[0]).toFloat()
+        out[1] = (winLoc[1] - hostLoc[1]).toFloat()
+    }
+
     fun refreshVisibleGlass() {
-        if (clearAllBtn.visibility == VISIBLE) clearAllBtn.invalidate()
-        if (accessPill.visibility == VISIBLE) accessPill.invalidate()
-        if (mutedPill.visibility == VISIBLE) mutedPill.invalidate()
-        if (emptyCard.visibility == VISIBLE) emptyCard.invalidate()
+        if (clearAllBtn.visibility == VISIBLE && titleBarRow.alpha > 0.02f) clearAllBtn.invalidate()
+        if (accessPill.visibility == VISIBLE && accessPill.alpha > 0.02f) accessPill.invalidate()
+        if (mutedPill.visibility == VISIBLE && mutedPill.alpha > 0.02f) mutedPill.invalidate()
+        if (emptyCard.visibility == VISIBLE && emptyCard.alpha > 0.02f) emptyCard.invalidate()
         val scrollTop = shadeScroll.scrollY.toFloat()
         val viewH = max(1f, shadeScroll.height.toFloat())
         val listTop = cardList.top.toFloat()
-        val margin = 48f * dens
+        val margin = 140f * dens
         for (c in cardViews) {
-            val topInView = listTop + c.top - scrollTop
-            val botInView = listTop + c.bottom - scrollTop
+            if (c.alpha <= 0.02f) continue
+            val topInView = listTop + c.top - scrollTop + c.translationY
+            val botInView = listTop + c.bottom - scrollTop + c.translationY
             if (botInView >= -margin && topInView <= viewH + margin) {
                 c.invalidate()
             }
@@ -950,6 +981,7 @@ class NotificationShadeOverlayView(
                             setCardsHardwareLayer(true)
                         }
                         updateCardTransforms()
+                        if (!useHardwareMotionCache) refreshVisibleGlass()
                     }
                 }
             })
@@ -1082,6 +1114,9 @@ class NotificationShadeOverlayView(
         bottomHandleWrap.alpha = ((clamped - 0.18f) / 0.82f).coerceIn(0f, 1f)
         bottomHandleWrap.translationY = (1f - clamped) * 24f * dens - overshoot * 9f * dens
 
+        if (!useHardwareMotionCache && !isClosingMotion && clamped > 0.01f) {
+            refreshVisibleGlass()
+        }
         onProgressChanged(clamped)
     }
 
@@ -1332,13 +1367,14 @@ class NotificationShadeOverlayView(
             if (abs(rubberY) > 0.35f && !hardwareCardsActive) {
                 setCardsHardwareLayer(true)
             }
-            scrollBody.translationY = rubberY * 0.52f
-            val stretch = (abs(rubberY) / (760f * dens)).coerceIn(0f, 0.055f)
+            scrollBody.translationY = rubberY * 0.56f
+            val stretch = (abs(rubberY) / (720f * dens)).coerceIn(0f, 0.064f)
             scrollBody.pivotX = scrollBody.width * 0.5f
             scrollBody.pivotY = if (rubberY >= 0f) 0f else scrollBody.height.toFloat()
             scrollBody.scaleY = 1f + stretch
             scrollBody.scaleX = 1f - stretch * 0.28f
             updateCardTransforms()
+            if (!useHardwareMotionCache) refreshVisibleGlass()
         }
 
         private fun initTouchTracking(ev: MotionEvent) {
@@ -1369,10 +1405,10 @@ class NotificationShadeOverlayView(
             super.onScrollChanged(l, t, oldl, oldt)
             updateCardTransforms()
             if (t != oldt && !springRunning && !isInteractiveDragging && !rubberRunning) {
-                if (Build.VERSION.SDK_INT >= 33 && !hardwareCardsActive && abs(t - lastGlassScrollY) >= 22f * dens) {
+                if (!useHardwareMotionCache) {
                     lastGlassScrollY = t.toFloat()
                     refreshVisibleGlass()
-                } else if (Build.VERSION.SDK_INT < 33) {
+                } else {
                     if (!hardwareCardsActive) setCardsHardwareLayer(true)
                     removeCallbacks(scrollSettleRunnable)
                     postDelayed(scrollSettleRunnable, 110L)
@@ -1408,7 +1444,19 @@ class NotificationShadeOverlayView(
                         copy.offsetLocation(ev.rawX - ev.x, ev.rawY - ev.y)
                         vt?.addMovement(copy)
                         copy.recycle()
-                        lastY = ptrRawY(ev, idx)
+                        val curY = ptrRawY(ev, idx)
+                        val curX = ptrRawX(ev, idx)
+                        lastY = curY
+                        val dy = curY - downY
+                        val dx = curX - downX
+                        val maxScroll = max(0, scrollBody.height - height)
+                        val atTop = scrollY <= 0
+                        val atBot = maxScroll == 0 || scrollY >= maxScroll - 2
+                        if (abs(dy) > touchSlop && abs(dy) > abs(dx) * 1.15f) {
+                            if ((atTop && dy > 0f) || (atBot && dy < 0f) || maxScroll > 0) {
+                                return true
+                            }
+                        }
                     }
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
@@ -1468,7 +1516,7 @@ class NotificationShadeOverlayView(
                     val pullingBotOver = atBot && !startedAtBottom && (rubberY < -0.5f || (dyStep < 0f && totalDy < 0f))
                     if (pullingTopOver || pullingBotOver) {
                         val rawPull = rubberY + dyStep * 0.54f
-                        val cap = 104f * dens
+                        val cap = 118f * dens
                         rubberY = sign(rawPull) * cap * (1f - exp(-abs(rawPull) / cap))
                         applyRubber()
                         return true
@@ -1531,6 +1579,7 @@ class NotificationShadeOverlayView(
         private var gBg = glassBgColor
         private val tmpLoc = IntArray(2)
         private val hostLoc = IntArray(2)
+        private val originOut = FloatArray(2)
 
         override fun hasOverlappingRendering(): Boolean = false
 
@@ -1544,11 +1593,8 @@ class NotificationShadeOverlayView(
             val w = width.toFloat()
             val h = height.toFloat()
             if (w <= 1f || h <= 1f) return
-            getLocationInWindow(tmpLoc)
-            this@NotificationShadeOverlayView.getLocationInWindow(hostLoc)
-            val ox = (tmpLoc[0] - hostLoc[0]).toFloat()
-            val oy = (tmpLoc[1] - hostLoc[1]).toFloat()
-            glass.drawRect(this, canvas, gBg, 0f, 0f, w, h, min(w, h) * 0.5f, ox, oy)
+            computeGlassOrigin(this, tmpLoc, hostLoc, originOut)
+            glass.drawRect(this, canvas, gBg, 0f, 0f, w, h, min(w, h) * 0.5f, originOut[0], originOut[1])
             p.color = uiInk
             val cx = w * 0.5f
             val cy = h * 0.5f
@@ -1581,6 +1627,7 @@ class NotificationShadeOverlayView(
         private var gBg = glassBgColor
         private val tmpLoc = IntArray(2)
         private val hostLoc = IntArray(2)
+        private val originOut = FloatArray(2)
 
         init {
             setWillNotDraw(false)
@@ -1612,11 +1659,8 @@ class NotificationShadeOverlayView(
             val w = width.toFloat()
             val h = height.toFloat()
             if (w <= 1f || h <= 1f) return
-            getLocationInWindow(tmpLoc)
-            this@NotificationShadeOverlayView.getLocationInWindow(hostLoc)
-            val ox = (tmpLoc[0] - hostLoc[0]).toFloat()
-            val oy = (tmpLoc[1] - hostLoc[1]).toFloat()
-            glass.drawRect(this, canvas, gBg, 0f, 0f, w, h, h * 0.5f, ox, oy)
+            computeGlassOrigin(this, tmpLoc, hostLoc, originOut)
+            glass.drawRect(this, canvas, gBg, 0f, 0f, w, h, h * 0.5f, originOut[0], originOut[1])
         }
     }
 
@@ -1644,6 +1688,7 @@ class NotificationShadeOverlayView(
         private var gBg = glassBgColor
         private val tmpLoc = IntArray(2)
         private val hostLoc = IntArray(2)
+        private val originOut = FloatArray(2)
 
         override fun hasOverlappingRendering(): Boolean = false
 
@@ -1713,11 +1758,8 @@ class NotificationShadeOverlayView(
             val w = width.toFloat()
             val h = height.toFloat()
             if (w <= 1f || h <= 1f) return
-            getLocationInWindow(tmpLoc)
-            this@NotificationShadeOverlayView.getLocationInWindow(hostLoc)
-            val ox = (tmpLoc[0] - hostLoc[0]).toFloat()
-            val oy = (tmpLoc[1] - hostLoc[1]).toFloat()
-            glass.drawRect(this, canvas, gBg, 0f, 0f, w, h, 28f * dens, ox, oy)
+            computeGlassOrigin(this, tmpLoc, hostLoc, originOut)
+            glass.drawRect(this, canvas, gBg, 0f, 0f, w, h, 28f * dens, originOut[0], originOut[1])
         }
     }
 
@@ -1776,6 +1818,7 @@ class NotificationShadeOverlayView(
         private var cardVt: VelocityTracker? = null
         private val tmpLoc = IntArray(2)
         private val hostLoc = IntArray(2)
+        private val originOut = FloatArray(2)
 
         override fun hasOverlappingRendering(): Boolean = false
 
@@ -1932,9 +1975,9 @@ class NotificationShadeOverlayView(
         ) {
             if (isDismissing || cardSwiping) return
 
-            // Accordion separation when over-scrolling top/bottom
+            // Accordion separation when over-scrolling top/bottom (including subtle float on card 0)
             val rubberSep = when {
-                rubberY > 0.2f -> index * rubberY * 0.088f
+                rubberY > 0.2f -> (index + 0.35f) * rubberY * 0.088f
                 rubberY < -0.2f -> (total - 1 - index) * rubberY * 0.082f
                 else -> 0f
             }
@@ -2031,11 +2074,8 @@ class NotificationShadeOverlayView(
             val w = width.toFloat()
             val h = height.toFloat()
             if (w <= 1f || h <= 1f) return
-            getLocationInWindow(tmpLoc)
-            this@NotificationShadeOverlayView.getLocationInWindow(hostLoc)
-            val ox = (tmpLoc[0] - hostLoc[0]).toFloat()
-            val oy = (tmpLoc[1] - hostLoc[1]).toFloat()
-            glass.drawRect(this, canvas, glassBg, 0f, 0f, w, h, 24f * dens, ox, oy)
+            computeGlassOrigin(this, tmpLoc, hostLoc, originOut)
+            glass.drawRect(this, canvas, glassBg, 0f, 0f, w, h, 24f * dens, originOut[0], originOut[1])
         }
 
         override fun onTouchEvent(ev: MotionEvent): Boolean {
@@ -2315,7 +2355,7 @@ class NotificationShadeOverlayView(
             if (!modalOnlyMode) setCardsHardwareLayer(true)
             startModalSpring()
             post {
-                if (morphStage.width > 0 && morphStage.height > 0) {
+                if (useHardwareMotionCache && morphStage.width > 0 && morphStage.height > 0) {
                     morphStage.setLayerType(LAYER_TYPE_HARDWARE, null)
                 }
                 invalidateGlass()
@@ -2339,7 +2379,7 @@ class NotificationShadeOverlayView(
                 mVel = min(mVel, -(abs(vy) / (900f * dens)).coerceIn(0f, 2.5f))
             }
             if (!modalOnlyMode) setCardsHardwareLayer(true)
-            if (morphStage.width > 0 && morphStage.height > 0) {
+            if (useHardwareMotionCache && morphStage.width > 0 && morphStage.height > 0) {
                 morphStage.setLayerType(LAYER_TYPE_HARDWARE, null)
             }
             startModalSpring()
@@ -2357,7 +2397,7 @@ class NotificationShadeOverlayView(
         }
 
         private fun startModalSpring() {
-            if (morphStage.width > 0 && morphStage.height > 0) {
+            if (useHardwareMotionCache && morphStage.width > 0 && morphStage.height > 0) {
                 morphStage.setLayerType(LAYER_TYPE_HARDWARE, null)
             }
             if (!mRunning) {
@@ -2386,6 +2426,11 @@ class NotificationShadeOverlayView(
             morphStage.translationX = (oCx - w * 0.5f) * (1f - t)
             morphStage.translationY = (oCy - h * 0.5f) * (1f - t) + mDragY
             morphStage.alpha = (clamped / 0.25f).coerceIn(0f, 1f)
+
+            if (!useHardwareMotionCache && mTarget > 0.5f && clamped > 0.02f) {
+                expandedCard.invalidate()
+                actionMenu.invalidate()
+            }
 
             val dragFade = (1f - (abs(mDragY) / (440f * dens)).coerceIn(0f, 0.7f))
             modalRecedeFrac = (clamped * dragFade).coerceIn(0f, 1f)
@@ -2538,6 +2583,9 @@ class NotificationShadeOverlayView(
             private var gBg = Color.argb(66, 26, 30, 40)
             private val tmpLoc = IntArray(2)
             private val hostLoc = IntArray(2)
+            private val originOut = FloatArray(2)
+
+            override fun hasOverlappingRendering(): Boolean = false
 
             init {
                 setWillNotDraw(false)
@@ -2631,11 +2679,9 @@ class NotificationShadeOverlayView(
                 val w = width.toFloat()
                 val h = height.toFloat()
                 if (w <= 1f || h <= 1f) return
-                getLocationInWindow(tmpLoc)
-                this@NotificationShadeOverlayView.getLocationInWindow(hostLoc)
-                val ox = (tmpLoc[0] - hostLoc[0]).toFloat()
-                val oy = (tmpLoc[1] - hostLoc[1]).toFloat()
-                glass.drawRect(this, canvas, gBg, 0f, 0f, w, h, 28f * dens, ox, oy)
+                val forceRest = useHardwareMotionCache && morphStage.layerType == LAYER_TYPE_HARDWARE
+                computeGlassOrigin(this, tmpLoc, hostLoc, originOut, forceRest = forceRest)
+                glass.drawRect(this, canvas, gBg, 0f, 0f, w, h, 28f * dens, originOut[0], originOut[1])
             }
         }
 
@@ -2665,6 +2711,9 @@ class NotificationShadeOverlayView(
             private var gBg = Color.argb(66, 26, 30, 40)
             private val tmpLoc = IntArray(2)
             private val hostLoc = IntArray(2)
+            private val originOut = FloatArray(2)
+
+            override fun hasOverlappingRendering(): Boolean = false
 
             init {
                 orientation = VERTICAL
@@ -2766,11 +2815,9 @@ class NotificationShadeOverlayView(
                 val w = width.toFloat()
                 val h = height.toFloat()
                 if (w <= 1f || h <= 1f) return
-                getLocationInWindow(tmpLoc)
-                this@NotificationShadeOverlayView.getLocationInWindow(hostLoc)
-                val ox = (tmpLoc[0] - hostLoc[0]).toFloat()
-                val oy = (tmpLoc[1] - hostLoc[1]).toFloat()
-                glass.drawRect(this, canvas, gBg, 0f, 0f, w, h, 24f * dens, ox, oy)
+                val forceRest = useHardwareMotionCache && morphStage.layerType == LAYER_TYPE_HARDWARE
+                computeGlassOrigin(this, tmpLoc, hostLoc, originOut, forceRest = forceRest)
+                glass.drawRect(this, canvas, gBg, 0f, 0f, w, h, 24f * dens, originOut[0], originOut[1])
             }
         }
 

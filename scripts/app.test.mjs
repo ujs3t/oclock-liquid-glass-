@@ -683,6 +683,17 @@ test('pure native Kotlin Liquid Glass engine and UI parity stay intact', () => {
   assert.ok(ccOverlayKt.includes('if (tv.isDraggingSelf) continue'));
   assert.ok(ccOverlayKt.includes('clearLayoutVelocities()'));
   assert.ok(ccOverlayKt.includes('0.58f'));
+  assert.ok(ccOverlayKt.includes('gridCanvas.translationY - gridScroll.scrollY'));
+
+  // Instant glass refraction (no post-settle snap) + smooth first-notification upward/top rubber resistance
+  assert.ok(shadeKt.includes('useHardwareMotionCache'));
+  assert.ok(shadeKt.includes('computeGlassOrigin'));
+  assert.ok(shadeKt.includes('if (!useHardwareMotionCache && !isClosingMotion && clamped > 0.01f)'));
+  assert.ok(shadeKt.includes('(atTop && dy > 0f) || (atBot && dy < 0f) || maxScroll > 0'));
+  assert.ok(shadeKt.includes('(index + 0.35f) * rubberY * 0.088f'));
+  assert.ok(notifKt.includes('unexpandableRubber'));
+  assert.ok(notifKt.includes('OvershootInterpolator(1.65f)'));
+  assert.ok(notifKt.includes('rubStretch'));
 
   // Reference web checks still preserved
   assert.ok(html.includes('lg-glass-layer'));
