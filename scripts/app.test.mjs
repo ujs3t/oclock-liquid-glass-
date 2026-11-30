@@ -644,8 +644,13 @@ test('pure native Kotlin Liquid Glass engine and UI parity stay intact', () => {
   assert.ok(shadeKt.includes('shadeAmPmTv'));
   assert.ok(mainKt.includes('SimpleDateFormat("h:mm", Locale.US)'));
   assert.ok(!mainKt.includes('SimpleDateFormat("HH:mm", Locale.US)'));
-  assert.ok(shadeKt.includes('omega = if (opening) 13.6f else 18.8f'));
-  assert.ok(shadeKt.includes('zeta = if (opening) 0.56f else 0.94f'));
+  assert.ok(shadeKt.includes('omega = if (opening) 12.2f else 17.6f'));
+  assert.ok(shadeKt.includes('zeta = if (opening) 0.50f else 0.90f'));
+  assert.ok(shadeKt.includes('onOverScrolled'));
+  assert.ok(shadeKt.includes('applyCompositeTransform'));
+  assert.ok(shadeKt.includes('playEmptyPopIn'));
+  assert.ok(shadeKt.includes('iosClearEase'));
+  assert.ok(shadeKt.includes('startedAtBottom'));
   assert.ok(shadeKt.includes('dismissGhostLayer'));
   assert.ok(shadeKt.includes('detachAndDismissCardImmediate'));
   assert.ok(shadeKt.includes('triggerFollowersGapWave'));
