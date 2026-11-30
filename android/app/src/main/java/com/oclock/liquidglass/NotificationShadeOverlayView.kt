@@ -12,6 +12,7 @@ import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.os.Build
 import android.os.SystemClock
 import android.text.TextUtils
 import android.util.TypedValue
@@ -78,14 +79,26 @@ class NotificationShadeOverlayView(
     private var openLayoutRefreshArmed = false
     private var modalRecedeFrac = 0f
     private var modalOnlyMode = false
+    private var hardwareCardsActive = false
+    private var cachedHasAccess = true
+    private var lastMutedCount = -1
+    private var lastTimeStr = ""
+    private var lastAmPmStr = ""
+    private var lastDateStr = ""
+    private var appliedPadTop = -1
+    private var appliedPadBot = -1
+    private var lastGlassScrollY = 0f
 
     val isOpen: Boolean
         get() = visibility == VISIBLE && (modalOnlyMode || targetProg > 0.5f || progress > 0.02f)
 
-    // Backdrop paints
+    override fun hasOverlappingRendering(): Boolean = false
+
+    // Backdrop paints (rendered once onto cached GPU layer view, faded via View.alpha)
     private val wallMatrix = Matrix()
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val scrimPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val backdropScrimView: View
 
     // Shade UI hierarchy
     private val contentRoot: FrameLayout
@@ -152,7 +165,8 @@ class NotificationShadeOverlayView(
                 if (targetProg <= 0.005f) {
                     finishCloseCleanup()
                 } else {
-                    refreshGlass()
+                    setCardsHardwareLayer(false)
+                    refreshVisibleGlass()
                 }
             } else {
                 Choreographer.getInstance().postFrameCallback(this)
@@ -174,7 +188,6 @@ class NotificationShadeOverlayView(
                     if (c.gapSpringY != 0f || c.gapVelY != 0f) {
                         c.gapSpringY = 0f
                         c.gapVelY = 0f
-                        updateCardTransforms()
                     }
                     continue
                 }
@@ -199,17 +212,50 @@ class NotificationShadeOverlayView(
             } else {
                 gapSpringRunning = false
                 lastGapFrameNs = 0L
+                setCardsHardwareLayer(false)
+                refreshVisibleGlass()
             }
         }
     }
 
     init {
         visibility = GONE
-        setWillNotDraw(false)
+        setWillNotDraw(true)
         clipChildren = false
         clipToPadding = false
         isClickable = true
         isFocusable = true
+
+        backdropScrimView = object : View(context) {
+            override fun hasOverlappingRendering(): Boolean = false
+            override fun onDraw(canvas: Canvas) {
+                if (width <= 0 || height <= 0) return
+                val blurBmp = backdrop.blurredBitmap
+                if (blurBmp != null && !blurBmp.isRecycled) {
+                    val bw = max(1f, blurBmp.width.toFloat())
+                    val bh = max(1f, blurBmp.height.toFloat())
+                    val sc = max(width / bw, height / bh)
+                    wallMatrix.reset()
+                    wallMatrix.setScale(sc, sc)
+                    wallMatrix.postTranslate((width - bw * sc) * 0.5f, (height - bh * sc) * 0.5f)
+                    bgPaint.alpha = 246
+                    canvas.drawBitmap(blurBmp, wallMatrix, bgPaint)
+                    bgPaint.alpha = 255
+                }
+                val scrimA = if (palette.isLightWall) 118 else 104
+                scrimPaint.color = Color.argb(
+                    scrimA,
+                    Color.red(palette.scrimColor),
+                    Color.green(palette.scrimColor),
+                    Color.blue(palette.scrimColor)
+                )
+                canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), scrimPaint)
+            }
+        }.apply {
+            alpha = 0f
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
+        }
+        addView(backdropScrimView)
 
         contentRoot = FrameLayout(context).apply {
             clipChildren = false
@@ -419,6 +465,7 @@ class NotificationShadeOverlayView(
     fun applyWallpaperPalette(bmp: Bitmap?) {
         palette = ControlCenterTheme.fromBitmap(bmp)
         expandedModal.applyPalette(palette)
+        backdropScrimView.invalidate()
         refreshGlass()
     }
 
@@ -445,13 +492,21 @@ class NotificationShadeOverlayView(
         emptyCard.applyTheme(ink, dim, gBg)
         for (c in cardViews) c.applyTheme(ink, dim, gBg)
         expandedModal.applyTheme(ink, dim, gBg)
+        backdropScrimView.invalidate()
         invalidate()
     }
 
     fun updateClockAndDate(timeStr: String, dateStr: String, amPmStr: String = "") {
-        shadeTimeTv.text = timeStr
-        shadeDateTv.text = dateStr
-        if (amPmStr.isNotEmpty()) {
+        if (timeStr != lastTimeStr) {
+            lastTimeStr = timeStr
+            shadeTimeTv.text = timeStr
+        }
+        if (dateStr != lastDateStr) {
+            lastDateStr = dateStr
+            shadeDateTv.text = dateStr
+        }
+        if (amPmStr.isNotEmpty() && amPmStr != lastAmPmStr) {
+            lastAmPmStr = amPmStr
             shadeAmPmTv.text = amPmStr
             shadeAmPmTv.visibility = VISIBLE
         }
@@ -463,40 +518,116 @@ class NotificationShadeOverlayView(
         val timeFmt = SimpleDateFormat("h:mm", Locale.US)
         val dateFmt = SimpleDateFormat("EEEE، d MMMM", Locale("ar"))
         val isPm = cal.get(java.util.Calendar.AM_PM) == java.util.Calendar.PM
-        shadeTimeTv.text = timeFmt.format(now)
-        shadeAmPmTv.text = if (isPm) "م" else "ص"
-        shadeAmPmTv.visibility = VISIBLE
-        shadeDateTv.text = dateFmt.format(now)
-    }
-
-    fun refreshAccessBadge() {
-        val hasAccess = hub.hasNotificationAccess()
-        accessPill.visibility = if (hasAccess) GONE else VISIBLE
-        accessPill.invalidate()
-
-        val mutedCount = hub.getMutedCount()
-        if (mutedCount > 0) {
-            mutedPill.setLabel("إلغاء كتم التطبيقات ($mutedCount)")
-            mutedPill.visibility = VISIBLE
-            mutedPill.invalidate()
-        } else {
-            mutedPill.visibility = GONE
+        val tStr = timeFmt.format(now)
+        val amPmStr = if (isPm) "م" else "ص"
+        val dStr = dateFmt.format(now)
+        if (tStr != lastTimeStr) {
+            lastTimeStr = tStr
+            shadeTimeTv.text = tStr
+        }
+        if (amPmStr != lastAmPmStr) {
+            lastAmPmStr = amPmStr
+            shadeAmPmTv.text = amPmStr
+            if (shadeAmPmTv.visibility != VISIBLE) shadeAmPmTv.visibility = VISIBLE
+        }
+        if (dStr != lastDateStr) {
+            lastDateStr = dStr
+            shadeDateTv.text = dStr
         }
     }
 
-    fun refreshGlass() {
-        clearAllBtn.invalidate()
+    fun refreshAccessBadge(forceCheck: Boolean = true) {
+        if (forceCheck) {
+            cachedHasAccess = hub.hasNotificationAccess()
+        }
+        val wantAccessVis = if (cachedHasAccess) GONE else VISIBLE
+        if (accessPill.visibility != wantAccessVis) {
+            accessPill.visibility = wantAccessVis
+            if (wantAccessVis == VISIBLE) accessPill.invalidate()
+        }
+
+        val mutedCount = hub.getMutedCount()
+        if (mutedCount > 0) {
+            if (mutedCount != lastMutedCount) {
+                lastMutedCount = mutedCount
+                mutedPill.setLabel("إلغاء كتم التطبيقات ($mutedCount)")
+            }
+            if (mutedPill.visibility != VISIBLE) {
+                mutedPill.visibility = VISIBLE
+                mutedPill.invalidate()
+            }
+        } else {
+            lastMutedCount = 0
+            if (mutedPill.visibility != GONE) {
+                mutedPill.visibility = GONE
+            }
+        }
+    }
+
+    private fun setCardsHardwareLayer(enable: Boolean) {
+        if (hardwareCardsActive == enable && !enable) return
+        hardwareCardsActive = enable
+        fun applyLayer(v: View) {
+            if (enable) {
+                if (v.visibility == VISIBLE && v.width > 0 && v.height > 0 && v.layerType != LAYER_TYPE_HARDWARE) {
+                    v.setLayerType(LAYER_TYPE_HARDWARE, null)
+                }
+            } else if (v.layerType != LAYER_TYPE_NONE) {
+                v.setLayerType(LAYER_TYPE_NONE, null)
+            }
+        }
+        applyLayer(topHeaderCol)
+        applyLayer(titleBarRow)
+        applyLayer(clearAllBtn)
+        applyLayer(accessPill)
+        applyLayer(mutedPill)
+        applyLayer(emptyCard)
+        val scrollTop = shadeScroll.scrollY.toFloat()
+        val viewH = if (shadeScroll.height > 0) shadeScroll.height.toFloat() else resources.displayMetrics.heightPixels.toFloat()
+        val listTop = cardList.top.toFloat()
+        val marginTop = 140f * dens
+        val marginBot = 160f * dens
+        for (c in cardViews) {
+            if (c.isDismissing) continue
+            if (enable) {
+                val topInView = listTop + c.top - scrollTop
+                val botInView = listTop + c.bottom - scrollTop
+                val nearViewport = c.width > 0 && c.height > 0 && botInView >= -marginTop && topInView <= viewH + marginBot
+                if (nearViewport) applyLayer(c)
+                else if (c.layerType != LAYER_TYPE_NONE) c.setLayerType(LAYER_TYPE_NONE, null)
+            } else if (c.layerType != LAYER_TYPE_NONE) {
+                c.setLayerType(LAYER_TYPE_NONE, null)
+            }
+        }
+    }
+
+    fun refreshVisibleGlass() {
+        if (clearAllBtn.visibility == VISIBLE) clearAllBtn.invalidate()
         if (accessPill.visibility == VISIBLE) accessPill.invalidate()
         if (mutedPill.visibility == VISIBLE) mutedPill.invalidate()
         if (emptyCard.visibility == VISIBLE) emptyCard.invalidate()
-        for (c in cardViews) c.invalidate()
+        val scrollTop = shadeScroll.scrollY.toFloat()
+        val viewH = max(1f, shadeScroll.height.toFloat())
+        val listTop = cardList.top.toFloat()
+        val margin = 48f * dens
+        for (c in cardViews) {
+            val topInView = listTop + c.top - scrollTop
+            val botInView = listTop + c.bottom - scrollTop
+            if (botInView >= -margin && topInView <= viewH + margin) {
+                c.invalidate()
+            }
+        }
         if (expandedModal.isOpen) expandedModal.invalidateGlass()
-        invalidate()
+    }
+
+    fun refreshGlass() {
+        if (visibility == VISIBLE) backdropScrimView.invalidate()
+        refreshVisibleGlass()
     }
 
     fun setNotifications(items: List<LockNotification>, added: LockNotification? = null, removedId: String? = null) {
         currentItems = ArrayList(items)
-        refreshAccessBadge()
+        refreshAccessBadge(true)
 
         if (removedId != null && cardViews.none { it.item?.id == removedId }) {
             // Already detached and animated immediately on swipe release
@@ -536,7 +667,7 @@ class NotificationShadeOverlayView(
         if (visibility == VISIBLE) {
             post {
                 updateCardTransforms()
-                refreshGlass()
+                refreshVisibleGlass()
             }
         }
     }
@@ -566,6 +697,7 @@ class NotificationShadeOverlayView(
             anyAssigned = true
         }
         if (anyAssigned) {
+            setCardsHardwareLayer(true)
             updateCardTransforms()
             startGapSpring()
         }
@@ -596,6 +728,7 @@ class NotificationShadeOverlayView(
         card.isDismissing = true
         card.isClickable = false
         card.isFocusable = false
+        card.setLayerType(LAYER_TYPE_HARDWARE, null)
         dismissGhostLayer.addView(
             card,
             LayoutParams(curW, curH).apply {
@@ -619,8 +752,8 @@ class NotificationShadeOverlayView(
             .scaleX(0.78f)
             .scaleY(0.78f)
             .setDuration(dur)
-            .setUpdateListener { card.invalidate() }
             .withEndAction {
+                card.setLayerType(LAYER_TYPE_NONE, null)
                 dismissGhostLayer.removeView(card)
             }
             .start()
@@ -665,6 +798,7 @@ class NotificationShadeOverlayView(
                 clearAllBtn.scaleY = 0.45f
                 clearAllBtn.alpha = 0f
                 clearAllBtn.rotation = -35f
+                clearAllBtn.setLayerType(LAYER_TYPE_HARDWARE, null)
                 clearAllBtn.animate()
                     .scaleX(1f)
                     .scaleY(1f)
@@ -672,7 +806,12 @@ class NotificationShadeOverlayView(
                     .rotation(0f)
                     .setDuration(380L)
                     .setInterpolator(OvershootInterpolator(2.0f))
-                    .setUpdateListener { clearAllBtn.invalidate() }
+                    .withEndAction {
+                        if (!hardwareCardsActive) {
+                            clearAllBtn.setLayerType(LAYER_TYPE_NONE, null)
+                            clearAllBtn.invalidate()
+                        }
+                    }
                     .start()
             }
         }
@@ -681,9 +820,13 @@ class NotificationShadeOverlayView(
     private fun updateLayoutMargins() {
         val topPad = safeTopPx + (26f * dens).roundToInt()
         val botPad = safeBottomPx + (46f * dens).roundToInt()
-        scrollBody.setPadding((14f * dens).roundToInt(), topPad, (14f * dens).roundToInt(), botPad)
-        (bottomHandleWrap.layoutParams as LayoutParams).bottomMargin = safeBottomPx + (6f * dens).roundToInt()
-        bottomHandleWrap.requestLayout()
+        if (appliedPadTop != topPad || appliedPadBot != botPad) {
+            appliedPadTop = topPad
+            appliedPadBot = botPad
+            scrollBody.setPadding((14f * dens).roundToInt(), topPad, (14f * dens).roundToInt(), botPad)
+            (bottomHandleWrap.layoutParams as LayoutParams).bottomMargin = safeBottomPx + (6f * dens).roundToInt()
+            bottomHandleWrap.requestLayout()
+        }
     }
 
     // ──────────────── Long-Press Expanded Notification Popup ────────────────
@@ -696,6 +839,7 @@ class NotificationShadeOverlayView(
         if (expandedModal.isOpen) return
         if (visibility != VISIBLE) {
             modalOnlyMode = true
+            backdropScrimView.alpha = 0f
             contentRoot.visibility = INVISIBLE
             visibility = VISIBLE
             progress = 0f
@@ -785,11 +929,13 @@ class NotificationShadeOverlayView(
         pendingEmptyPop = false
         modalRecedeFrac = 0f
         refreshClockNow()
-        refreshAccessBadge()
+        refreshAccessBadge(false)
         updateLayoutMargins()
         shadeScroll.scrollY = 0
         shadeScroll.resetRubber()
-        refreshGlass()
+        lastGlassScrollY = 0f
+        backdropScrimView.invalidate()
+        setCardsHardwareLayer(true)
         if (!openLayoutRefreshArmed) {
             openLayoutRefreshArmed = true
             shadeScroll.addOnLayoutChangeListener(object : OnLayoutChangeListener {
@@ -800,17 +946,13 @@ class NotificationShadeOverlayView(
                     shadeScroll.removeOnLayoutChangeListener(this)
                     openLayoutRefreshArmed = false
                     if (visibility == VISIBLE) {
+                        if (springRunning || isInteractiveDragging) {
+                            setCardsHardwareLayer(true)
+                        }
                         updateCardTransforms()
-                        refreshGlass()
                     }
                 }
             })
-        }
-        post {
-            if (visibility == VISIBLE) {
-                updateCardTransforms()
-                refreshGlass()
-            }
         }
     }
 
@@ -821,6 +963,8 @@ class NotificationShadeOverlayView(
         clearingCascade = false
         pendingEmptyPop = false
         modalRecedeFrac = 0f
+        setCardsHardwareLayer(false)
+        backdropScrimView.alpha = 0f
         contentRoot.scaleX = 1f
         contentRoot.scaleY = 1f
         contentRoot.alpha = 1f
@@ -835,6 +979,7 @@ class NotificationShadeOverlayView(
     }
 
     private fun startOpenSpring() {
+        setCardsHardwareLayer(true)
         if (!springRunning) {
             springRunning = true
             lastFrameNs = 0L
@@ -843,6 +988,7 @@ class NotificationShadeOverlayView(
     }
 
     private fun startGapSpring() {
+        setCardsHardwareLayer(true)
         if (!gapSpringRunning) {
             gapSpringRunning = true
             lastGapFrameNs = 0L
@@ -853,19 +999,25 @@ class NotificationShadeOverlayView(
     private fun applyOpenProgressVisuals() {
         val raw = progress
         val clamped = raw.coerceIn(0f, 1f)
+        val ease = clamped * clamped * (3f - 2f * clamped)
         val overshoot = max(0f, raw - 1f)
+
+        if (!hardwareCardsActive && raw > 0.002f) {
+            setCardsHardwareLayer(true)
+        }
+        backdropScrimView.alpha = if (modalOnlyMode) 0f else ease
+
         val recedeScale = 1f - 0.095f * modalRecedeFrac
         val recedeAlpha = (1f - 0.62f * modalRecedeFrac).coerceIn(0f, 1f)
         contentRoot.scaleX = recedeScale
         contentRoot.scaleY = recedeScale
         contentRoot.alpha = recedeAlpha
 
-        // Silky waterfall entrance for top clock & date with 3D tilt + elastic rebound
+        // Silky GPU 2D waterfall entrance for top clock & date (zero 3D saveLayer overhead)
         val headT = if (isClosingMotion) clamped else (raw / 0.78f).coerceIn(0f, 1.15f)
         val headClamped = headT.coerceIn(0f, 1f)
         val headEase = headClamped * headClamped * (3f - 2f * headClamped)
         val headOver = max(0f, headT - 1f)
-        topHeaderCol.cameraDistance = 11000f * dens
         topHeaderCol.pivotX = topHeaderCol.width * 0.5f
         topHeaderCol.pivotY = topHeaderCol.height * 0.5f
         topHeaderCol.translationY = if (isClosingMotion) {
@@ -873,16 +1025,15 @@ class NotificationShadeOverlayView(
         } else {
             -(1f - headEase) * 116f * dens + (overshoot + headOver * 0.45f) * 24f * dens
         }
-        topHeaderCol.rotationX = if (isClosingMotion) (1f - headEase) * 10f else -(1f - headEase) * 14f + headOver * 3f
-        topHeaderCol.scaleX = (0.78f + 0.22f * headEase) * (1f - (overshoot + headOver * 0.35f) * 0.04f)
-        topHeaderCol.scaleY = (0.78f + 0.22f * headEase) * (1f + (overshoot + headOver * 0.35f) * 0.068f)
+        topHeaderCol.rotationX = 0f
+        topHeaderCol.scaleX = (0.82f + 0.18f * headEase) * (1f - (overshoot + headOver * 0.35f) * 0.04f)
+        topHeaderCol.scaleY = (0.82f + 0.18f * headEase) * (1f + (overshoot + headOver * 0.35f) * 0.068f)
         topHeaderCol.alpha = if (isClosingMotion) (headClamped / 0.48f).coerceIn(0f, 1f) else ((headClamped - 0.06f) / 0.44f).coerceIn(0f, 1f)
 
         val rowT = if (isClosingMotion) clamped else ((raw - 0.045f) / 0.80f).coerceIn(0f, 1.15f)
         val rowClamped = rowT.coerceIn(0f, 1f)
         val rowEase = rowClamped * rowClamped * (3f - 2f * rowClamped)
         val rowOver = max(0f, rowT - 1f)
-        titleBarRow.cameraDistance = 11000f * dens
         titleBarRow.pivotX = titleBarRow.width * 0.5f
         titleBarRow.pivotY = titleBarRow.height * 0.5f
         titleBarRow.translationY = if (isClosingMotion) {
@@ -890,30 +1041,26 @@ class NotificationShadeOverlayView(
         } else {
             -(1f - rowEase) * 94f * dens + (overshoot + rowOver * 0.42f) * 20f * dens
         }
-        titleBarRow.rotationX = if (isClosingMotion) (1f - rowEase) * 8f else -(1f - rowEase) * 12f
-        titleBarRow.scaleX = (0.82f + 0.18f * rowEase) * (1f - rowOver * 0.03f)
-        titleBarRow.scaleY = (0.82f + 0.18f * rowEase) * (1f + rowOver * 0.05f)
+        titleBarRow.rotationX = 0f
+        titleBarRow.scaleX = (0.84f + 0.16f * rowEase) * (1f - rowOver * 0.03f)
+        titleBarRow.scaleY = (0.84f + 0.16f * rowEase) * (1f + rowOver * 0.05f)
         titleBarRow.alpha = if (isClosingMotion) (rowClamped / 0.48f).coerceIn(0f, 1f) else ((rowClamped - 0.06f) / 0.42f).coerceIn(0f, 1f)
-        clearAllBtn.invalidate()
 
         if (accessPill.visibility == VISIBLE) {
             accessPill.translationY = -(1f - rowEase) * 84f * dens + (overshoot + rowOver * 0.42f) * 20f * dens
-            accessPill.scaleX = 0.80f + 0.20f * rowEase - rowOver * 0.03f
-            accessPill.scaleY = 0.80f + 0.20f * rowEase + rowOver * 0.055f
+            accessPill.scaleX = 0.82f + 0.18f * rowEase - rowOver * 0.03f
+            accessPill.scaleY = 0.82f + 0.18f * rowEase + rowOver * 0.055f
             accessPill.alpha = ((rowClamped - 0.06f) / 0.44f).coerceIn(0f, 1f)
-            accessPill.invalidate()
         }
 
         if (mutedPill.visibility == VISIBLE) {
             mutedPill.translationY = -(1f - rowEase) * 84f * dens + (overshoot + rowOver * 0.42f) * 20f * dens
-            mutedPill.scaleX = 0.80f + 0.20f * rowEase - rowOver * 0.03f
-            mutedPill.scaleY = 0.80f + 0.20f * rowEase + rowOver * 0.055f
+            mutedPill.scaleX = 0.82f + 0.18f * rowEase - rowOver * 0.03f
+            mutedPill.scaleY = 0.82f + 0.18f * rowEase + rowOver * 0.055f
             mutedPill.alpha = ((rowClamped - 0.06f) / 0.44f).coerceIn(0f, 1f)
-            mutedPill.invalidate()
         }
 
         if (emptyCard.visibility == VISIBLE) {
-            emptyCard.cameraDistance = 11000f * dens
             emptyCard.pivotX = emptyCard.width * 0.5f
             emptyCard.pivotY = emptyCard.height * 0.5f
             emptyCard.translationY = if (isClosingMotion) {
@@ -921,11 +1068,10 @@ class NotificationShadeOverlayView(
             } else {
                 -(1f - rowEase) * 100f * dens + (overshoot + rowOver * 0.45f) * 22f * dens
             }
-            emptyCard.rotationX = if (isClosingMotion) (1f - rowEase) * 10f else -(1f - rowEase) * 14f
-            emptyCard.scaleX = 0.78f + 0.22f * rowEase - rowOver * 0.035f
-            emptyCard.scaleY = 0.78f + 0.22f * rowEase + rowOver * 0.06f
+            emptyCard.rotationX = 0f
+            emptyCard.scaleX = 0.82f + 0.18f * rowEase - rowOver * 0.035f
+            emptyCard.scaleY = 0.82f + 0.18f * rowEase + rowOver * 0.06f
             emptyCard.alpha = if (isClosingMotion) (rowClamped / 0.48f).coerceIn(0f, 1f) else ((rowClamped - 0.08f) / 0.42f).coerceIn(0f, 1f)
-            emptyCard.invalidate()
         }
 
         for ((idx, card) in cardViews.withIndex()) {
@@ -937,7 +1083,6 @@ class NotificationShadeOverlayView(
         bottomHandleWrap.translationY = (1f - clamped) * 24f * dens - overshoot * 9f * dens
 
         onProgressChanged(clamped)
-        invalidate()
     }
 
     private fun runClearCascade() {
@@ -946,6 +1091,7 @@ class NotificationShadeOverlayView(
         pendingEmptyPop = true
 
         clearAllBtn.animate().cancel()
+        clearAllBtn.setLayerType(LAYER_TYPE_HARDWARE, null)
         clearAllBtn.animate()
             .rotation(115f)
             .scaleX(0.35f)
@@ -953,32 +1099,30 @@ class NotificationShadeOverlayView(
             .alpha(0f)
             .setDuration(220L)
             .setInterpolator(iosClearEase)
-            .setUpdateListener { clearAllBtn.invalidate() }
+            .withEndAction {
+                if (!hardwareCardsActive) clearAllBtn.setLayerType(LAYER_TYPE_NONE, null)
+            }
             .start()
 
         val snapshot = ArrayList(cardViews)
-        val total = snapshot.size
         var maxDelay = 0L
         for ((i, card) in snapshot.withIndex()) {
             val delay = (i * 36L).coerceAtMost(180L)
             if (delay > maxDelay) maxDelay = delay
             card.isDismissing = true
             card.animate().cancel()
-            card.cameraDistance = 6800f * dens
+            card.setLayerType(LAYER_TYPE_HARDWARE, null)
             card.pivotX = card.width * 0.65f
             card.pivotY = card.height * 0.22f
             card.animate()
                 .translationY(card.translationY - (36f + i * 7f).coerceAtMost(72f) * dens)
                 .translationX(28f * dens)
-                .rotationX(24f)
-                .rotationY(7f)
                 .scaleX(0.68f)
                 .scaleY(0.68f)
                 .alpha(0f)
                 .setStartDelay(delay)
                 .setDuration(280L)
                 .setInterpolator(iosClearEase)
-                .setUpdateListener { card.invalidate() }
                 .start()
         }
 
@@ -988,34 +1132,6 @@ class NotificationShadeOverlayView(
                 onClearAll()
             }
         }, maxDelay + 255L)
-    }
-
-    override fun onDraw(canvas: Canvas) {
-        if (modalOnlyMode || progress <= 0.004f || width <= 0 || height <= 0) return
-        val clamped = progress.coerceIn(0f, 1f)
-        val ease = clamped * clamped * (3f - 2f * clamped)
-
-        val blurBmp = backdrop.blurredBitmap
-        if (blurBmp != null && !blurBmp.isRecycled) {
-            val bw = max(1f, blurBmp.width.toFloat())
-            val bh = max(1f, blurBmp.height.toFloat())
-            val sc = max(width / bw, height / bh)
-            wallMatrix.reset()
-            wallMatrix.setScale(sc, sc)
-            wallMatrix.postTranslate((width - bw * sc) * 0.5f, (height - bh * sc) * 0.5f)
-            bgPaint.alpha = (ease * 246f).roundToInt().coerceIn(0, 255)
-            canvas.drawBitmap(blurBmp, wallMatrix, bgPaint)
-            bgPaint.alpha = 255
-        }
-
-        val scrimA = (ease * (if (palette.isLightWall) 118f else 104f)).roundToInt().coerceIn(0, 175)
-        scrimPaint.color = Color.argb(
-            scrimA,
-            Color.red(palette.scrimColor),
-            Color.green(palette.scrimColor),
-            Color.blue(palette.scrimColor)
-        )
-        canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), scrimPaint)
     }
 
     override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
@@ -1151,6 +1267,12 @@ class NotificationShadeOverlayView(
         private var lastFlingVy = 0f
         private var lastFlingMs = 0L
         private var vt: VelocityTracker? = null
+        private val scrollSettleRunnable = Runnable {
+            if (!rubberRunning && !springRunning && !gapSpringRunning && !isInteractiveDragging) {
+                setCardsHardwareLayer(false)
+                if (visibility == VISIBLE) refreshVisibleGlass()
+            }
+        }
 
         val currentRubberY: Float
             get() = rubberY
@@ -1175,6 +1297,10 @@ class NotificationShadeOverlayView(
                     rubberRunning = false
                     lastNs = 0L
                     applyRubber()
+                    if (!springRunning && !gapSpringRunning && !isInteractiveDragging) {
+                        setCardsHardwareLayer(false)
+                        refreshVisibleGlass()
+                    }
                 } else {
                     Choreographer.getInstance().postFrameCallback(this)
                 }
@@ -1182,6 +1308,7 @@ class NotificationShadeOverlayView(
         }
 
         fun resetRubber() {
+            removeCallbacks(scrollSettleRunnable)
             rubberRunning = false
             Choreographer.getInstance().removeFrameCallback(rubberSpring)
             rubberY = 0f
@@ -1193,6 +1320,7 @@ class NotificationShadeOverlayView(
         }
 
         private fun startRubberSpring() {
+            setCardsHardwareLayer(true)
             if (!rubberRunning) {
                 rubberRunning = true
                 lastNs = 0L
@@ -1201,6 +1329,9 @@ class NotificationShadeOverlayView(
         }
 
         private fun applyRubber() {
+            if (abs(rubberY) > 0.35f && !hardwareCardsActive) {
+                setCardsHardwareLayer(true)
+            }
             scrollBody.translationY = rubberY * 0.52f
             val stretch = (abs(rubberY) / (760f * dens)).coerceIn(0f, 0.055f)
             scrollBody.pivotX = scrollBody.width * 0.5f
@@ -1208,10 +1339,10 @@ class NotificationShadeOverlayView(
             scrollBody.scaleY = 1f + stretch
             scrollBody.scaleX = 1f - stretch * 0.28f
             updateCardTransforms()
-            refreshGlass()
         }
 
         private fun initTouchTracking(ev: MotionEvent) {
+            removeCallbacks(scrollSettleRunnable)
             activePtr = ev.getPointerId(0)
             downX = ev.rawX
             downY = ev.rawY
@@ -1237,7 +1368,16 @@ class NotificationShadeOverlayView(
         override fun onScrollChanged(l: Int, t: Int, oldl: Int, oldt: Int) {
             super.onScrollChanged(l, t, oldl, oldt)
             updateCardTransforms()
-            refreshGlass()
+            if (t != oldt && !springRunning && !isInteractiveDragging && !rubberRunning) {
+                if (Build.VERSION.SDK_INT >= 33 && !hardwareCardsActive && abs(t - lastGlassScrollY) >= 22f * dens) {
+                    lastGlassScrollY = t.toFloat()
+                    refreshVisibleGlass()
+                } else if (Build.VERSION.SDK_INT < 33) {
+                    if (!hardwareCardsActive) setCardsHardwareLayer(true)
+                    removeCallbacks(scrollSettleRunnable)
+                    postDelayed(scrollSettleRunnable, 110L)
+                }
+            }
         }
 
         override fun fling(velocityY: Int) {
@@ -1392,6 +1532,8 @@ class NotificationShadeOverlayView(
         private val tmpLoc = IntArray(2)
         private val hostLoc = IntArray(2)
 
+        override fun hasOverlappingRendering(): Boolean = false
+
         fun applyTheme(ink: Int, glassBg: Int) {
             uiInk = ink
             gBg = glassBg
@@ -1454,6 +1596,8 @@ class NotificationShadeOverlayView(
             addView(labelTv)
         }
 
+        override fun hasOverlappingRendering(): Boolean = false
+
         fun setLabel(text: String) {
             labelTv.text = text
         }
@@ -1501,9 +1645,10 @@ class NotificationShadeOverlayView(
         private val tmpLoc = IntArray(2)
         private val hostLoc = IntArray(2)
 
+        override fun hasOverlappingRendering(): Boolean = false
+
         init {
             setWillNotDraw(false)
-            cameraDistance = 11000f * dens
             val col = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER_HORIZONTAL
@@ -1536,19 +1681,24 @@ class NotificationShadeOverlayView(
             pivotX = (width.takeIf { it > 0 } ?: (320f * dens).roundToInt()) * 0.5f
             pivotY = (height.takeIf { it > 0 } ?: (84f * dens).roundToInt()) * 0.5f
             translationY = 42f * dens
-            rotationX = -14f
-            scaleX = 0.74f
-            scaleY = 0.74f
+            rotationX = 0f
+            scaleX = 0.78f
+            scaleY = 0.78f
             alpha = 0f
+            if (width > 0 && height > 0) setLayerType(LAYER_TYPE_HARDWARE, null)
             animate()
                 .translationY(0f)
-                .rotationX(0f)
                 .scaleX(1f)
                 .scaleY(1f)
                 .alpha(1f)
-                .setDuration(500L)
+                .setDuration(480L)
                 .setInterpolator(OvershootInterpolator(1.85f))
-                .setUpdateListener { invalidate() }
+                .withEndAction {
+                    if (!hardwareCardsActive) {
+                        setLayerType(LAYER_TYPE_NONE, null)
+                        invalidate()
+                    }
+                }
                 .start()
         }
 
@@ -1627,6 +1777,8 @@ class NotificationShadeOverlayView(
         private val tmpLoc = IntArray(2)
         private val hostLoc = IntArray(2)
 
+        override fun hasOverlappingRendering(): Boolean = false
+
         private val lpRunnable = Runnable {
             val cur = item ?: return@Runnable
             if (!cardSwiping && !isDismissing && !expandedModal.isOpen && cardPtrId != MotionEvent.INVALID_POINTER_ID) {
@@ -1651,7 +1803,6 @@ class NotificationShadeOverlayView(
             setWillNotDraw(false)
             clipChildren = false
             clipToPadding = false
-            cameraDistance = 12000f * dens
 
             val row = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -1706,14 +1857,14 @@ class NotificationShadeOverlayView(
                 typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
                 isSingleLine = true
                 ellipsize = TextUtils.TruncateAt.END
-                setShadowLayer(4.5f * dens, 0f, 1f * dens, Color.argb(122, 0, 0, 0))
+                setShadowLayer(1.5f * dens, 0f, 0.75f * dens, Color.argb(95, 0, 0, 0))
             }
             bodyText = TextView(context).apply {
                 setTextColor(uiDim)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.8f)
                 maxLines = 2
                 ellipsize = TextUtils.TruncateAt.END
-                setShadowLayer(4f * dens, 0f, 0.9f * dens, Color.argb(114, 0, 0, 0))
+                setShadowLayer(1.3f * dens, 0f, 0.65f * dens, Color.argb(88, 0, 0, 0))
             }
             meta.addView(titleText)
             meta.addView(bodyText)
@@ -1721,7 +1872,7 @@ class NotificationShadeOverlayView(
             timeText = TextView(context).apply {
                 setTextColor(Color.argb(190, 255, 255, 255))
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
-                setShadowLayer(3.5f * dens, 0f, 0.8f * dens, Color.argb(108, 0, 0, 0))
+                setShadowLayer(1.2f * dens, 0f, 0.6f * dens, Color.argb(84, 0, 0, 0))
                 layoutParams = LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
                     gravity = Gravity.TOP
                     topMargin = (2f * dens).roundToInt()
@@ -1760,11 +1911,11 @@ class NotificationShadeOverlayView(
             titleText.setTextColor(ink)
             bodyText.setTextColor(dim)
             timeText.setTextColor(Color.argb(190, Color.red(ink), Color.green(ink), Color.blue(ink)))
-            val tSh = if (ink == Color.WHITE) Color.argb(122, 0, 0, 0) else Color.TRANSPARENT
-            val bSh = if (ink == Color.WHITE) Color.argb(114, 0, 0, 0) else Color.TRANSPARENT
-            titleText.setShadowLayer(4.5f * dens, 0f, 1f * dens, tSh)
-            bodyText.setShadowLayer(4f * dens, 0f, 0.9f * dens, bSh)
-            timeText.setShadowLayer(3.5f * dens, 0f, 0.8f * dens, bSh)
+            val tSh = if (ink == Color.WHITE) Color.argb(95, 0, 0, 0) else Color.TRANSPARENT
+            val bSh = if (ink == Color.WHITE) Color.argb(88, 0, 0, 0) else Color.TRANSPARENT
+            titleText.setShadowLayer(1.5f * dens, 0f, 0.75f * dens, tSh)
+            bodyText.setShadowLayer(1.3f * dens, 0f, 0.65f * dens, bSh)
+            timeText.setShadowLayer(1.2f * dens, 0f, 0.6f * dens, bSh)
             invalidate()
         }
 
@@ -1788,13 +1939,12 @@ class NotificationShadeOverlayView(
                 else -> 0f
             }
 
-            // Soft 3D edge barrel depth when scrolling tall lists
+            // Silky GPU 2D edge depth when scrolling tall lists (no saveLayer / rotationX overhead)
             val cardTop = listTopPx + top - scrollTopPx + rubberY * 0.52f + rubberSep
             val cardBot = cardTop + max(1f, height.toFloat())
             val topBand = safeTopPx + 72f * dens
             val botBand = viewH - safeBottomPx - 44f * dens
             var scrSc = 1f
-            var scrRx = 0f
             var scrTy = 0f
             var scrAlpha = 1f
             var pivotRatioY = 0.5f
@@ -1802,18 +1952,16 @@ class NotificationShadeOverlayView(
             if (scrollTopPx > 2f && cardTop < topBand) {
                 val tf = ((topBand - cardTop) / max(1f, height + 54f * dens)).coerceIn(0f, 1f)
                 val e = tf * tf * (3f - 2f * tf)
-                scrSc = 1f - 0.09f * e
-                scrRx = 13f * e
+                scrSc = 1f - 0.085f * e
                 scrTy = 4f * dens * e
-                scrAlpha = 1f - 0.72f * e
+                scrAlpha = 1f - 0.70f * e
                 pivotRatioY = 0.78f
             } else if (cardBot > botBand && cardTop < viewH && scrollTopPx > 0f) {
                 val bf = ((cardBot - botBand) / max(1f, height + 54f * dens)).coerceIn(0f, 1f)
                 val e = bf * bf * (3f - 2f * bf)
-                scrSc = 1f - 0.08f * e
-                scrRx = -11f * e
+                scrSc = 1f - 0.075f * e
                 scrTy = -4f * dens * e
-                scrAlpha = 1f - 0.60f * e
+                scrAlpha = 1f - 0.58f * e
                 pivotRatioY = 0.22f
             }
 
@@ -1821,17 +1969,13 @@ class NotificationShadeOverlayView(
             val rubStretch = (abs(rubberVel) / (4600f * dens)).coerceIn(0f, 0.025f)
             val totalStretch = (gapStretch + rubStretch).coerceIn(0f, 0.068f)
 
-            cameraDistance = 11000f * dens
             pivotX = width * 0.5f
             pivotY = height * pivotRatioY
             translationY = cascadeTransY + gapSpringY + rubberSep + scrTy
-            rotationX = cascadeRotX + scrRx
+            rotationX = 0f
             scaleX = cascadeBaseSc * cascadeStretchX * scrSc * (1f - totalStretch * 0.44f)
             scaleY = cascadeBaseSc * cascadeStretchY * scrSc * (1f + totalStretch)
             alpha = (cascadeAlpha * scrAlpha).coerceIn(0f, 1f)
-            if (alpha > 0.02f && cardBot >= -90f * dens && cardTop <= viewH + 90f * dens) {
-                invalidate()
-            }
         }
 
         fun applyOpenCascade(rawProgress: Float, index: Int, closing: Boolean) {
@@ -1840,7 +1984,7 @@ class NotificationShadeOverlayView(
                 val clamped = rawProgress.coerceIn(0f, 1f)
                 val ease = clamped * clamped * (3f - 2f * clamped)
                 cascadeTransY = -(1f - ease) * (76f * dens + index * 9f * dens)
-                cascadeRotX = (1f - ease) * 12f
+                cascadeRotX = 0f
                 cascadeBaseSc = 0.86f + 0.14f * ease
                 cascadeStretchX = 1f
                 cascadeStretchY = 1f
@@ -1852,8 +1996,8 @@ class NotificationShadeOverlayView(
                 val ease = clamped * clamped * (3f - 2f * clamped)
                 val over = max(0f, localT - 1f)
                 cascadeTransY = -(1f - ease) * (108f * dens + index * 14f * dens) + over * (22f + index * 7.5f) * dens
-                cascadeRotX = -(1f - ease) * 17f + over * 3.5f
-                cascadeBaseSc = 0.78f + 0.22f * ease + over * 0.048f
+                cascadeRotX = 0f
+                cascadeBaseSc = 0.80f + 0.20f * ease + over * 0.046f
                 cascadeStretchX = 1f - over * 0.032f
                 cascadeStretchY = 1f + over * 0.055f
                 cascadeAlpha = ((clamped - 0.06f) / 0.42f).coerceIn(0f, 1f)
@@ -1866,6 +2010,7 @@ class NotificationShadeOverlayView(
             scaleX = 0.84f
             scaleY = 0.84f
             alpha = 0f
+            if (width > 0 && height > 0) setLayerType(LAYER_TYPE_HARDWARE, null)
             animate()
                 .translationY(0f)
                 .scaleX(1f)
@@ -1873,7 +2018,12 @@ class NotificationShadeOverlayView(
                 .alpha(1f)
                 .setDuration(440L)
                 .setInterpolator(OvershootInterpolator(1.85f))
-                .setUpdateListener { invalidate() }
+                .withEndAction {
+                    if (!hardwareCardsActive) {
+                        setLayerType(LAYER_TYPE_NONE, null)
+                        invalidate()
+                    }
+                }
                 .start()
         }
 
@@ -1932,16 +2082,15 @@ class NotificationShadeOverlayView(
                     }
                     if (!cardSwiping && abs(dx) > touchSlop * 1.1f && abs(dx) > abs(dy) * 1.1f) {
                         cardSwiping = true
+                        setLayerType(LAYER_TYPE_HARDWARE, null)
                         parent?.requestDisallowInterceptTouchEvent(true)
                     }
                     if (cardSwiping) {
                         swipeOffsetX = if (cur.isDismissible) dx else dx * 0.25f
                         translationX = swipeOffsetX
                         val norm = (abs(swipeOffsetX) / (width.coerceAtLeast(240) * 0.85f)).coerceIn(0f, 1f)
-                        rotationY = (swipeOffsetX / (width.coerceAtLeast(240))) * 10f
                         rotation = (swipeOffsetX / (width.coerceAtLeast(240))) * 2.5f
                         alpha = 1f - norm * 0.65f
-                        invalidate()
                     }
                     return true
                 }
@@ -1977,7 +2126,12 @@ class NotificationShadeOverlayView(
                                 .scaleY(1f)
                                 .setDuration(400L)
                                 .setInterpolator(OvershootInterpolator(1.75f))
-                                .setUpdateListener { invalidate() }
+                                .withEndAction {
+                                    if (!hardwareCardsActive) {
+                                        setLayerType(LAYER_TYPE_NONE, null)
+                                        invalidate()
+                                    }
+                                }
                                 .start()
                         }
                     } else {
@@ -2059,6 +2213,10 @@ class NotificationShadeOverlayView(
                     mRunning = false
                     mLastNs = 0L
                     applyModalTransform()
+                    morphStage.setLayerType(LAYER_TYPE_NONE, null)
+                    if (!springRunning && !gapSpringRunning && !isInteractiveDragging) {
+                        setCardsHardwareLayer(false)
+                    }
                     invalidateGlass()
                     if (mTarget <= 0.005f) {
                         visibility = GONE
@@ -2077,6 +2235,8 @@ class NotificationShadeOverlayView(
             }
         }
 
+        override fun hasOverlappingRendering(): Boolean = false
+
         init {
             visibility = GONE
             setWillNotDraw(false)
@@ -2085,7 +2245,9 @@ class NotificationShadeOverlayView(
             isClickable = true
             isFocusable = true
 
-            morphStage = LinearLayout(context).apply {
+            morphStage = object : LinearLayout(context) {
+                override fun hasOverlappingRendering(): Boolean = false
+            }.apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER_HORIZONTAL
                 clipChildren = false
@@ -2150,8 +2312,12 @@ class NotificationShadeOverlayView(
             actionMenu.translationY = -14f * dens
             actionMenu.scaleX = 0.88f
             actionMenu.scaleY = 0.88f
+            if (!modalOnlyMode) setCardsHardwareLayer(true)
             startModalSpring()
             post {
+                if (morphStage.width > 0 && morphStage.height > 0) {
+                    morphStage.setLayerType(LAYER_TYPE_HARDWARE, null)
+                }
                 invalidateGlass()
                 actionMenu.animate().cancel()
                 actionMenu.animate()
@@ -2160,9 +2326,8 @@ class NotificationShadeOverlayView(
                     .scaleX(1f)
                     .scaleY(1f)
                     .setStartDelay(55L)
-                    .setDuration(420L)
+                    .setDuration(400L)
                     .setInterpolator(OvershootInterpolator(1.75f))
-                    .setUpdateListener { actionMenu.invalidate() }
                     .start()
             }
         }
@@ -2173,12 +2338,17 @@ class NotificationShadeOverlayView(
             if (abs(vy) > 100f * dens) {
                 mVel = min(mVel, -(abs(vy) / (900f * dens)).coerceIn(0f, 2.5f))
             }
+            if (!modalOnlyMode) setCardsHardwareLayer(true)
+            if (morphStage.width > 0 && morphStage.height > 0) {
+                morphStage.setLayerType(LAYER_TYPE_HARDWARE, null)
+            }
             startModalSpring()
         }
 
         fun closeImmediate() {
             mRunning = false
             Choreographer.getInstance().removeFrameCallback(modalSpring)
+            morphStage.setLayerType(LAYER_TYPE_NONE, null)
             mProg = 0f
             mVel = 0f
             mTarget = 0f
@@ -2187,6 +2357,9 @@ class NotificationShadeOverlayView(
         }
 
         private fun startModalSpring() {
+            if (morphStage.width > 0 && morphStage.height > 0) {
+                morphStage.setLayerType(LAYER_TYPE_HARDWARE, null)
+            }
             if (!mRunning) {
                 mRunning = true
                 mLastNs = 0L
@@ -2216,10 +2389,13 @@ class NotificationShadeOverlayView(
 
             val dragFade = (1f - (abs(mDragY) / (440f * dens)).coerceIn(0f, 0.7f))
             modalRecedeFrac = (clamped * dragFade).coerceIn(0f, 1f)
-            if (this@NotificationShadeOverlayView.visibility == VISIBLE && this@NotificationShadeOverlayView.progress > 0.01f) {
-                applyOpenProgressVisuals()
+            if (!modalOnlyMode && this@NotificationShadeOverlayView.visibility == VISIBLE && this@NotificationShadeOverlayView.progress > 0.01f) {
+                val recedeScale = 1f - 0.095f * modalRecedeFrac
+                val recedeAlpha = (1f - 0.62f * modalRecedeFrac).coerceIn(0f, 1f)
+                contentRoot.scaleX = recedeScale
+                contentRoot.scaleY = recedeScale
+                contentRoot.alpha = recedeAlpha
             }
-            invalidateGlass()
         }
 
         override fun onDraw(canvas: Canvas) {

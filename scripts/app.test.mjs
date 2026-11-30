@@ -638,6 +638,16 @@ test('pure native Kotlin Liquid Glass engine and UI parity stay intact', () => {
   assert.ok(shadeKt.includes('applyOpenCascade'));
   assert.ok(shadeKt.includes('playArrivePop'));
 
+  // Zero-lag lightweight GPU opening/scrolling/clearing on Notification Shade
+  assert.ok(shadeKt.includes('backdropScrimView'));
+  assert.ok(shadeKt.includes('hasOverlappingRendering(): Boolean = false'));
+  assert.ok(shadeKt.includes('setCardsHardwareLayer'));
+  assert.ok(shadeKt.includes('refreshVisibleGlass'));
+  assert.ok(shadeKt.includes('refreshAccessBadge(false)'));
+  assert.ok(!shadeKt.includes('.setUpdateListener'));
+  const compSlice = shadeKt.slice(shadeKt.indexOf('fun applyCompositeTransform('), shadeKt.indexOf('fun applyOpenCascade('));
+  assert.ok(!compSlice.includes('invalidate()'));
+
   // 12-hour Notification Center clock, rubbery shade entrance, zero-delay bouncy dismiss & long-press mute popup
   assert.ok(shadeKt.includes('"h:mm"'));
   assert.ok(!shadeKt.includes('"HH:mm"'));
