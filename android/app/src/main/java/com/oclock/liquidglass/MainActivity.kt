@@ -1,6 +1,5 @@
 package com.oclock.liquidglass
 
-import android.Manifest
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.app.Activity
@@ -8,6 +7,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Bitmap
@@ -87,7 +87,6 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
         private const val REQ_SUBJECT = 102
         private const val REQ_AUDIO = 103
         private const val REQ_ART = 104
-        private const val REQ_CAM_PERM = 201
         private const val REQ_MEDIA_PERM = 202
     }
 
@@ -127,7 +126,6 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
     private lateinit var homeBar: View
     private lateinit var island: DynamicIslandView
     private lateinit var flashOverlay: FrameLayout
-    private lateinit var cameraOverlay: CameraOverlayView
     private lateinit var musicLibraryOverlay: MusicLibraryOverlayView
     private lateinit var editorSheet: EditorSheetView
     private lateinit var harmonyAuraView: WallpaperHarmonyAuraView
@@ -368,9 +366,9 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
             onApplyNightShift = { on, strength ->
                 updateEyeComfortOverlay(on, strength)
             },
-            onOpenCamera = { openCamera(autoShoot = false) },
+            onOpenCamera = { openPhoneCameraApp() },
             onOpenMusicLibrary = {
-                if (!editorSheet.isOpen && !cameraOverlay.isOpen) musicLibraryOverlay.open()
+                if (!editorSheet.isOpen) musicLibraryOverlay.open()
             },
             onOpenLockCustomizer = { openWallpaperCustomizer() },
             onLockDeviceScreen = { setUnlocked(false) },
@@ -674,7 +672,7 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
             }
         ).apply {
             onLongPress = {
-                if (!editorSheet.isOpen && !cameraOverlay.isOpen) {
+                if (!editorSheet.isOpen) {
                     if (resizeOverlay.isOpen) resizeOverlay.close()
                     haptic("heavy")
                     musicLibraryOverlay.open()
@@ -798,8 +796,8 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
 
         shRight = ShortcutCircleButton(
             this, "cam", backdrop, perf,
-            onTapAction = { openCamera(autoShoot = false) },
-            onHoldAction = { openCamera(autoShoot = false) },
+            onTapAction = { openPhoneCameraApp() },
+            onHoldAction = { openPhoneCameraApp() },
             onHaptic = { k -> haptic(k) }
         ).apply {
             layoutParams = FrameLayout.LayoutParams(btnSz, btnSz, Gravity.END or Gravity.CENTER_VERTICAL)
@@ -912,7 +910,7 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
             onNext = { media.next() }
             onToggleFlash = { setFlashlight(!flashOn) }
             onOpenLibrary = {
-                if (!editorSheet.isOpen && !cameraOverlay.isOpen) {
+                if (!editorSheet.isOpen) {
                     musicLibraryOverlay.open()
                 }
             }
@@ -959,29 +957,7 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
         }
         phoneShell.addView(flashOverlay)
 
-        // 10. Fullscreen Liquid Glass Pro Camera Overlay (z = 9)
-        cameraOverlay = CameraOverlayView(
-            context = this,
-            perf = perf,
-            onRequestPermission = {
-                val perms = if (Build.VERSION.SDK_INT < 29) {
-                    arrayOf(Manifest.permission.CAMERA, Manifest.permission.WRITE_EXTERNAL_STORAGE)
-                } else {
-                    arrayOf(Manifest.permission.CAMERA)
-                }
-                ActivityCompat.requestPermissions(this, perms, REQ_CAM_PERM)
-            },
-            onShutterFired = {
-                haptic("shutter")
-            },
-            onClosed = {}
-        ).apply {
-            onUsePhotoAsWallpaper = { bmp -> applyCapturedPhotoAsWallpaper(bmp) }
-            layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
-        }
-        phoneShell.addView(cameraOverlay)
-
-        // 11. Editor Bottom Sheet (z = 10)
+        // 10. Editor Bottom Sheet (z = 10)
         editorSheet = EditorSheetView(
             context = this,
             cfg = cfg,
@@ -1722,7 +1698,7 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
         var wasResizeOpenOnDown = false
 
         val wallHoldRunnable = Runnable {
-            if (!wallHoldFired && !dragging && !editorSheet.isOpen && !cameraOverlay.isOpen &&
+            if (!wallHoldFired && !dragging && !editorSheet.isOpen &&
                 !musicLibraryOverlay.isOpen && !passcodeOverlay.isOpen && passcodeProgress <= 0.01f &&
                 !controlCenterOverlay.isOpen && controlCenterProgress <= 0.01f &&
                 !notifShadeOverlay.isOpen && notifShadeProgress <= 0.01f
@@ -1734,7 +1710,7 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
         wallHoldPendingRunnable = wallHoldRunnable
 
         wallView.setOnTouchListener { _, ev ->
-            if (editorSheet.isOpen || cameraOverlay.isOpen ||
+            if (editorSheet.isOpen ||
                 passcodeOverlay.isOpen || passcodeProgress > 0.01f
             ) {
                 mainHandler.removeCallbacks(wallHoldRunnable)
@@ -2426,7 +2402,7 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
 
     private fun openControlCenter() {
         if (!::controlCenterOverlay.isInitialized) return
-        if (editorSheet.isOpen || cameraOverlay.isOpen || musicLibraryOverlay.isOpen || passcodeOverlay.isOpen) return
+        if (editorSheet.isOpen || musicLibraryOverlay.isOpen || passcodeOverlay.isOpen) return
         if (::notifShadeOverlay.isInitialized && notifShadeOverlay.isOpen) notifShadeOverlay.closeImmediate()
         cancelActivePullForPasscode()
         if (island.isExpanded) island.collapseIfExpanded()
@@ -2438,7 +2414,7 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
 
     private fun openNotificationShade() {
         if (!::notifShadeOverlay.isInitialized) return
-        if (editorSheet.isOpen || cameraOverlay.isOpen || musicLibraryOverlay.isOpen || passcodeOverlay.isOpen) return
+        if (editorSheet.isOpen || musicLibraryOverlay.isOpen || passcodeOverlay.isOpen) return
         if (::controlCenterOverlay.isInitialized && controlCenterOverlay.isOpen) controlCenterOverlay.closeImmediate()
         cancelActivePullForPasscode()
         if (island.isExpanded) island.collapseIfExpanded()
@@ -2467,10 +2443,98 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
         }
     }
 
-    private fun openCamera(autoShoot: Boolean) {
+    private fun openPhoneCameraApp() {
         if (::resizeOverlay.isInitialized && resizeOverlay.isOpen) resizeOverlay.close()
         if (flashOn) setFlashlight(false)
-        cameraOverlay.open(autoShoot)
+        val pm = packageManager
+
+        fun findBestCameraIntent(action: String): Intent? {
+            val probe = Intent(action)
+            val resolved = try {
+                if (Build.VERSION.SDK_INT >= 33) {
+                    pm.resolveActivity(probe, PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_DEFAULT_ONLY.toLong()))
+                } else {
+                    @Suppress("DEPRECATION")
+                    pm.resolveActivity(probe, PackageManager.MATCH_DEFAULT_ONLY)
+                }
+            } catch (_: Throwable) { null }
+            val resolvedPkg = resolved?.activityInfo?.packageName
+            if (resolved?.activityInfo != null &&
+                resolvedPkg != null &&
+                resolvedPkg != "android" &&
+                !resolved.activityInfo.name.contains("ResolverActivity")
+            ) {
+                return Intent(action).apply {
+                    setClassName(resolvedPkg, resolved.activityInfo.name)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            }
+            val list = try {
+                if (Build.VERSION.SDK_INT >= 33) {
+                    pm.queryIntentActivities(probe, PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_DEFAULT_ONLY.toLong()))
+                } else {
+                    @Suppress("DEPRECATION")
+                    pm.queryIntentActivities(probe, PackageManager.MATCH_DEFAULT_ONLY)
+                }
+            } catch (_: Throwable) {
+                emptyList()
+            }
+            if (list.isEmpty()) return null
+            val sysMatch = list.firstOrNull { ri ->
+                val flags = ri.activityInfo?.applicationInfo?.flags ?: 0
+                (flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0
+            } ?: list.first()
+            return Intent(action).apply {
+                setClassName(sysMatch.activityInfo.packageName, sysMatch.activityInfo.name)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        }
+
+        val actions = arrayOf(
+            MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA,
+            MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA_SECURE,
+            MediaStore.ACTION_IMAGE_CAPTURE
+        )
+        for (act in actions) {
+            val intent = findBestCameraIntent(act) ?: continue
+            try {
+                startActivity(intent)
+                return
+            } catch (_: Throwable) {}
+        }
+
+        val knownPackages = arrayOf(
+            "com.sec.android.app.camera",
+            "com.android.camera",
+            "com.android.camera2",
+            "com.google.android.GoogleCamera",
+            "com.miui.camera",
+            "com.oplus.camera",
+            "com.oppo.camera",
+            "com.huawei.camera",
+            "com.hihonor.camera",
+            "com.oneplus.camera",
+            "com.motorola.camera3",
+            "com.sonyericsson.android.camera",
+            "org.lineageos.aperture"
+        )
+        for (pkg in knownPackages) {
+            val launch = try { pm.getLaunchIntentForPackage(pkg) } catch (_: Throwable) { null } ?: continue
+            launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            try {
+                startActivity(launch)
+                return
+            } catch (_: Throwable) {}
+        }
+
+        try {
+            startActivity(
+                Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+        } catch (_: Throwable) {
+            showToast("لم يتم العثور على تطبيق الكاميرا في الهاتف")
+        }
     }
 
     private fun haptic(kind: String) {
@@ -2572,7 +2636,7 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
     private fun isEligibleTopSidePull(rawX: Float, rawY: Float, wantLeft: Boolean): Boolean {
         if (!::controlCenterOverlay.isInitialized || controlCenterOverlay.isOpen) return false
         if (!::notifShadeOverlay.isInitialized || notifShadeOverlay.isOpen) return false
-        if (editorSheet.isOpen || cameraOverlay.isOpen || musicLibraryOverlay.isOpen || passcodeOverlay.isOpen) return false
+        if (editorSheet.isOpen || musicLibraryOverlay.isOpen || passcodeOverlay.isOpen) return false
         val dens = resources.displayMetrics.density
         if (isPointInView(island, rawX, rawY, 6f * dens)) return false
         val shellLoc = IntArray(2)
@@ -2650,7 +2714,7 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
         }
 
         override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
-            if (editorSheet.isOpen || cameraOverlay.isOpen ||
+            if (editorSheet.isOpen ||
                 musicLibraryOverlay.isOpen || passcodeOverlay.isOpen ||
                 (::controlCenterOverlay.isInitialized && controlCenterOverlay.isOpen) ||
                 (::notifShadeOverlay.isInitialized && notifShadeOverlay.isOpen)
@@ -2948,33 +3012,8 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
         }
     }
 
-    private fun applyCapturedPhotoAsWallpaper(bmp: Bitmap) {
-        val prevColors = currentColors
-        val prevCfg = cfg.copy()
-        customWallBmp = bmp
-        cfg.wall = "custom"
-        cfg.hasCustomWall = store.saveCustomWall(bmp)
-        cfg.hasCustomSubject = false
-        customSubjectBmp = null
-        store.clearCustomSubject()
-        store.save(cfg)
-        applyWallpaperAndTheme(reRenderClock = true)
-        if (cfg.smartWallTheme || cfg.clockGlassPreset) {
-            runSmartWallpaperHarmony(
-                bmp = bmp,
-                animated = true,
-                playEffect = true,
-                prevColorsOverride = prevColors,
-                prevConfigOverride = prevCfg
-            )
-        }
-        if (cfg.depth) onExtractAiDepth()
-        island.pulse("تم تعيين الصورة كخلفية ✓", 0xFF30D158.toInt(), 1800L)
-    }
-
     private fun handleBackNavigation() {
         when {
-            ::cameraOverlay.isInitialized && cameraOverlay.handleBack() -> {}
             ::controlCenterOverlay.isInitialized && controlCenterOverlay.handleBackPressed() -> {}
             ::notifShadeOverlay.isInitialized && notifShadeOverlay.handleBackPressed() -> {}
             musicLibraryOverlay.isOpen -> musicLibraryOverlay.close()
@@ -3069,10 +3108,7 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == REQ_CAM_PERM) {
-            val ok = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
-            cameraOverlay.onPermissionResult(ok)
-        } else if (requestCode == REQ_MEDIA_PERM) {
+        if (requestCode == REQ_MEDIA_PERM) {
             musicLibraryOverlay.onPermissionResult(media.hasAudioPermission())
         }
     }
@@ -3736,18 +3772,12 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
         if (::controlCenterOverlay.isInitialized && controlCenterOverlay.isOpen) {
             controlCenterOverlay.refreshTileStates()
         }
-        if (::cameraOverlay.isInitialized && cameraOverlay.isOpen) {
-            cameraOverlay.startPreview(autoShoot = false)
-        }
     }
 
     override fun onPause() {
         super.onPause()
         perf.setVisible(false)
         media.setVisible(false)
-        if (::cameraOverlay.isInitialized && cameraOverlay.isOpen) {
-            cameraOverlay.stopPreview()
-        }
         minuteTickRunnable?.let { mainHandler.removeCallbacks(it) }
         val snapCfg = cfg.copy()
         bgExecutor.execute { perf.saveReportToDownloads(snapCfg, "OClock-Perf-Latest.json") }
@@ -3778,7 +3808,6 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
             networkCallback?.let { cm?.unregisterNetworkCallback(it) }
         } catch (_: Throwable) {}
         if (flashOn) setFlashlight(false)
-        if (::cameraOverlay.isInitialized) cameraOverlay.shutdown()
         if (::controlBridge.isInitialized) controlBridge.shutdown()
         if (::controlCenterConfig.isInitialized) store.saveControlCenterConfig(controlCenterConfig)
         clockView.shutdown()
