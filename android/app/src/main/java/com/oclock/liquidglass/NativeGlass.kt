@@ -99,4 +99,48 @@ object NativeGlass {
         glassBgColor: Int,
         shadowInt: Float
     ): Boolean
+
+    @JvmStatic
+    external fun blurRgbaBitmap(
+        srcBmp: Bitmap,
+        dstBmp: Bitmap,
+        radius: Int
+    ): Boolean
+
+    @JvmStatic
+    external fun computeHistogram(
+        sampleBmp: Bitmap,
+        outBins256: IntArray
+    )
+
+    @JvmStatic
+    external fun extractYuv420Tight(
+        yBuf: java.nio.ByteBuffer,
+        yRowStride: Int,
+        uBuf: java.nio.ByteBuffer,
+        vBuf: java.nio.ByteBuffer,
+        uvRowStride: Int,
+        uvPixStride: Int,
+        w: Int,
+        h: Int,
+        outPacked: ByteArray
+    ): Boolean
+
+    @JvmStatic
+    external fun processPhotonicBurst(
+        packedFrames: Array<ByteArray>,
+        srcW: Int,
+        srcH: Int,
+        rotDeg: Int,
+        mirrorX: Boolean,
+        evOffsets: FloatArray,
+        subjectMaskBmp: Bitmap?,
+        mode: Int,
+        style: Int,
+        aiStrength: Float,
+        bokehStrength: Float,
+        targetAspect: Float,
+        maxOutDim: Int,
+        outOriginalPreviewBmp: Bitmap?
+    ): Bitmap?
 }

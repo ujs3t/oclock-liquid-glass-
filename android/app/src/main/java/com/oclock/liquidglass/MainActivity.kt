@@ -799,7 +799,7 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
         shRight = ShortcutCircleButton(
             this, "cam", backdrop, perf,
             onTapAction = { openCamera(autoShoot = false) },
-            onHoldAction = { openCamera(autoShoot = true) },
+            onHoldAction = { openCamera(autoShoot = false) },
             onHaptic = { k -> haptic(k) }
         ).apply {
             layoutParams = FrameLayout.LayoutParams(btnSz, btnSz, Gravity.END or Gravity.CENTER_VERTICAL)
@@ -959,19 +959,24 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
         }
         phoneShell.addView(flashOverlay)
 
-        // 10. Fullscreen Camera2 Overlay (z = 9)
+        // 10. Fullscreen Liquid Glass Pro Camera Overlay (z = 9)
         cameraOverlay = CameraOverlayView(
-            this,
+            context = this,
+            perf = perf,
             onRequestPermission = {
-                ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.CAMERA), REQ_CAM_PERM)
+                val perms = if (Build.VERSION.SDK_INT < 29) {
+                    arrayOf(Manifest.permission.CAMERA, Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                } else {
+                    arrayOf(Manifest.permission.CAMERA)
+                }
+                ActivityCompat.requestPermissions(this, perms, REQ_CAM_PERM)
             },
             onShutterFired = {
                 haptic("shutter")
-                island.pulse("تم التقاط الصورة", Color.WHITE, 1600L)
-                showToast("تم التقاط الصورة")
             },
             onClosed = {}
         ).apply {
+            onUsePhotoAsWallpaper = { bmp -> applyCapturedPhotoAsWallpaper(bmp) }
             layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
         }
         phoneShell.addView(cameraOverlay)
@@ -2943,9 +2948,33 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
         }
     }
 
+    private fun applyCapturedPhotoAsWallpaper(bmp: Bitmap) {
+        val prevColors = currentColors
+        val prevCfg = cfg.copy()
+        customWallBmp = bmp
+        cfg.wall = "custom"
+        cfg.hasCustomWall = store.saveCustomWall(bmp)
+        cfg.hasCustomSubject = false
+        customSubjectBmp = null
+        store.clearCustomSubject()
+        store.save(cfg)
+        applyWallpaperAndTheme(reRenderClock = true)
+        if (cfg.smartWallTheme || cfg.clockGlassPreset) {
+            runSmartWallpaperHarmony(
+                bmp = bmp,
+                animated = true,
+                playEffect = true,
+                prevColorsOverride = prevColors,
+                prevConfigOverride = prevCfg
+            )
+        }
+        if (cfg.depth) onExtractAiDepth()
+        island.pulse("تم تعيين الصورة كخلفية ✓", 0xFF30D158.toInt(), 1800L)
+    }
+
     private fun handleBackNavigation() {
         when {
-            cameraOverlay.isOpen -> cameraOverlay.close()
+            ::cameraOverlay.isInitialized && cameraOverlay.handleBack() -> {}
             ::controlCenterOverlay.isInitialized && controlCenterOverlay.handleBackPressed() -> {}
             ::notifShadeOverlay.isInitialized && notifShadeOverlay.handleBackPressed() -> {}
             musicLibraryOverlay.isOpen -> musicLibraryOverlay.close()
@@ -3707,12 +3736,18 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
         if (::controlCenterOverlay.isInitialized && controlCenterOverlay.isOpen) {
             controlCenterOverlay.refreshTileStates()
         }
+        if (::cameraOverlay.isInitialized && cameraOverlay.isOpen) {
+            cameraOverlay.startPreview(autoShoot = false)
+        }
     }
 
     override fun onPause() {
         super.onPause()
         perf.setVisible(false)
         media.setVisible(false)
+        if (::cameraOverlay.isInitialized && cameraOverlay.isOpen) {
+            cameraOverlay.stopPreview()
+        }
         minuteTickRunnable?.let { mainHandler.removeCallbacks(it) }
         val snapCfg = cfg.copy()
         bgExecutor.execute { perf.saveReportToDownloads(snapCfg, "OClock-Perf-Latest.json") }
@@ -3743,7 +3778,7 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
             networkCallback?.let { cm?.unregisterNetworkCallback(it) }
         } catch (_: Throwable) {}
         if (flashOn) setFlashlight(false)
-        cameraOverlay.close()
+        if (::cameraOverlay.isInitialized) cameraOverlay.shutdown()
         if (::controlBridge.isInitialized) controlBridge.shutdown()
         if (::controlCenterConfig.isInitialized) store.saveControlCenterConfig(controlCenterConfig)
         clockView.shutdown()

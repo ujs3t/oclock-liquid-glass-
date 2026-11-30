@@ -695,6 +695,56 @@ test('pure native Kotlin Liquid Glass engine and UI parity stay intact', () => {
   assert.ok(notifKt.includes('OvershootInterpolator(1.65f)'));
   assert.ok(notifKt.includes('rubStretch'));
 
+  // iOS 26 Liquid Glass Pro Camera & Photonic On-Device Computational Photography Engine
+  const cmakeTxt = readFileSync('android/app/src/main/cpp/CMakeLists.txt', 'utf8');
+  assert.ok(cmakeTxt.includes('photonic_engine.cpp'));
+  const photonicCpp = readFileSync('android/app/src/main/cpp/photonic_engine.cpp', 'utf8');
+  assert.ok(photonicCpp.includes('blurRgbaBitmap'));
+  assert.ok(photonicCpp.includes('computeHistogram'));
+  assert.ok(photonicCpp.includes('extractYuv420Tight'));
+  assert.ok(photonicCpp.includes('processPhotonicBurst'));
+  assert.ok(photonicCpp.includes('DeleteLocalRef'));
+  assert.ok(photonicCpp.includes('autoGain'));
+  assert.ok(nativeKt.includes('blurRgbaBitmap'));
+  assert.ok(nativeKt.includes('computeHistogram'));
+  assert.ok(nativeKt.includes('extractYuv420Tight'));
+  assert.ok(nativeKt.includes('processPhotonicBurst'));
+  assert.ok(manifestXml.includes('WRITE_EXTERNAL_STORAGE'));
+
+  const camModelsKt = readFileSync(ktDir + 'CameraModels.kt', 'utf8');
+  assert.ok(camModelsKt.includes('enum class CameraMode'));
+  assert.ok(camModelsKt.includes('enum class PhotographicStyle'));
+  assert.ok(camModelsKt.includes('class CameraSettingsStore'));
+
+  const camEngineKt = readFileSync(ktDir + 'PhotonicCameraEngine.kt', 'utf8');
+  assert.ok(camEngineKt.includes('class PhotonicCameraEngine'));
+  assert.ok(camEngineKt.includes('DngCreator'));
+  assert.ok(camEngineKt.includes('SubjectSegmentation'));
+  assert.ok(camEngineKt.includes('LENS_OPTICAL_STABILIZATION_MODE_ON'));
+  assert.ok(camEngineKt.includes('NativeGlass.processPhotonicBurst'));
+  assert.ok(camEngineKt.includes('ExifInterface'));
+
+  const camViewsKt = readFileSync(ktDir + 'CameraGlassViews.kt', 'utf8');
+  assert.ok(camViewsKt.includes('CameraFormatPillView'));
+  assert.ok(camViewsKt.includes('CameraTopActionCluster'));
+  assert.ok(camViewsKt.includes('CameraHistogramView'));
+  assert.ok(camViewsKt.includes('CameraZoomPillView'));
+  assert.ok(camViewsKt.includes('CameraModeBarView'));
+  assert.ok(camViewsKt.includes('CameraDialRulerView'));
+  assert.ok(camViewsKt.includes('CameraTelemetryBarView'));
+  assert.ok(camViewsKt.includes('CameraControlsDrawerView'));
+  assert.ok(camViewsKt.includes('CameraPhotoViewerOverlay'));
+
+  const camOverlayKt = readFileSync(ktDir + 'CameraOverlayView.kt', 'utf8');
+  assert.ok(camOverlayKt.includes('class CameraOverlayView'));
+  assert.ok(camOverlayKt.includes('PhotonicCameraEngine'));
+  assert.ok(camOverlayKt.includes('sampleLiveGlassBackdrop'));
+  assert.ok(camOverlayKt.includes('applyLiveStyleFilter'));
+  assert.ok(camOverlayKt.includes('onUsePhotoAsWallpaper'));
+  assert.ok(mainKt.includes('applyCapturedPhotoAsWallpaper'));
+  assert.ok(mainKt.includes('cameraOverlay.handleBack()'));
+  assert.ok(mainKt.includes('cameraOverlay.stopPreview()'));
+
   // Reference web checks still preserved
   assert.ok(html.includes('lg-glass-layer'));
   assert.ok(html.includes('fullWidthSize'));
