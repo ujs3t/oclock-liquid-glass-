@@ -1106,13 +1106,8 @@ class PhotonicCameraEngine(
             exif.setAttribute(ExifInterface.TAG_MAKE, Build.MANUFACTURER)
             exif.setAttribute(ExifInterface.TAG_MODEL, Build.MODEL)
             exif.setAttribute(ExifInterface.TAG_SOFTWARE, "OClock Photonic AI ${burst.mode.label}")
-            val isoTag = if (Build.VERSION.SDK_INT >= 28) {
-                ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY
-            } else {
-                @Suppress("DEPRECATION")
-                ExifInterface.TAG_ISO_SPEED_RATINGS
-            }
-            exif.setAttribute(isoTag, burst.isoSnapshot.toString())
+            @Suppress("DEPRECATION")
+            exif.setAttribute(ExifInterface.TAG_ISO_SPEED_RATINGS, burst.isoSnapshot.toString())
             exif.saveAttributes()
         } catch (_: Throwable) {}
     }

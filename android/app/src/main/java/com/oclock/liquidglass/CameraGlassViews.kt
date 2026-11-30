@@ -932,7 +932,7 @@ class CameraControlsDrawerView(
         rootCol.addView(styleLbl)
 
         styleChipsWrap = LinearLayout(context).apply {
-            orientation = HORIZONTAL
+            orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             layoutDirection = LAYOUT_DIRECTION_LTR
         }
@@ -1351,7 +1351,7 @@ class CameraPhotoViewerOverlay(
 
         // Bottom Glass Action Deck
         val botDeck = LinearLayout(context).apply {
-            orientation = VERTICAL
+            orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
             setPadding((16f * dens).roundToInt(), (12f * dens).roundToInt(), (16f * dens).roundToInt(), (28f * dens).roundToInt())
             background = android.graphics.drawable.GradientDrawable(
@@ -1369,7 +1369,7 @@ class CameraPhotoViewerOverlay(
             }
         }
         val actRow = LinearLayout(context).apply {
-            orientation = HORIZONTAL
+            orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
             layoutDirection = LAYOUT_DIRECTION_LTR
             layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)

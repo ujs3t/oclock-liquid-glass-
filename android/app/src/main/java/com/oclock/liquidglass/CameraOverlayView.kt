@@ -50,7 +50,7 @@ import kotlin.math.roundToInt
 @SuppressLint("ViewConstructor")
 class CameraOverlayView(
     context: Context,
-    private val perf: PerfMonitor = PerfMonitor(),
+    private val perf: PerfMonitor = PerfMonitor(context),
     private val onRequestPermission: (() -> Unit)? = null,
     private val onShutterFired: (() -> Unit)? = null,
     private val onClosed: (() -> Unit)? = null
