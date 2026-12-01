@@ -114,7 +114,11 @@ class ClockGlassView(
     fun updatePreviewTransform(sx: Float, sy: Float) {
         previewScaleX = sx
         previewScaleY = sy
-        pivotX = width * 0.5f
+        pivotX = when (config.clockAlignment) {
+            "left" -> 0f
+            "right" -> width.toFloat()
+            else -> width * 0.5f
+        }
         pivotY = 0f
         scaleX = sx
         scaleY = sy
@@ -209,7 +213,7 @@ class ClockGlassView(
         availableHDp = availH
         val lines = currentTimeLines(cfg)
         val minuteKey = lines.joinToString("|")
-        val bootKey = "${cfg.font}|${"%.2f".format(cfg.size)}|${"%.3f".format(cfg.sx)}|${"%.3f".format(cfg.sy)}|${"%.1f".format(cfg.tracking)}|${hostW.roundToInt()}|${cfg.music}|${cfg.notifications}|$minuteKey"
+        val bootKey = "v2|${cfg.clockLayout}|${cfg.clockAlignment}|${cfg.clockStretch}|${cfg.font}|${"%.2f".format(cfg.size)}|${"%.3f".format(cfg.sx)}|${"%.3f".format(cfg.sy)}|${"%.1f".format(cfg.tracking)}|${hostW.roundToInt()}|${cfg.music}|${cfg.notifications}|$minuteKey"
 
         val curArt = activeArtifact
         if (curArt != null && !curArt.isDraft && committedBootKey == bootKey &&
@@ -295,14 +299,8 @@ class ClockGlassView(
 
     fun currentTimeLines(cfg: LockConfig): List<String> {
         val cal = Calendar.getInstance()
-        val m = cal.get(Calendar.MINUTE).toString().padStart(2, '0')
-        var h = cal.get(Calendar.HOUR_OF_DAY)
-        if (!cfg.hour24) {
-            h %= 12
-            if (h == 0) h = 12
-        }
-        val hs = if (cfg.leadingZero) h.toString().padStart(2, '0') else h.toString()
-        return listOf("$hs:$m")
+        return ClockStyleMath.timeLines(cal.get(Calendar.HOUR_OF_DAY), cal.get(Calendar.MINUTE),
+            cfg.hour24, cfg.leadingZero, cfg.clockLayout == "stacked")
     }
 
     fun shutdown() {
@@ -858,7 +856,7 @@ class ClockResizeOverlayView(
             cfg.size = (fitSz * (nextW / max(40f, startW))).roundToInt().toFloat().coerceIn(56f, maxSizeAtUnitSy)
         }
         val baseHAtSize = baseUnitH * (cfg.size / fitSz)
-        val maxSyAtSize = (maxH / max(40f, baseHAtSize)).coerceIn(1.0f, 3.10f)
+        val maxSyAtSize = (maxH / max(40f, baseHAtSize)).coerceIn(1.0f, 4.20f)
 
         if (vert) {
             val dyOut = dy * if (dir.contains('n')) -1f else 1f

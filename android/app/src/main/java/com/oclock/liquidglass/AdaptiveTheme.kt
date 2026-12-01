@@ -47,7 +47,7 @@ class AdaptiveTheme {
         val clockTop = if (cfg.color == "auto") uiInk else AppConstants.parseHexColor(cfg.color, uiInk)
 
         val p = (cfg.clockOpacity / 100f).coerceIn(0f, 1f)
-        val shadowOp = if (p <= 0f) 0f else p * 0.24f
+        val shadowOp = if (cfg.clockGradient || p <= 0f) 0f else p * 0.24f
 
         val base = if (cfg.color == "auto") {
             if (light) Color.rgb(18, 24, 34) else Color.WHITE
@@ -58,8 +58,8 @@ class AdaptiveTheme {
         val bg = Color.green(base)
         val bb = Color.blue(base)
 
-        val tintTop: Int
-        val tintBot: Int
+        var tintTop: Int
+        var tintBot: Int
         when {
             p <= 0.001f -> {
                 tintTop = Color.TRANSPARENT
@@ -75,6 +75,17 @@ class AdaptiveTheme {
                 tintTop = Color.argb((a1 * 255f).roundToInt().coerceIn(0, 255), br, bg, bb)
                 tintBot = Color.argb((a2 * 255f).roundToInt().coerceIn(0, 255), br, bg, bb)
             }
+        }
+
+        if (cfg.clockGradient) {
+            // A real two-colour tint, shared by AGSL, CPU fallback and transition ghosts.
+            // Keep the chosen opacity uniform so the second endpoint does not disappear.
+            fun endpoint(hex: String): Int {
+                val c = AppConstants.parseHexColor(hex, Color.WHITE)
+                return ClockStyleMath.gradientTint(c, cfg.clockOpacity)
+            }
+            tintTop = endpoint(cfg.clockGradientStart)
+            tintBot = endpoint(cfg.clockGradientEnd)
         }
 
         return AdaptiveColors(

@@ -859,3 +859,38 @@ test('selected flashlight has a warm crystal disc and crisp contrasting torch de
   assert.ok(shortcut.includes('0xFFFFCB52.toInt()'));
   assert.ok(shortcut.includes('duration = 320L'));
 });
+
+test('stacked clock styles persist and invalidate every glyph and boot cache', () => {
+  const root = 'android/app/src/main/java/com/oclock/liquidglass/';
+  const state = readFileSync(root+'AppState.kt','utf8');
+  for (const key of ['clockLayout','clockAlignment','clockStretch','clockGradient','clockGradientStart','clockGradientEnd']) {
+    assert.ok(state.includes(`j.opt${key === 'clockGradient' ? 'Boolean' : 'String'}("${key}"`));
+    assert.ok(state.includes(`put("${key}", cfg.${key})`));
+  }
+  const glyph = readFileSync(root+'ClockGlyphRenderer.kt','utf8');
+  const layer = readFileSync(root+'ClockLayerView.kt','utf8');
+  assert.ok(glyph.includes('val key = "$stretchStyle|$ch|'));
+  assert.ok(glyph.includes('val fullKey = "v2|${cfg.clockAlignment}|${cfg.clockStretch}|'));
+  assert.ok(layer.includes('val bootKey = "v2|${cfg.clockLayout}|${cfg.clockAlignment}|${cfg.clockStretch}|'));
+  assert.ok(layer.includes('ClockStyleMath.timeLines('));
+  assert.ok(glyph.includes('ClockStyleMath.lineStart('));
+  const editor = readFileSync(root+'EditorSheetView.kt','utf8');
+  assert.ok(editor.includes('vararg labelTexts: String'));
+  assert.ok(editor.includes('cfg.clockGradientEnd = endpoint else cfg.clockGradientStart = endpoint'));
+  assert.ok(editor.includes('makeSeekBar(100, 420)'));
+  assert.ok(editor.includes('makeSeekBar(60, 200)'));
+});
+
+test('real bold fonts ship offline with their redistribution licenses', () => {
+  const root = 'android/app/src/main/assets/fonts/';
+  for (const font of ['anton','archivo_black','alfa_slab','bowlby','rubik_mono','russo']) {
+    const ttf = readFileSync(root+font+'.ttf');
+    assert.ok(ttf.length > 10000, `${font} is not a real bundled typeface`);
+    assert.equal(ttf.readUInt32BE(0), 0x00010000);
+    assert.ok(readFileSync(root+'licenses/'+font+'-OFL.txt','utf8').includes('SIL OPEN FONT LICENSE'));
+  }
+  const theme = readFileSync('android/app/src/main/java/com/oclock/liquidglass/AdaptiveTheme.kt','utf8');
+  assert.ok(theme.includes('tintTop = endpoint(cfg.clockGradientStart)'));
+  assert.ok(theme.includes('tintBot = endpoint(cfg.clockGradientEnd)'));
+  assert.ok(theme.includes('ClockStyleMath.gradientTint(c, cfg.clockOpacity)'));
+});

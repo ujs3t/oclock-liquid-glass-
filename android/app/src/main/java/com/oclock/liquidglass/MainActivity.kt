@@ -1224,6 +1224,8 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
         (clockContainer.layoutParams as FrameLayout.LayoutParams).topMargin =
             safeTopPx + ((if (isShortLandscape) 48f else 78f) + cfg.clockY).let { (it * dens).roundToInt() }
 
+        applyClockAlignment()
+
         val npLp = npCard.layoutParams as FrameLayout.LayoutParams
         if (isShortLandscape) {
             npLp.width = min((330f * dens).roundToInt(), (resources.displayMetrics.widthPixels * 0.46f).roundToInt())
@@ -3312,7 +3314,25 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
         }.also { mainHandler.postDelayed(it, 110L) }
     }
 
+    private fun applyClockAlignment() {
+        // Physical left/right are intentional, independent of the editor's Arabic locale.
+        val horizontal = when (cfg.clockAlignment) {
+            "left" -> Gravity.LEFT
+            "right" -> Gravity.RIGHT
+            else -> Gravity.CENTER_HORIZONTAL
+        }
+        for (view in listOf(clockView, clockGhostView)) {
+            val lp = view.layoutParams as FrameLayout.LayoutParams
+            val gravity = Gravity.TOP or horizontal
+            if (lp.gravity != gravity) {
+                lp.gravity = gravity
+                view.layoutParams = lp
+            }
+        }
+    }
+
     override fun onGeometryCommit() {
+        applyClockAlignment()
         store.save(cfg)
         scheduleClockRender(force = true)
     }

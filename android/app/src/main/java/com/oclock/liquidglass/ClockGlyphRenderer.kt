@@ -193,9 +193,10 @@ class ClockGlyphRenderer(context: Context) {
         sx: Float,
         sy: Float,
         ss: Float,
-        refMidRel: Float
+        refMidRel: Float,
+        stretchStyle: String
     ): StretchedGlyph? {
-        val key = "$ch|${"%.1f".format(fontPx)}|${"%.3f".format(sx)}|${"%.3f".format(sy)}|${"%.2f".format(ss)}|$fontId"
+        val key = "$stretchStyle|$ch|${"%.1f".format(fontPx)}|${"%.3f".format(sx)}|${"%.3f".format(sy)}|${"%.2f".format(ss)}|$fontId"
         synchronized(glyphCache) {
             glyphCache[key]?.let { return it }
         }
@@ -353,6 +354,12 @@ class ClockGlyphRenderer(context: Context) {
             }
         } else {
             for (r in 0 until g) localScale[r] = sy
+        }
+
+        when (stretchStyle) {
+            "linear" -> for (r in 0 until g) localScale[r] = sy
+            "middle" -> for (r in 0 until g) localScale[r] =
+                ClockStyleMath.middleStretch((r + 0.5f) / g, sy)
         }
 
         val cum = DoubleArray(g + 1)
@@ -574,7 +581,7 @@ class ClockGlyphRenderer(context: Context) {
 
         val pad = 20f
         val rawW = max(40f, maxLineW * cfg.sx)
-        val rawH = max(40f, lines.size * size * capRatio * cfg.sy)
+        val rawH = max(40f, (1f + (lines.size - 1) * 1.06f) * size * capRatio * cfg.sy)
         val fit = min(1f, min((maxW - pad * 2f) / rawW, (availableHDp - pad * 2f) / rawH))
         size *= max(0.1f, fit)
 
@@ -584,7 +591,7 @@ class ClockGlyphRenderer(context: Context) {
 
         val capH = size * capRatio
         val estWDp = ceil(max(40f, maxLineW * cfg.sx) + pad * 2f)
-        val estHDp = ceil(max(40f, lines.size * capH * cfg.sy) + pad * 2f)
+        val estHDp = ceil(max(40f, (1f + (lines.size - 1) * 1.06f) * capH * cfg.sy) + pad * 2f)
 
         val rawArea = max(1f, estWDp * estHDp)
         val maxArea = if (ssOverride != null) 600_000f else 1_900_000f
@@ -599,7 +606,7 @@ class ClockGlyphRenderer(context: Context) {
         }
 
         val minuteKey = lines.joinToString("|")
-        val fullKey = "${"%.2f".format(size)}|${"%.2f".format(ss)}|${cfg.font}|${cfg.sx}|${cfg.sy}|${cfg.tracking}|$minuteKey"
+        val fullKey = "v2|${cfg.clockAlignment}|${cfg.clockStretch}|${"%.2f".format(size)}|${"%.2f".format(ss)}|${cfg.font}|${cfg.sx}|${cfg.sy}|${cfg.tracking}|$minuteKey"
         return PreparedSpec(size, ss, capRatio, refMidRel, tf, maxLineW, estWDp, estHDp, pad, minuteKey, fullKey)
     }
 
@@ -827,7 +834,7 @@ class ClockGlyphRenderer(context: Context) {
             val advs = FloatArray(ln.length) { i -> probe.measureText(ln[i].toString()) }
             val totalW = advs.sum() + max(0, ln.length - 1) * cfg.tracking
             val lineCenterY = (li - (lines.size - 1) * 0.5f) * lineStep
-            var curX = -totalW * 0.5f
+            var curX = ClockStyleMath.lineStart(totalW, maxLineW, cfg.clockAlignment)
 
             for (i in ln.indices) {
                 val ch = ln[i]
@@ -854,7 +861,7 @@ class ClockGlyphRenderer(context: Context) {
                 }
 
                 if (ch in '0'..'9' && cfg.sy >= 1.03f) {
-                    val g = stretchDigitBitmap(ch, size, cfg.font, cfg.sx, cfg.sy, ss, refMidRel)
+                    val g = stretchDigitBitmap(ch, size, cfg.font, cfg.sx, cfg.sy, ss, refMidRel, cfg.clockStretch)
                     if (g != null) {
                         val gl = charCenterX - g.w * 0.5f + g.xCenterOffset
                         val gt = lineCenterY - g.h * 0.5f + g.yCenterRel
@@ -971,7 +978,7 @@ class ClockGlyphRenderer(context: Context) {
             ss = ss,
             sizeDp = size,
             textWDp = max(40f, maxLineW * cfg.sx),
-            textHDp = max(40f, lines.size * capH * cfg.sy),
+            textHDp = max(40f, (1f + (lines.size - 1) * 1.06f) * capH * cfg.sy),
             lineHDp = capH,
             padDp = pad * 2f,
             inkLeftDp = inkLeftDp,

@@ -32,7 +32,13 @@ enum class ClockFont(val id: String, val label: String, val assetPath: String?) 
     HEAVY("heavy", "Heavy", "fonts/ios_heavy.ttf"),
     BLACK("black", "Black", "fonts/black.ttf"),
     POSTER("poster", "Poster", "fonts/poster.ttf"),
-    BUBBLE("bubble", "Bubble", "fonts/bubble.ttf");
+    BUBBLE("bubble", "Bubble", "fonts/bubble.ttf"),
+    ANTON("anton", "Anton", "fonts/anton.ttf"),
+    ARCHIVO_BLACK("archivo_black", "Archivo Black", "fonts/archivo_black.ttf"),
+    ALFA_SLAB("alfa_slab", "Alfa Slab", "fonts/alfa_slab.ttf"),
+    BOWLBY("bowlby", "Bowlby", "fonts/bowlby.ttf"),
+    RUBIK_MONO("rubik_mono", "Rubik Mono", "fonts/rubik_mono.ttf"),
+    RUSSO("russo", "Russo", "fonts/russo.ttf");
 
     companion object {
         fun fromId(id: String?): ClockFont = entries.firstOrNull { it.id == id } ?: BEBAS
@@ -81,6 +87,12 @@ data class LockConfig(
     var hasCustomWall: Boolean = false,
     var hasCustomSubject: Boolean = false,
     var font: String = "bebas",
+    var clockLayout: String = "inline",
+    var clockAlignment: String = "center",
+    var clockStretch: String = "smart",
+    var clockGradient: Boolean = false,
+    var clockGradientStart: String = "#b3dfff",
+    var clockGradientEnd: String = "#a78bfa",
     var size: Float = 208f,
     var sx: Float = 1.0f,
     var sy: Float = 1.68f,
@@ -111,7 +123,12 @@ data class LockConfig(
     fun clamp() {
         size = size.coerceIn(56f, 420f)
         sx = sx.coerceIn(0.6f, 2.0f)
-        sy = sy.coerceIn(1.0f, 3.10f)
+        sy = sy.coerceIn(1.0f, 4.20f)
+        if (clockLayout !in listOf("inline", "stacked")) clockLayout = "inline"
+        if (clockAlignment !in listOf("left", "center", "right")) clockAlignment = "center"
+        if (clockStretch !in listOf("smart", "linear", "middle")) clockStretch = "smart"
+        if (!clockGradientStart.matches(Regex("#[0-9a-fA-F]{6}"))) clockGradientStart = "#b3dfff"
+        if (!clockGradientEnd.matches(Regex("#[0-9a-fA-F]{6}"))) clockGradientEnd = "#a78bfa"
         clockY = clockY.coerceIn(-20f, 80f)
         clockOpacity = clockOpacity.coerceIn(0, 100)
         innerOpacity = innerOpacity.coerceIn(0, 100)
@@ -226,6 +243,12 @@ class StateStore(context: Context) {
             cfg.hasCustomWall = j.optBoolean("hasCustomWall", false) && wallFile.exists()
             cfg.hasCustomSubject = j.optBoolean("hasCustomSubject", false) && subjectFile.exists()
             cfg.font = j.optString("font", cfg.font)
+            cfg.clockLayout = j.optString("clockLayout", cfg.clockLayout)
+            cfg.clockAlignment = j.optString("clockAlignment", cfg.clockAlignment)
+            cfg.clockStretch = j.optString("clockStretch", cfg.clockStretch)
+            cfg.clockGradient = j.optBoolean("clockGradient", cfg.clockGradient)
+            cfg.clockGradientStart = j.optString("clockGradientStart", cfg.clockGradientStart)
+            cfg.clockGradientEnd = j.optString("clockGradientEnd", cfg.clockGradientEnd)
             cfg.size = j.optDouble("size", cfg.size.toDouble()).toFloat()
             cfg.sx = j.optDouble("sx", cfg.sx.toDouble()).toFloat()
             cfg.sy = j.optDouble("sy", cfg.sy.toDouble()).toFloat()
@@ -266,6 +289,12 @@ class StateStore(context: Context) {
             put("hasCustomWall", cfg.hasCustomWall && wallFile.exists())
             put("hasCustomSubject", cfg.hasCustomSubject && subjectFile.exists())
             put("font", cfg.font)
+            put("clockLayout", cfg.clockLayout)
+            put("clockAlignment", cfg.clockAlignment)
+            put("clockStretch", cfg.clockStretch)
+            put("clockGradient", cfg.clockGradient)
+            put("clockGradientStart", cfg.clockGradientStart)
+            put("clockGradientEnd", cfg.clockGradientEnd)
             put("size", cfg.size.toDouble())
             put("sx", cfg.sx.toDouble())
             put("sy", cfg.sy.toDouble())
