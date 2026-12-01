@@ -1099,6 +1099,16 @@ class StatusBarView(context: Context) : FrameLayout(context) {
         (rightCluster.parent as? View)?.setOnClickListener { onTrigger() }
     }
 
+    fun enableAdaptiveInk(backdrop: LiquidGlassShaders.BackdropState) {
+        LocalAdaptiveInk(this, backdrop)
+            .bind(rightCluster) { ink -> if (uiInk != ink) applyTheme(ink, dndIcon.visibility == VISIBLE) }
+            .text(netText)
+            .bind(ccGrabberPill) { ink -> (ccGrabberPill.background as? GradientDrawable)?.let {
+                val color = (ink and 0x00ffffff) or (122 shl 24)
+                if (it.color?.defaultColor != color) it.setColor(color)
+            } }
+    }
+
     fun applyTheme(ink: Int, dndOn: Boolean) {
         uiInk = ink
         netText.setTextColor(ink)
@@ -1396,6 +1406,9 @@ class DndPillView(
         row.addView(moon)
         row.addView(text)
         addView(row)
+        LocalAdaptiveInk(this, backdrop).text(text).bind(moon) { ink ->
+            if (moon.imageTintList?.defaultColor != ink) moon.imageTintList = android.content.res.ColorStateList.valueOf(ink)
+        }
     }
 
     fun applyTheme(ink: Int, gBg: Int) {
@@ -1796,6 +1809,23 @@ class NowPlayingCardView(
 
         setTrack(currentTrack, null)
         updateControlIcons()
+        val localInk = LocalAdaptiveInk(this, backdrop)
+            .text(titleView).text(artistView, secondary = true)
+            .text(curTimeText, secondary = true).text(remTimeText, secondary = true)
+            .bind(scrubBar) { ink -> if (uiInk != ink) { uiInk = ink; scrubBar.invalidate() } }
+        for (button in listOf(starBtn, prevBtn, playBtn, nextBtn, airBtn)) {
+            localInk.bind(button) { ink ->
+                val color = if (button === starBtn && starred) 0xFFFFD60A.toInt() else ink
+                if (button.imageTintList?.defaultColor != color) {
+                    button.imageTintList = android.content.res.ColorStateList.valueOf(color)
+                }
+            }
+        }
+        eqBars.forEach { bar -> localInk.bind(bar) { ink ->
+            (bar.background as? GradientDrawable)?.let {
+                if (it.color?.defaultColor != ink) it.setColor(ink)
+            }
+        } }
     }
 
     fun setTrack(track: TrackInfo, customArt: Bitmap?) {

@@ -453,6 +453,16 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
         }
         perf.start()
 
+        // Every transparent region chooses ink from its own backdrop, not a global wall average.
+        phoneShell.setTag(R.id.adaptive_ink_root, true)
+        statusBar.enableAdaptiveInk(backdrop)
+        LocalAdaptiveInk(phoneShell, backdrop)
+            .text(dateText).text(wxText)
+            .bind(shLeft) { ink -> if (shLeft.uiInk != ink) { shLeft.uiInk = ink; shLeft.invalidate() } }
+            .bind(shRight) { ink -> if (shRight.uiInk != ink) { shRight.uiInk = ink; shRight.invalidate() } }
+            .bind(homeBar) { ink -> (homeBar.background as? GradientDrawable)?.let {
+                if (it.color?.defaultColor != ink) it.setColor(ink)
+            } }
         val initCols = adaptive.samplePresetDefaults(cfg)
         applyThemeColors(initCols)
         applyToggles()

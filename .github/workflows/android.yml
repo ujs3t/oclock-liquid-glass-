@@ -32,7 +32,7 @@ jobs:
         working-directory: android
         run: |
           set -o pipefail
-          gradle --no-daemon :app:assembleDebug :app:lintDebug 2>&1 | tee build-log.txt
+          gradle --no-daemon :app:testDebugUnitTest :app:assembleDebug :app:lintDebug 2>&1 | tee build-log.txt
       - name: Verify APK signature, alignment and manifest
         run: |
           APK="android/app/build/outputs/apk/debug/app-debug.apk"

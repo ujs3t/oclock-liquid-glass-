@@ -722,3 +722,26 @@ test('pure native Kotlin Liquid Glass engine and UI parity stay intact', () => {
   assert.ok(html.includes('maxSyAtSize'));
   assert.ok(html.includes('stretchDigitBitmap'));
 });
+
+test('local adaptive ink covers notifications, media and shortcuts without recoloring app logos', () => {
+  const dir = 'android/app/src/main/java/com/oclock/liquidglass/';
+  const policy = readFileSync(dir + 'InkContrast.kt', 'utf8');
+  assert.ok(policy.includes('pow(2.4)'), 'contrast must use linear-light luminance');
+  assert.ok(policy.includes('1.20'), 'keep hysteresis around the switching boundary');
+  const local = readFileSync(dir + 'LocalAdaptiveInk.kt', 'utf8');
+  for (const token of ['node.matrix.mapRect(bounds)', 'blurredScaleX', 'compositedBitmap', 'getLineLeft',
+    'removeOnPreDrawListener', 'postInvalidateDelayed(80L)', 'duration = 180L']) assert.ok(local.includes(token), token);
+  assert.ok(!local.includes('createBitmap'), 'do not allocate screenshots while scrolling');
+  for (const file of ['NotificationCenterView.kt', 'NotificationShadeOverlayView.kt']) {
+    const code = readFileSync(dir + file, 'utf8');
+    assert.ok(code.includes('.text(titleText).text(bodyText, secondary = true).text(timeText, secondary = true)'));
+    assert.ok(!code.includes('.bind(iconView)'), 'brand app icons must keep their original colors');
+    assert.ok(!code.includes('.text(countBadge)'), 'badge has its own solid light background');
+  }
+  const views = readFileSync(dir + 'LiquidGlassViews.kt', 'utf8');
+  assert.ok(views.includes('.text(titleView).text(artistView, secondary = true)'));
+  assert.ok(views.includes('button === starBtn && starred'), 'preserve selected star accent');
+  const main = readFileSync(dir + 'MainActivity.kt', 'utf8');
+  assert.ok(main.includes('.bind(shLeft)') && main.includes('.bind(shRight)'));
+  assert.ok(main.includes('.text(dateText).text(wxText)'));
+});
