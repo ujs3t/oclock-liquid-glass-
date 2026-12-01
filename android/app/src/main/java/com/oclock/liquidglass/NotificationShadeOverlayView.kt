@@ -728,6 +728,15 @@ class NotificationShadeOverlayView(
                 }
                 applyTheme(cardInkColor, cardDimColor, glassBgColor)
             }
+            if (!clearingCascade && card.isDismissing) {
+                // A system app may repost an item while clear-all is completing.
+                card.animate().cancel()
+                card.isDismissing = false
+                card.setLayerType(LAYER_TYPE_NONE, null)
+                card.translationX = 0f
+                card.rotation = 0f
+                card.rotationY = 0f
+            }
             if (card.item != item) card.bind(item, hub)
             if (cardList.getChildAt(idx) !== card) {
                 if (card.parent === cardList) cardList.removeView(card)
@@ -1187,7 +1196,7 @@ class NotificationShadeOverlayView(
     }
 
     private fun runClearCascade() {
-        if (clearingCascade || cardViews.isEmpty()) return
+        if (clearingCascade || cardViews.none { it.item?.isDismissible == true }) return
         clearingCascade = true
         pendingEmptyPop = true
 
@@ -1209,6 +1218,7 @@ class NotificationShadeOverlayView(
         var maxDelay = 0L
         for ((i, index) in visibleRange.withIndex()) {
             val card = cardViews[index]
+            if (card.item?.isDismissible != true) continue
             val delay = (i * 36L).coerceAtMost(180L)
             if (delay > maxDelay) maxDelay = delay
             card.isDismissing = true
@@ -1231,6 +1241,12 @@ class NotificationShadeOverlayView(
         postDelayed({
             if (clearingCascade) {
                 clearingCascade = false
+                clearAllBtn.animate().cancel()
+                clearAllBtn.rotation = 0f
+                clearAllBtn.scaleX = 1f
+                clearAllBtn.scaleY = 1f
+                clearAllBtn.alpha = 1f
+                clearAllBtn.setLayerType(LAYER_TYPE_NONE, null)
                 onClearAll()
             }
         }, maxDelay + 280L)

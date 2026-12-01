@@ -784,6 +784,7 @@ test('notification shade keeps empty glass live and bounds scroll work to the vi
   assert.ok(reconcile.includes('if (card.item != item) card.bind(item, hub)'));
   const clear = shade.slice(shade.indexOf('private fun runClearCascade'), shade.indexOf('override fun onInterceptTouchEvent'));
   assert.ok(clear.includes('visibleCardRange(0f)'));
+  assert.ok(clear.includes('if (card.item?.isDismissible != true) continue'), 'ongoing notifications must not disappear during clear-all');
   assert.ok(!clear.includes('ArrayList(cardViews)'));
   const glass = readFileSync(dir + 'LiquidGlassViews.kt', 'utf8');
   assert.ok(glass.includes('by lazy(LazyThreadSafetyMode.NONE)'));
