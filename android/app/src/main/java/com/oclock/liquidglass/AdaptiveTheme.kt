@@ -9,6 +9,7 @@ data class AdaptiveColors(
     val uiInk: Int,
     val uiDim: Int,
     val glassBg: Int,
+    val uiShadowColor: Int,
     val clockTop: Int,
     val clockTintTop: Int,
     val clockTintBot: Int,
@@ -17,44 +18,31 @@ data class AdaptiveColors(
 )
 
 class AdaptiveTheme {
-    private var lastLight: Boolean? = null
-    private var sampledKey: String = ""
+    private val inkCache = WallpaperInkCache()
 
     fun samplePresetDefaults(cfg: LockConfig): AdaptiveColors {
-        val light = cfg.wall == "daylight"
-        return buildColors(light, cfg)
+        return buildColors(InkContrast.Decision(cfg.wall != "daylight", false), cfg)
     }
 
     fun sample(wallKey: String, bmp: Bitmap, cfg: LockConfig): AdaptiveColors {
-        if (sampledKey != wallKey || lastLight == null) {
-            val tiny = Bitmap.createScaledBitmap(bmp, 24, 24, true)
-            val px = IntArray(24 * 24)
-            tiny.getPixels(px, 0, 24, 0, 0, 24, 24)
+        // This cache depends ONLY on wallpaper identity. Scrolling, zooming, clock edits,
+        // notification arrival and opening panels must never change foreground polarity.
+        val decision = inkCache.forWallpaper(wallKey) {
+            val tiny = Bitmap.createScaledBitmap(bmp, 32, 32, true)
+            val pixels = IntArray(32 * 32)
+            tiny.getPixels(pixels, 0, 32, 0, 0, 32, 32)
             if (tiny !== bmp) tiny.recycle()
-
-            var lum = 0.0
-            for (c in px) {
-                val r = Color.red(c) / 255.0
-                val g = Color.green(c) / 255.0
-                val b = Color.blue(c) / 255.0
-                lum += 0.2126 * r + 0.7152 * g + 0.0722 * b
-            }
-            lum /= px.size
-            lastLight = when {
-                lastLight == null -> lum > 0.52
-                lastLight == false && lum > 0.56 -> true
-                lastLight == true && lum < 0.44 -> false
-                else -> lastLight
-            }
-            sampledKey = wallKey
+            pixels
         }
-
-        return buildColors(lastLight ?: false, cfg)
+        return buildColors(decision, cfg)
     }
 
-    private fun buildColors(light: Boolean, cfg: LockConfig): AdaptiveColors {
-        val uiInk = if (light) 0xFF12151C.toInt() else Color.WHITE
-        val uiDim = if (light) Color.argb(173, 18, 21, 28) else Color.argb(189, 255, 255, 255)
+    private fun buildColors(decision: InkContrast.Decision, cfg: LockConfig): AdaptiveColors {
+        val light = !decision.white
+        val uiInk = if (light) Color.BLACK else Color.WHITE
+        val uiDim = uiInk // Keep secondary text opaque instead of losing it on mixed photos.
+        val uiShadow = if (!decision.needsShadow) Color.TRANSPARENT
+            else if (decision.white) 0xD9000000.toInt() else 0xD9FFFFFF.toInt()
         val glassBg = if (light) Color.argb(20, 255, 255, 255) else Color.argb(10, 255, 255, 255)
         val clockTop = if (cfg.color == "auto") uiInk else AppConstants.parseHexColor(cfg.color, uiInk)
 
@@ -94,6 +82,7 @@ class AdaptiveTheme {
             uiInk = uiInk,
             uiDim = uiDim,
             glassBg = glassBg,
+            uiShadowColor = uiShadow,
             clockTop = clockTop,
             clockTintTop = tintTop,
             clockTintBot = tintBot,

@@ -363,9 +363,6 @@ class NotificationShadeOverlayView(
                 runClearCascade()
             }
         }
-        LocalAdaptiveInk(this, backdrop, blurred = true, overlay = { inkScrimColor() })
-            .text(shadeTimeTv).text(shadeAmPmTv, secondary = true)
-            .text(shadeDateTv).text(titleLabelTv)
         titleBarRow.addView(titleLabelTv)
         titleBarRow.addView(clearAllBtn)
         scrollBody.addView(titleBarRow)
@@ -475,12 +472,6 @@ class NotificationShadeOverlayView(
         refreshGlass()
     }
 
-    private fun inkScrimColor(): Int {
-        if (modalOnlyMode) return Color.TRANSPARENT
-        val a = ((if (palette.isLightWall) 118 else 104) * backdropScrimView.alpha).roundToInt()
-        return Color.argb(a, Color.red(palette.scrimColor), Color.green(palette.scrimColor), Color.blue(palette.scrimColor))
-    }
-
     fun applyTheme(ink: Int, dim: Int, gBg: Int) {
         cardInkColor = ink
         cardDimColor = dim
@@ -504,6 +495,7 @@ class NotificationShadeOverlayView(
         emptyCard.applyTheme(ink, dim, gBg)
         for (c in cardViews) c.applyTheme(ink, dim, gBg)
         expandedModal.applyTheme(ink, dim, gBg)
+        WallpaperInk.applyTextTree(this)
         backdropScrimView.invalidate()
         invalidate()
     }
@@ -1585,11 +1577,6 @@ class NotificationShadeOverlayView(
             strokeWidth = 2.0f * dens
         }
         private var uiInk = Color.WHITE
-        init {
-            LocalAdaptiveInk(this, backdrop, blurred = true, overlay = { gBg }).bind { ink ->
-                if (uiInk != ink) { uiInk = ink; invalidate() }
-            }
-        }
         private var gBg = glassBgColor
         private val tmpLoc = IntArray(2)
         private val hostLoc = IntArray(2)
@@ -1655,7 +1642,6 @@ class NotificationShadeOverlayView(
                 layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT, Gravity.CENTER)
             }
             addView(labelTv)
-            LocalAdaptiveInk(this, backdrop, blurred = true, overlay = { gBg }).text(labelTv)
         }
 
         override fun hasOverlappingRendering(): Boolean = false
@@ -1734,8 +1720,6 @@ class NotificationShadeOverlayView(
             col.addView(labelTv)
             col.addView(subTv)
             addView(col)
-            LocalAdaptiveInk(this, backdrop, blurred = true, overlay = { gBg })
-                .text(labelTv).text(subTv, secondary = true)
         }
 
         fun playEmptyPopIn() {
@@ -1943,8 +1927,6 @@ class NotificationShadeOverlayView(
             row.addView(meta)
             row.addView(timeText)
             addView(row)
-            LocalAdaptiveInk(this, backdrop, blurred = true, overlay = { glassBg })
-                .text(titleText).text(bodyText, secondary = true).text(timeText, secondary = true)
         }
 
         override fun onDetachedFromWindow() {
@@ -1978,6 +1960,7 @@ class NotificationShadeOverlayView(
             titleText.setShadowLayer(1.5f * dens, 0f, 0.75f * dens, tSh)
             bodyText.setShadowLayer(1.3f * dens, 0f, 0.65f * dens, bSh)
             timeText.setShadowLayer(1.2f * dens, 0f, 0.6f * dens, bSh)
+            WallpaperInk.applyTextTree(this)
             invalidate()
         }
 
@@ -2666,8 +2649,6 @@ class NotificationShadeOverlayView(
                 col.addView(titleTv)
                 col.addView(bodyTv)
                 addView(col)
-                LocalAdaptiveInk(this, backdrop, blurred = true, overlay = { gBg })
-                    .text(appNameTv).text(titleTv).text(bodyTv, secondary = true).text(timeTv, secondary = true)
 
                 setOnClickListener {
                     val cur = activeItem ?: return@setOnClickListener
@@ -2693,6 +2674,7 @@ class NotificationShadeOverlayView(
                 titleTv.setTextColor(ink)
                 bodyTv.setTextColor(dim)
                 timeTv.setTextColor(Color.argb(192, Color.red(ink), Color.green(ink), Color.blue(ink)))
+                WallpaperInk.applyTextTree(this)
                 invalidate()
             }
 
@@ -2818,9 +2800,6 @@ class NotificationShadeOverlayView(
                 addView(muteRow)
                 addView(divider)
                 addView(closeRow)
-                LocalAdaptiveInk(this, backdrop, blurred = true, overlay = { gBg })
-                    .text(muteSubTv, secondary = true).text(closeTitleTv)
-                    .bind(closeIcon) { ink -> closeIcon.setTintColor(ink) }
             }
 
             fun bind(n: LockNotification) {
@@ -2832,6 +2811,7 @@ class NotificationShadeOverlayView(
                 muteSubTv.setTextColor(dim)
                 closeTitleTv.setTextColor(ink)
                 closeIcon.setTintColor(ink)
+                WallpaperInk.applyTextTree(this)
                 invalidate()
             }
 
@@ -2856,7 +2836,7 @@ class NotificationShadeOverlayView(
             private val bellPath = Path()
 
             fun setTintColor(col: Int) {
-                if (!isMute && p.color != col) {
+                if (!isMute) {
                     p.color = col
                     invalidate()
                 }

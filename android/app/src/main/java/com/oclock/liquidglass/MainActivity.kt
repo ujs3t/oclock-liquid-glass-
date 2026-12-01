@@ -453,16 +453,6 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
         }
         perf.start()
 
-        // Every transparent region chooses ink from its own backdrop, not a global wall average.
-        phoneShell.setTag(R.id.adaptive_ink_root, true)
-        statusBar.enableAdaptiveInk(backdrop)
-        LocalAdaptiveInk(phoneShell, backdrop)
-            .text(dateText).text(wxText)
-            .bind(shLeft) { ink -> if (shLeft.uiInk != ink) { shLeft.uiInk = ink; shLeft.invalidate() } }
-            .bind(shRight) { ink -> if (shRight.uiInk != ink) { shRight.uiInk = ink; shRight.invalidate() } }
-            .bind(homeBar) { ink -> (homeBar.background as? GradientDrawable)?.let {
-                if (it.color?.defaultColor != ink) it.setColor(ink)
-            } }
         val initCols = adaptive.samplePresetDefaults(cfg)
         applyThemeColors(initCols)
         applyToggles()
@@ -2061,6 +2051,7 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
 
     private fun applyThemeColors(cols: AdaptiveColors) {
         currentColors = cols
+        WallpaperInk.setTheme(cols)
         clockView.colors = cols
         clockView.config = cfg
         dateText.setTextColor(cols.uiInk)
@@ -2075,6 +2066,10 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
         dndPill.applyTheme(cols.uiInk, cols.glassBg)
         shLeft.uiInk = cols.uiInk; shLeft.glassBg = cols.glassBg; shLeft.invalidate()
         shRight.uiInk = cols.uiInk; shRight.glassBg = cols.glassBg; shRight.invalidate()
+        // Style fixed wallpaper-wide ink only when applying the theme, never on draw/scroll.
+        listOf<View>(dateText, wxText, statusBar, npCard, dndPill).forEach { WallpaperInk.applyTextTree(it) }
+        if (::notificationCenter.isInitialized) WallpaperInk.applyTextTree(notificationCenter)
+        if (::notifShadeOverlay.isInitialized) WallpaperInk.applyTextTree(notifShadeOverlay)
     }
 
     private fun runSmartWallpaperHarmony(
@@ -2276,6 +2271,7 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
         dndPill.invalidate()
         shLeft.invalidate()
         shRight.invalidate()
+        if (::editorSheet.isInitialized && editorSheet.isOpen) editorSheet.refreshGlass()
         if (::controlCenterOverlay.isInitialized && controlCenterOverlay.progress > 0.01f) {
             controlCenterOverlay.refreshGlass()
         }

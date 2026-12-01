@@ -187,6 +187,7 @@ class EditorSheetView(
     private var springLastNs = 0L
     private var isDraggingSheet = false
     private val tmpVisRect = Rect()
+    private val shellOriginPoint = FloatArray(2)
     private val crossSlideEase = PathInterpolator(0.22f, 1f, 0.36f, 1f)
     private var lastOutlineMorphTop = -1f
     private var lastSyncedToneHue = -999f
@@ -450,17 +451,20 @@ class EditorSheetView(
 
     private fun computeShellOrigin(view: View): Pair<Float, Float> {
         val rootShell = getRootShell()
-        val bakeResting = sheetCard.layerType == View.LAYER_TYPE_HARDWARE && !sheetClosing
-        var ox = view.x
-        var oy = if (view === sheetCard && bakeResting) view.top.toFloat() else view.y
-        var p = view.parent as? View
-        while (p != null && p !== rootShell) {
-            ox += p.x - p.scrollX
-            val py = if (p === sheetCard && bakeResting) p.top.toFloat() else p.y
-            oy += py - p.scrollY
-            p = p.parent as? View
+        // Map the live origin through every translated/scaled/scrolled ancestor.
+        // Never bake the resting position into a hardware snapshot during a spring.
+        val point = shellOriginPoint
+        point[0] = 0f
+        point[1] = 0f
+        var node = view
+        while (node !== rootShell) {
+            node.matrix.mapPoints(point)
+            val parent = node.parent as? View ?: break
+            point[0] += node.left - parent.scrollX
+            point[1] += node.top - parent.scrollY
+            node = parent
         }
-        return ox to oy
+        return point[0] to point[1]
     }
 
     private fun invalidateVisibleGlass(v: View) {
@@ -493,12 +497,9 @@ class EditorSheetView(
             scrollHost.translationY = morphTopPx
         }
 
-        val isSliding = sheetClosing || isDraggingSheet || abs(sheetSlideY) > 0.5f
-        if (isSliding) {
-            if (sheetCard.layerType != View.LAYER_TYPE_HARDWARE) {
-                sheetCard.setLayerType(View.LAYER_TYPE_HARDWARE, null)
-            }
-        } else if (sheetCard.layerType != View.LAYER_TYPE_NONE) {
+        // Keep AGSL-backed children live during drag, open/close and height morph.
+        // A hardware layer caches their old backdrop until the gesture finishes.
+        if (sheetCard.layerType != View.LAYER_TYPE_NONE) {
             sheetCard.setLayerType(View.LAYER_TYPE_NONE, null)
         }
 
@@ -510,11 +511,8 @@ class EditorSheetView(
         val slideFade = (1f - (sheetSlideY / (visH * 0.78f)).coerceIn(0f, 1f)).let { it * it }
         sheetCard.alpha = if (sheetClosing || sheetSlideY > 0.5f) slideFade else 1f
 
-        if (!isSliding && morphChanged) {
-            sheetCard.invalidate()
-            switchModeBtn.invalidate()
-            doneBtn.invalidate()
-        }
+        // Includes nested chips/cards, not only the outer sheet and header.
+        invalidateVisibleGlass(sheetCard)
     }
 
     private fun startSheetSpring() {
@@ -2949,7 +2947,7 @@ class EditorSheetView(
             .translationX(-shift)
             .setDuration(155L)
             .setInterpolator(DecelerateInterpolator(1.4f))
-            .withLayer()
+            .setUpdateListener { invalidateVisibleGlass(outScroll) }
             .withEndAction {
                 if (currentMode != mode) return@withEndAction
                 outScroll.visibility = INVISIBLE
@@ -2966,7 +2964,7 @@ class EditorSheetView(
             .translationX(0f)
             .setDuration(235L)
             .setInterpolator(crossSlideEase)
-            .withLayer()
+            .setUpdateListener { invalidateVisibleGlass(inScroll) }
             .withEndAction {
                 if (currentMode == mode) invalidateVisibleGlass(inScroll)
             }

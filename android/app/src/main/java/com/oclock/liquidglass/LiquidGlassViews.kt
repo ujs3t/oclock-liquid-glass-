@@ -159,7 +159,7 @@ class LiquidGlassCardHelper(
             val bh = max(16, if (fullRes) localH.roundToInt() else (localH / 2f).roundToInt())
             val cpuShadow = max(max(shadowOverride, innerOverride * 0.85f), clockInnerOp * 0.65f)
             val srcId = if (blurBmp != null) 2 else if (backdrop.compositedBitmap != null) 1 else 0
-            val key = "$srcId|${originX.roundToInt()}|${originY.roundToInt()}|$bw|$bh|${radiusPx.roundToInt()}|$glassBgColor|${(cpuShadow * 100).roundToInt()}|${thickPxOverride.roundToInt()}|${(backdrop.wallScaleX * 100).roundToInt()}"
+            val key = "${wall.generationId}|$srcId|${originX.roundToInt()}|${originY.roundToInt()}|$bw|$bh|${radiusPx.roundToInt()}|$glassBgColor|${(cpuShadow * 100).roundToInt()}|${thickPxOverride.roundToInt()}|${(backdrop.wallScaleX * 100).roundToInt()}"
             var out = cpuBmp?.takeIf { it.width == bw && it.height == bh }
             if (out == null || cpuKey != key) {
                 if (out == null) {
@@ -1099,16 +1099,6 @@ class StatusBarView(context: Context) : FrameLayout(context) {
         (rightCluster.parent as? View)?.setOnClickListener { onTrigger() }
     }
 
-    fun enableAdaptiveInk(backdrop: LiquidGlassShaders.BackdropState) {
-        LocalAdaptiveInk(this, backdrop)
-            .bind(rightCluster) { ink -> if (uiInk != ink) applyTheme(ink, dndIcon.visibility == VISIBLE) }
-            .text(netText)
-            .bind(ccGrabberPill) { ink -> (ccGrabberPill.background as? GradientDrawable)?.let {
-                val color = (ink and 0x00ffffff) or (122 shl 24)
-                if (it.color?.defaultColor != color) it.setColor(color)
-            } }
-    }
-
     fun applyTheme(ink: Int, dndOn: Boolean) {
         uiInk = ink
         netText.setTextColor(ink)
@@ -1126,6 +1116,7 @@ class StatusBarView(context: Context) : FrameLayout(context) {
         updateBattery(batteryLevel, isCharging)
         sigBars.invalidate()
         wifiIcon.invalidate()
+        WallpaperInk.applyTextTree(this)
     }
 
     fun updateNetwork(label: String, wifi: Boolean, offline: Boolean) {
@@ -1307,6 +1298,10 @@ class ShortcutCircleButton(
         val parentV = parent as? View
         val ox = (parentV?.x ?: 0f) + x
         val oy = (parentV?.y ?: 0f) + y
+        val halo = WallpaperInk.shadowColor
+        val haloRadius = if (halo == Color.TRANSPARENT) 0f else 1.6f * dens
+        strokePaint.setShadowLayer(haloRadius, 0f, 0f, halo)
+        iconPaint.setShadowLayer(haloRadius, 0f, 0f, halo)
         val tint = if (uiInk == Color.WHITE) crystalGlassTintDark else crystalGlassTintLight
         glassHelper.draw(this, canvas, tint, ox, oy)
 
@@ -1406,9 +1401,6 @@ class DndPillView(
         row.addView(moon)
         row.addView(text)
         addView(row)
-        LocalAdaptiveInk(this, backdrop).text(text).bind(moon) { ink ->
-            if (moon.imageTintList?.defaultColor != ink) moon.imageTintList = android.content.res.ColorStateList.valueOf(ink)
-        }
     }
 
     fun applyTheme(ink: Int, gBg: Int) {
@@ -1809,23 +1801,6 @@ class NowPlayingCardView(
 
         setTrack(currentTrack, null)
         updateControlIcons()
-        val localInk = LocalAdaptiveInk(this, backdrop)
-            .text(titleView).text(artistView, secondary = true)
-            .text(curTimeText, secondary = true).text(remTimeText, secondary = true)
-            .bind(scrubBar) { ink -> if (uiInk != ink) { uiInk = ink; scrubBar.invalidate() } }
-        for (button in listOf(starBtn, prevBtn, playBtn, nextBtn, airBtn)) {
-            localInk.bind(button) { ink ->
-                val color = if (button === starBtn && starred) 0xFFFFD60A.toInt() else ink
-                if (button.imageTintList?.defaultColor != color) {
-                    button.imageTintList = android.content.res.ColorStateList.valueOf(color)
-                }
-            }
-        }
-        eqBars.forEach { bar -> localInk.bind(bar) { ink ->
-            (bar.background as? GradientDrawable)?.let {
-                if (it.color?.defaultColor != ink) it.setColor(ink)
-            }
-        } }
     }
 
     fun setTrack(track: TrackInfo, customArt: Bitmap?) {
@@ -1942,6 +1917,7 @@ class NowPlayingCardView(
         artistView.setShadowLayer(4.0f * dens, 0f, 0.9f * dens, subShadow)
         curTimeText.setShadowLayer(3.5f * dens, 0f, 0.8f * dens, timeShadow)
         remTimeText.setShadowLayer(3.5f * dens, 0f, 0.8f * dens, timeShadow)
+        WallpaperInk.applyTextTree(this)
         eqBars.forEach { (it.background as? GradientDrawable)?.setColor(ink) }
         updateControlIcons()
         scrubBar.invalidate()

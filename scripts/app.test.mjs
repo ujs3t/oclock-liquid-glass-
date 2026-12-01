@@ -423,18 +423,18 @@ test('pure native Kotlin Liquid Glass engine and UI parity stay intact', () => {
   assert.ok(perfKt.includes('oclock.liquidglass.perf.v1'));
   assert.ok(perfKt.includes('MediaStore.Downloads'));
 
-  // Sheet smoothness & visual-parity optimizations (zero frame drops during open/switch/scroll)
+  // Editor glass remains live while preserving full-quality optics and cached gradients.
   assert.ok(shadersKt.includes('uPreBlurred'));
   assert.ok(shadersKt.includes('bool nearEdge = dd > -2.5'));
   assert.ok(shadersKt.includes('lastZoomWall'));
-  assert.ok(sheetKt.includes('View.LAYER_TYPE_HARDWARE'));
+  assert.ok(!sheetKt.includes('setLayerType(View.LAYER_TYPE_HARDWARE'));
   assert.ok(sheetKt.includes('wallScrollView.visibility = INVISIBLE'));
   assert.ok(sheetKt.includes('clockScrollView.visibility = INVISIBLE'));
   assert.ok(sheetKt.includes('hueTrackGrad'));
   assert.ok(sheetKt.includes('toneTrackGrad'));
   assert.ok(sheetKt.includes('opacityTrackGrad'));
   assert.ok(sheetKt.includes('onScrollOrRubber = { invalidateVisibleGlass(clockBody) }'));
-  assert.ok(!sheetKt.includes('setUpdateListener { invalidateVisibleGlass(inScroll) }'));
+  assert.ok(sheetKt.includes('setUpdateListener { invalidateVisibleGlass(inScroll) }'));
   assert.ok(mainKt.includes('lastClockShaderLift'));
   assert.ok(mainKt.includes('needChromeShaderRefresh'));
 
@@ -723,25 +723,40 @@ test('pure native Kotlin Liquid Glass engine and UI parity stay intact', () => {
   assert.ok(html.includes('stretchDigitBitmap'));
 });
 
-test('local adaptive ink covers notifications, media and shortcuts without recoloring app logos', () => {
+test('wallpaper-wide ink is fixed until the wallpaper changes', () => {
   const dir = 'android/app/src/main/java/com/oclock/liquidglass/';
+  assert.ok(!existsSync(dir + 'LocalAdaptiveInk.kt'), 'no position-dependent foreground observers');
+  const theme = readFileSync(dir + 'AdaptiveTheme.kt', 'utf8');
+  assert.ok(theme.includes('inkCache.forWallpaper(wallKey)'));
+  assert.ok(theme.includes('val uiDim = uiInk'), 'secondary text stays fully readable');
+  assert.ok(theme.includes('decision.needsShadow'));
   const policy = readFileSync(dir + 'InkContrast.kt', 'utf8');
-  assert.ok(policy.includes('pow(2.4)'), 'contrast must use linear-light luminance');
-  assert.ok(policy.includes('1.20'), 'keep hysteresis around the switching boundary');
-  const local = readFileSync(dir + 'LocalAdaptiveInk.kt', 'utf8');
-  for (const token of ['node.matrix.mapRect(bounds)', 'blurredScaleX', 'compositedBitmap', 'getLineLeft',
-    'removeOnPreDrawListener', 'postInvalidateDelayed(80L)', 'duration = 180L']) assert.ok(local.includes(token), token);
-  assert.ok(!local.includes('createBitmap'), 'do not allocate screenshots while scrolling');
-  for (const file of ['NotificationCenterView.kt', 'NotificationShadeOverlayView.kt']) {
-    const code = readFileSync(dir + file, 'utf8');
-    assert.ok(code.includes('.text(titleText).text(bodyText, secondary = true).text(timeText, secondary = true)'));
-    assert.ok(!code.includes('.bind(iconView)'), 'brand app icons must keep their original colors');
-    assert.ok(!code.includes('.text(countBadge)'), 'badge has its own solid light background');
-  }
+  assert.ok(policy.includes('pow(2.4)'));
+  assert.ok(!policy.includes('previous:'), 'a previous wallpaper must not bias the decision');
+  const styling = readFileSync(dir + 'WallpaperInk.kt', 'utf8');
+  assert.ok(styling.includes('solidBadge'), 'preserve solid app count badges');
+  assert.ok(!styling.includes('ImageView'), 'keep app logos and selected icon accents intact');
+  assert.ok(!styling.includes('OnPreDraw') && !styling.includes('postDelayed'));
+  const lerp = readFileSync(dir + 'WallpaperThemeAI.kt', 'utf8');
+  assert.ok(lerp.includes('uiInk = b.uiInk'), 'clock style animation cannot animate foreground polarity');
+});
+
+test('editor glass tracks live motion instead of refreshing only after animations', () => {
+  const dir = 'android/app/src/main/java/com/oclock/liquidglass/';
+  const editor = readFileSync(dir + 'EditorSheetView.kt', 'utf8');
+  assert.ok(!editor.includes('bakeResting'));
+  assert.ok(!editor.includes('.withLayer()'));
+  assert.ok(!editor.includes('setLayerType(View.LAYER_TYPE_HARDWARE'));
+  assert.ok(editor.includes('node.matrix.mapPoints(point)'));
+  assert.ok(editor.includes('.setUpdateListener { invalidateVisibleGlass(inScroll) }'));
+  assert.ok(editor.includes('.setUpdateListener { invalidateVisibleGlass(outScroll) }'));
+  assert.ok(editor.includes('invalidateVisibleGlass(sheetCard)'));
+  const shaders = readFileSync(dir + 'LiquidGlassShaders.kt', 'utf8');
+  assert.ok(shaders.includes('lastSubjectGeneration != subjectGeneration'));
+  assert.ok(shaders.includes('blurredBitmap = null'));
   const views = readFileSync(dir + 'LiquidGlassViews.kt', 'utf8');
-  assert.ok(views.includes('.text(titleView).text(artistView, secondary = true)'));
-  assert.ok(views.includes('button === starBtn && starred'), 'preserve selected star accent');
+  assert.ok(views.includes('val key = "${wall.generationId}|'), 'CPU glass cache includes source content identity');
   const main = readFileSync(dir + 'MainActivity.kt', 'utf8');
-  assert.ok(main.includes('.bind(shLeft)') && main.includes('.bind(shRight)'));
-  assert.ok(main.includes('.text(dateText).text(wxText)'));
+  const refresh = main.slice(main.indexOf('private fun refreshAllGlass()'), main.indexOf('private fun estimatedShellWidthDp()'));
+  assert.ok(refresh.includes('editorSheet.refreshGlass()'));
 });

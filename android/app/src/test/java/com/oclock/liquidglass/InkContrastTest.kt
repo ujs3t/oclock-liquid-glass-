@@ -4,7 +4,7 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class InkContrastTest {
-    private fun solid(color: Int) = DoubleArray(21) { InkContrast.luminance(color) }
+    private fun solid(color: Int) = IntArray(1024) { color }
 
     @Test fun linearLightNotGammaEncodedBrightness() {
         assertEquals(0.0, InkContrast.luminance(0xFF000000.toInt()), 0.00001)
@@ -12,40 +12,42 @@ class InkContrastTest {
         assertEquals(0.21586, InkContrast.luminance(0xFF808080.toInt()), 0.0001)
     }
 
-    @Test fun darkAndLightRegionsOfTheSamePhotoChooseOppositeInk() {
-        // Regression: the cream ceiling must not force dark text over the black jacket.
-        assertFalse(InkContrast.chooseWhite(solid(0xFFE8D9BC.toInt()), null))
-        assertTrue(InkContrast.chooseWhite(solid(0xFF202129.toInt()), null))
-        assertFalse(InkContrast.chooseWhite(solid(0xFFFFFFFF.toInt()), null))
-        assertTrue(InkContrast.chooseWhite(solid(0xFF000000.toInt()), null))
+    @Test fun oneGlobalInkForDarkOrBrightWallpaper() {
+        assertFalse(InkContrast.analyze(solid(0xFFE8D9BC.toInt())).white)
+        assertTrue(InkContrast.analyze(solid(0xFF202129.toInt())).white)
+        assertFalse(InkContrast.analyze(solid(0xFFFFFFFF.toInt())).white)
+        assertTrue(InkContrast.analyze(solid(0xFF000000.toInt())).white)
     }
 
-    @Test fun selectedForegroundHasReadableSolidBackgroundContrast() {
+    @Test fun selectedInkHasReadableSolidBackgroundContrast() {
         for (channel in 0..255) {
-            val samples = solid((0xFF shl 24) or (channel shl 16) or (channel shl 8) or channel)
-            val white = InkContrast.chooseWhite(samples, null)
-            assertTrue("gray=$channel", InkContrast.score(samples, white) >= 4.5)
+            val color = (0xFF shl 24) or (channel shl 16) or (channel shl 8) or channel
+            val white = InkContrast.analyze(solid(color)).white
+            assertTrue("gray=$channel", InkContrast.contrast(InkContrast.luminance(color), white) >= 4.5)
         }
     }
 
-    @Test fun smallFluctuationsNearBoundaryDoNotFlicker() {
-        val darkLum = InkContrast.luminance(InkContrast.DARK)
-        val boundary = kotlin.math.sqrt(1.05 * (darkLum + 0.05)) - 0.05
-        for (offset in listOf(-0.005, 0.0, 0.005)) {
-            val samples = DoubleArray(21) { boundary + offset }
-            assertTrue(InkContrast.chooseWhite(samples, true))
-            assertFalse(InkContrast.chooseWhite(samples, false))
-        }
-        assertFalse(InkContrast.chooseWhite(solid(0xFFFFFFFF.toInt()), true))
-        assertTrue(InkContrast.chooseWhite(solid(0xFF000000.toInt()), false))
+    @Test fun shadowOnlyWhenWallpaperNeedsIt() {
+        assertFalse(InkContrast.analyze(solid(0xFF101010.toInt())).needsShadow)
+        assertFalse(InkContrast.analyze(solid(0xFFF4F4F4.toInt())).needsShadow)
+        // Cream ceiling + dark clothing in the user's example: keep ONE ink, add a halo.
+        val mixed = IntArray(1024) { if (it < 512) 0xFFE8D9BC.toInt() else 0xFF202129.toInt() }
+        assertTrue(InkContrast.analyze(mixed).needsShadow)
+        assertEquals(InkContrast.analyze(mixed), InkContrast.analyze(mixed.reversedArray()))
     }
 
-    @Test fun isolatedHighlightsDoNotOutvoteTheTextRegion() {
-        val samples = solid(0xFF202129.toInt())
-        for (i in 0..3) samples[i] = 1.0
-        assertTrue(InkContrast.chooseWhite(samples, null))
-        val bright = solid(0xFFE8D9BC.toInt())
-        for (i in 0..3) bright[i] = 0.0
-        assertFalse(InkContrast.chooseWhite(bright, null))
+    @Test fun positionAndRepeatedUiUpdatesCannotResampleOrChangeInk() {
+        val cache = WallpaperInkCache()
+        var reads = 0
+        val original = cache.forWallpaper("photo:1") { reads++; solid(0xFF202129.toInt()) }
+        repeat(100) {
+            val fixed = cache.forWallpaper("photo:1") { error("Same wallpaper must not be sampled again") }
+            assertSame(original, fixed)
+        }
+        assertEquals(1, reads)
+        val newWallpaper = cache.forWallpaper("photo:2") { reads++; solid(0xFFF4F4F4.toInt()) }
+        assertEquals(2, reads)
+        assertTrue(original.white)
+        assertFalse(newWallpaper.white)
     }
 }

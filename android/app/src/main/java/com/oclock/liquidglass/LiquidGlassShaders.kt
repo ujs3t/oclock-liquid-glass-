@@ -408,6 +408,9 @@ object LiquidGlassShaders {
         var blurredTop = 0f
         var blurredScaleX = 1f
         var blurredScaleY = 1f
+        private var lastWallGeneration = -1
+        private var lastSubjectGeneration = -1
+        private var lastDepthEnabled = false
         private val matrix = Matrix()
         private var lastZoomW = -1
         private var lastZoomH = -1
@@ -425,6 +428,17 @@ object LiquidGlassShaders {
             pullZoom: Float
         ) {
             if (screenW <= 0 || screenH <= 0) return
+            val subjectGeneration = if (depthEnabled) subject?.generationId ?: -1 else -1
+            if (wallBitmap !== wall || lastWallGeneration != wall.generationId ||
+                lastSubjectGeneration != subjectGeneration || lastDepthEnabled != depthEnabled
+            ) {
+                // Show the new sharp source immediately; never keep the previous wallpaper's blur.
+                blurredBitmap = null
+                blurredShader = null
+                lastWallGeneration = wall.generationId
+                lastSubjectGeneration = subjectGeneration
+                lastDepthEnabled = depthEnabled
+            }
             val bw = wall.width.toFloat().coerceAtLeast(1f)
             val bh = wall.height.toFloat().coerceAtLeast(1f)
             val baseScale = max(screenW / bw, screenH / bh)

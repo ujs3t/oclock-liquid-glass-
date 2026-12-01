@@ -389,9 +389,10 @@ object WallpaperThemeAI {
     fun lerpAdaptiveColors(a: AdaptiveColors, b: AdaptiveColors, t: Float): AdaptiveColors {
         val k = t.coerceIn(0f, 1f)
         return AdaptiveColors(
-            isLight = if (k < 0.5f) a.isLight else b.isLight,
-            uiInk = lerpArgb(a.uiInk, b.uiInk, k),
-            uiDim = lerpArgb(a.uiDim, b.uiDim, k),
+            isLight = b.isLight,
+            uiInk = b.uiInk,
+            uiDim = b.uiDim,
+            uiShadowColor = b.uiShadowColor,
             glassBg = lerpArgb(a.glassBg, b.glassBg, k),
             clockTop = lerpArgb(a.clockTop, b.clockTop, k),
             clockTintTop = lerpArgb(a.clockTintTop, b.clockTintTop, k),

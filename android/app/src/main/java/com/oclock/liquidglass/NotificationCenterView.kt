@@ -227,8 +227,6 @@ class NotificationCenterView(
             }
         }
 
-        LocalAdaptiveInk(accessPill, backdrop, overlay = { Color.argb(56, 18, 22, 32) }).text(accessPill)
-
         headerSpacer = View(context).apply {
             layoutParams = LinearLayout.LayoutParams(0, (34f * dens).roundToInt(), 1f)
             var hPtrId = MotionEvent.INVALID_POINTER_ID
@@ -597,6 +595,7 @@ class NotificationCenterView(
         clearBtn.uiInk = ink
         clearBtn.glassBg = gBg
         clearBtn.invalidate()
+        WallpaperInk.applyTextTree(accessPill)
         for (i in 0 until listCol.childCount) {
             (listCol.getChildAt(i) as? NotificationCardRow)?.applyTheme(ink, dim, gBg)
         }
@@ -2125,9 +2124,6 @@ class NotificationCenterView(
 
         init {
             setWillNotDraw(false)
-            LocalAdaptiveInk(this, backdrop).bind { ink ->
-                if (uiInk != ink) { uiInk = ink; invalidate() }
-            }
             val cSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
             var cPtrId = MotionEvent.INVALID_POINTER_ID
             var cDownX = 0f
@@ -2385,8 +2381,6 @@ class NotificationCenterView(
             row.addView(meta)
             row.addView(timeText)
             addView(row)
-            LocalAdaptiveInk(this, backdrop, overlay = { glassBg })
-                .text(titleText).text(bodyText, secondary = true).text(timeText, secondary = true)
         }
 
         fun bind(data: LockNotification, hubRef: NotificationHub) {
@@ -2417,6 +2411,7 @@ class NotificationCenterView(
             titleText.setShadowLayer(4.5f * dens, 0f, 1.0f * dens, titleShadow)
             bodyText.setShadowLayer(4.0f * dens, 0f, 0.9f * dens, bodyShadow)
             timeText.setShadowLayer(3.5f * dens, 0f, 0.8f * dens, timeShadow)
+            WallpaperInk.applyTextTree(this)
             invalidate()
         }
 
