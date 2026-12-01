@@ -660,7 +660,7 @@ test('pure native Kotlin Liquid Glass engine and UI parity stay intact', () => {
   assert.ok(shadeKt.includes('applyCompositeTransform'));
   assert.ok(shadeKt.includes('playEmptyPopIn'));
   assert.ok(shadeKt.includes('iosClearEase'));
-  assert.ok(shadeKt.includes('startedAtBottom'));
+  assert.ok(!shadeKt.includes('startedAtBottom')); // Native scrolling owns the full gesture.
   assert.ok(shadeKt.includes('dismissGhostLayer'));
   assert.ok(shadeKt.includes('detachAndDismissCardImmediate'));
   assert.ok(shadeKt.includes('triggerFollowersGapWave'));
@@ -689,7 +689,7 @@ test('pure native Kotlin Liquid Glass engine and UI parity stay intact', () => {
   assert.ok(shadeKt.includes('useHardwareMotionCache'));
   assert.ok(shadeKt.includes('computeGlassOrigin'));
   assert.ok(shadeKt.includes('if (!useHardwareMotionCache && !isClosingMotion && clamped > 0.01f)'));
-  assert.ok(shadeKt.includes('(atTop && dy > 0f) || (atBot && dy < 0f) || maxScroll > 0'));
+  assert.ok(shadeKt.includes('ShadeScrollPhysics.edgePull(scrollY, deltaY, scrollRangeY)'));
   assert.ok(shadeKt.includes('(index + 0.35f) * rubberY * 0.088f'));
   assert.ok(notifKt.includes('unexpandableRubber'));
   assert.ok(notifKt.includes('OvershootInterpolator(1.65f)'));
@@ -788,4 +788,30 @@ test('notification shade keeps empty glass live and bounds scroll work to the vi
   assert.ok(!clear.includes('ArrayList(cardViews)'));
   const glass = readFileSync(dir + 'LiquidGlassViews.kt', 'utf8');
   assert.ok(glass.includes('by lazy(LazyThreadSafetyMode.NONE)'));
+});
+
+
+test('shade native scrolling never swallows edge moves and cancelled swipes keep refraction live', () => {
+  const dir = 'android/app/src/main/java/com/oclock/liquidglass/';
+  const shade = readFileSync(dir + 'NotificationShadeOverlayView.kt', 'utf8');
+  const scroll = shade.slice(shade.indexOf('private inner class RubberyShadeScrollView'), shade.indexOf('// ─────────────── Liquid Glass Clear All Circle Button'));
+  assert.ok(scroll.includes('val handled = super.dispatchTouchEvent(ev)'));
+  assert.ok(scroll.includes('return super.overScrollBy('));
+  assert.ok(scroll.includes('ShadeScrollPhysics.edgePull(scrollY, deltaY, scrollRangeY)'));
+  assert.ok(!scroll.includes('override fun onTouchEvent'));
+  assert.ok(!scroll.includes('override fun onInterceptTouchEvent'));
+  assert.ok(!scroll.includes('VelocityTracker'), 'native ScrollView owns drag and fling velocity');
+  assert.ok(!scroll.includes('pullingDismiss'), 'ordinary list swipes never dismiss the panel');
+  assert.ok(!scroll.includes('lastY = curY'), 'no duplicate motion baseline updates on interception');
+  assert.ok(scroll.includes('scrollBody.pivotY = scrollY +'), 'rubber pivot is the viewport edge, not the end of a long list');
+  const row = shade.slice(shade.indexOf('private inner class ShadeNotificationCard'), shade.indexOf('// ─────────────── Haptic-Touch Long-Press'));
+  const returning = row.slice(row.indexOf('private fun animateGestureReturn()'), row.indexOf('override fun onTouchEvent'));
+  assert.ok(returning.includes('setLayerType(LAYER_TYPE_NONE, null)'));
+  assert.ok(returning.includes('.setUpdateListener { invalidate() }'));
+  assert.ok(returning.includes('.alpha(restAlpha)') && returning.includes('.scaleX(restScaleX)'));
+  assert.ok(row.includes('computeGlassOrigin(this, tmpLoc, hostLoc, originOut, live = true)'));
+  assert.ok(row.includes('cardSwiping || returningFromSwipe'));
+  assert.ok(row.includes('MotionEvent.ACTION_CANCEL && !cardSwiping'));
+  assert.ok(row.includes('MotionEvent.ACTION_POINTER_UP'));
+  assert.ok(shade.includes('!card.needsLiveGlass'), 'legacy motion caching must skip the active swipe');
 });
