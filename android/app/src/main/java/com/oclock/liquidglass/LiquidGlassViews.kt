@@ -55,7 +55,10 @@ class LiquidGlassCardHelper(
     private val clockInnerColor: Int = Color.WHITE,
     private val crystalBlur: Float = 0.22f
 ) {
-    private var shader: RuntimeShader? = if (Build.VERSION.SDK_INT >= 33) LiquidGlassShaders.createCardShader() else null
+    // Offscreen notification rows should not compile a shader until their first draw.
+    private val shader: RuntimeShader? by lazy(LazyThreadSafetyMode.NONE) {
+        if (Build.VERSION.SDK_INT >= 33) LiquidGlassShaders.createCardShader() else null
+    }
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val dstRect = RectF()
     private var cpuBmp: Bitmap? = null

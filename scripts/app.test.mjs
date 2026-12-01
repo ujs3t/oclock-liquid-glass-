@@ -644,7 +644,7 @@ test('pure native Kotlin Liquid Glass engine and UI parity stay intact', () => {
   assert.ok(shadeKt.includes('setCardsHardwareLayer'));
   assert.ok(shadeKt.includes('refreshVisibleGlass'));
   assert.ok(shadeKt.includes('refreshAccessBadge(false)'));
-  assert.ok(!shadeKt.includes('.setUpdateListener'));
+  assert.ok(shadeKt.includes('.setUpdateListener { invalidate() }'));
   const compSlice = shadeKt.slice(shadeKt.indexOf('fun applyCompositeTransform('), shadeKt.indexOf('fun applyOpenCascade('));
   assert.ok(!compSlice.includes('invalidate()'));
 
@@ -759,4 +759,32 @@ test('editor glass tracks live motion instead of refreshing only after animation
   const main = readFileSync(dir + 'MainActivity.kt', 'utf8');
   const refresh = main.slice(main.indexOf('private fun refreshAllGlass()'), main.indexOf('private fun estimatedShellWidthDp()'));
   assert.ok(refresh.includes('editorSheet.refreshGlass()'));
+});
+
+
+test('notification shade keeps empty glass live and bounds scroll work to the viewport', () => {
+  const dir = 'android/app/src/main/java/com/oclock/liquidglass/';
+  const shade = readFileSync(dir + 'NotificationShadeOverlayView.kt', 'utf8');
+  const empty = shade.slice(shade.indexOf('private inner class ShadeEmptyGlassCard'), shade.indexOf('private inner class ShadeNotificationCard'));
+  assert.ok(empty.includes('doOnLayout'));
+  assert.ok(empty.includes('.setUpdateListener { invalidate() }'));
+  assert.ok(empty.includes('live = true'));
+  assert.ok(!empty.includes('setLayerType(LAYER_TYPE_HARDWARE'));
+  const cache = shade.slice(shade.indexOf('private fun setCardsHardwareLayer'), shade.indexOf('private fun computeGlassOrigin'));
+  assert.ok(!cache.includes('applyLayer(emptyCard)'));
+  assert.ok(cache.includes('visibleCardRange(160f * dens)'));
+  const transforms = shade.slice(shade.indexOf('private fun updateCardTransforms'), shade.indexOf('private fun triggerFollowersGapWave'));
+  assert.ok(transforms.includes('for (idx in visibleCardRange())'));
+  assert.ok(!transforms.includes('cardViews.withIndex()'));
+  const refresh = shade.slice(shade.indexOf('fun refreshVisibleGlass()'), shade.indexOf('fun refreshGlass()'));
+  assert.ok(refresh.includes('for (i in visibleCardRange())'));
+  const reconcile = shade.slice(shade.indexOf('fun setNotifications('), shade.indexOf('private fun updateCardTransforms'));
+  assert.ok(reconcile.includes('existing[item.id]'));
+  assert.ok(!reconcile.includes('cardList.removeAllViews()'));
+  assert.ok(reconcile.includes('if (card.item != item) card.bind(item, hub)'));
+  const clear = shade.slice(shade.indexOf('private fun runClearCascade'), shade.indexOf('override fun onInterceptTouchEvent'));
+  assert.ok(clear.includes('visibleCardRange(0f)'));
+  assert.ok(!clear.includes('ArrayList(cardViews)'));
+  const glass = readFileSync(dir + 'LiquidGlassViews.kt', 'utf8');
+  assert.ok(glass.includes('by lazy(LazyThreadSafetyMode.NONE)'));
 });

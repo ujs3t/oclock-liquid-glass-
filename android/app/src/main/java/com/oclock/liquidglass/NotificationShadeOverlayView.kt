@@ -1,5 +1,6 @@
 package com.oclock.liquidglass
 
+import androidx.core.view.doOnLayout
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.Context
@@ -125,7 +126,10 @@ class NotificationShadeOverlayView(
 
     // Card tracking & instant zero-delay rubbery gap-collapse physics
     private val cardViews = ArrayList<ShadeNotificationCard>()
+    private var layeredCards = HashSet<ShadeNotificationCard>()
+    private var nextLayeredCards = HashSet<ShadeNotificationCard>()
     private var currentItems: List<LockNotification> = emptyList()
+    private val gapCards = LinkedHashSet<ShadeNotificationCard>()
     private var gapSpringRunning = false
     private var lastGapFrameNs = 0L
     private var clearingCascade = false
@@ -185,7 +189,7 @@ class NotificationShadeOverlayView(
             val dtMs = (dt * 1000f).roundToInt().toLong().coerceAtLeast(1L)
 
             var anyMoving = false
-            for (c in cardViews) {
+            for (c in gapCards) {
                 if (abs(c.gapSpringY) <= 0.25f && abs(c.gapVelY) <= 2f && c.gapDelayMs <= 0L) {
                     if (c.gapSpringY != 0f || c.gapVelY != 0f) {
                         c.gapSpringY = 0f
@@ -208,6 +212,7 @@ class NotificationShadeOverlayView(
                     c.gapVelY = 0f
                 }
             }
+            gapCards.removeAll { abs(it.gapSpringY) <= 0.25f && abs(it.gapVelY) <= 2f && it.gapDelayMs <= 0L }
             updateCardTransforms()
             if (!useHardwareMotionCache) refreshVisibleGlass()
             if (anyMoving) {
@@ -586,24 +591,27 @@ class NotificationShadeOverlayView(
         applyLayer(clearAllBtn)
         applyLayer(accessPill)
         applyLayer(mutedPill)
-        applyLayer(emptyCard)
-        val scrollTop = shadeScroll.scrollY.toFloat()
-        val viewH = if (shadeScroll.height > 0) shadeScroll.height.toFloat() else resources.displayMetrics.heightPixels.toFloat()
-        val listTop = cardList.top.toFloat()
-        val marginTop = 140f * dens
-        val marginBot = 160f * dens
-        for (c in cardViews) {
-            if (c.isDismissing) continue
-            if (effEnable) {
-                val topInView = listTop + c.top - scrollTop
-                val botInView = listTop + c.bottom - scrollTop
-                val nearViewport = c.width > 0 && c.height > 0 && botInView >= -marginTop && topInView <= viewH + marginBot
-                if (nearViewport) applyLayer(c)
-                else if (c.layerType != LAYER_TYPE_NONE) c.setLayerType(LAYER_TYPE_NONE, null)
-            } else if (c.layerType != LAYER_TYPE_NONE) {
-                c.setLayerType(LAYER_TYPE_NONE, null)
+        // The empty-state spring samples the backdrop live on every animation frame.
+        if (emptyCard.layerType != LAYER_TYPE_NONE) emptyCard.setLayerType(LAYER_TYPE_NONE, null)
+        nextLayeredCards.clear()
+        if (effEnable) {
+            for (index in visibleCardRange(160f * dens)) {
+                val card = cardViews[index]
+                if (!card.isDismissing && card.width > 0 && card.height > 0) {
+                    applyLayer(card)
+                    nextLayeredCards.add(card)
+                }
             }
         }
+        for (card in layeredCards) {
+            if (card !in nextLayeredCards && !card.isDismissing && card.layerType != LAYER_TYPE_NONE) {
+                card.setLayerType(LAYER_TYPE_NONE, null)
+            }
+        }
+        val previous = layeredCards
+        layeredCards = nextLayeredCards
+        nextLayeredCards = previous
+        nextLayeredCards.clear()
     }
 
     private fun computeGlassOrigin(
@@ -611,9 +619,10 @@ class NotificationShadeOverlayView(
         winLoc: IntArray,
         hostLoc: IntArray,
         out: FloatArray,
-        forceRest: Boolean = false
+        forceRest: Boolean = false,
+        live: Boolean = false
     ) {
-        if (useHardwareMotionCache && (hardwareCardsActive || forceRest)) {
+        if (!live && useHardwareMotionCache && (hardwareCardsActive || forceRest)) {
             var ox = 0f
             var oy = 0f
             var cur: View? = v
@@ -626,10 +635,25 @@ class NotificationShadeOverlayView(
             out[1] = oy
             return
         }
-        v.getLocationInWindow(winLoc)
-        this@NotificationShadeOverlayView.getLocationInWindow(hostLoc)
-        out[0] = (winLoc[0] - hostLoc[0]).toFloat()
-        out[1] = (winLoc[1] - hostLoc[1]).toFloat()
+        out[0] = 0f
+        out[1] = 0f
+        var node = v
+        while (node !== this@NotificationShadeOverlayView) {
+            node.matrix.mapPoints(out)
+            val parent = node.parent as? View ?: break
+            out[0] += node.left - parent.scrollX
+            out[1] += node.top - parent.scrollY
+            node = parent
+        }
+    }
+
+    private fun visibleCardRange(extraMargin: Float = 240f * dens): IntRange {
+        if (cardViews.isEmpty() || cardViews.last().bottom <= 0) return IntRange.EMPTY
+        val top = shadeScroll.scrollY - cardList.top.toFloat()
+        val margin = extraMargin + abs(shadeScroll.currentRubberY) * 2f
+        return ShadeViewport.range(cardViews.size, top - margin,
+            top + max(1, shadeScroll.height) + margin,
+            { cardViews[it].top }, { cardViews[it].bottom })
     }
 
     fun refreshVisibleGlass() {
@@ -637,17 +661,9 @@ class NotificationShadeOverlayView(
         if (accessPill.visibility == VISIBLE && accessPill.alpha > 0.02f) accessPill.invalidate()
         if (mutedPill.visibility == VISIBLE && mutedPill.alpha > 0.02f) mutedPill.invalidate()
         if (emptyCard.visibility == VISIBLE && emptyCard.alpha > 0.02f) emptyCard.invalidate()
-        val scrollTop = shadeScroll.scrollY.toFloat()
-        val viewH = max(1f, shadeScroll.height.toFloat())
-        val listTop = cardList.top.toFloat()
-        val margin = 140f * dens
-        for (c in cardViews) {
-            if (c.alpha <= 0.02f) continue
-            val topInView = listTop + c.top - scrollTop + c.translationY
-            val botInView = listTop + c.bottom - scrollTop + c.translationY
-            if (botInView >= -margin && topInView <= viewH + margin) {
-                c.invalidate()
-            }
+        for (i in visibleCardRange()) {
+            val card = cardViews[i]
+            if (card.alpha > 0.02f) card.invalidate()
         }
         if (expandedModal.isOpen) expandedModal.invalidateGlass()
     }
@@ -658,8 +674,12 @@ class NotificationShadeOverlayView(
     }
 
     fun setNotifications(items: List<LockNotification>, added: LockNotification? = null, removedId: String? = null) {
-        currentItems = ArrayList(items)
         refreshAccessBadge(true)
+        if (items == currentItems && removedId == null && added == null) {
+            updateEmptyAndClearVisibility()
+            return
+        }
+        currentItems = ArrayList(items)
 
         if (removedId != null && cardViews.none { it.item?.id == removedId }) {
             // Already detached and animated immediately on swipe release
@@ -672,6 +692,11 @@ class NotificationShadeOverlayView(
             if (targetIdx >= 0) {
                 val targetCard = cardViews.removeAt(targetIdx)
                 val collapsedGap = targetCard.cardHeightEstimate() + 10f * dens
+                gapCards.remove(targetCard)
+                layeredCards.remove(targetCard)
+                nextLayeredCards.remove(targetCard)
+                targetCard.animate().cancel()
+                targetCard.setLayerType(LAYER_TYPE_NONE, null)
                 cardList.removeView(targetCard)
                 triggerFollowersGapWave(targetIdx, collapsedGap)
                 updateEmptyAndClearVisibility()
@@ -679,22 +704,42 @@ class NotificationShadeOverlayView(
             }
         }
 
-        cardList.removeAllViews()
-        cardViews.clear()
+        // Reconcile by notification ID. Posting/updating one item must not recreate
+        // every TextView, icon, shader and touch handler while the user is scrolling.
+        val existing = cardViews.associateBy { it.item?.id }
+        val wanted = items.mapTo(HashSet()) { it.id }
+        for (card in cardViews) {
+            if (card.item?.id !in wanted) {
+                card.animate().cancel()
+                card.animate().setUpdateListener(null)
+                card.setLayerType(LAYER_TYPE_NONE, null)
+                gapCards.remove(card)
+                layeredCards.remove(card)
+                nextLayeredCards.remove(card)
+                cardList.removeView(card)
+            }
+        }
+        val ordered = ArrayList<ShadeNotificationCard>(items.size)
         for ((idx, item) in items.withIndex()) {
-            val card = ShadeNotificationCard(context).apply {
+            val retained = existing[item.id]
+            val card = retained ?: ShadeNotificationCard(context).apply {
                 layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
                     bottomMargin = (10f * dens).roundToInt()
                 }
+                applyTheme(cardInkColor, cardDimColor, glassBgColor)
             }
-            card.bind(item, hub)
-            card.applyTheme(cardInkColor, cardDimColor, glassBgColor)
-            cardList.addView(card)
-            cardViews.add(card)
-            if (added != null && idx == 0 && item.id == added.id && visibility == VISIBLE) {
+            if (card.item != item) card.bind(item, hub)
+            if (cardList.getChildAt(idx) !== card) {
+                if (card.parent === cardList) cardList.removeView(card)
+                cardList.addView(card, idx)
+            }
+            ordered.add(card)
+            if (retained == null && added != null && idx == 0 && item.id == added.id && visibility == VISIBLE) {
                 card.playArrivePop()
             }
         }
+        cardViews.clear()
+        cardViews.addAll(ordered)
         updateEmptyAndClearVisibility()
         if (visibility == VISIBLE) {
             post {
@@ -712,15 +757,20 @@ class NotificationShadeOverlayView(
         val scrollTopPx = shadeScroll.scrollY.toFloat()
         val viewH = max(1f, shadeScroll.height.toFloat())
         val listTopPx = cardList.top.toFloat()
-        for ((idx, card) in cardViews.withIndex()) {
+        for (idx in visibleCardRange()) {
+            val card = cardViews[idx]
+            card.applyOpenCascade(progress, idx, isClosingMotion)
             card.applyCompositeTransform(idx, n, ry, rv, scrollTopPx, listTopPx, viewH)
         }
     }
 
     private fun triggerFollowersGapWave(startIdx: Int, collapsedGap: Float) {
         var anyAssigned = false
-        for (i in startIdx until cardViews.size) {
+        val visible = visibleCardRange()
+        if (visible.isEmpty()) return
+        for (i in max(startIdx, visible.first)..visible.last) {
             val follower = cardViews[i]
+            gapCards.add(follower)
             val relIdx = i - startIdx
             follower.gapSpringY += collapsedGap
             follower.gapDelayMs = (relIdx * 18L).coerceAtMost(75L)
@@ -750,6 +800,9 @@ class NotificationShadeOverlayView(
         val ghostTop = (cardLoc[1] - rootLoc[1] - card.translationY).roundToInt()
 
         cardViews.removeAt(idx)
+        gapCards.remove(card)
+        layeredCards.remove(card)
+        nextLayeredCards.remove(card)
         cardList.removeView(card)
 
         // Immediately start rubbery gap-collapse bounce on remaining cards below with zero delay!
@@ -805,6 +858,10 @@ class NotificationShadeOverlayView(
             clearAllBtn.alpha = 1f
             clearAllBtn.visibility = GONE
             emptyCard.visibility = VISIBLE
+            if (!wasEmptyVis) {
+                shadeScroll.resetRubber()
+                shadeScroll.scrollTo(0, 0)
+            }
             if (!wasEmptyVis && visibility == VISIBLE && progress > 0.45f) {
                 pendingEmptyPop = false
                 emptyCard.playEmptyPopIn()
@@ -990,6 +1047,17 @@ class NotificationShadeOverlayView(
     }
 
     private fun finishCloseCleanup() {
+        gapSpringRunning = false
+        lastGapFrameNs = 0L
+        Choreographer.getInstance().removeFrameCallback(gapSpringCallback)
+        for (card in gapCards) {
+            card.gapSpringY = 0f
+            card.gapVelY = 0f
+            card.gapDelayMs = 0L
+        }
+        gapCards.clear()
+        emptyCard.animate().cancel()
+        emptyCard.animate().setUpdateListener(null)
         modalOnlyMode = false
         contentRoot.visibility = VISIBLE
         isClosingMotion = false
@@ -1107,9 +1175,6 @@ class NotificationShadeOverlayView(
             emptyCard.alpha = if (isClosingMotion) (rowClamped / 0.48f).coerceIn(0f, 1f) else ((rowClamped - 0.08f) / 0.42f).coerceIn(0f, 1f)
         }
 
-        for ((idx, card) in cardViews.withIndex()) {
-            card.applyOpenCascade(raw, idx, isClosingMotion)
-        }
         updateCardTransforms()
 
         bottomHandleWrap.alpha = ((clamped - 0.18f) / 0.82f).coerceIn(0f, 1f)
@@ -1140,9 +1205,10 @@ class NotificationShadeOverlayView(
             }
             .start()
 
-        val snapshot = ArrayList(cardViews)
+        val visibleRange = visibleCardRange(0f)
         var maxDelay = 0L
-        for ((i, card) in snapshot.withIndex()) {
+        for ((i, index) in visibleRange.withIndex()) {
+            val card = cardViews[index]
             val delay = (i * 36L).coerceAtMost(180L)
             if (delay > maxDelay) maxDelay = delay
             card.isDismissing = true
@@ -1167,7 +1233,7 @@ class NotificationShadeOverlayView(
                 clearingCascade = false
                 onClearAll()
             }
-        }, maxDelay + 255L)
+        }, maxDelay + 280L)
     }
 
     override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
@@ -1410,7 +1476,7 @@ class NotificationShadeOverlayView(
                     lastGlassScrollY = t.toFloat()
                     refreshVisibleGlass()
                 } else {
-                    if (!hardwareCardsActive) setCardsHardwareLayer(true)
+                    setCardsHardwareLayer(true)
                     removeCallbacks(scrollSettleRunnable)
                     postDelayed(scrollSettleRunnable, 110L)
                 }
@@ -1724,28 +1790,28 @@ class NotificationShadeOverlayView(
 
         fun playEmptyPopIn() {
             animate().cancel()
-            pivotX = (width.takeIf { it > 0 } ?: (320f * dens).roundToInt()) * 0.5f
-            pivotY = (height.takeIf { it > 0 } ?: (84f * dens).roundToInt()) * 0.5f
-            translationY = 42f * dens
-            rotationX = 0f
-            scaleX = 0.78f
-            scaleY = 0.78f
-            alpha = 0f
-            if (width > 0 && height > 0) setLayerType(LAYER_TYPE_HARDWARE, null)
-            animate()
-                .translationY(0f)
-                .scaleX(1f)
-                .scaleY(1f)
-                .alpha(1f)
-                .setDuration(480L)
-                .setInterpolator(OvershootInterpolator(1.85f))
-                .withEndAction {
-                    if (!hardwareCardsActive) {
-                        setLayerType(LAYER_TYPE_NONE, null)
-                        invalidate()
-                    }
-                }
-                .start()
+            setLayerType(LAYER_TYPE_NONE, null)
+            // Wait for the new empty layout/scroll clamp, not the removed list's old bounds.
+            doOnLayout {
+                if (visibility != VISIBLE || this@NotificationShadeOverlayView.visibility != VISIBLE) return@doOnLayout
+                pivotX = width * 0.5f
+                pivotY = height * 0.5f
+                translationY = 42f * dens
+                rotationX = 0f
+                scaleX = 0.78f
+                scaleY = 0.78f
+                alpha = 0f
+                animate()
+                    .translationY(0f)
+                    .scaleX(1f)
+                    .scaleY(1f)
+                    .alpha(1f)
+                    .setDuration(480L)
+                    .setInterpolator(OvershootInterpolator(1.85f))
+                    .setUpdateListener { invalidate() }
+                    .withEndAction { animate().setUpdateListener(null); invalidate() }
+                    .start()
+            }
         }
 
         fun applyTheme(ink: Int, dim: Int, glassBg: Int) {
@@ -1759,7 +1825,7 @@ class NotificationShadeOverlayView(
             val w = width.toFloat()
             val h = height.toFloat()
             if (w <= 1f || h <= 1f) return
-            computeGlassOrigin(this, tmpLoc, hostLoc, originOut)
+            computeGlassOrigin(this, tmpLoc, hostLoc, originOut, live = true)
             glass.drawRect(this, canvas, gBg, 0f, 0f, w, h, 28f * dens, originOut[0], originOut[1])
         }
     }
@@ -2025,10 +2091,11 @@ class NotificationShadeOverlayView(
 
         fun applyOpenCascade(rawProgress: Float, index: Int, closing: Boolean) {
             if (isDismissing) return
+            val visualIndex = index.coerceAtMost(8)
             if (closing) {
                 val clamped = rawProgress.coerceIn(0f, 1f)
                 val ease = clamped * clamped * (3f - 2f * clamped)
-                cascadeTransY = -(1f - ease) * (76f * dens + index * 9f * dens)
+                cascadeTransY = -(1f - ease) * (76f * dens + visualIndex * 9f * dens)
                 cascadeRotX = 0f
                 cascadeBaseSc = 0.86f + 0.14f * ease
                 cascadeStretchX = 1f
@@ -2036,11 +2103,11 @@ class NotificationShadeOverlayView(
                 cascadeAlpha = (clamped / 0.50f).coerceIn(0f, 1f)
             } else {
                 val delay = (index * 0.042f).coerceIn(0f, 0.28f)
-                val localT = ((rawProgress - delay) / (1f - delay * 0.48f)).coerceIn(0f, 1.15f)
+                val localT = ((rawProgress - delay) / (1f - delay)).coerceIn(0f, 1.15f)
                 val clamped = localT.coerceIn(0f, 1f)
                 val ease = clamped * clamped * (3f - 2f * clamped)
                 val over = max(0f, localT - 1f)
-                cascadeTransY = -(1f - ease) * (108f * dens + index * 14f * dens) + over * (22f + index * 7.5f) * dens
+                cascadeTransY = -(1f - ease) * (108f * dens + visualIndex * 14f * dens) + over * (22f + visualIndex * 7.5f) * dens
                 cascadeRotX = 0f
                 cascadeBaseSc = 0.80f + 0.20f * ease + over * 0.046f
                 cascadeStretchX = 1f - over * 0.032f
