@@ -113,9 +113,12 @@ class EditorSheetView(
     private lateinit var yVal: TextView
     private lateinit var layoutSegment: IosSegmentedControl
     private lateinit var alignmentSegment: IosSegmentedControl
-    private lateinit var stretchStyleSegment: IosSegmentedControl
     private lateinit var gradientSegment: IosSegmentedControl
-    private lateinit var gradientEndpointSegment: IosSegmentedControl
+    private lateinit var gradientStopsRow: LinearLayout
+    private lateinit var firstColorButton: GlassPillButton
+    private lateinit var secondColorButton: GlassPillButton
+    private lateinit var gradientPreview: View
+    private val gradientPreviewDrawable = GradientDrawable().apply { cornerRadius = 10f * dens }
     private var editingGradientEnd = false
     private lateinit var fmtSegment: IosSegmentedControl
     private lateinit var togClockGlass: IosToggleRow
@@ -1504,17 +1507,13 @@ class EditorSheetView(
         vararg labelTexts: String,
         private val onSelectIndex: (Int) -> Unit
     ) : FrameLayout(context) {
-        private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-        private val trackStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeWidth = 0.8f * dens
-        }
+        private val segmentGlass = LiquidGlassCardHelper(
+            backdrop, perf, 16f, 12f, 9f, 1.38f, 0.14f, innerShadow = 0.11f, useBlurredBackdrop = true)
         private val thumbPaint = Paint(Paint.ANTI_ALIAS_FLAG)
         private val thumbRimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             strokeWidth = 0.9f * dens
         }
-        private val trackRect = RectF()
         private val thumbRect = RectF()
         private val labels = labelTexts.mapIndexed { i, text -> makeSegLabel(text, i) }
         private var selectedIdx = 0
@@ -1527,7 +1526,7 @@ class EditorSheetView(
             val row = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 layoutDirection = LAYOUT_DIRECTION_LTR
-                layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, (38f * dens).roundToInt())
+                layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, (44f * dens).roundToInt())
                 setPadding((3f * dens).roundToInt(), (3f * dens).roundToInt(), (3f * dens).roundToInt(), (3f * dens).roundToInt())
             }
             labels.forEach { row.addView(it) }
@@ -1581,25 +1580,16 @@ class EditorSheetView(
             val h = height.toFloat()
             if (w <= 4f || h <= 4f) return
             val pad = 3f * dens
-            trackRect.set(0.5f, 0.5f, w - 0.5f, h - 0.5f)
-            trackPaint.color = Color.argb(135, 11, 13, 21)
-            canvas.drawRoundRect(trackRect, h * 0.5f, h * 0.5f, trackPaint)
-            trackStrokePaint.color = Color.argb(34, 255, 255, 255)
-            canvas.drawRoundRect(trackRect, h * 0.5f, h * 0.5f, trackStrokePaint)
+            val (ox, oy) = computeShellOrigin(this)
+            segmentGlass.draw(this, canvas, Color.argb(115, 23, 26, 36), ox, oy)
 
             val segW = (w - pad * 2f) / labels.size
             val tx = pad + segW * animFrac
             thumbRect.set(tx, pad, tx + segW, h - pad)
             val tr = (h - pad * 2f) * 0.5f
-            thumbPaint.shader = android.graphics.LinearGradient(
-                0f, thumbRect.top, 0f, thumbRect.bottom,
-                Color.argb(190, 74, 122, 178),
-                Color.argb(148, 34, 72, 124),
-                android.graphics.Shader.TileMode.CLAMP
-            )
+            thumbPaint.color = Color.argb(45, 255, 255, 255)
             canvas.drawRoundRect(thumbRect, tr, tr, thumbPaint)
-            thumbPaint.shader = null
-            thumbRimPaint.color = Color.argb(118, 198, 232, 255)
+            thumbRimPaint.color = Color.argb(100, 255, 255, 255)
             canvas.drawRoundRect(thumbRect, tr, tr, thumbRimPaint)
         }
     }
@@ -2075,8 +2065,12 @@ class EditorSheetView(
 
     // ─────────────── Clock Customizer Sheet Content ───────────────
     private fun buildClockBody(body: LinearLayout) {
+        val advancedBody = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+        }
         // 0. Dedicated "Glass" 3D Crystal Mode (High Refraction + Frosted Blur + Wallpaper Adaptive Color/Light)
-        body.addView(secHeader("المظهر"))
+        advancedBody.addView(secHeader("المظهر الزجاجي"))
         val glassModeCard = GlassSectionCard(context)
         togClockGlass = IosToggleRow(context, "sparkle", 0xFF7DD3FC.toInt(), "Glass", 0xFF38BDF8.toInt()) {
             cfg.clockGlassPreset = !cfg.clockGlassPreset
@@ -2091,50 +2085,24 @@ class EditorSheetView(
             setPadding((4f * dens).roundToInt(), 0, (4f * dens).roundToInt(), (2f * dens).roundToInt())
         }
         glassModeCard.addView(glassSub)
-        body.addView(glassModeCard)
+        advancedBody.addView(glassModeCard)
 
-        body.addView(secHeader("تنسيق الساعة"))
+        body.addView(secHeader("الشكل"))
+        val shapeCard = GlassSectionCard(context)
         layoutSegment = IosSegmentedControl(context, "أفقي", "عمودي · سطران") { idx ->
             cfg.clockLayout = if (idx == 1) "stacked" else "inline"
             callbacks.onGeometryCommit()
             syncFromConfig()
         }
-        body.addView(layoutSegment)
-        body.addView(secHeader("المحاذاة"))
+        shapeCard.addView(layoutSegment)
+        shapeCard.addView(miniSliderLabel("المحاذاة"))
         alignmentSegment = IosSegmentedControl(context, "يسار", "وسط", "يمين") { idx ->
             cfg.clockAlignment = listOf("left", "center", "right")[idx]
             callbacks.onGeometryCommit()
             syncFromConfig()
         }
-        body.addView(alignmentSegment)
-        body.addView(TextView(context).apply {
-            text = "تطبيق تنسيق الصورة · أرقام طويلة زرقاء"
-            gravity = Gravity.CENTER
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-            setPadding(0, (12f * dens).roundToInt(), 0, (12f * dens).roundToInt())
-            background = GradientDrawable().apply {
-                cornerRadius = 14f * dens
-                setColor(0x50388BCC)
-            }
-            setOnClickListener {
-                cfg.clockLayout = "stacked"
-                cfg.clockAlignment = "left"
-                cfg.clockStretch = "smart"
-                cfg.font = "anton"
-                cfg.size = 208f
-                cfg.sx = 0.8f
-                cfg.sy = 2.8f
-                cfg.color = "#b3dfff"
-                cfg.clockGradient = false
-                cfg.clockOpacity = 100
-                callbacks.onGeometryCommit()
-                callbacks.onFontChanged(cfg.font)
-                callbacks.onColorOrOpacityChanged()
-                syncFromConfig()
-            }
-        })
-
+        shapeCard.addView(alignmentSegment)
+        body.addView(shapeCard)
         // 1. iPhone Horizontal Font Strip
         body.addView(secHeader("الخط"))
         val fontRow = LinearLayout(context).apply {
@@ -2158,56 +2126,37 @@ class EditorSheetView(
         fontScroll.addView(fontRow)
         body.addView(fontScroll)
 
-        body.addView(secHeader("طريقة التمديد"))
-        stretchStyleSegment = IosSegmentedControl(context, "ذكي", "متساوٍ", "وسطي") { idx ->
-            cfg.clockStretch = listOf("smart", "linear", "middle")[idx]
-            callbacks.onGeometryCommit()
-            syncFromConfig()
-        }
-        body.addView(stretchStyleSegment)
-
-        body.addView(secHeader("نمط اللون"))
-        gradientSegment = IosSegmentedControl(context, "لون واحد", "متدرج") { idx ->
+        body.addView(secHeader("اللون"))
+        val colorCard = GlassSectionCard(context)
+        gradientSegment = IosSegmentedControl(context, "لون واحد", "تدرج بلونين") { idx ->
             cfg.clockGradient = idx == 1
             callbacks.onColorOrOpacityChanged()
             syncFromConfig()
         }
-        body.addView(gradientSegment)
-        body.addView(secHeader("لون طرف التدرج · من الأعلى للأسفل"))
-        gradientEndpointSegment = IosSegmentedControl(context, "البداية · أعلى", "النهاية · أسفل") { idx ->
-            editingGradientEnd = idx == 1
-            syncFromConfig()
-        }
-        body.addView(gradientEndpointSegment)
-        val gradientPresets = LinearLayout(context).apply {
+        colorCard.addView(gradientSegment)
+        gradientStopsRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutDirection = LAYOUT_DIRECTION_LTR
+            setPadding(0, (10f * dens).roundToInt(), 0, (8f * dens).roundToInt())
         }
-        for ((start, end) in listOf("#b3dfff" to "#a78bfa", "#f472b6" to "#fb923c",
-                "#7dd3fc" to "#34d399", "#ffffff" to "#60a5fa")) {
-            gradientPresets.addView(View(context).apply {
-                layoutParams = LinearLayout.LayoutParams(0, (34f * dens).roundToInt(), 1f).apply {
-                    setMargins((3f * dens).roundToInt(), (8f * dens).roundToInt(),
-                        (3f * dens).roundToInt(), 0)
-                }
-                contentDescription = "تدرج $start إلى $end"
-                background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-                    intArrayOf(Color.parseColor(start), Color.parseColor(end))).apply { cornerRadius = 10f * dens }
-                setOnClickListener {
-                    cfg.clockGradient = true
-                    cfg.clockGradientStart = start
-                    cfg.clockGradientEnd = end
-                    // Presets start visibly coloured; opacity remains adjustable afterwards.
-                    cfg.clockOpacity = 100
-                    callbacks.onColorOrOpacityChanged()
-                    syncFromConfig()
-                }
+        firstColorButton = GlassPillButton(context, "اللون الأول", radiusDp = 14f) { openClockColorPicker(false) }
+        secondColorButton = GlassPillButton(context, "اللون الثاني", radiusDp = 14f) { openClockColorPicker(true) }
+        for (button in listOf(firstColorButton, secondColorButton)) {
+            gradientStopsRow.addView(button, LinearLayout.LayoutParams(0, (48f * dens).roundToInt(), 1f).apply {
+                setMargins((3f * dens).roundToInt(), 0, (3f * dens).roundToInt(), 0)
             })
         }
-        body.addView(gradientPresets)
+        colorCard.addView(gradientStopsRow)
+        gradientPreview = View(context).apply {
+            background = gradientPreviewDrawable
+            layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, (22f * dens).roundToInt())
+            contentDescription = "معاينة لوني الساعة من الأعلى للأسفل"
+        }
+        colorCard.addView(gradientPreview)
+        body.addView(colorCard)
 
         // 2. Quick Color Swatch Strip
-        body.addView(secHeader("اللون"))
+        advancedBody.addView(secHeader("لوحة ألوان إضافية"))
         val colRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutDirection = LAYOUT_DIRECTION_LTR
@@ -2238,10 +2187,10 @@ class EditorSheetView(
             colRow.addView(dot)
         }
         colScroll.addView(colRow)
-        body.addView(colScroll)
+        advancedBody.addView(colScroll)
 
         // 3. Time Format (iOS Sliding Segmented Control)
-        body.addView(secHeader("نظام الساعة"))
+        advancedBody.addView(secHeader("نظام الساعة"))
         fmtSegment = IosSegmentedControl(context, "12 ساعة", "24 ساعة") { idx ->
             cfg.hour24 = idx == 1
             cfg.leadingZero = idx == 1
@@ -2250,7 +2199,7 @@ class EditorSheetView(
         }.apply {
             layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
         }
-        body.addView(fmtSegment)
+        advancedBody.addView(fmtSegment)
 
         // 4. Geometry Card (الحجم · الطول · العرض · الموضع)
         body.addView(secHeader("الأبعاد"))
@@ -2278,31 +2227,34 @@ class EditorSheetView(
         }
         dimCard.addView(stretchSeek)
 
+        val extraDimensions = GlassSectionCard(context)
         val (wHdr, wValTv) = secHeaderWithValue("العرض", "100%", compact = true)
         widthVal = wValTv
-        dimCard.addView(wHdr)
+        extraDimensions.addView(wHdr)
         widthSeek = makeSeekBar(60, 200) { v, fromUser ->
             if (!fromUser || suppressSeek) return@makeSeekBar
             cfg.sx = v / 100f
             widthVal.text = "$v%"
             callbacks.onGeometryPreview(false, true, false)
         }
-        dimCard.addView(widthSeek)
+        extraDimensions.addView(widthSeek)
 
         val (yHdr, yValTv) = secHeaderWithValue("الموضع", "0px", compact = true)
         yVal = yValTv
-        dimCard.addView(yHdr)
+        extraDimensions.addView(yHdr)
         ySeek = makeSeekBar(0, 100) { v, fromUser ->
             if (!fromUser || suppressSeek) return@makeSeekBar
             cfg.clockY = (v - 20).toFloat()
             yVal.text = "${cfg.clockY.roundToInt()}px"
             callbacks.onGeometryPreview(false, false, true)
         }
-        dimCard.addView(ySeek)
+        extraDimensions.addView(ySeek)
         body.addView(dimCard)
+        advancedBody.addView(secHeader("العرض والموضع"))
+        advancedBody.addView(extraDimensions)
 
         // 5. Pro Color & Glass Opacity Card
-        body.addView(secHeader("ألوان مخصصة والشفافية"))
+        advancedBody.addView(secHeader("ضبط اللون والزجاج"))
         val proCard = GlassSectionCard(context)
         val proTop = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -2407,7 +2359,7 @@ class EditorSheetView(
 
         val (opHdr, opTv) = secHeaderWithValue("شفافية لون الساعة", "14%", compact = true)
         opacityVal = opTv
-        proCard.addView(opHdr)
+        colorCard.addView(opHdr)
         opacityTrackGrad = GradientDrawable(
             GradientDrawable.Orientation.LEFT_RIGHT,
             intArrayOf(Color.argb(38, 255, 255, 255), Color.WHITE)
@@ -2426,7 +2378,7 @@ class EditorSheetView(
             progressBackgroundTintList = null
             progressDrawable = android.graphics.drawable.InsetDrawable(opacityTrackGrad, 0, barPad, 0, barPad)
         }
-        proCard.addView(opacitySeek)
+        colorCard.addView(opacitySeek)
 
         val (glHdr, glTv) = secHeaderWithValue("نسبة Liquid Glass", "0%", compact = true)
         glassVal = glTv
@@ -2460,10 +2412,10 @@ class EditorSheetView(
             callbacks.onColorOrOpacityChanged()
         }.apply { layoutDirection = LAYOUT_DIRECTION_LTR }
         proCard.addView(bevelSeek)
-        body.addView(proCard)
+        advancedBody.addView(proCard)
 
         // 6. Inner White Shadow Card
-        body.addView(secHeader("الظل الداخلي"))
+        advancedBody.addView(secHeader("الظل الداخلي"))
         val innerCard = GlassSectionCard(context)
 
         val (ioH, ioV) = secHeaderWithValue("الشفافية", "100%", compact = true)
@@ -2541,7 +2493,18 @@ class EditorSheetView(
         }
         inColScroll.addView(inColRow)
         innerCard.addView(inColScroll)
-        body.addView(innerCard)
+        advancedBody.addView(innerCard)
+        lateinit var advancedToggle: GlassPillButton
+        advancedToggle = GlassPillButton(context, "إعدادات متقدمة  ⌄", radiusDp = 16f) {
+            val show = advancedBody.visibility != View.VISIBLE
+            advancedBody.visibility = if (show) View.VISIBLE else View.GONE
+            advancedToggle.setLabel(if (show) "إخفاء الإعدادات المتقدمة  ⌃" else "إعدادات متقدمة  ⌄")
+            clockScrollView.post { refreshGlass() }
+        }
+        body.addView(advancedToggle, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, (44f * dens).roundToInt()).apply {
+            topMargin = (14f * dens).roundToInt()
+        })
+        body.addView(advancedBody)
     }
 
     // ─────────────── Wallpaper, Depth & Lock-Screen Sheet Content ───────────────
@@ -2718,11 +2681,166 @@ class EditorSheetView(
         body.addView(perfCard)
     }
 
+    private fun syncGradientControls() {
+        val startHex = if (cfg.clockGradient) cfg.clockGradientStart else cfg.color
+        val endHex = if (cfg.clockGradient) cfg.clockGradientEnd else startHex
+        val start = AppConstants.parseHexColor(startHex, Color.WHITE)
+        val end = AppConstants.parseHexColor(endHex, Color.WHITE)
+        fun update(button: GlassPillButton, label: String, hex: String, color: Int) {
+            button.setLabel(label)
+            val dot = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(color)
+                setStroke((1f * dens).roundToInt(), Color.argb(150, 255, 255, 255))
+                setBounds(0, 0, (18f * dens).roundToInt(), (18f * dens).roundToInt())
+            }
+            button.tv.setCompoundDrawablesRelative(dot, null, null, null)
+            button.tv.compoundDrawablePadding = (7f * dens).roundToInt()
+            button.contentDescription = "$label، $hex، اضغط لتغيير اللون"
+        }
+        update(firstColorButton, if (cfg.clockGradient) "اللون الأول" else "لون الساعة", startHex, start)
+        update(secondColorButton, "اللون الثاني", endHex, end)
+        secondColorButton.visibility = if (cfg.clockGradient) View.VISIBLE else View.GONE
+        gradientPreviewDrawable.orientation = GradientDrawable.Orientation.TOP_BOTTOM
+        gradientPreviewDrawable.colors = intArrayOf(start, end)
+        gradientPreview.invalidate()
+    }
+
+    /** Each visible stop owns its picker. No hidden "active endpoint" switch to find. */
+    private fun openClockColorPicker(second: Boolean) {
+        editingGradientEnd = second
+        val initial = if (!cfg.clockGradient) cfg.color
+            else if (second) cfg.clockGradientEnd else cfg.clockGradientStart
+        var draft = AppConstants.parseHexColor(initial, Color.WHITE)
+        val hsv = FloatArray(3)
+        Color.colorToHSV(draft, hsv)
+        val content = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding((22f * dens).roundToInt(), (8f * dens).roundToInt(), (22f * dens).roundToInt(), 0)
+        }
+        val previewDrawable = GradientDrawable().apply { cornerRadius = 12f * dens; setColor(draft) }
+        content.addView(View(context).apply {
+            background = previewDrawable
+            layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, (38f * dens).roundToInt())
+        })
+        val hexInput = EditText(context).apply {
+            inputType = InputType.TYPE_CLASS_TEXT
+            setTextColor(Color.WHITE)
+            setSingleLine(true)
+            layoutDirection = LAYOUT_DIRECTION_LTR
+            setText(AppConstants.toHex(draft))
+            hint = "#RRGGBB"
+        }
+        content.addView(hexInput)
+        val sliders = ArrayList<SeekBar>()
+        var syncing = false
+        fun showDraft(updateSliders: Boolean) {
+            syncing = true
+            previewDrawable.setColor(draft)
+            hexInput.setText(AppConstants.toHex(draft))
+            if (updateSliders && sliders.size == 3) {
+                sliders[0].progress = hsv[0].roundToInt()
+                sliders[1].progress = (hsv[1] * 100f).roundToInt()
+                sliders[2].progress = (hsv[2] * 100f).roundToInt()
+            }
+            syncing = false
+        }
+        val paletteScroll = HorizontalScrollView(context).apply { isHorizontalScrollBarEnabled = false }
+        val palette = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
+        for (hex in AppConstants.CLOCK_COLORS.filter { it != "auto" }) {
+            palette.addView(View(context).apply {
+                layoutParams = LinearLayout.LayoutParams((32f * dens).roundToInt(), (40f * dens).roundToInt()).apply {
+                    marginEnd = (6f * dens).roundToInt()
+                }
+                contentDescription = hex
+                background = GradientDrawable().apply {
+                    cornerRadius = 12f * dens
+                    setColor(Color.parseColor(hex))
+                    setStroke((1f * dens).roundToInt(), Color.argb(90, 255, 255, 255))
+                }
+                setOnClickListener { draft = Color.parseColor(hex); Color.colorToHSV(draft, hsv); showDraft(true) }
+            })
+        }
+        paletteScroll.addView(palette)
+        content.addView(paletteScroll)
+        for ((index, label) in listOf("اللون", "التشبع", "السطوع").withIndex()) {
+            content.addView(TextView(context).apply {
+                text = label
+                setTextColor(Color.WHITE)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                setPadding(0, (8f * dens).roundToInt(), 0, 0)
+            })
+            val seek = SeekBar(context).apply {
+                max = if (index == 0) 360 else 100
+                progress = when (index) { 0 -> hsv[0].roundToInt(); 1 -> (hsv[1] * 100).roundToInt(); else -> (hsv[2] * 100).roundToInt() }
+                minimumHeight = (40f * dens).roundToInt()
+                layoutDirection = LAYOUT_DIRECTION_LTR
+                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(bar: SeekBar?, value: Int, fromUser: Boolean) {
+                        if (!fromUser || syncing) return
+                        hsv[index] = if (index == 0) value.toFloat() else value / 100f
+                        draft = Color.HSVToColor(hsv)
+                        showDraft(false)
+                    }
+                    override fun onStartTrackingTouch(bar: SeekBar?) {}
+                    override fun onStopTrackingTouch(bar: SeekBar?) {}
+                })
+            }
+            sliders.add(seek)
+            content.addView(seek)
+        }
+        hexInput.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                if (syncing) return
+                val hex = s.toString().trim().let { if (it.startsWith("#")) it else "#$it" }
+                if (!hex.matches(Regex("#[0-9a-fA-F]{6}"))) return
+                draft = Color.parseColor(hex)
+                Color.colorToHSV(draft, hsv)
+                syncing = true
+                sliders[0].progress = hsv[0].roundToInt()
+                sliders[1].progress = (hsv[1] * 100).roundToInt()
+                sliders[2].progress = (hsv[2] * 100).roundToInt()
+                previewDrawable.setColor(draft)
+                syncing = false
+            }
+            override fun afterTextChanged(s: android.text.Editable?) {}
+        })
+        val dialog = AlertDialog.Builder(context)
+            .setTitle(if (!cfg.clockGradient) "لون الساعة" else if (second) "اللون الثاني · أسفل" else "اللون الأول · أعلى")
+            .setView(content)
+            .setPositiveButton("تطبيق", null)
+            .setNegativeButton("إلغاء", null)
+            .apply {
+                if (!cfg.clockGradient) setNeutralButton("تلقائي") { _, _ ->
+                    cfg.color = "auto"
+                    callbacks.onColorOrOpacityChanged()
+                    syncFromConfig()
+                }
+            }.create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val hex = hexInput.text.toString().trim().let { if (it.startsWith("#")) it else "#$it" }
+                if (!hex.matches(Regex("#[0-9a-fA-F]{6}"))) {
+                    hexInput.error = "أدخل كود لون من ست خانات"
+                    return@setOnClickListener
+                }
+                // Explicitly update only this button's endpoint, preserving the other.
+                if (!cfg.clockGradient) cfg.color = hex
+                else if (second) cfg.clockGradientEnd = hex else cfg.clockGradientStart = hex
+                callbacks.onColorOrOpacityChanged()
+                syncFromConfig()
+                dialog.dismiss()
+            }
+        }
+        dialog.show()
+    }
+
     private fun openHexColorDialog() {
         val input = EditText(context).apply {
             inputType = InputType.TYPE_CLASS_TEXT
             setText(if (editorColor() == "auto") "#ffffff" else editorColor())
-            setTextColor(Color.BLACK)
+            setTextColor(Color.WHITE)
         }
         AlertDialog.Builder(context)
             .setTitle("كود اللون (Hex)")
@@ -2792,10 +2910,8 @@ class EditorSheetView(
         suppressSeek = true
         layoutSegment.setSelectedIndex(if (cfg.clockLayout == "stacked") 1 else 0)
         alignmentSegment.setSelectedIndex(listOf("left", "center", "right").indexOf(cfg.clockAlignment).coerceAtLeast(0))
-        stretchStyleSegment.setSelectedIndex(listOf("smart", "linear", "middle").indexOf(cfg.clockStretch).coerceAtLeast(0))
         gradientSegment.setSelectedIndex(if (cfg.clockGradient) 1 else 0)
-        gradientEndpointSegment.visibility = if (cfg.clockGradient) View.VISIBLE else View.GONE
-        gradientEndpointSegment.setSelectedIndex(if (editingGradientEnd) 1 else 0)
+        syncGradientControls()
         togClockGlass.setChecked(cfg.clockGlassPreset)
         for ((id, chip) in fontBtns) {
             chip.selectedState = cfg.font == id

@@ -192,7 +192,8 @@ test('pure native Kotlin Liquid Glass engine and UI parity stay intact', () => {
   assert.ok(notifKt.includes('deckCycleProg'));
   assert.ok(notifKt.includes('rotateFrontCardToBack'));
   assert.ok(notifKt.includes('settleDeckCycle'));
-  assert.ok(glyphKt.includes('inValidBand'));
+  assert.ok(glyphKt.includes('ClockStrokeGeometry.trace(alpha, sw, sh)'));
+  assert.ok(!glyphKt.includes('inValidBand')); // No font-specific row stretching heuristics.
   assert.ok(shadersKt.includes('0.75 * rg.x'));
   assert.ok(shadersKt.includes('255.0 / 1.5 - 1.0'));
   assert.ok(shadersKt.includes('mix(1.0, lit, fadeAmt)'));
@@ -869,9 +870,9 @@ test('stacked clock styles persist and invalidate every glyph and boot cache', (
   }
   const glyph = readFileSync(root+'ClockGlyphRenderer.kt','utf8');
   const layer = readFileSync(root+'ClockLayerView.kt','utf8');
-  assert.ok(glyph.includes('val key = "$stretchStyle|$ch|'));
-  assert.ok(glyph.includes('val fullKey = "v2|${cfg.clockAlignment}|${cfg.clockStretch}|'));
-  assert.ok(layer.includes('val bootKey = "v2|${cfg.clockLayout}|${cfg.clockAlignment}|${cfg.clockStretch}|'));
+  assert.ok(glyph.includes('val key = "stroke3|$stretchStyle|$ch|'));
+  assert.ok(glyph.includes('val fullKey = "stroke3|${cfg.clockAlignment}|${cfg.clockStretch}|'));
+  assert.ok(layer.includes('val bootKey = "stroke3|${cfg.clockLayout}|${cfg.clockAlignment}|${cfg.clockStretch}|'));
   assert.ok(layer.includes('ClockStyleMath.timeLines('));
   assert.ok(glyph.includes('ClockStyleMath.lineStart('));
   const editor = readFileSync(root+'EditorSheetView.kt','utf8');
@@ -893,4 +894,45 @@ test('real bold fonts ship offline with their redistribution licenses', () => {
   assert.ok(theme.includes('tintTop = endpoint(cfg.clockGradientStart)'));
   assert.ok(theme.includes('tintBot = endpoint(cfg.clockGradientEnd)'));
   assert.ok(theme.includes('ClockStyleMath.gradientTint(c, cfg.clockOpacity)'));
+});
+
+test('clock resize frame follows ink through the complete transform hierarchy', () => {
+  const code = readFileSync('android/app/src/main/java/com/oclock/liquidglass/ClockLayerView.kt','utf8');
+  const overlay = code.slice(code.indexOf('class ClockResizeOverlayView'));
+  assert.ok(overlay.includes('while (descendant !== shell)'));
+  assert.ok(overlay.includes('inkMatrix.postConcat(descendant.matrix)'));
+  assert.ok(overlay.includes('descendant.left - ancestor.scrollX'));
+  assert.ok(overlay.includes('inkMatrix.mapRect(mappedInk)'));
+  assert.ok(overlay.includes('addOnPreDrawListener(followClock)'));
+  assert.ok(overlay.includes('removeOnPreDrawListener(followClock)'));
+  assert.ok(!overlay.includes('parentV.x + viewX'));
+  assert.ok(!overlay.includes('val pivX = viewW * 0.5f'));
+  assert.ok(!overlay.includes('.scaleX(0.98f)'));
+  assert.ok(!overlay.includes('clockView.updatePreviewTransform(rawScaleX'));
+});
+
+test('clock colour UI exposes two direct independent pickers and hides technical controls', () => {
+  const code = readFileSync('android/app/src/main/java/com/oclock/liquidglass/EditorSheetView.kt','utf8');
+  assert.ok(code.includes('"اللون الأول", radiusDp = 14f) { openClockColorPicker(false) }'));
+  assert.ok(code.includes('"اللون الثاني", radiusDp = 14f) { openClockColorPicker(true) }'));
+  assert.ok(code.includes('else if (second) cfg.clockGradientEnd = hex else cfg.clockGradientStart = hex'));
+  assert.ok(code.includes('advancedBody.visibility = if (show) View.VISIBLE else View.GONE'));
+  assert.ok(code.includes('colorCard.addView(opacitySeek)'));
+  assert.ok(code.includes('segmentGlass.draw(this, canvas'));
+  assert.ok(!code.includes('تطبيق تنسيق الصورة'));
+  assert.ok(!code.includes('stretchStyleSegment'));
+  assert.ok(!code.includes('gradientEndpointSegment'));
+});
+
+test('stretched masks preserve source stroke radii instead of scaling outlines or previews', () => {
+  const root = 'android/app/src/main/java/com/oclock/liquidglass/';
+  const glyph = readFileSync(root+'ClockGlyphRenderer.kt','utf8');
+  const main = readFileSync(root+'MainActivity.kt','utf8');
+  assert.ok(glyph.includes('canvas.drawCircle(x, y, n.radius * unit, paint)'));
+  assert.ok(glyph.includes('paint.strokeWidth = (n.radius + other.radius) * unit'));
+  assert.ok(glyph.includes('val storage = ByteArray(src.rowBytes * sh)'));
+  assert.ok(!glyph.includes('sc.scale(sx, vSub.toFloat())'));
+  const preview = main.slice(main.indexOf('override fun onGeometryPreview'), main.indexOf('private fun applyClockAlignment'));
+  assert.ok(!preview.includes('updatePreviewTransform'));
+  assert.ok(preview.includes('if (geometryDebounce == null)'));
 });

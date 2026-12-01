@@ -91,6 +91,11 @@ class ClockGlyphRenderer(context: Context) {
                 return size > 28
             }
         }
+        private data class StrokeSource(val trace: ClockStrokeGeometry.Trace, val midX: Float, val midY: Float)
+        private const val STROKE_SOURCE_PX = 256f
+        private val strokeSources = object : LinkedHashMap<String, StrokeSource>(32, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, StrokeSource>?): Boolean = size > 32
+        }
         private val colonCache = object : LinkedHashMap<String, ColonDots>(8, 0.75f, true) {
             override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ColonDots>?): Boolean {
                 return size > 8
@@ -110,6 +115,7 @@ class ClockGlyphRenderer(context: Context) {
     fun clearTransientGlyphs() {
         synchronized(glyphCache) { glyphCache.clear() }
         synchronized(colonCache) { colonCache.clear() }
+        synchronized(strokeSources) { strokeSources.clear() }
     }
 
     fun getTypeface(fontId: String): Typeface {
@@ -186,6 +192,40 @@ class ClockGlyphRenderer(context: Context) {
         }
     }
 
+    private fun strokeSource(ch: Char, fontId: String, refMidRel: Float): StrokeSource? {
+        val sourceKey = "$fontId|$ch"
+        synchronized(strokeSources) { strokeSources[sourceKey]?.let { return it } }
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = getTypeface(fontId)
+            textSize = STROKE_SOURCE_PX
+            color = Color.WHITE
+        }
+        val tb = android.graphics.Rect()
+        paint.getTextBounds(ch.toString(), 0, 1, tb)
+        if (tb.isEmpty) return null
+        val pad = 4
+        // Isotropic source: never scale the original outline or its stroke width.
+        val sw = tb.width() + pad * 2
+        val sh = tb.height() + pad * 2
+        val src = Bitmap.createBitmap(sw, sh, Bitmap.Config.ALPHA_8)
+        Canvas(src).drawText(ch.toString(), (pad - tb.left).toFloat(), (pad - tb.top).toFloat(), paint)
+        // ALPHA_8 rowBytes is padded on Android; do not treat padding as glyph pixels.
+        val storage = ByteArray(src.rowBytes * sh)
+        src.copyPixelsToBuffer(ByteBuffer.wrap(storage))
+        val alpha = ByteArray(sw * sh)
+        for (y in 0 until sh) System.arraycopy(storage, y * src.rowBytes, alpha, y * sw, sw)
+        src.recycle()
+        // The index grid is only needed while constructing graph links. Do not
+        // retain a bitmap-sized IntArray for each cached canonical glyph.
+        val trace = ClockStrokeGeometry.trace(alpha, sw, sh).copy(index = IntArray(0))
+        if (trace.nodes.isEmpty()) return null
+        val adv = paint.measureText(ch.toString())
+        val result = StrokeSource(trace, (pad - tb.left) + adv * 0.5f,
+            (pad - tb.top) + refMidRel * STROKE_SOURCE_PX)
+        synchronized(strokeSources) { strokeSources[sourceKey] = result }
+        return result
+    }
+
     private fun stretchDigitBitmap(
         ch: Char,
         fontPx: Float,
@@ -196,216 +236,45 @@ class ClockGlyphRenderer(context: Context) {
         refMidRel: Float,
         stretchStyle: String
     ): StretchedGlyph? {
-        val key = "$stretchStyle|$ch|${"%.1f".format(fontPx)}|${"%.3f".format(sx)}|${"%.3f".format(sy)}|${"%.2f".format(ss)}|$fontId"
-        synchronized(glyphCache) {
-            glyphCache[key]?.let { return it }
+        val key = "stroke3|$stretchStyle|$ch|${"%.1f".format(fontPx)}|${"%.3f".format(sx)}|${"%.3f".format(sy)}|${"%.2f".format(ss)}|$fontId"
+        synchronized(glyphCache) { glyphCache[key]?.let { return it } }
+        val source = strokeSource(ch, fontId, refMidRel) ?: return null
+        val trace = source.trace
+        // Uniform font size changes may scale weight; width/height stretch may not.
+        val unit = fontPx * ss / STROKE_SOURCE_PX
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
+        var left = Float.POSITIVE_INFINITY
+        var top = Float.POSITIVE_INFINITY
+        var right = Float.NEGATIVE_INFINITY
+        var bottom = Float.NEGATIVE_INFINITY
+        for (n in trace.nodes) {
+            val x = n.centerX * sx * unit
+            val y = n.centerY * sy * unit
+            left = min(left, x - n.radius * unit); right = max(right, x + n.radius * unit)
+            top = min(top, y - n.radius * unit); bottom = max(bottom, y + n.radius * unit)
         }
-
-        val vSub = if (sy > 2.25f) 3 else 2
-        val srcPx = fontPx * ss
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            typeface = getTypeface(fontId)
-            textSize = srcPx
-            textAlign = Paint.Align.LEFT
-            color = Color.WHITE
-        }
-        val tb = android.graphics.Rect()
-        paint.getTextBounds(ch.toString(), 0, 1, tb)
-        val adv = paint.measureText(ch.toString())
-        val tbW = max(8, tb.width())
-        val tbH = max(8, tb.height())
-        val padBox = 8
-        val sw = ceil((tbW + padBox * 2) * sx).toInt().coerceAtLeast(16)
-        val sh = ((tbH + padBox * 2) * vSub).coerceAtLeast(16)
-        val tbMidX = (tb.left + tb.right) * 0.5f
-        val tbMidY = (tb.top + tb.bottom) * 0.5f
-        val drawX = (sw * 0.5f / sx) - tbMidX
-        val baseY = (sh * 0.5f / vSub) - tbMidY
-
-        val src = Bitmap.createBitmap(sw, sh, Bitmap.Config.ALPHA_8)
-        val sc = Canvas(src)
-        sc.save()
-        sc.scale(sx, vSub.toFloat())
-        sc.drawText(ch.toString(), drawX, baseY, paint)
-        sc.restore()
-
-        val sData = ByteArray(sw * sh)
-        ByteBuffer.wrap(sData).also {
-            it.rewind()
-            src.copyPixelsToBuffer(it)
-        }
-        src.recycle()
-
-        var xMin = sw
-        var xMax = -1
-        var yMin = sh
-        var yMax = -1
-        for (y in 0 until sh) {
-            val row = y * sw
-            for (x in 0 until sw) {
-                if ((sData[row + x].toInt() and 0xFF) > 10) {
-                    if (x < xMin) xMin = x
-                    if (x > xMax) xMax = x
-                    if (y < yMin) yMin = y
-                    if (y > yMax) yMax = y
-                }
+        val outW = ceil(right - left + 4f).toInt().coerceAtLeast(4)
+        val outH = ceil(bottom - top + 4f).toInt().coerceAtLeast(4)
+        val out = Bitmap.createBitmap(outW, outH, Bitmap.Config.ALPHA_8)
+        val canvas = Canvas(out)
+        paint.strokeCap = Paint.Cap.ROUND
+        val shiftX = 2f - left
+        val shiftY = 2f - top
+        for ((i, n) in trace.nodes.withIndex()) {
+            val x = n.centerX * sx * unit + shiftX
+            val y = n.centerY * sy * unit + shiftY
+            // Only centres move. Original radii preserve thin, bold and serif weights.
+            canvas.drawCircle(x, y, n.radius * unit, paint)
+            for (j in trace.links[i]) {
+                if (j <= i) continue
+                val other = trace.nodes[j]
+                paint.strokeWidth = (n.radius + other.radius) * unit
+                canvas.drawLine(x, y, other.centerX * sx * unit + shiftX, other.centerY * sy * unit + shiftY, paint)
             }
         }
-        if (xMax < xMin || yMax < yMin) return null
-
-        val w = xMax - xMin + 1
-        val g = yMax - yMin + 1
-        val g0 = g.toFloat() / vSub
-        val targetG = max(4, (g0 * sy).roundToInt())
-
-        // Measure max continuous horizontal run per row (two vertical walls stay ~0.33, true horizontal bars reach ~0.60..0.96)
-        val run = FloatArray(g)
-        for (r in 0 until g) {
-            val row = (yMin + r) * sw
-            var cur = 0f
-            var best = 0f
-            for (x in xMin..xMax) {
-                val a = (sData[row + x].toInt() and 0xFF) / 255f
-                if (a >= 0.45f) {
-                    cur += a
-                    if (cur > best) best = cur
-                } else {
-                    cur = 0f
-                }
-            }
-            run[r] = best / w
-        }
-
-        val bodyStart = floor(0.16f * g).toInt()
-        val bodyEnd = max(bodyStart + 1, ceil(0.84f * g).toInt()).coerceAtMost(g)
-        val bodyRun = FloatArray(bodyEnd - bodyStart) { run[bodyStart + it] }
-        bodyRun.sort()
-        val stemRun = if (bodyRun.isNotEmpty()) bodyRun[(bodyRun.size * 0.25f).toInt().coerceIn(0, bodyRun.lastIndex)] else 0.32f
-        val barThresh = (stemRun * 1.48f).coerceIn(0.48f, 0.74f)
-
-        var bar = FloatArray(g) { r ->
-            val inValidBand = r < (0.16f * g) || r > (0.84f * g) || (r >= (0.32f * g) && r <= (0.82f * g))
-            if (inValidBand && run[r] >= barThresh) 1f else 0f
-        }
-
-        val topEnd = floor(0.15f * g).toInt().coerceAtMost(g - 1)
-        var lastTop = -1
-        for (r in 0..topEnd) if (bar[r] > 0.5f) lastTop = r
-        if (lastTop >= 0) for (r in 0..lastTop) bar[r] = 1f
-
-        val botStart = floor(0.85f * g).toInt().coerceAtLeast(0)
-        var firstBot = -1
-        for (r in botStart until g) {
-            if (bar[r] > 0.5f) {
-                firstBot = r
-                break
-            }
-        }
-        if (firstBot >= 0) for (r in firstBot until g) bar[r] = 1f
-
-        // Bridge small inner curve dips inside a horizontal bar (e.g. middle waist of '3') so bar never oscillates 1->0->1
-        val gapMax = max(2, (0.075f * g).roundToInt())
-        var ri = 0
-        while (ri < g) {
-            if (bar[ri] < 0.5f && ri > 0 && bar[ri - 1] > 0.5f) {
-                var j = ri
-                while (j < g && bar[j] < 0.5f && (j - ri) <= gapMax) j++
-                if (j < g && bar[j] > 0.5f) {
-                    for (k in ri until j) bar[k] = 1f
-                }
-                ri = j
-            } else {
-                ri++
-            }
-        }
-
-        val rad = max(3, (0.060f * g).roundToInt())
-        repeat(4) {
-            val next = FloatArray(g)
-            for (r in 0 until g) {
-                var s = 0f
-                var c = 0
-                val a = max(0, r - rad)
-                val b = min(g - 1, r + rad)
-                for (k in a..b) {
-                    s += bar[k]
-                    c++
-                }
-                next[r] = s / c
-            }
-            bar = next
-        }
-
-        val maxBar = if (sy > 1.35f) 0.86f else 1.0f
-        for (r in 0 until g) bar[r] *= maxBar
-
-        var barMass = 0f
-        var stemMass = 0f
-        for (r in 0 until g) {
-            barMass += bar[r] / vSub
-            stemMass += (1f - bar[r]) / vSub
-        }
-
-        val localScale = FloatArray(g)
-        if (sy >= 1.0f && stemMass > 0.14f * g0) {
-            val stemStretch = max(1.0f, (targetG - barMass) / stemMass)
-            for (r in 0 until g) {
-                localScale[r] = bar[r] + (1f - bar[r]) * stemStretch
-            }
-        } else {
-            for (r in 0 until g) localScale[r] = sy
-        }
-
-        when (stretchStyle) {
-            "linear" -> for (r in 0 until g) localScale[r] = sy
-            "middle" -> for (r in 0 until g) localScale[r] =
-                ClockStyleMath.middleStretch((r + 0.5f) / g, sy)
-        }
-
-        val cum = DoubleArray(g + 1)
-        for (r in 0 until g) cum[r + 1] = cum[r] + localScale[r] / vSub
-        val norm = targetG / max(1e-6, cum[g])
-        for (r in 1..g) cum[r] *= norm
-
-        val padOut = 1
-        val outW = w + padOut * 2
-        val outH = targetG + padOut * 2
-        val outBytes = ByteArray(outW * outH)
-        var rCur = 0
-        for (dy in 0 until targetG) {
-            val target = dy + 0.5
-            while (rCur < g - 1 && cum[rCur + 1] < target) rCur++
-            val span = max(1e-6, cum[rCur + 1] - cum[rCur])
-            val frac = rCur + (target - cum[rCur]) / span - 0.5
-            val syClamped = frac.coerceIn(0.0, (g - 1).toDouble()).toFloat()
-            val f0 = floor(syClamped).toInt()
-            val fy = syClamped - f0
-            val w0 = 1f - fy
-            val y0 = yMin + f0
-            val y1 = min(yMax, y0 + 1)
-            val rowOut = (dy + padOut) * outW + padOut
-            val row0 = y0 * sw
-            val row1 = y1 * sw
-            for (x in 0 until w) {
-                val a0 = sData[row0 + xMin + x].toInt() and 0xFF
-                val a1 = sData[row1 + xMin + x].toInt() and 0xFF
-                outBytes[rowOut + x] = (a0 * w0 + a1 * fy).roundToInt().coerceIn(0, 255).toByte()
-            }
-        }
-
-        val outBmp = Bitmap.createBitmap(outW, outH, Bitmap.Config.ALPHA_8)
-        outBmp.copyPixelsFromBuffer(ByteBuffer.wrap(outBytes))
-
-        val refOriginX = (sw * 0.5f - tbMidX * sx) + (adv * 0.5f * sx)
-        val refMidYSrc = (baseY + refMidRel * srcPx) * vSub
-        val digitCenterYSrc = (yMin + yMax + 1) * 0.5f
-        val res = StretchedGlyph(
-            alphaBmp = outBmp,
-            w = outW,
-            h = outH,
-            xCenterOffset = ((xMin + xMax + 1) * 0.5f) - refOriginX,
-            yCenterRel = ((digitCenterYSrc - refMidYSrc) / vSub) * sy
-        )
+        val res = StretchedGlyph(out, outW, outH,
+            (left + right) * 0.5f - source.midX * sx * unit,
+            (top + bottom) * 0.5f - source.midY * sy * unit)
         synchronized(glyphCache) { glyphCache[key] = res }
         return res
     }
@@ -430,11 +299,10 @@ class ClockGlyphRenderer(context: Context) {
         val sc = Canvas(src)
         sc.drawText(":", sw * 0.5f - (tb.left + tb.right) * 0.5f, sh * 0.5f - (tb.top + tb.bottom) * 0.5f, paint)
 
+        val storage = ByteArray(src.rowBytes * sh)
+        src.copyPixelsToBuffer(ByteBuffer.wrap(storage))
         val sData = ByteArray(sw * sh)
-        ByteBuffer.wrap(sData).also {
-            it.rewind()
-            src.copyPixelsToBuffer(it)
-        }
+        for (y in 0 until sh) System.arraycopy(storage, y * src.rowBytes, sData, y * sw, sw)
         src.recycle()
 
         // Locate actual vertical gap between upper & lower colon dots (never slice a dot at sh/2)
@@ -506,11 +374,11 @@ class ClockGlyphRenderer(context: Context) {
             if (x1 < x0 || y1 < y0) return null
             val cw = x1 - x0 + 1
             val ch = y1 - y0 + 1
-            val bytes = ByteArray(cw * ch)
-            for (r in 0 until ch) {
-                System.arraycopy(sData, (y0 + r) * sw + x0, bytes, r * cw, cw)
-            }
             val b = Bitmap.createBitmap(cw, ch, Bitmap.Config.ALPHA_8)
+            val bytes = ByteArray(b.rowBytes * ch)
+            for (r in 0 until ch) {
+                System.arraycopy(sData, (y0 + r) * sw + x0, bytes, r * b.rowBytes, cw)
+            }
             b.copyPixelsFromBuffer(ByteBuffer.wrap(bytes))
             return Triple(b, cw, (y0 + y1 + 1) * 0.5f)
         }
@@ -606,7 +474,7 @@ class ClockGlyphRenderer(context: Context) {
         }
 
         val minuteKey = lines.joinToString("|")
-        val fullKey = "v2|${cfg.clockAlignment}|${cfg.clockStretch}|${"%.2f".format(size)}|${"%.2f".format(ss)}|${cfg.font}|${cfg.sx}|${cfg.sy}|${cfg.tracking}|$minuteKey"
+        val fullKey = "stroke3|${cfg.clockAlignment}|${cfg.clockStretch}|${"%.2f".format(size)}|${"%.2f".format(ss)}|${cfg.font}|${cfg.sx}|${cfg.sy}|${cfg.tracking}|$minuteKey"
         return PreparedSpec(size, ss, capRatio, refMidRel, tf, maxLineW, estWDp, estHDp, pad, minuteKey, fullKey)
     }
 
@@ -845,7 +713,7 @@ class ClockGlyphRenderer(context: Context) {
                 if (ch == ':') {
                     val dots = getColonDots(size, cfg.font, ss, refMidRel)
                     if (dots.topBmp != null && dots.botBmp != null) {
-                        val dotScale = (min(1.28f, 1f + max(0f, cfg.sy - 1f) * 0.14f) * (0.58f + 0.42f * cfg.sx)).coerceIn(0.76f, 1.28f)
+                        val dotScale = 1f // Colon weight follows the typeface, never the stretch axes.
                         val sep = max(max(dots.natSep, (dots.topH + dots.botH) * 0.52f * dotScale), digitTargetH * 0.158f)
                         val tw = dots.topW * dotScale
                         val th = dots.topH * dotScale
@@ -860,7 +728,7 @@ class ClockGlyphRenderer(context: Context) {
                     }
                 }
 
-                if (ch in '0'..'9' && cfg.sy >= 1.03f) {
+                if (ch in '0'..'9' && (kotlin.math.abs(cfg.sy - 1f) > 0.01f || kotlin.math.abs(cfg.sx - 1f) > 0.01f)) {
                     val g = stretchDigitBitmap(ch, size, cfg.font, cfg.sx, cfg.sy, ss, refMidRel, cfg.clockStretch)
                     if (g != null) {
                         val gl = charCenterX - g.w * 0.5f + g.xCenterOffset

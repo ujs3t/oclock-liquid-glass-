@@ -3288,30 +3288,18 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
             layoutScreenPositions(animatedLayout = true)
             if (clockEditorStageFrac > 0.01f) applyDepthAndLayerTransforms()
         } else {
-            val (maxW, maxTextH) = computeClockLimitsDp()
-            val art = clockView.activeArtifact
-            val baseSize = max(40f, art?.sizeDp ?: clockView.committedSize())
-            val baseSx = max(0.4f, clockView.committedSx())
-            val baseSy = max(0.5f, clockView.committedSy())
-            val curTextW = max(40f, art?.textWDp ?: (clockView.width / resources.displayMetrics.density))
-            val curTextH = max(40f, art?.textHDp ?: (clockView.height / resources.displayMetrics.density))
-            val rawScaleX = (cfg.size / baseSize) * (cfg.sx / baseSx)
-            val rawScaleY = (cfg.size / baseSize) * (cfg.sy / baseSy)
-            val previewFit = min(
-                1f,
-                min(maxW / max(1f, curTextW * rawScaleX), maxTextH / max(1f, curTextH * rawScaleY))
-            )
-            clockView.updatePreviewTransform(rawScaleX * previewFit, rawScaleY * previewFit)
-            if (sizeChanged || stretchChanged) {
-                updateMusicAndNotificationsLayout(animated = true)
-            }
-            if (clockEditorStageFrac > 0.01f) applyDepthAndLayerTransforms()
+            // Anisotropic View scaling thickens stems before the real mask arrives.
+            // Keep the current mask undistorted and coalesce real geometry renders.
+            clockView.clearPreviewTransform()
+            if (sizeChanged || stretchChanged) updateMusicAndNotificationsLayout(animated = true)
         }
-        geometryDebounce?.let { mainHandler.removeCallbacks(it) }
-        geometryDebounce = Runnable {
-            store.save(cfg)
-            scheduleClockRender(force = true)
-        }.also { mainHandler.postDelayed(it, 110L) }
+        if (geometryDebounce == null) {
+            geometryDebounce = Runnable {
+                geometryDebounce = null
+                store.save(cfg)
+                scheduleClockRender(force = true)
+            }.also { mainHandler.postDelayed(it, 48L) }
+        }
     }
 
     private fun applyClockAlignment() {
@@ -3332,6 +3320,8 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
     }
 
     override fun onGeometryCommit() {
+        geometryDebounce?.let { mainHandler.removeCallbacks(it) }
+        geometryDebounce = null
         applyClockAlignment()
         store.save(cfg)
         scheduleClockRender(force = true)

@@ -8,6 +8,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Matrix
 import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.RectF
@@ -213,7 +214,7 @@ class ClockGlassView(
         availableHDp = availH
         val lines = currentTimeLines(cfg)
         val minuteKey = lines.joinToString("|")
-        val bootKey = "v2|${cfg.clockLayout}|${cfg.clockAlignment}|${cfg.clockStretch}|${cfg.font}|${"%.2f".format(cfg.size)}|${"%.3f".format(cfg.sx)}|${"%.3f".format(cfg.sy)}|${"%.1f".format(cfg.tracking)}|${hostW.roundToInt()}|${cfg.music}|${cfg.notifications}|$minuteKey"
+        val bootKey = "stroke3|${cfg.clockLayout}|${cfg.clockAlignment}|${cfg.clockStretch}|${cfg.font}|${"%.2f".format(cfg.size)}|${"%.3f".format(cfg.sx)}|${"%.3f".format(cfg.sy)}|${"%.1f".format(cfg.tracking)}|${hostW.roundToInt()}|${cfg.music}|${cfg.notifications}|$minuteKey"
 
         val curArt = activeArtifact
         if (curArt != null && !curArt.isDraft && committedBootKey == bootKey &&
@@ -238,7 +239,7 @@ class ClockGlassView(
             return
         }
 
-        val needFastBootstrap = curArt == null || minuteKey != lastMinuteKey
+        val needFastBootstrap = curArt == null || minuteKey != lastMinuteKey || committedBootKey != bootKey
         inFlightBootKey = bootKey
         inFlightAvailHDp = availH
         val seq = ++latestScheduledSeq
@@ -597,6 +598,13 @@ class ClockResizeOverlayView(
     var isOpen = false
         private set
 
+    private val mappedInk = RectF()
+    private val inkMatrix = Matrix()
+    private val followClock = android.view.ViewTreeObserver.OnPreDrawListener {
+        if (isOpen) layoutAroundClock()
+        true
+    }
+
     private var dragDir: String? = null
     private var dragX0 = 0f
     private var dragY0 = 0f
@@ -643,7 +651,7 @@ class ClockResizeOverlayView(
                     boxTapDownX = ev.rawX
                     boxTapDownY = ev.rawY
                     boxFrame.animate().cancel()
-                    boxFrame.animate().scaleX(0.98f).scaleY(0.98f).setDuration(90L).start()
+                    boxFrame.animate().alpha(0.8f).setDuration(90L).start()
                     true
                 }
                 MotionEvent.ACTION_UP -> {
@@ -651,7 +659,7 @@ class ClockResizeOverlayView(
                     val isTap = idx >= 0 && hypot(ev.rawX - boxTapDownX, ev.rawY - boxTapDownY) < boxSlop * 1.4f
                     boxTapPtr = MotionEvent.INVALID_POINTER_ID
                     boxFrame.animate().cancel()
-                    boxFrame.animate().scaleX(1f).scaleY(1f).setDuration(180L).start()
+                    boxFrame.animate().alpha(1f).setDuration(180L).start()
                     if (isTap) {
                         onHaptic("pop")
                         onClockTap()
@@ -663,7 +671,7 @@ class ClockResizeOverlayView(
                 MotionEvent.ACTION_CANCEL -> {
                     boxTapPtr = MotionEvent.INVALID_POINTER_ID
                     boxFrame.animate().cancel()
-                    boxFrame.animate().scaleX(1f).scaleY(1f).setDuration(160L).start()
+                    boxFrame.animate().alpha(1f).setDuration(160L).start()
                     scheduleAutoClose()
                     true
                 }
@@ -875,69 +883,60 @@ class ClockResizeOverlayView(
         val hPct = (((cfg.sy - 1f) / max(0.1f, maxSyAtSize - 1f)) * 100f).roundToInt().coerceIn(0, 100)
         labelPill.text = "الحجم $wPct% · الطول $hPct%"
 
-        val art = clockView.activeArtifact
-        val baseSize = max(40f, art?.sizeDp ?: clockView.committedSize())
-        val baseSx = max(0.4f, art?.sx ?: clockView.committedSx())
-        val baseSy = max(0.5f, clockView.committedSy())
-        val curTextW = max(40f, art?.textWDp ?: (clockView.width / dens))
-        val curTextH = max(40f, art?.textHDp ?: (clockView.height / dens))
-        val rawScaleX = (cfg.size / baseSize) * (cfg.sx / baseSx)
-        val rawScaleY = (cfg.size / baseSize) * (cfg.sy / baseSy)
-        val previewFit = min(1f, min(maxW / max(1f, curTextW * rawScaleX), maxH / max(1f, curTextH * rawScaleY)))
-        clockView.updatePreviewTransform(rawScaleX * previewFit, rawScaleY * previewFit)
+        clockView.clearPreviewTransform()
         layoutAroundClock()
         onConfigChanged(true)
+        if (!dragRenderPending) { dragRenderPending = true; handler.postDelayed(renderDrag, 48L) }
+    }
+
+    private var dragRenderPending = false
+    private val renderDrag = Runnable { dragRenderPending = false; if (isOpen) onCommit() }
+
+    override fun onDetachedFromWindow() {
+        viewTreeObserver.removeOnPreDrawListener(followClock)
+        handler.removeCallbacks(renderDrag)
+        handler.removeCallbacks(autoCloseRunnable)
+        pulseAnim?.cancel()
+        super.onDetachedFromWindow()
     }
 
     fun layoutAroundClock() {
-        val parentV = clockView.parent as? View ?: return
-        val art = clockView.activeArtifact
-        val viewW = if (clockView.width > 0) clockView.width.toFloat() else (art?.wDp ?: 260f) * dens
-        val parentW = if (parentV.width > 0) parentV.width.toFloat() else resources.displayMetrics.widthPixels.toFloat()
-        val viewX = if (clockView.width > 0) clockView.x else (parentW - viewW) * 0.5f
-
-        val inkL = (art?.inkLeftDp ?: 18f) * dens
-        val inkT = (art?.inkTopDp ?: 18f) * dens
-        val inkR = (art?.inkRightDp ?: (viewW / dens - 18f)) * dens
-        val inkB = (art?.inkBottomDp ?: ((if (clockView.height > 0) clockView.height / dens else (art?.hDp ?: 210f)) - 18f)) * dens
-
-        val pivX = viewW * 0.5f
-        val sL = pivX + (inkL - pivX) * clockView.scaleX
-        val sR = pivX + (inkR - pivX) * clockView.scaleX
-        val sT = inkT * clockView.scaleY
-        val sB = inkB * clockView.scaleY
-
-        val boxPadX = 10f * dens
-        val boxPadY = 10f * dens
-        var boxLeft = parentV.x + viewX + sL - boxPadX
-        var boxRight = parentV.x + viewX + sR + boxPadX
-        val boxTop = parentV.y + clockView.y + sT - boxPadY
-        val boxBottom = parentV.y + clockView.y + sB + boxPadY
-
-        val shellW = (parent as? View)?.width?.toFloat() ?: 0f
-        if (shellW > 90f * dens) {
-            val edgeMargin = 12f * dens
-            boxLeft = boxLeft.coerceIn(edgeMargin, shellW - 72f * dens)
-            boxRight = boxRight.coerceIn(boxLeft + 60f * dens, shellW - edgeMargin)
+        val shell = parent as? View ?: return
+        val art = clockView.activeArtifact ?: return
+        if (clockView.width <= 0 || clockView.height <= 0) return
+        mappedInk.set(art.inkLeftDp * dens, art.inkTopDp * dens,
+            art.inkRightDp * dens, art.inkBottomDp * dens)
+        // Map the actual ink through EVERY ancestor matrix, including the clock's
+        // preview pivot and the container's resting fit/lift/depth transforms.
+        inkMatrix.reset()
+        var descendant: View = clockView
+        while (descendant !== shell) {
+            val ancestor = descendant.parent as? View ?: return
+            inkMatrix.postConcat(descendant.matrix)
+            inkMatrix.postTranslate((descendant.left - ancestor.scrollX).toFloat(),
+                (descendant.top - ancestor.scrollY).toFloat())
+            descendant = ancestor
         }
-
-        val boxW = (boxRight - boxLeft).roundToInt().coerceAtLeast((80f * dens).roundToInt())
-        val boxH = (boxBottom - boxTop).roundToInt().coerceAtLeast((60f * dens).roundToInt())
+        inkMatrix.mapRect(mappedInk)
+        val boxW = (mappedInk.width() + 20f * dens).roundToInt().coerceAtLeast((60f * dens).roundToInt())
+        val boxH = (mappedInk.height() + 20f * dens).roundToInt().coerceAtLeast((60f * dens).roundToInt())
+        val boxLeft = mappedInk.centerX() - boxW * 0.5f
+        val boxTop = mappedInk.centerY() - boxH * 0.5f
 
         val boxLp = boxFrame.layoutParams as LayoutParams
         boxLp.width = boxW
         boxLp.height = boxH
         boxLp.leftMargin = hitPadX
         boxLp.topMargin = hitPadTop
-        boxFrame.layoutParams = boxLp
+        if (boxFrame.width != boxW || boxFrame.height != boxH) boxFrame.layoutParams = boxLp
 
         val pillLp = labelPill.layoutParams as LayoutParams
         pillLp.topMargin = hitPadTop + boxH + (12f * dens).roundToInt()
-        labelPill.layoutParams = pillLp
+        if (labelPill.top != pillLp.topMargin) labelPill.layoutParams = pillLp
 
         val actLp = actionsRow.layoutParams as LayoutParams
         actLp.topMargin = hitPadTop + boxH + (46f * dens).roundToInt()
-        actionsRow.layoutParams = actLp
+        if (actionsRow.top != actLp.topMargin) actionsRow.layoutParams = actLp
 
         val lp = (layoutParams as? LayoutParams) ?: LayoutParams(
             boxW + hitPadX * 2,
@@ -949,16 +948,18 @@ class ClockResizeOverlayView(
         lp.height = boxH + hitPadTop + hitPadBot
         lp.leftMargin = (boxLeft - hitPadX).roundToInt()
         lp.topMargin = (boxTop - hitPadTop).roundToInt()
-        layoutParams = lp
+        if (width != lp.width || height != lp.height || left != lp.leftMargin || top != lp.topMargin) layoutParams = lp
     }
 
     fun open() {
         isOpen = true
+        viewTreeObserver.removeOnPreDrawListener(followClock)
+        viewTreeObserver.addOnPreDrawListener(followClock)
         animate().cancel()
         layoutAroundClock()
         alpha = 0f
-        scaleX = 0.94f
-        scaleY = 0.94f
+        scaleX = 1f
+        scaleY = 1f
         visibility = VISIBLE
         labelPill.text = "اضغط الساعة للتخصيص"
         animate()
@@ -985,6 +986,7 @@ class ClockResizeOverlayView(
     fun close() {
         if (!isOpen) return
         isOpen = false
+        viewTreeObserver.removeOnPreDrawListener(followClock)
         pulseAnim?.cancel()
         pulseAnim = null
         handler.removeCallbacks(autoCloseRunnable)
@@ -996,8 +998,6 @@ class ClockResizeOverlayView(
         animate().cancel()
         animate()
             .alpha(0f)
-            .scaleX(0.96f)
-            .scaleY(0.96f)
             .setDuration(170L)
             .setInterpolator(android.view.animation.DecelerateInterpolator(1.6f))
             .withEndAction {
