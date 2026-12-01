@@ -199,6 +199,8 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
     private var lastClockShaderLift = Float.NaN
     private var lastClockShaderZoom = -1f
     private var lastChromeWasVisible = false
+    private var lastMusicGlassY = Float.NaN
+    private var lastMusicGlassScale = Float.NaN
 
     private val layoutSpringCallback = object : Choreographer.FrameCallback {
         override fun doFrame(frameTimeNanos: Long) {
@@ -709,11 +711,19 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
                 showToast("فعّل إشعارات OClock زجاج من القائمة")
             },
             onScrollExpandChanged = { frac ->
+                val preserveMusicPosition = frac <= 0.001f && notifExpandFrac > 0.001f && notifHub.getItems().isEmpty()
+                val previousMusicY = npCard.translationY
                 notifExpandFrac = frac.coerceIn(0f, 1f)
                 if (notifExpandFrac > 0.02f && ::resizeOverlay.isInitialized && resizeOverlay.isOpen) {
                     resizeOverlay.close()
                 }
                 applyDepthAndLayerTransforms()
+                if (preserveMusicPosition) {
+                    // Rebase before the normal layout spring: collapsing an empty expanded
+                    // stack must not teleport the player through the departing clear button.
+                    npBaseTranslationY += previousMusicY - npCard.translationY
+                    applyDepthAndLayerTransforms()
+                }
                 if (cfg.music) {
                     val interactive = notifExpandFrac < 0.50f
                     npCard.isClickable = interactive
@@ -1262,6 +1272,17 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
         val shellH = phoneShell.height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels
 
         val items = notifHub.getItems()
+        if (cfg.notifications && items.isEmpty() && notificationCenter.isAwaitingEmptyExit) {
+            // The hub is empty before the X/header exit is visually finished. Hold the
+            // current slot; onDisplayedCountChanged resumes layout after it is truly gone.
+            springRunning = false
+            Choreographer.getInstance().removeFrameCallback(layoutSpringCallback)
+            springVelClock = 0f
+            springVelClockFit = 0f
+            springVelNp = 0f
+            springVelNc = 0f
+            return
+        }
         val showNotifs = cfg.notifications && items.isNotEmpty()
         val isAppearingFromEmpty = showNotifs && !hadNotifsInLayout
         val visibleNotifCount = if (showNotifs) {
@@ -1944,7 +1965,11 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
             clockView.invalidate()
         }
         val chromeRestored = anyEditStage <= 0.02f && lockOverlayAlpha > 0.02f
-        val needChromeShaderRefresh = pullEff > 0.5f || exp > 0.005f || (chromeRestored && !lastChromeWasVisible)
+        val musicGeometryChanged = lastMusicGlassY.isNaN() || abs(npCard.y - lastMusicGlassY) > 0.1f ||
+            lastMusicGlassScale.isNaN() || abs(npCard.scaleY - lastMusicGlassScale) > 0.0005f
+        lastMusicGlassY = npCard.y
+        lastMusicGlassScale = npCard.scaleY
+        val needChromeShaderRefresh = springRunning || musicGeometryChanged || pullEff > 0.5f || exp > 0.005f || (chromeRestored && !lastChromeWasVisible)
         lastChromeWasVisible = chromeRestored
         if (needChromeShaderRefresh) {
             if (npCard.alpha > 0.02f) npCard.invalidate()

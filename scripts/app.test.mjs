@@ -815,3 +815,47 @@ test('shade native scrolling never swallows edge moves and cancelled swipes keep
   assert.ok(row.includes('MotionEvent.ACTION_POINTER_UP'));
   assert.ok(shade.includes('!card.needsLiveGlass'), 'legacy motion caching must skip the active swipe');
 });
+
+test('closing notification long press keeps both popup and receding list glass live', () => {
+  const dir = 'android/app/src/main/java/com/oclock/liquidglass/';
+  const shade = readFileSync(dir + 'NotificationShadeOverlayView.kt', 'utf8');
+  const modal = shade.slice(shade.indexOf('private inner class ShadeNotificationActionModal'));
+  assert.ok(!modal.includes('morphStage.setLayerType(LAYER_TYPE_HARDWARE'));
+  assert.ok(!modal.includes('forceRest = forceRest'));
+  assert.ok(modal.includes('.setUpdateListener { actionMenu.invalidate() }'));
+  const motion = modal.slice(modal.indexOf('private fun applyModalTransform()'), modal.indexOf('override fun onDraw'));
+  assert.ok(motion.includes('refreshVisibleGlass()'));
+  assert.ok(motion.includes('invalidateGlass()'));
+  assert.ok(!motion.includes('mTarget > 0.5f'), 'closing must repaint just like opening');
+  assert.ok(shade.includes('raw > 0.002f && !expandedModal.isOpen'));
+});
+
+test('lockscreen clear header finishes before music is released and never flashes back', () => {
+  const dir = 'android/app/src/main/java/com/oclock/liquidglass/';
+  const center = readFileSync(dir + 'NotificationCenterView.kt', 'utf8');
+  assert.ok(center.includes('val isAwaitingEmptyExit: Boolean'));
+  const done = center.slice(center.indexOf('private fun finishEmptyExit()'), center.indexOf('private fun handleRowSwipeProgress'));
+  assert.ok(done.indexOf('containerCol.visibility = INVISIBLE') < done.indexOf('containerCol.alpha = 1f'));
+  assert.ok(done.includes('checkHideWhenEmpty()'));
+  const hide = center.slice(center.indexOf('private fun checkHideWhenEmpty()'), center.indexOf('private fun finishEmptyExit()'));
+  assert.ok(hide.indexOf('visibility = GONE') < hide.indexOf('onDisplayedCountChanged?.invoke()'));
+  assert.ok(center.includes('.setUpdateListener { invalidateCards() }'));
+  assert.ok(center.includes('containerCol.visibility = VISIBLE'));
+  const main = readFileSync(dir + 'MainActivity.kt', 'utf8');
+  const layout = main.slice(main.indexOf('private fun updateMusicAndNotificationsLayout('), main.indexOf('private fun ptrRawX('));
+  assert.ok(layout.includes('notificationCenter.isAwaitingEmptyExit'));
+  assert.ok(layout.indexOf('notificationCenter.isAwaitingEmptyExit') < layout.indexOf('val showNotifs'));
+  assert.ok(main.includes('npBaseTranslationY += previousMusicY - npCard.translationY'));
+  assert.ok(main.includes('val needChromeShaderRefresh = springRunning || musicGeometryChanged'));
+});
+
+test('selected flashlight has a warm crystal disc and crisp contrasting torch details', () => {
+  const views = readFileSync('android/app/src/main/java/com/oclock/liquidglass/LiquidGlassViews.kt', 'utf8');
+  const shortcut = views.slice(views.indexOf('class ShortcutCircleButton('), views.indexOf('class DndPillView('));
+  assert.ok(shortcut.includes('activeDiscPaint.shader = RadialGradient('));
+  assert.ok(shortcut.includes('canvas.drawCircle(cx, cy, discRadius, activeDiscPaint)'));
+  assert.ok(shortcut.includes('lerpArgb(uiInk, 0xFF29251F.toInt(), t)'));
+  assert.ok(shortcut.includes('val rayLift'));
+  assert.ok(shortcut.includes('0xFFFFCB52.toInt()'));
+  assert.ok(shortcut.includes('duration = 320L'));
+});

@@ -1111,7 +1111,7 @@ class NotificationShadeOverlayView(
         val ease = clamped * clamped * (3f - 2f * clamped)
         val overshoot = max(0f, raw - 1f)
 
-        if (!hardwareCardsActive && raw > 0.002f) {
+        if (!hardwareCardsActive && raw > 0.002f && !expandedModal.isOpen) {
             setCardsHardwareLayer(true)
         }
         backdropScrimView.alpha = if (modalOnlyMode) 0f else ease
@@ -2391,12 +2391,11 @@ class NotificationShadeOverlayView(
             actionMenu.translationY = -14f * dens
             actionMenu.scaleX = 0.88f
             actionMenu.scaleY = 0.88f
-            if (!modalOnlyMode) setCardsHardwareLayer(true)
+            if (!modalOnlyMode) setCardsHardwareLayer(false)
             startModalSpring()
             post {
-                if (useHardwareMotionCache && morphStage.width > 0 && morphStage.height > 0) {
-                    morphStage.setLayerType(LAYER_TYPE_HARDWARE, null)
-                }
+                if (visibility != VISIBLE || mTarget < 0.5f) return@post
+                morphStage.setLayerType(LAYER_TYPE_NONE, null)
                 invalidateGlass()
                 actionMenu.animate().cancel()
                 actionMenu.animate()
@@ -2407,6 +2406,7 @@ class NotificationShadeOverlayView(
                     .setStartDelay(55L)
                     .setDuration(400L)
                     .setInterpolator(OvershootInterpolator(1.75f))
+                    .setUpdateListener { actionMenu.invalidate() }
                     .start()
             }
         }
@@ -2414,17 +2414,19 @@ class NotificationShadeOverlayView(
         fun closeAnimated(vy: Float = 0f) {
             if (visibility != VISIBLE) return
             mTarget = 0f
+            actionMenu.animate().cancel()
+            actionMenu.animate().setUpdateListener(null)
             if (abs(vy) > 100f * dens) {
                 mVel = min(mVel, -(abs(vy) / (900f * dens)).coerceIn(0f, 2.5f))
             }
-            if (!modalOnlyMode) setCardsHardwareLayer(true)
-            if (useHardwareMotionCache && morphStage.width > 0 && morphStage.height > 0) {
-                morphStage.setLayerType(LAYER_TYPE_HARDWARE, null)
-            }
+            if (!modalOnlyMode) setCardsHardwareLayer(false)
+            morphStage.setLayerType(LAYER_TYPE_NONE, null)
             startModalSpring()
         }
 
         fun closeImmediate() {
+            actionMenu.animate().cancel()
+            actionMenu.animate().setUpdateListener(null)
             mRunning = false
             Choreographer.getInstance().removeFrameCallback(modalSpring)
             morphStage.setLayerType(LAYER_TYPE_NONE, null)
@@ -2436,9 +2438,7 @@ class NotificationShadeOverlayView(
         }
 
         private fun startModalSpring() {
-            if (useHardwareMotionCache && morphStage.width > 0 && morphStage.height > 0) {
-                morphStage.setLayerType(LAYER_TYPE_HARDWARE, null)
-            }
+            morphStage.setLayerType(LAYER_TYPE_NONE, null)
             if (!mRunning) {
                 mRunning = true
                 mLastNs = 0L
@@ -2466,11 +2466,6 @@ class NotificationShadeOverlayView(
             morphStage.translationY = (oCy - h * 0.5f) * (1f - t) + mDragY
             morphStage.alpha = (clamped / 0.25f).coerceIn(0f, 1f)
 
-            if (!useHardwareMotionCache && mTarget > 0.5f && clamped > 0.02f) {
-                expandedCard.invalidate()
-                actionMenu.invalidate()
-            }
-
             val dragFade = (1f - (abs(mDragY) / (440f * dens)).coerceIn(0f, 0.7f))
             modalRecedeFrac = (clamped * dragFade).coerceIn(0f, 1f)
             if (!modalOnlyMode && this@NotificationShadeOverlayView.visibility == VISIBLE && this@NotificationShadeOverlayView.progress > 0.01f) {
@@ -2479,7 +2474,11 @@ class NotificationShadeOverlayView(
                 contentRoot.scaleX = recedeScale
                 contentRoot.scaleY = recedeScale
                 contentRoot.alpha = recedeAlpha
+                // The list behind the popup is moving too; refresh its visible glass now,
+                // not only when the close spring finally settles.
+                refreshVisibleGlass()
             }
+            invalidateGlass()
         }
 
         override fun onDraw(canvas: Canvas) {
@@ -2719,8 +2718,7 @@ class NotificationShadeOverlayView(
                 val w = width.toFloat()
                 val h = height.toFloat()
                 if (w <= 1f || h <= 1f) return
-                val forceRest = useHardwareMotionCache && morphStage.layerType == LAYER_TYPE_HARDWARE
-                computeGlassOrigin(this, tmpLoc, hostLoc, originOut, forceRest = forceRest)
+                computeGlassOrigin(this, tmpLoc, hostLoc, originOut, live = true)
                 glass.drawRect(this, canvas, gBg, 0f, 0f, w, h, 28f * dens, originOut[0], originOut[1])
             }
         }
@@ -2856,8 +2854,7 @@ class NotificationShadeOverlayView(
                 val w = width.toFloat()
                 val h = height.toFloat()
                 if (w <= 1f || h <= 1f) return
-                val forceRest = useHardwareMotionCache && morphStage.layerType == LAYER_TYPE_HARDWARE
-                computeGlassOrigin(this, tmpLoc, hostLoc, originOut, forceRest = forceRest)
+                computeGlassOrigin(this, tmpLoc, hostLoc, originOut, live = true)
                 glass.drawRect(this, canvas, gBg, 0f, 0f, w, h, 24f * dens, originOut[0], originOut[1])
             }
         }

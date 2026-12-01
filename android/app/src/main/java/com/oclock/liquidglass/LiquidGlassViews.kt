@@ -10,6 +10,7 @@ import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
+import android.graphics.RadialGradient
 import android.graphics.RuntimeShader
 import android.graphics.Shader
 import android.graphics.Typeface
@@ -1209,6 +1210,23 @@ class ShortcutCircleButton(
         strokeWidth = 1.85f * dens
     }
 
+    private val activeDiscPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val activeRimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 0.85f * dens
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        if (kind == "flash" && w > 0 && h > 0) {
+            activeDiscPaint.shader = RadialGradient(
+                w * 0.36f, h * 0.28f, min(w, h) * 0.76f,
+                intArrayOf(Color.WHITE, 0xFFFFF7E1.toInt(), 0xFFFFDE91.toInt()),
+                floatArrayOf(0f, 0.68f, 1f), Shader.TileMode.CLAMP
+            )
+        }
+    }
+
     var uiInk = Color.WHITE
     var glassBg = Color.argb(10, 255, 255, 255)
     private var activeFrac = 0f
@@ -1220,8 +1238,8 @@ class ShortcutCircleButton(
             activeAnim?.cancel()
             val target = if (value) 1f else 0f
             activeAnim = ValueAnimator.ofFloat(activeFrac, target).apply {
-                duration = 500L
-                interpolator = OvershootInterpolator(1.9f)
+                duration = 320L
+                interpolator = android.view.animation.PathInterpolator(0.22f, 1f, 0.36f, 1f)
                 addUpdateListener { a ->
                     activeFrac = a.animatedValue as Float
                     invalidate()
@@ -1313,8 +1331,16 @@ class ShortcutCircleButton(
 
         if (kind == "flash") {
             val t = activeFrac.coerceIn(0f, 1f)
-            val iconCol = lerpArgb(uiInk, Color.WHITE, t)
-            val iconScale = 1f + 0.11f * activeFrac
+            val iconCol = lerpArgb(uiInk, 0xFF29251F.toInt(), t)
+            val iconScale = 1f + 0.04f * t
+            // Clear selected state: warm crystal disc, dark torch silhouette and three amber rays.
+            val discRadius = min(width, height) * 0.44f
+            activeDiscPaint.alpha = (242f * t).roundToInt()
+            canvas.drawCircle(cx, cy, discRadius, activeDiscPaint)
+            activeRimPaint.color = Color.argb((172f * t).roundToInt(), 255, 215, 121)
+            canvas.drawCircle(cx, cy, discRadius, activeRimPaint)
+            strokePaint.setShadowLayer(haloRadius * (1f - t), 0f, 0f, halo)
+            iconPaint.setShadowLayer(haloRadius * (1f - t), 0f, 0f, halo)
 
             canvas.save()
             canvas.scale(iconScale, iconScale, cx, cy)
@@ -1330,24 +1356,27 @@ class ShortcutCircleButton(
                 lineTo(cx - 4.2f * s, cy - 4.8f * s)
                 close()
             }
-            if (t > 0.02f) {
-                glowPaint.color = Color.argb((54 * t).roundToInt(), 255, 255, 255)
-                glowPaint.strokeWidth = 5.2f * s
-                canvas.drawPath(path, glowPaint)
-
-                glowPaint.color = Color.argb((96 * t).roundToInt(), 255, 255, 255)
-                glowPaint.strokeWidth = 3.0f * s
-                canvas.drawPath(path, glowPaint)
-
-                iconPaint.color = Color.argb((235 * t).roundToInt(), 255, 255, 255)
+            if (t > 0.001f) {
+                iconPaint.color = Color.argb((255f * t).roundToInt(), 41, 37, 31)
                 canvas.drawPath(path, iconPaint)
+                glowPaint.color = Color.argb((255f * t).roundToInt(), 180, 112, 0)
+                glowPaint.strokeWidth = 1.7f * s
+                val rayLift = (1f - t) * 1.5f * s
+                canvas.drawLine(cx, cy - 11.5f * s - rayLift, cx, cy - 15f * s - rayLift, glowPaint)
+                canvas.drawLine(cx - 7f * s, cy - 10.4f * s, cx - 9.5f * s, cy - 12.8f * s, glowPaint)
+                canvas.drawLine(cx + 7f * s, cy - 10.4f * s, cx + 9.5f * s, cy - 12.8f * s, glowPaint)
             }
             strokePaint.color = iconCol
             canvas.drawPath(path, strokePaint)
             canvas.drawLine(cx - 4.2f * s, cy - 4.8f * s, cx + 4.2f * s, cy - 4.8f * s, strokePaint)
 
-            // Power switch dot blends cleanly when flashlight icon lights white
-            iconPaint.color = lerpArgb(iconCol, Color.argb(210, 22, 26, 34), t)
+            // Warm lens detail and a visible amber power switch in the selected dark body.
+            if (t > 0.001f) {
+                glowPaint.color = Color.argb((255f * t).roundToInt(), 255, 222, 143)
+                glowPaint.strokeWidth = 1.35f * s
+                canvas.drawLine(cx - 2.6f * s, cy - 6.7f * s, cx + 2.6f * s, cy - 6.7f * s, glowPaint)
+            }
+            iconPaint.color = lerpArgb(iconCol, 0xFFFFCB52.toInt(), t)
             canvas.drawCircle(cx, cy + 1.6f * s, 1.35f * s, iconPaint)
             canvas.restore()
         } else {

@@ -168,6 +168,9 @@ class NotificationCenterView(
         super.onDetachedFromWindow()
     }
 
+    val isAwaitingEmptyExit: Boolean
+        get() = currentItems.isEmpty() && (hidingOnEmpty || dismissLayer.childCount > 0)
+
     fun isActivelyInteracting(): Boolean =
         visibility == VISIBLE && currentItems.isNotEmpty() && (
             clearCascadeActive || deckCycleProg > 0.005f || deckCycleCommitting || expandAnim?.isRunning == true || scrollView.isActivelyDragging()
@@ -626,8 +629,36 @@ class NotificationCenterView(
 
     private fun checkHideWhenEmpty() {
         if (currentItems.isEmpty() && !hidingOnEmpty && dismissLayer.childCount == 0) {
+            val wasVisible = visibility != GONE
             visibility = GONE
+            // Release the music layout only after both the header and last floating row are gone.
+            if (wasVisible) onDisplayedCountChanged?.invoke()
         }
+    }
+
+    private fun finishEmptyExit() {
+        if (currentItems.isNotEmpty()) return
+        hidingOnEmpty = false
+        // Hide before resetting alpha/scale; otherwise the X flashes back for one frame.
+        containerCol.visibility = INVISIBLE
+        containerCol.animate().setUpdateListener(null)
+        headerRow.animate().cancel()
+        headerRow.animate().setUpdateListener(null)
+        headerRow.alpha = 1f
+        headerRow.translationY = 0f
+        headerRow.scaleX = 1f
+        headerRow.scaleY = 1f
+        clearBtn.animate().cancel()
+        clearBtn.rotation = 0f
+        clearBtn.scaleX = 1f
+        clearBtn.scaleY = 1f
+        expandFrac = 0f
+        containerCol.translationY = restingOffsetPx
+        containerCol.scaleX = 1f
+        containerCol.scaleY = 1f
+        containerCol.alpha = 1f
+        onScrollExpandChanged(0f)
+        checkHideWhenEmpty()
     }
 
     private fun handleRowSwipeProgress(row: NotificationCardRow, dragFrac: Float) {
@@ -787,12 +818,12 @@ class NotificationCenterView(
         targetItems.addAll(items)
 
         if (items.isEmpty()) {
+            if (currentItems.isEmpty() && hidingOnEmpty) return
             stopGapSpring()
             removeCallbacks(burstRunnable)
             burstPending = false
             expandAnim?.cancel()
             expandAnim = null
-            expandFrac = 0f
             scrollView.resetAllTouchAndScroll()
             swipePeekAnim?.cancel()
             deckPromoteAnim?.cancel()
@@ -806,7 +837,6 @@ class NotificationCenterView(
             heightCompOffset = 0f
             expandGapShift = 0f
             expandGapStartIdx = Int.MAX_VALUE
-            onScrollExpandChanged(0f)
             currentItems = emptyList()
             cardViews.clear()
             listCol.removeAllViews()
@@ -814,62 +844,21 @@ class NotificationCenterView(
             clearCascadeActive = false
             if (visibility == VISIBLE) {
                 hidingOnEmpty = true
-                val baseTy = restingOffsetPx * (1f - expandFrac)
+                // Keep the existing expanded/resting position until its header has faded out.
+                val baseTy = containerCol.translationY
                 containerCol.animate().cancel()
-                if (wasClearCascade) {
-                    containerCol.animate()
-                        .alpha(0f)
-                        .translationY(baseTy - 8f * dens)
-                        .scaleX(0.97f)
-                        .scaleY(0.97f)
-                        .setDuration(150L)
-                        .setInterpolator(iosEase)
-                        .withEndAction {
-                            hidingOnEmpty = false
-                            if (currentItems.isEmpty()) {
-                                headerRow.animate().cancel()
-                                headerRow.alpha = 1f
-                                headerRow.translationY = 0f
-                                headerRow.scaleX = 1f
-                                headerRow.scaleY = 1f
-                                clearBtn.animate().cancel()
-                                clearBtn.rotation = 0f
-                                clearBtn.scaleX = 1f
-                                clearBtn.scaleY = 1f
-                                containerCol.translationY = restingOffsetPx * (1f - expandFrac)
-                                containerCol.scaleX = 1f
-                                containerCol.scaleY = 1f
-                                containerCol.alpha = 1f
-                                checkHideWhenEmpty()
-                            }
-                        }
-                        .start()
-                } else {
-                    containerCol.animate()
-                        .alpha(0f)
-                        .translationY(baseTy + 18f * dens)
-                        .scaleX(0.95f)
-                        .scaleY(0.95f)
-                        .setDuration(240L)
-                        .setInterpolator(iosEase)
-                        .withEndAction {
-                            hidingOnEmpty = false
-                            if (currentItems.isEmpty()) {
-                                containerCol.translationY = restingOffsetPx * (1f - expandFrac)
-                                containerCol.scaleX = 1f
-                                containerCol.scaleY = 1f
-                                containerCol.alpha = 1f
-                                checkHideWhenEmpty()
-                            }
-                        }
-                        .start()
-                }
+                containerCol.animate()
+                    .alpha(0f)
+                    .translationY(baseTy + (if (wasClearCascade) -8f else 18f) * dens)
+                    .scaleX(if (wasClearCascade) 0.97f else 0.95f)
+                    .scaleY(if (wasClearCascade) 0.97f else 0.95f)
+                    .setDuration(if (wasClearCascade) 150L else 240L)
+                    .setInterpolator(iosEase)
+                    .setUpdateListener { invalidateCards() }
+                    .withEndAction { finishEmptyExit() }
+                    .start()
             } else {
-                headerRow.alpha = 1f
-                headerRow.translationY = 0f
-                headerRow.scaleX = 1f
-                headerRow.scaleY = 1f
-                clearBtn.rotation = 0f
+                finishEmptyExit()
             }
             return
         }
@@ -1004,6 +993,8 @@ class NotificationCenterView(
             clearBtn.scaleY = 1f
             visibility = VISIBLE
             containerCol.animate().cancel()
+            containerCol.animate().setUpdateListener(null)
+            containerCol.visibility = VISIBLE
             containerCol.alpha = 1f
             containerCol.scaleX = 1f
             containerCol.scaleY = 1f
@@ -1551,6 +1542,7 @@ class NotificationCenterView(
             .scaleY(0.86f)
             .setDuration(240L)
             .setInterpolator(iosEase)
+            .setUpdateListener { clearBtn.invalidate() }
             .start()
 
         val rows = ArrayList<NotificationCardRow>(count)
@@ -1626,6 +1618,7 @@ class NotificationCenterView(
             .setStartDelay((maxDelayMs + 70L).coerceAtMost(210L))
             .setDuration(190L)
             .setInterpolator(iosEase)
+            .setUpdateListener { clearBtn.invalidate() }
             .start()
 
         postDelayed({
@@ -1645,7 +1638,7 @@ class NotificationCenterView(
                     updateCard3DAndPeek()
                 }
             }
-        }, maxDelayMs + 275L)
+        }, maxDelayMs + 285L)
     }
 
     private class RubberScrollView(context: Context) : ScrollView(context) {
