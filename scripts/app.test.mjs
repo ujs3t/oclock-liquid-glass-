@@ -946,7 +946,7 @@ test('in-app updates require size hash package version and identical signing cer
     'FLAG_GRANT_READ_URI_PERMISSION']) assert.ok(code.includes(guard), guard);
   assert.ok(!code.includes('Runtime.getRuntime().exec'));
   const workflow = readFileSync('.github/workflows/android.yml','utf8');
-  assert.ok(workflow.includes('oclock-test-apk-signer-v1'));
+  assert.ok(workflow.includes('oclock-update-signer-v2'));
   assert.ok(workflow.includes("old['signerSha256'] == signer"));
-  assert.ok(workflow.includes('gh release upload v1.3.0-debug update.json --clobber'));
+  assert.ok(workflow.includes('gh release upload v1.4.0-debug update.json --clobber'));
 });

@@ -23,6 +23,17 @@ android {
         }
     }
 
+    signingConfigs {
+        debug {
+            if (System.getenv('OCLOCK_DEBUG_KEYSTORE')) {
+                storeFile file(System.getenv('OCLOCK_DEBUG_KEYSTORE'))
+                storePassword 'android'
+                keyAlias 'AndroidDebugKey'
+                keyPassword 'android'
+            }
+        }
+    }
+
     buildTypes {
         release {
             minifyEnabled true

@@ -4,13 +4,13 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class AppUpdatePolicyTest {
-    private val apk = "https://github.com/ujs3t/oclock-liquid-glass-/releases/download/v1.3.0-debug/OClock-Liquid-Glass-v1.3.0.apk"
+    private val apk = "https://github.com/ujs3t/oclock-liquid-glass-/releases/download/v1.4.0-debug/OClock-Liquid-Glass-v1.4.0.apk"
     @Test fun onlyHttpsApksFromOurReleasePathAreAccepted() {
         assertTrue(AppUpdatePolicy.allowedApk(apk))
         for (url in listOf(apk.replace("https:", "http:"), apk.replace("github.com", "github.com.evil.example"),
             apk.replace("ujs3t/", "someone/"), apk + "?redirect=evil", apk + "#x", "file:///tmp/update.apk",
             apk.replace("github.com", "user@github.com"), apk.replace("github.com", "github.com:8080"),
-            apk.replace("/v1.3.0-debug/", "/v1.3.0-debug/../"), apk.replace(".apk", ".zip"))) {
+            apk.replace("/v1.4.0-debug/", "/v1.4.0-debug/../"), apk.replace(".apk", ".zip"))) {
             assertFalse(url, AppUpdatePolicy.allowedApk(url))
         }
     }

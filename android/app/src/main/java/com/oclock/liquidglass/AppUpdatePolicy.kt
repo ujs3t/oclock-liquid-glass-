@@ -4,7 +4,7 @@ import java.net.URI
 
 /** All executable updates are pinned to this repository and checked before installation. */
 object AppUpdatePolicy {
-    const val MANIFEST_URL = "https://github.com/ujs3t/oclock-liquid-glass-/releases/download/v1.3.0-debug/update.json"
+    const val MANIFEST_URL = "https://github.com/ujs3t/oclock-liquid-glass-/releases/download/v1.4.0-debug/update.json"
     const val CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000L
     const val MAX_APK_BYTES = 80L * 1024 * 1024
     fun allowedApk(url: String): Boolean = try {

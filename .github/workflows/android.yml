@@ -12,6 +12,8 @@ permissions:
 jobs:
   apk:
     runs-on: ubuntu-latest
+    env:
+      OCLOCK_DEBUG_KEYSTORE: ${{ github.workspace }}/.signing/debug.keystore
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
@@ -31,12 +33,32 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
-      # Keep the test APK signer stable so Android can update without data loss.
-      # If the cache expires, publishing is blocked below rather than switching signers.
-      - uses: actions/cache@v4
+      # Explicit signing location: AGP's platform-dependent default may live under
+      # ~/.config/.android, so caching ~/.android alone does not preserve its key.
+      - uses: actions/cache/restore@v4
+        id: update-signing
         with:
-          path: ~/.android/debug.keystore
-          key: oclock-test-apk-signer-v1
+          path: .signing/debug.keystore
+          key: oclock-update-signer-v2
+      - name: Prepare stable update signer
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ ! -f "$OCLOCK_DEBUG_KEYSTORE" ]; then
+            if gh release view v1.4.0-debug >/dev/null 2>&1; then
+              echo "::error::Signing key cache is missing. Restore the original .signing/debug.keystore; never generate a replacement for an existing channel."
+              exit 1
+            fi
+            mkdir -p .signing
+            keytool -genkeypair -keystore "$OCLOCK_DEBUG_KEYSTORE" -storepass android -keypass android \
+              -alias AndroidDebugKey -dname "CN=Android Debug,O=Android,C=US" -keyalg RSA -keysize 2048 -validity 10000
+          fi
+      - uses: actions/cache/save@v4
+        if: steps.update-signing.outputs.cache-hit != 'true'
+        with:
+          path: .signing/debug.keystore
+          key: oclock-update-signer-v2
       - name: Build installable test APK and run Android lint
         working-directory: android
         run: |
@@ -87,8 +109,8 @@ jobs:
           export APK_SIGNER=$(python3 -c "import re,pathlib; m=re.search(r'certificate SHA-256 digest:\s*([0-9a-fA-F]{64})',pathlib.Path('apk-certificates.txt').read_text()); assert m, 'Missing APK signing certificate'; print(m.group(1))")
           test -n "$APK_SIGNER"
           mkdir -p previous-update
-          if gh release view v1.3.0-debug --json assets --jq '.assets[].name' | grep -qx update.json; then
-            gh release download v1.3.0-debug --pattern update.json --dir previous-update
+          if gh release view v1.4.0-debug --json assets --jq '.assets[].name' | grep -qx update.json; then
+            gh release download v1.4.0-debug --pattern update.json --dir previous-update
           fi
           python3 - <<'PYUPDATE'
           import hashlib, json, os, pathlib
@@ -101,26 +123,26 @@ jobs:
               assert old['signerSha256'] == signer, 'Signing key changed. Restore original signing key; do not replace the release.'
               assert code >= old['versionCode'], 'Do not publish an older build over a newer update.'
           manifest = dict(versionCode=code, versionName='1.4.0',
-              apkUrl='https://github.com/ujs3t/oclock-liquid-glass-/releases/download/v1.3.0-debug/OClock-Liquid-Glass-v1.3.0.apk',
+              apkUrl='https://github.com/ujs3t/oclock-liquid-glass-/releases/download/v1.4.0-debug/OClock-Liquid-Glass-v1.4.0.apk',
               sha256=hashlib.sha256(apk.read_bytes()).hexdigest(), size=apk.stat().st_size,
               signerSha256=signer, commit=os.environ['GITHUB_SHA'])
           pathlib.Path('update.json').write_text(json.dumps(manifest))
           PYUPDATE
-          cp android/app/build/outputs/apk/debug/app-debug.apk OClock-Liquid-Glass-v1.3.0.apk
-          zip -j OClock-Liquid-Glass-v1.3.0.zip OClock-Liquid-Glass-v1.3.0.apk
-          if gh release view v1.3.0-debug >/dev/null 2>&1; then
-            gh release upload v1.3.0-debug OClock-Liquid-Glass-v1.3.0.apk OClock-Liquid-Glass-v1.3.0.zip --clobber
-            gh release edit v1.3.0-debug \
+          cp android/app/build/outputs/apk/debug/app-debug.apk OClock-Liquid-Glass-v1.4.0.apk
+          zip -j OClock-Liquid-Glass-v1.4.0.zip OClock-Liquid-Glass-v1.4.0.apk
+          if gh release view v1.4.0-debug >/dev/null 2>&1; then
+            gh release upload v1.4.0-debug OClock-Liquid-Glass-v1.4.0.apk OClock-Liquid-Glass-v1.4.0.zip --clobber
+            gh release edit v1.4.0-debug \
               --prerelease=false \
               --latest \
-              --title "OClock Liquid Glass v1.3.0 (Android APK)" \
+              --title "OClock Liquid Glass v1.4.0 (Android APK)" \
               --notes "Pure Native Kotlin + AGSL + C++ Android APK build from $GITHUB_REF_NAME ($GITHUB_SHA)."
           else
-            gh release create v1.3.0-debug OClock-Liquid-Glass-v1.3.0.apk OClock-Liquid-Glass-v1.3.0.zip \
+            gh release create v1.4.0-debug OClock-Liquid-Glass-v1.4.0.apk OClock-Liquid-Glass-v1.4.0.zip \
               --target "$GITHUB_SHA" \
               --latest \
-              --title "OClock Liquid Glass v1.3.0 (Android APK)" \
+              --title "OClock Liquid Glass v1.4.0 (Android APK)" \
               --notes "Pure Native Kotlin + AGSL + C++ Android APK build from $GITHUB_REF_NAME ($GITHUB_SHA)."
           fi
           # Manifest last: clients never see metadata before the verified APK is live.
-          gh release upload v1.3.0-debug update.json --clobber
+          gh release upload v1.4.0-debug update.json --clobber
