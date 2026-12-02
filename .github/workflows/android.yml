@@ -43,8 +43,14 @@ jobs:
       - name: Prepare stable update signer
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SIGNING_BACKUP: ${{ secrets.OCLOCK_UPDATE_KEYSTORE_B64 }}
         run: |
           set -euo pipefail
+          if [ -n "$SIGNING_BACKUP" ]; then
+            mkdir -p .signing
+            printf '%s' "$SIGNING_BACKUP" | base64 --decode > "$OCLOCK_DEBUG_KEYSTORE"
+            chmod 600 "$OCLOCK_DEBUG_KEYSTORE"
+          fi
           if [ ! -f "$OCLOCK_DEBUG_KEYSTORE" ]; then
             if gh release view v1.4.0-debug >/dev/null 2>&1; then
               echo "::error::Signing key cache is missing. Restore the original .signing/debug.keystore; never generate a replacement for an existing channel."
@@ -127,6 +133,9 @@ jobs:
               sha256=hashlib.sha256(apk.read_bytes()).hexdigest(), size=apk.stat().st_size,
               signerSha256=signer, commit=os.environ['GITHUB_SHA'])
           pathlib.Path('update.json').write_text(json.dumps(manifest))
+          pathlib.Path('release-notes.txt').write_text(
+              'Native Android build from ' + os.environ['GITHUB_REF_NAME'] + ' (' + os.environ['GITHUB_SHA'] + ').\n\n'
+              + 'Verified update metadata:\n```json\n' + json.dumps(manifest, indent=2) + '\n```\n')
           PYUPDATE
           cp android/app/build/outputs/apk/debug/app-debug.apk OClock-Liquid-Glass-v1.4.0.apk
           zip -j OClock-Liquid-Glass-v1.4.0.zip OClock-Liquid-Glass-v1.4.0.apk
@@ -136,13 +145,13 @@ jobs:
               --prerelease=false \
               --latest \
               --title "OClock Liquid Glass v1.4.0 (Android APK)" \
-              --notes "Pure Native Kotlin + AGSL + C++ Android APK build from $GITHUB_REF_NAME ($GITHUB_SHA)."
+              --notes-file release-notes.txt
           else
             gh release create v1.4.0-debug OClock-Liquid-Glass-v1.4.0.apk OClock-Liquid-Glass-v1.4.0.zip \
               --target "$GITHUB_SHA" \
               --latest \
               --title "OClock Liquid Glass v1.4.0 (Android APK)" \
-              --notes "Pure Native Kotlin + AGSL + C++ Android APK build from $GITHUB_REF_NAME ($GITHUB_SHA)."
+              --notes-file release-notes.txt
           fi
           # Manifest last: clients never see metadata before the verified APK is live.
           gh release upload v1.4.0-debug update.json --clobber

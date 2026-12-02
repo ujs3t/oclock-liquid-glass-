@@ -947,6 +947,10 @@ test('in-app updates require size hash package version and identical signing cer
   assert.ok(!code.includes('Runtime.getRuntime().exec'));
   const workflow = readFileSync('.github/workflows/android.yml','utf8');
   assert.ok(workflow.includes('oclock-update-signer-v2'));
+  assert.ok(workflow.includes('path: .signing/debug.keystore'));
+  assert.ok(workflow.includes('OCLOCK_UPDATE_KEYSTORE_B64'));
+  const gradle = readFileSync('android/app/build.gradle','utf8');
+  assert.ok(gradle.includes("storeFile file(System.getenv('OCLOCK_DEBUG_KEYSTORE'))"));
   assert.ok(workflow.includes("old['signerSha256'] == signer"));
   assert.ok(workflow.includes('gh release upload v1.4.0-debug update.json --clobber'));
 });
