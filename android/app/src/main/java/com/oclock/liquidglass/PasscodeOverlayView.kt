@@ -395,8 +395,7 @@ class PasscodeOverlayView(
 
     /** Called exclusively after the system has verified a biometric. */
     fun completeBiometricUnlock() {
-        cancelPendingVerification()
-        closeAnimated(afterClose = { onUnlocked() })
+        finishVerifiedUnlock()
     }
 
     fun resetToClosedState(notify: Boolean = false) {
@@ -672,46 +671,49 @@ class PasscodeOverlayView(
         }
     }
 
+    /** PIN match or OS success only. Reveal and overlay exit run together, not in two stages. */
+    private fun finishVerifiedUnlock() {
+        cancelPendingVerification()
+        val myGen = ++animGen
+        anim?.cancel()
+        isClosing = true
+        val start = progress
+        onUnlocked()
+        var cancelled = false
+        anim = ValueAnimator.ofFloat(start, 0f).apply {
+            duration = 520L
+            interpolator = closeSilkEase
+            addUpdateListener { a ->
+                if (myGen == animGen && !cancelled) {
+                    val p = (a.animatedValue as Float).coerceIn(0f, 1f)
+                    progress = p
+                    contentCol.alpha = p
+                    val sc = 1f + (1f - p) * 0.07f
+                    contentCol.scaleX = sc
+                    contentCol.scaleY = sc
+                    contentCol.translationY = -(1f - p) * 26f * dens
+                    invalidate()
+                    invalidateAllKeys()
+                }
+            }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationCancel(animation: Animator) { cancelled = true }
+                override fun onAnimationEnd(animation: Animator) {
+                    if (!cancelled && myGen == animGen) {
+                        anim = null
+                        resetToClosedState(notify = false)
+                    }
+                }
+            })
+        }
+        anim?.start()
+    }
+
     private fun handleCompleteEntry(code: String) {
         when (mode) {
             Mode.UNLOCK -> {
                 if (code == getExpectedPin()) {
-                    onHaptic("pop")
-                    val myGen = ++animGen
-                    anim?.cancel()
-                    anim = null
-                    isClosing = true
-                    val start = progress
-                    var cancelled = false
-                    anim = ValueAnimator.ofFloat(start, 0f).apply {
-                        duration = 460L
-                        interpolator = closeSilkEase
-                        addUpdateListener { a ->
-                            if (myGen == animGen && !cancelled) {
-                                val p = (a.animatedValue as Float).coerceIn(0f, 1f)
-                                progress = p
-                                contentCol.alpha = p
-                                val sc = 1f + (1f - p) * 0.09f
-                                contentCol.scaleX = sc
-                                contentCol.scaleY = sc
-                                invalidate()
-                                invalidateAllKeys()
-                            }
-                        }
-                        addListener(object : AnimatorListenerAdapter() {
-                            override fun onAnimationCancel(animation: Animator) {
-                                cancelled = true
-                            }
-                            override fun onAnimationEnd(animation: Animator) {
-                                if (!cancelled && myGen == animGen) {
-                                    anim = null
-                                    resetToClosedState(notify = false)
-                                    onUnlocked()
-                                }
-                            }
-                        })
-                        start()
-                    }
+                    finishVerifiedUnlock()
                 } else {
                     triggerWrongCodeShake()
                 }

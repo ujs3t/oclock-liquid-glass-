@@ -75,6 +75,7 @@ class EditorSheetView(
         fun onToggleSmartWallTheme(enabled: Boolean)
         fun onApplySmartWallThemeNow()
         fun onToggleDnd()
+        fun onBiometricExperienceSettings()
         fun onToggleBiometric()
         fun onTogglePasscode()
         fun onChangePasscodePin()
@@ -2640,6 +2641,8 @@ class EditorSheetView(
         // 3. Grouped iOS Action Rows
         body.addView(secHeader("أدوات سريعة"))
         val toolsCard = GlassSectionCard(context, padHdp = 12f, padVdp = 6f)
+        toolsCard.addView(makeIosActionRow("lock", 0xFF94DCCE.toInt(), "البصمة وتأثير الفتح · معلومات وضبط") { callbacks.onBiometricExperienceSettings() })
+        toolsCard.addView(makeHairlineDivider())
         toolsCard.addView(makeIosActionRow("pin", 0xFF93C5FD.toInt(), "تغيير الرمز") { callbacks.onChangePasscodePin() })
         toolsCard.addView(makeHairlineDivider())
         toolsCard.addView(makeIosActionRow("test_notif", 0xFF38BDF8.toInt(), "إشعار تجريبي") { callbacks.onTestNotification() })

@@ -140,3 +140,68 @@ restrictions; neither browser tests nor the build prove those flows on a phone.
 - This notification capability starts after installing 1.4.3 and allowing notices;
   older installed binaries cannot be retroactively sent a notification by a GitHub
   release. Real-device/OEM notification delivery and PIN touch testing remain needed.
+
+
+## 1.4.4: multi-device biometric experience without fabricated sensor detection
+
+### Verified public API boundaries
+
+- Android reports a manufacturer/model (Build), advertised fingerprint hardware
+  (PackageManager.FEATURE_FINGERPRINT), and strong/weak biometric readiness
+  (BiometricManager.canAuthenticate). These are different facts: fingerprint
+  hardware does not prove enrolled fingerprints, and strong readiness can be a
+  different enrolled modality such as face. The local settings profile makes this
+  distinction. Device identity is displayed locally, never uploaded or used as a
+  guessed coordinate database.
+- There is no supported third-party API in this app's Android API surface that
+  provides every vendor's sensor coordinates or a BiometricPrompt finger-down
+  callback. AOSP FingerprintManager's UDFPS pointer/sensor details are @hide.
+  We do not use hidden APIs, reflection, root, accessibility interception, camera
+  analysis or the deprecated direct fingerprint path to fake universal support.
+- Android 12+ device-aware BiometricManager.Strings.promptMessage is used when
+  available. The OS owns modality selection, physical/UDFPS sensor activation,
+  touch feedback, positioning and its secure prompt UI. This update does NOT
+  remove that prompt or promise pre-authentication touch animations at a sensor.
+  Sources: https://source.android.com/docs/security/features/biometric and
+  https://android.googlesource.com/platform/frameworks/base/+/master/core/java/android/hardware/fingerprint/FingerprintManager.java
+  Confirmation hint: https://developer.android.com/identity/sign-in/biometric-auth
+
+### Interaction and visual changes
+
+- Remove the bottom fingerprint launcher. When enabled, one automatic prompt is
+  attempted per visible lock session, after the activity is resumed, focused,
+  interactive, outside the OS keyguard and outside editor/PIN/other major sheets.
+  Returning from a prompt, focus changes and cancellations do not repeatedly
+  launch it. Screen-off/background invalidate callbacks and reset the next session.
+- Cancellation/lockout/error offers the existing PIN fallback, with a small
+  optional retry action inside that fallback only. Setting up a new PIN remains
+  separate. There is no background fingerprint listener or service.
+- Unlock requests confirmationRequired(false) as an OS hint; enabling still
+  requests explicit confirmation. The OS may ignore the hint. BIOMETRIC_STRONG
+  and existing PIN authorization remain unchanged. Success callbacks now require
+  RESUMED + interactive + a current generation, never merely STARTED.
+- A non-interactive lock-shackle reveal and restrained light ripple replace the
+  old fingerprint circle. They run only after verified success, with upward
+  lock-content motion and a gentle wallpaper transition. PIN exit and main unlock
+  animate concurrently instead of closing back onto a locked screen first.
+  No animation completion can grant authorization. All effects are bounded and
+  cancelled on stop/detach; no looping scanner, per-frame blur or haptics.
+- Default feedback is neutral, NOT a claimed sensor location. For devices whose
+  position is not exposed (the general case), users may optionally calibrate only
+  the cosmetic SUCCESS origin: left/right edge at a tapped height, or a tapped
+  on-screen point. It does not move/activate the sensor or accept a fingerprint.
+  Coordinates are normalized in the root's screen space and stored privately per
+  install; orientation mismatch falls back to neutral. No calibration is required
+  for real OS authentication. Rear sensors should retain the neutral option.
+- Settings: “البصمة وتأثير الفتح · معلومات وضبط” shows readiness/model and explains
+  these limits; “موضع التأثير” contains explicitly labelled manual options.
+
+### Validation
+
+Pure JVM tests cover automatic-session deduplication, unavailable states, neutral
+origins, both manual edges, screen clamps/NaN and orientation fallback. Robolectric
+covers capability/profile distinctions, calibration storage, non-interactive
+effects, and wrong/correct PIN authorization exactly once across animation cancel.
+Existing PIN setup, notification, resize and updater tests remain required. CI
+also builds/lints and verifies/publishes the same-signer APK. OEM sensor placement,
+system prompt behavior and frame pacing still require real-device testing.

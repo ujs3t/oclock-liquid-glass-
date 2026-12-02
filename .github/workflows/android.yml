@@ -146,7 +146,7 @@ jobs:
               old = json.loads(previous.read_text())
               assert old['signerSha256'] == signer, 'Signing key changed. Restore original signing key; do not replace the release.'
               assert code >= old['versionCode'], 'Do not publish an older build over a newer update.'
-          manifest = dict(versionCode=code, versionName='1.4.3',
+          manifest = dict(versionCode=code, versionName='1.4.4',
               apkUrl='https://github.com/ujs3t/oclock-liquid-glass-/releases/download/v1.4.0-debug/OClock-Liquid-Glass-v1.4.0.apk',
               sha256=hashlib.sha256(apk.read_bytes()).hexdigest(), size=apk.stat().st_size,
               signerSha256=signer, commit=os.environ['GITHUB_SHA'])
@@ -162,13 +162,13 @@ jobs:
             gh release edit v1.4.0-debug \
               --prerelease=false \
               --latest \
-              --title "OClock Liquid Glass v1.4.3 (Android APK)" \
+              --title "OClock Liquid Glass v1.4.4 (Android APK)" \
               --notes-file release-notes.txt
           else
             gh release create v1.4.0-debug OClock-Liquid-Glass-v1.4.0.apk OClock-Liquid-Glass-v1.4.0.zip \
               --target "$GITHUB_SHA" \
               --latest \
-              --title "OClock Liquid Glass v1.4.3 (Android APK)" \
+              --title "OClock Liquid Glass v1.4.4 (Android APK)" \
               --notes-file release-notes.txt
           fi
           # Manifest last: clients never see metadata before the verified APK is live.

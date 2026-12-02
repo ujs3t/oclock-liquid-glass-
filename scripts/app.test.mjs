@@ -1063,3 +1063,42 @@ test('new releases produce permission-gated deduplicated OS notices and a safe a
   assert.ok(main.includes('consumeUpdateNotificationIntent()'));
   assert.ok(readFileSync('android/app/src/main/AndroidManifest.xml','utf8').includes('android.permission.POST_NOTIFICATIONS'));
 });
+
+
+test('automatic biometrics are capability gated and do not invent sensor locations from device names', () => {
+  const root = 'android/app/src/main/java/com/oclock/liquidglass/';
+  const profile = readFileSync(root+'BiometricDeviceProfile.kt','utf8');
+  for (const check of ['Build.MANUFACTURER', 'Build.MODEL', 'PackageManager.FEATURE_FINGERPRINT',
+      'canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG)']) assert.ok(profile.includes(check), check);
+  assert.ok(!profile.includes('getSensorPropertiesInternal'));
+  assert.ok(!profile.includes('getDeclaredMethod'));
+  const main = readFileSync(root+'MainActivity.kt','utf8');
+  assert.ok(!main.includes('fingerprintButton = FingerprintUnlockView(this)'));
+  const auto = main.slice(main.indexOf('private fun maybeStartAutomaticBiometric'), main.indexOf('override fun onWindowFocusChanged'));
+  for (const guard of ['Lifecycle.State.RESUMED', 'hasWindowFocus()', 'power.isInteractive', '!keyguard.isKeyguardLocked',
+      '!editorSheet.isOpen', '!passcodeOverlay.isOpen', '!biometrics.isAuthenticating', 'biometrics.available()',
+      'biometricAutoGate.claim(eligible)']) assert.ok(auto.includes(guard), guard);
+  const auth = readFileSync(root+'BiometricUnlockController.kt','utf8');
+  assert.ok(auth.includes('.setConfirmationRequired(enabling)'));
+  assert.ok(auth.includes('?.promptMessage'));
+  assert.ok(auth.includes('token != generation || !busy || !interactive'));
+});
+
+test('unlock decoration and user calibration cannot authorize or impersonate hardware contact', () => {
+  const root = 'android/app/src/main/java/com/oclock/liquidglass/';
+  const effect = readFileSync(root+'BiometricUnlockEffectView.kt','utf8');
+  assert.ok(effect.includes('isClickable = false'));
+  assert.ok(effect.includes('fun playVerified('));
+  assert.ok(!effect.includes('ValueAnimator.INFINITE'));
+  assert.ok(!effect.includes('onUnlocked'));
+  assert.ok(!effect.includes('setUnlocked'));
+  const settings = readFileSync(root+'BiometricFeedbackSettings.kt','utf8');
+  assert.ok(settings.includes('ضبط يدوي'));
+  assert.ok(settings.includes('coordinateSpace.getLocationOnScreen(rootLocation)'));
+  assert.ok(!settings.includes('biometrics.start'));
+  assert.ok(!settings.includes('setUnlocked'));
+  const pin = readFileSync(root+'PasscodeOverlayView.kt','utf8');
+  const finish = pin.slice(pin.indexOf('private fun finishVerifiedUnlock'), pin.indexOf('private fun handleCompleteEntry'));
+  assert.ok(finish.indexOf('onUnlocked()') < finish.indexOf('anim?.start()'));
+  assert.equal(finish.match(/onUnlocked\(\)/g)?.length, 1);
+});
