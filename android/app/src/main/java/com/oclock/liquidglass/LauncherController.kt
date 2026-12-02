@@ -35,6 +35,13 @@ internal class LauncherController(private val activity: Activity, private val no
     }
     var apps: List<LaunchableApp> = emptyList(); private set
     var onChanged: () -> Unit = {}
+    private var workspaceEditing=false
+    private var seedPending=false
+    fun beginWorkspaceEdit() { workspaceEditing=true }
+    fun endWorkspaceEdit() {
+        workspaceEditing=false
+        if(seedPending) { seedPending=false; repository.seed(layout,apps); onChanged() }
+    }
     var onIconsChanged: () -> Unit = {}
     private val executor = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
@@ -71,7 +78,9 @@ internal class LauncherController(private val activity: Activity, private val no
                 loading = false
                 if (!closed) {
                     if (found != null) {
-                        apps = found; repository.seed(layout, apps); onChanged()
+                        apps=found
+                        if(workspaceEditing) { seedPending=true; onIconsChanged() }
+                        else { repository.seed(layout,apps); onChanged() }
                     } else { dirty = true; notify("تعذّر قراءة التطبيقات؛ افتح البحث للمحاولة مجددًا") }
                     if (dirty && found != null) refreshApps()
                 }

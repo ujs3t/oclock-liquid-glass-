@@ -16,6 +16,20 @@ import org.robolectric.annotation.Config
 @Config(sdk=[28], manifest=Config.NONE)
 @LooperMode(LooperMode.Mode.PAUSED)
 class HomeAppearanceTest {
+    @Test fun catalogReconciliationWaitsForWorkspaceTransactionToEnd() {
+        val ac=Robolectric.buildActivity(Activity::class.java).setup(); val activity=ac.get()
+        val repo=LauncherRepository(activity); repo.prefs.edit().clear().commit()
+        val controller=LauncherController(activity) {}
+        try {
+            controller.beginWorkspaceEdit()
+            val executor=LauncherController::class.java.getDeclaredField("executor").apply { isAccessible=true }.get(controller) as java.util.concurrent.ExecutorService
+            executor.submit {}.get(10,java.util.concurrent.TimeUnit.SECONDS)
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            assertFalse(repo.prefs.getBoolean("seeded",false))
+            controller.endWorkspaceEdit()
+            assertTrue(repo.prefs.getBoolean("seeded",false))
+        } finally { controller.close(); repo.prefs.edit().clear().commit(); ac.pause().stop().destroy() }
+    }
     @Test fun originalArtworkKeepsTransparencyAndInteriorColor() {
         val pixels=IntArray(32*32)
         val blue=Color.rgb(20,80,180)

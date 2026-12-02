@@ -316,10 +316,11 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             setEditing(true)
             if(!wasEditing && item.kind !in listOf("app","folder")) return@setOnLongClickListener true
             reflowMotion.finish(); cancelReveal()
+            controller.beginWorkspaceEdit()
             dragId=item.id; dragSession=HomeDragSession(controller.layout,item.id); dragCommitted=false
             if(wrapper.startDragAndDrop(ClipData.newPlainText("home-item",item.id),DragShadowBuilder(wrapper),item.id,0)) {
                 wrapper.alpha=0f // The system drag shadow follows the finger; keep only a layout placeholder.
-            } else { dragId=null; dragSession=null }
+            } else { dragId=null; dragSession=null; controller.endWorkspaceEdit() }
             true
         }
         wrapper.setOnTouchListener { v, ev ->
@@ -556,6 +557,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         dragId=null; dragSession=null; dragRect=null; lastDragPoint=null; dragCommitted=false
         edgeDirection=0; removeCallbacks(edgeScroll)
         lastLayout=controller.layout.items.map { it.copy() }
+        controller.endWorkspaceEdit()
         if(commit) controller.persist()
         populateVisiblePages(); requestLayout(); invalidate()
     }
@@ -582,7 +584,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
     private fun beginWidgetResize(id: String) {
         pendingResizeCommit?.let { completeWidgetResize(it,true) }
         resizeSpring?.cancel(); reflowMotion.finish(); cancelReveal(); resizeDelta=0f to 0f
-        resizeSession=HomeEditSession(controller.layout,id)
+        controller.beginWorkspaceEdit(); resizeSession=HomeEditSession(controller.layout,id)
         workspaceItems().find { it.tag==id }?.apply { elevation=dp(12).toFloat(); resizeSpring=HomeResizeSpring(this) }
     }
     private fun previewWidgetResize(dx: Float,dy: Float) {
@@ -630,6 +632,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         applyEditLayout(result); resizeSession=null; pendingResizeCommit=null
         workspaceItems().forEach { it.elevation=0f }
         lastLayout=controller.layout.items.map { it.copy() }
+        controller.endWorkspaceEdit()
         if(commit) {
             workspaceItems().forEach { v -> findWidget(v)?.updateAppWidgetSize(Bundle(),(v.layoutParams.width/d).toInt(),(v.layoutParams.height/d).toInt(),(v.layoutParams.width/d).toInt(),(v.layoutParams.height/d).toInt()) }
             controller.persist()
