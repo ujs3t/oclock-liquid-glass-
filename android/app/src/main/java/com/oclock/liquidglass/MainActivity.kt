@@ -31,7 +31,6 @@ import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
-import android.os.PowerManager
 import android.os.Looper
 import android.os.SystemClock
 import android.os.VibrationEffect
@@ -81,10 +80,9 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
-class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
+class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.EditorCallbacks {
 
     companion object {
-        private const val REQ_VIDEO = 105
         private const val REQ_WALL = 101
         private const val REQ_SUBJECT = 102
         private const val REQ_AUDIO = 103
@@ -96,6 +94,8 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
     private val bgExecutor = Executors.newCachedThreadPool()
 
     private lateinit var store: StateStore
+    private lateinit var biometrics: BiometricUnlockController
+    private lateinit var fingerprintButton: FingerprintUnlockView
     private lateinit var cfg: LockConfig
     private lateinit var perf: PerfMonitor
     private lateinit var glyphRenderer: ClockGlyphRenderer
@@ -105,29 +105,6 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
 
     private lateinit var rootFrame: FrameLayout
     private lateinit var phoneShell: FrameLayout
-    private lateinit var videoWallpaper: VideoWallpaperView
-    private lateinit var videoFiles: VideoWallpaperFiles
-    private var videoSessionPlayed = false
-    private var videoResumed = false
-    private var videoImportBusy = false
-    private var videoFrameBusy = false
-    private var pendingVideoFrame: Bitmap? = null
-    private var videoFrameToken = 0L
-    private var videoBackdropFrame: Bitmap? = null
-    private val videoFrameExecutor = Executors.newSingleThreadExecutor()
-    private val videoScreenReceiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context?, intent: Intent?) {
-            when (intent?.action) {
-                Intent.ACTION_SCREEN_OFF -> { videoSessionPlayed = false; videoWallpaper.stop() }
-                Intent.ACTION_USER_PRESENT, Intent.ACTION_SCREEN_ON -> maybePlayVideoWallpaper()
-                PowerManager.ACTION_POWER_SAVE_MODE_CHANGED -> {
-                    val power = getSystemService(Context.POWER_SERVICE) as PowerManager
-                    if (power.isPowerSaveMode) videoWallpaper.stop()
-                }
-            }
-        }
-    }
-
     private lateinit var wallView: ImageView
     private lateinit var clockContainer: FrameLayout
     private lateinit var clockGhostView: ClockGhostView
@@ -373,9 +350,29 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
             isAppearanceLightNavigationBars = false
         }
 
-        videoFiles = VideoWallpaperFiles(this)
         store = StateStore(this)
         cfg = store.load()
+        biometrics = BiometricUnlockController(this,
+            onState = { state ->
+                if (::fingerprintButton.isInitialized) fingerprintButton.state(state)
+                if (::passcodeOverlay.isInitialized) passcodeOverlay.biometricState(state)
+            },
+            onVerified = { enabling ->
+                if (enabling) {
+                    cfg.biometricEnabled = true
+                    cfg.passcodeEnabled = true
+                    store.save(cfg)
+                    editorSheet.syncFromConfig()
+                    applyDepthAndLayerTransforms()
+                    showToast("تم تفعيل بصمة الجهاز لقفل التطبيق")
+                } else if (cfg.biometricEnabled && cfg.passcodeEnabled && !isUnlocked) {
+                    haptic("pop")
+                    if (passcodeOverlay.isOpen) passcodeOverlay.completeBiometricUnlock()
+                    else setUnlocked(true)
+                }
+            },
+            onFallback = { if (!isUnlocked && cfg.passcodeEnabled) passcodeOverlay.openAnimated() },
+            onMessage = { showToast(it) })
         controlCenterConfig = store.loadControlCenterConfig()
 
         perf = PerfMonitor(this)
@@ -500,7 +497,7 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
         // Start clock artifact lookup/Stage-1 render immediately before first measure/layout pass
         scheduleClockRender(force = false)
 
-        val cachedPreset = if (!cfg.hasCustomWall && cfg.wall != "custom" && cfg.wall != "video") WallpaperEngine.peekPreset(cfg.wall) else null
+        val cachedPreset = if (!cfg.hasCustomWall && cfg.wall != "custom") WallpaperEngine.peekPreset(cfg.wall) else null
         val isFirstLaunch = !store.hasSavedConfig()
         if (cachedPreset != null && !cfg.hasCustomSubject) {
             applyWallpaperAndTheme(reRenderClock = false)
@@ -514,7 +511,7 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
             val needSubj = cfg.hasCustomSubject
             val wallId = cfg.wall
             bgExecutor.execute {
-                val cw = if (wallId == "video") videoFiles.loadPoster() else if (needWall) store.loadCustomWall() else null
+                val cw = if (needWall) store.loadCustomWall() else null
                 val cs = if (needSubj) store.loadCustomSubject() else null
                 WallpaperEngine.getWallpaper(wallId, cw)
                 mainHandler.post {
@@ -571,11 +568,6 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
             layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
         }
         phoneShell.addView(wallView)
-        videoWallpaper = VideoWallpaperView(this,
-            onFrame = { frame -> updateVideoBackdrop(frame) },
-            onFailure = { showToast("تعذّر تشغيل الفيديو؛ تُعرض الصورة الثابتة") }
-        ).apply { layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT) }
-        phoneShell.addView(videoWallpaper)
 
         // 2. Clock Layer (z = 2)
         clockContainer = FrameLayout(this).apply {
@@ -655,7 +647,6 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
                 if (syncUi && editorSheet.isOpen) editorSheet.syncFromConfig()
                 updateMusicAndNotificationsLayout(animated = true)
             },
-            onRenderPreview = { scheduleClockRender(force = true) },
             onCommit = {
                 store.save(cfg)
                 updateMusicAndNotificationsLayout(animated = true)
@@ -905,6 +896,13 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
         })
         phoneShell.addView(unlockedBar)
 
+        fingerprintButton = FingerprintUnlockView(this) { requestBiometricUnlock() }.apply {
+            layoutParams = FrameLayout.LayoutParams((60 * dens).roundToInt(), (60 * dens).roundToInt(),
+                Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = (106 * dens).roundToInt() }
+            visibility = View.GONE
+        }
+        phoneShell.addView(fingerprintButton)
+
         // 7c. iOS 26 Liquid Glass Passcode Overlay (below status bar & dynamic island)
         passcodeOverlay = PasscodeOverlayView(
             context = this,
@@ -912,6 +910,8 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
             perf = perf,
             getRootShell = { phoneShell },
             getExpectedPin = { cfg.passcodePin },
+            canUseBiometric = { cfg.biometricEnabled && cfg.passcodeEnabled && biometrics.available() },
+            onBiometricRequest = { requestBiometricUnlock() },
             onUnlocked = {
                 passcodeProgress = 0f
                 setUnlocked(true)
@@ -1187,7 +1187,7 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
             }
         }
         phoneShell.addView(updateBanner)
-        appUpdates = AppUpdateManager(this) { message, action, callback ->
+        appUpdates = AppUpdateManager(this, onDownloadProgress = { updateBanner.setDownloadProgress(it) }) { message, action, callback ->
             updateBanner.show(message, action, callback)
         }
 
@@ -1201,7 +1201,7 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
             if (newW > 0 && newH > 0 && (newW != oldW || newH != oldH)) {
                 phoneShell.post {
                     if (isDestroyed) return@post
-                    val bmp = if (cfg.wall == "video") videoBackdropFrame ?: currentWallBmp else currentWallBmp
+                    val bmp = currentWallBmp
                     if (bmp != null) {
                         val subj = if (cfg.depth) customSubjectBmp else null
                         backdrop.updateWallAndSubject(bmp, subj, cfg.depth, max(1, phoneShell.width), max(1, phoneShell.height), wallView.scaleX)
@@ -1910,12 +1910,12 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
         val editFadeOut = (1f - (anyEditStage / 0.45f).coerceIn(0f, 1f)).let { it * it * (3f - 2f * it) }
         val overlayProgress = max(controlCenterProgress, notifShadeProgress)
         val ccFadeT = (overlayProgress / 0.55f).coerceIn(0f, 1f)
-        val baseLockAlpha = if (isUnlocked) 0f else (1f - passFadeT) * (1f - unlockedFrac) * (1f - ccFadeT)
+        val baseLockAlpha = (1f - passFadeT) * (1f - unlockedFrac) * (1f - ccFadeT)
         val lockOverlayAlpha = (baseLockAlpha * editFadeOut).coerceIn(0f, 1f)
         val clockStageAlpha = ((1f - clockFade) * max(baseLockAlpha, anyEditStage) * (1f - passFadeT) * (1f - ccFadeT)).coerceIn(0f, 1f)
         val toplineStageAlpha = ((1f - fastFade) * max(baseLockAlpha, anyEditStage) * (1f - passFadeT) * (1f - ccFadeT)).coerceIn(0f, 1f)
         val lockScaleMult = 1f - 0.055f * passcodeProgress - 0.04f * unlockedFrac - 0.045f * overlayProgress
-        val fullyUnlocked = (isUnlocked || unlockedFrac >= 0.995f) && anyEditStage < 0.01f
+        val fullyUnlocked = (unlockedFrac >= 0.995f) && anyEditStage < 0.01f
         val hideLockChrome = if (fullyUnlocked || passFadeT >= 0.995f || ccFadeT >= 0.995f) View.INVISIBLE else View.VISIBLE
 
         if (::resizeOverlay.isInitialized && resizeOverlay.isOpen &&
@@ -1925,13 +1925,18 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
         }
 
         // Keep wallpaper & foreground depth subject 100% locked together during notification scroll so depth cutout stays intact!
-        val wallZoom = (1f + yDp * 0.00028f + passcodeProgress * 0.015f) * (1f - 0.018f * wallEditorStageFrac)
+        if (::fingerprintButton.isInitialized) {
+            val showFingerprint = cfg.biometricEnabled && cfg.passcodeEnabled && unlockedFrac < 0.995f &&
+                passcodeProgress < 0.01f && anyEditStage < 0.01f && overlayProgress < 0.01f
+            fingerprintButton.visibility = if (showFingerprint) View.VISIBLE else View.GONE
+            fingerprintButton.alpha = (1f - unlockedFrac).coerceIn(0f, 1f)
+            fingerprintButton.translationY = -24f * dens * unlockedFrac
+        }
+        val wallZoom = (1f + yDp * 0.00028f + passcodeProgress * 0.015f + unlockedFrac * 0.025f) * (1f - 0.018f * wallEditorStageFrac)
         if (!isDepthRevealAnimating && abs(wallZoom - lastAppliedWallZoom) > 0.00005f) {
             lastAppliedWallZoom = wallZoom
             wallView.scaleX = wallZoom
             wallView.scaleY = wallZoom
-            videoWallpaper.scaleX = wallZoom
-            videoWallpaper.scaleY = wallZoom
             subjectView.scaleX = wallZoom
             subjectView.scaleY = wallZoom
             subjectView.translationY = 0f
@@ -2070,20 +2075,6 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
         val bmp = WallpaperEngine.getWallpaper(cfg.wall, customWallBmp)
         currentWallBmp = bmp
         wallView.setImageBitmap(bmp)
-        if (cfg.wall == "video") {
-            videoWallpaper.setPoster(bmp)
-            videoWallpaper.visibility = View.VISIBLE
-            videoWallpaper.scaleX = wallView.scaleX
-            videoWallpaper.scaleY = wallView.scaleY
-            maybePlayVideoWallpaper()
-        } else {
-            videoFrameToken++
-            videoSessionPlayed = false
-            videoBackdropFrame = null
-            pendingVideoFrame = null
-            videoWallpaper.stop(freeze = false)
-            videoWallpaper.visibility = View.GONE
-        }
 
         val subj = if (cfg.depth) customSubjectBmp else null
         if (subj != null) {
@@ -2093,15 +2084,14 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
             subjectView.visibility = View.GONE
         }
 
-        val wallKey = if (cfg.wall == "video") "video:${videoFiles.video.lastModified()}" else if (cfg.wall == "custom") "custom:${bmp.generationId}" else cfg.wall
+        val wallKey = if (cfg.wall == "custom") "custom:${bmp.generationId}" else cfg.wall
         val cols = adaptive.sample(wallKey, bmp, cfg)
         currentColors = cols
 
         val shellW = max(1, phoneShell.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels)
         val shellH = max(1, phoneShell.height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels)
-        val displayBmp = if (cfg.wall == "video") videoBackdropFrame ?: bmp else bmp
         backdrop.updateWallAndSubject(
-            displayBmp, subj, cfg.depth,
+            bmp, subj, cfg.depth,
             shellW, shellH,
             wallView.scaleX
         )
@@ -2109,7 +2099,7 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
         val token = ++blurRenderToken
         val depthOn = cfg.depth
         bgExecutor.execute {
-            val blurred = LiquidGlassShaders.createSoftBlurredBackdrop(displayBmp, subj, depthOn, shellW, shellH)
+            val blurred = LiquidGlassShaders.createSoftBlurredBackdrop(bmp, subj, depthOn, shellW, shellH)
             mainHandler.post {
                 if (token == blurRenderToken && !isDestroyed) {
                     val curW = max(1, phoneShell.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels)
@@ -2157,6 +2147,7 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
     private fun applyThemeColors(cols: AdaptiveColors) {
         currentColors = cols
         WallpaperInk.setTheme(cols)
+        if (::fingerprintButton.isInitialized) fingerprintButton.setInk(cols.uiInk)
         clockView.colors = cols
         clockView.config = cfg
         dateText.setTextColor(cols.uiInk)
@@ -2185,7 +2176,7 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
         prevConfigOverride: LockConfig? = null
     ) {
         val myToken = ++smartWallToken
-        val wallKey = if (cfg.wall == "video") "video:${videoFiles.video.lastModified()}" else if (cfg.wall == "custom") "custom:${bmp.generationId}" else cfg.wall
+        val wallKey = if (cfg.wall == "custom") "custom:${bmp.generationId}" else cfg.wall
         val startCols = prevColorsOverride ?: currentColors ?: adaptive.sample(wallKey, bmp, cfg)
         val startCfg = prevConfigOverride ?: cfg.copy()
         val analysisCfg = cfg.copy()
@@ -2694,6 +2685,7 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
             notificationCenter.collapseScrollIfExpanded()
         }
         if (!unlocked) {
+            biometrics.cancel()
             if (::passcodeOverlay.isInitialized) passcodeOverlay.resetToClosedState(notify = false)
             passcodeProgress = 0f
             haptic("tick")
@@ -2703,8 +2695,8 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
         val start = unlockedFrac
         val target = if (unlocked) 1f else 0f
         unlockAnim = ValueAnimator.ofFloat(start, target).apply {
-            duration = 320L
-            interpolator = DecelerateInterpolator(1.9f)
+            duration = if (unlocked) 540L else 340L
+            interpolator = android.view.animation.PathInterpolator(0.18f, 0.92f, 0.26f, 1f)
             addUpdateListener { a ->
                 unlockedFrac = (a.animatedValue as Float).coerceIn(0f, 1f)
                 applyDepthAndLayerTransforms()
@@ -3178,12 +3170,6 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
     }
 
     private fun registerReceivers() {
-        ContextCompat.registerReceiver(this, videoScreenReceiver, IntentFilter().apply {
-            addAction(Intent.ACTION_SCREEN_OFF)
-            addAction(Intent.ACTION_SCREEN_ON)
-            addAction(Intent.ACTION_USER_PRESENT)
-            addAction(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)
-        }, ContextCompat.RECEIVER_NOT_EXPORTED)
         ContextCompat.registerReceiver(this, timeReceiver, IntentFilter(Intent.ACTION_TIME_TICK), ContextCompat.RECEIVER_NOT_EXPORTED)
         ContextCompat.registerReceiver(this, batteryReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED), ContextCompat.RECEIVER_NOT_EXPORTED)
         ContextCompat.registerReceiver(this, volumeReceiver, IntentFilter("android.media.VOLUME_CHANGED_ACTION"), ContextCompat.RECEIVER_EXPORTED)
@@ -3264,7 +3250,6 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
         if (resultCode != RESULT_OK || data?.data == null) return
         val uri = data.data!!
         when (requestCode) {
-            REQ_VIDEO -> importVideoWallpaper(uri)
             REQ_AUDIO -> {
                 media.loadLocalAudio(uri)
                 island.pulse("تم اختيار مقطع صوتي", 0xFF30D158.toInt(), 1600L)
@@ -3427,7 +3412,7 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
         smartBreathScale = 1f
         clockView.liveGlassModeOverride = null
         val bmp = currentWallBmp ?: return
-        val wallKey = if (cfg.wall == "video") "video:${videoFiles.video.lastModified()}" else if (cfg.wall == "custom") "custom:${bmp.generationId}" else cfg.wall
+        val wallKey = if (cfg.wall == "custom") "custom:${bmp.generationId}" else cfg.wall
         currentColors = adaptive.sample(wallKey, bmp, cfg)
         clockView.colors = currentColors
         clockView.config = cfg
@@ -3456,91 +3441,6 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
                     prevColorsOverride = prevColors,
                     prevConfigOverride = prevCfg
                 )
-            }
-        }
-    }
-
-    override fun onPickVideoWall() {
-        if (videoImportBusy) { showToast("جارٍ تجهيز الفيديو…"); return }
-        try {
-            @Suppress("DEPRECATION")
-            startActivityForResult(Intent(Intent.ACTION_GET_CONTENT).apply {
-                type = "video/*"
-                addCategory(Intent.CATEGORY_OPENABLE)
-            }, REQ_VIDEO)
-        } catch (_: Exception) { showToast("لا يوجد منتقي فيديو متاح") }
-    }
-
-    private fun importVideoWallpaper(uri: Uri) {
-        if (videoImportBusy) return
-        videoImportBusy = true
-        videoWallpaper.stop()
-        showToast("جارٍ فحص الفيديو وتجهيزه…")
-        bgExecutor.execute {
-            try {
-                val poster = videoFiles.import(uri)
-                mainHandler.post {
-                    videoImportBusy = false
-                    if (isDestroyed) return@post
-                    cancelDepthActivationFlow()
-                    smartWallToken++
-                    smartMorphAnim?.cancel()
-                    clockView.liveGlassModeOverride = null
-                    customWallBmp = poster
-                    videoWallpaper.setPoster(poster, force = true)
-                    customSubjectBmp = null
-                    cfg.hasCustomSubject = false
-                    cfg.depth = false
-                    cfg.wall = "video"
-                    videoSessionPlayed = false
-                    videoBackdropFrame = null
-                    videoFrameToken++
-                    store.save(cfg)
-                    applyWallpaperAndTheme(reRenderClock = false)
-                    editorSheet.syncFromConfig()
-                    showToast("تم تطبيق الفيديو · تشغيل ١٠ ثوانٍ ثم توقف")
-                }
-            } catch (error: Exception) {
-                mainHandler.post {
-                    videoImportBusy = false
-                    if (!isDestroyed) showToast(error.message ?: "تعذّر قراءة الفيديو")
-                }
-            }
-        }
-    }
-
-    private fun maybePlayVideoWallpaper() {
-        if (!::videoWallpaper.isInitialized || !::videoFiles.isInitialized || videoSessionPlayed || cfg.wall != "video") return
-        val power = getSystemService(Context.POWER_SERVICE) as PowerManager
-        val keyguard = getSystemService(Context.KEYGUARD_SERVICE) as android.app.KeyguardManager
-        if (!VideoWallpaperPolicy.shouldPlay(videoResumed, power.isInteractive && !keyguard.isKeyguardLocked,
-                power.isPowerSaveMode, videoFiles.exists())) return
-        videoSessionPlayed = true
-        videoWallpaper.play(videoFiles.video)
-    }
-
-    private fun updateVideoBackdrop(frame: Bitmap) {
-        if (cfg.wall != "video" || !videoResumed || isDestroyed) return
-        if (videoFrameBusy) { pendingVideoFrame = frame; return } // One latest frame, never a work queue.
-        videoFrameBusy = true
-        val token = videoFrameToken
-        val w = max(1, phoneShell.width)
-        val h = max(1, phoneShell.height)
-        videoBackdropFrame = frame
-        ++blurRenderToken
-        backdrop.updateWallAndSubject(frame, null, false, w, h, wallView.scaleX)
-        refreshAllGlass()
-        videoFrameExecutor.execute {
-            val blurred = try { LiquidGlassShaders.createSoftBlurredBackdrop(frame, null, false, w, h) } catch (_: Exception) { null }
-            mainHandler.post {
-                videoFrameBusy = false
-                if (token == videoFrameToken && cfg.wall == "video" && !isDestroyed && blurred != null) {
-                    backdrop.updateBlurredBackdrop(blurred, max(1, phoneShell.width), max(1, phoneShell.height), wallView.scaleX)
-                    refreshAllGlass()
-                }
-                val latestFrame = pendingVideoFrame
-                pendingVideoFrame = null
-                if (latestFrame != null && videoResumed && !isDestroyed && cfg.wall == "video") updateVideoBackdrop(latestFrame)
             }
         }
     }
@@ -3675,15 +3575,11 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
     }
 
     override fun onExtractAiDepth() {
-        if (cfg.wall == "video") { showToast("تأثير العمق متاح للخلفيات الثابتة فقط"); return }
         haptic("pop")
         runLockScreenDepthActivation(forceAiExtract = true)
     }
 
-    override fun onPickManualSubject() {
-        if (cfg.wall == "video") { showToast("صورة العمق متاحة للخلفيات الثابتة فقط"); return }
-        launchPhotoPicker(REQ_SUBJECT)
-    }
+    override fun onPickManualSubject() = launchPhotoPicker(REQ_SUBJECT)
 
     override fun onInnerShadowChanged() {
         smartMorphAnim?.cancel()
@@ -3755,7 +3651,7 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
             return
         }
         val myToken = smartWallToken
-        val wallKey = if (cfg.wall == "video") "video:${videoFiles.video.lastModified()}" else if (cfg.wall == "custom") "custom:${bmp.generationId}" else cfg.wall
+        val wallKey = if (cfg.wall == "custom") "custom:${bmp.generationId}" else cfg.wall
         val startCols = currentColors ?: adaptive.sample(wallKey, bmp, prevCfg)
         val targetCols = adaptive.sample(wallKey, bmp, cfg)
         val fromMode = if (prevCfg.clockGlassPreset) 1f else 0f
@@ -3870,7 +3766,6 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
     }
 
     override fun onToggleDepth() {
-        if (cfg.wall == "video") { showToast("تأثير العمق متاح للخلفيات الثابتة فقط"); return }
         if (!cfg.depth) {
             if (aiDepth.isBusy) return
             haptic("pop")
@@ -3901,8 +3796,42 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
         haptic("tick")
     }
 
+    private fun requestBiometricUnlock() {
+        if (!cfg.biometricEnabled || !cfg.passcodeEnabled || isUnlocked || editorSheet.isOpen) return
+        biometrics.start()
+    }
+
+    override fun onToggleBiometric() {
+        if (cfg.biometricEnabled && !requireUnlockedForSecurityChange()) return
+        if (!cfg.biometricEnabled && cfg.passcodePin == "000000") {
+            showToast("غيّر رمز الدخول الافتراضي أولًا ليبقى بديلًا آمنًا للبصمة")
+            onChangePasscodePin()
+            return
+        }
+        if (cfg.biometricEnabled) {
+            biometrics.cancel()
+            cfg.biometricEnabled = false
+            store.save(cfg)
+            applyDepthAndLayerTransforms()
+        } else {
+            // Verify the enrolled owner before enabling. Never auto-enroll or fake success.
+            biometrics.start(enabling = true)
+        }
+    }
+
+    private fun requireUnlockedForSecurityChange(): Boolean {
+        if (!cfg.biometricEnabled || isUnlocked) return true
+        showToast("افتح القفل أولًا لتغيير إعدادات الأمان")
+        editorSheet.close()
+        passcodeOverlay.openAnimated()
+        return false
+    }
+
     override fun onTogglePasscode() {
+        if (!requireUnlockedForSecurityChange()) return
         cfg.passcodeEnabled = !cfg.passcodeEnabled
+        if (!cfg.passcodeEnabled) { biometrics.cancel(); cfg.biometricEnabled = false }
+        applyDepthAndLayerTransforms()
         if (!cfg.passcodeEnabled && isUnlocked) {
             setUnlocked(false)
         }
@@ -3912,6 +3841,7 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
     }
 
     override fun onChangePasscodePin() {
+        if (!requireUnlockedForSecurityChange()) return
         haptic("pop")
         editorSheet.close()
         mainHandler.postDelayed({
@@ -3970,8 +3900,7 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
 
     override fun onResume() {
         super.onResume()
-        videoResumed = true
-        maybePlayVideoWallpaper()
+        if (::passcodeOverlay.isInitialized) passcodeOverlay.refreshBiometric()
         if (::appUpdates.isInitialized) appUpdates.resume()
         perf.setVisible(true)
         media.setVisible(true)
@@ -3999,11 +3928,6 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
 
     override fun onPause() {
         super.onPause()
-        videoResumed = false
-        pendingVideoFrame = null
-        videoSessionPlayed = false
-        videoFrameToken++
-        if (::videoWallpaper.isInitialized) videoWallpaper.stop()
         if (::appUpdates.isInitialized) appUpdates.pause()
         perf.setVisible(false)
         media.setVisible(false)
@@ -4012,13 +3936,15 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
         bgExecutor.execute { perf.saveReportToDownloads(snapCfg, "OClock-Perf-Latest.json") }
     }
 
+    override fun onStop() {
+        if (::biometrics.isInitialized) biometrics.cancel()
+        if (::cfg.isInitialized && cfg.biometricEnabled && isUnlocked) setUnlocked(false)
+        super.onStop()
+    }
+
     override fun onDestroy() {
         super.onDestroy()
-        videoResumed = false
-        videoFrameToken++
-        if (::videoWallpaper.isInitialized) videoWallpaper.stop(freeze = false)
-        videoFrameExecutor.shutdownNow()
-        try { unregisterReceiver(videoScreenReceiver) } catch (_: Exception) {}
+        if (::biometrics.isInitialized) biometrics.cancel()
         if (::appUpdates.isInitialized) appUpdates.close()
         cancelDepthActivationFlow()
         smartWallToken++

@@ -38,6 +38,8 @@ class PasscodeOverlayView(
     private val getRootShell: () -> View?,
     private val getExpectedPin: () -> String,
     private val onUnlocked: () -> Unit,
+    private val canUseBiometric: () -> Boolean,
+    private val onBiometricRequest: () -> Unit,
     private val onNewPinSaved: (String) -> Unit,
     private val onProgressChanged: (Float) -> Unit,
     private val onClosed: () -> Unit,
@@ -68,6 +70,7 @@ class PasscodeOverlayView(
     private val keypadButtons = ArrayList<GlassKeypadButton>(10)
     private val cancelBtn: TextView
     private val deleteBtn: TextView
+    private var fingerprintButton: FingerprintUnlockView? = null
     private val bottomBar: FrameLayout
 
     private var mode = Mode.UNLOCK
@@ -190,7 +193,9 @@ class PasscodeOverlayView(
             }
             for ((cIdx, spec) in row.withIndex()) {
                 if (spec == null) {
-                    val spacer = View(context).apply {
+                    val spacer = (if (rIdx == 3 && cIdx == 0) {
+                        FingerprintUnlockView(context, onBiometricRequest).also { fingerprintButton = it }
+                    } else View(context)).apply {
                         val sz = (76f * dens).roundToInt()
                         layoutParams = LinearLayout.LayoutParams(sz, sz).apply {
                             if (cIdx > 0) marginStart = (22f * dens).roundToInt()
@@ -325,6 +330,7 @@ class PasscodeOverlayView(
 
     fun applyTheme(ink: Int) {
         uiInk = ink
+        fingerprintButton?.setInk(ink)
         invalidateAllKeys()
     }
 
@@ -379,6 +385,18 @@ class PasscodeOverlayView(
         isVerifying = false
     }
 
+    fun refreshBiometric() {
+        fingerprintButton?.visibility = if (mode == Mode.UNLOCK && canUseBiometric()) VISIBLE else INVISIBLE
+    }
+
+    fun biometricState(state: String) { fingerprintButton?.state(state) }
+
+    /** Called exclusively after the system has verified a biometric. */
+    fun completeBiometricUnlock() {
+        cancelPendingVerification()
+        closeAnimated(afterClose = { onUnlocked() })
+    }
+
     fun resetToClosedState(notify: Boolean = false) {
         animGen++
         anim?.cancel()
@@ -422,6 +440,7 @@ class PasscodeOverlayView(
         contentCol.scaleY = 1f
         lenSwitchRow.visibility = GONE
         titleLabel.text = "أدخل رمز الدخول"
+        refreshBiometric()
         hintLabel.visibility = if (pin == "000000") VISIBLE else GONE
         dotsView.configure(targetLen, 0, animateLast = false)
         updateDeleteVisibility(immediate = true)
@@ -434,6 +453,7 @@ class PasscodeOverlayView(
         isClosing = false
         cancelPendingVerification()
         mode = Mode.SETUP_NEW
+        fingerprintButton?.visibility = INVISIBLE
         targetLen = if (initialLength == 4) 4 else 6
         pendingNewPin = ""
         entered.clear()
@@ -717,6 +737,7 @@ class PasscodeOverlayView(
                 } else {
                     triggerWrongCodeShake {
                         mode = Mode.SETUP_NEW
+        fingerprintButton?.visibility = INVISIBLE
                         pendingNewPin = ""
                         lenSwitchRow.visibility = VISIBLE
                         styleLenChips()

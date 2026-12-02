@@ -155,7 +155,7 @@ object WallpaperEngine {
     }
 
     fun getWallpaper(name: String, customWall: Bitmap?): Bitmap {
-        if ((name == "custom" || name == "video") && customWall != null) return customWall
+        if (name == "custom" && customWall != null) return customWall
         val key = PresetWall.fromId(name).id
         synchronized(cache) {
             cache[key]?.let { return it }
@@ -167,7 +167,7 @@ object WallpaperEngine {
     }
 
     fun getThumb(name: String, customWall: Bitmap?): Bitmap {
-        if ((name == "custom" || name == "video") && customWall != null) {
+        if (name == "custom" && customWall != null) {
             return Bitmap.createScaledBitmap(customWall, 84, 108, true)
         }
         val key = PresetWall.fromId(name).id

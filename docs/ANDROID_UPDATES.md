@@ -48,7 +48,7 @@ native unit tests, lint, browser smoke tests and APK signature/alignment checks.
 Real-device validation is still needed for system installer UX and OEM background
 restrictions; neither browser tests nor the build prove those flows on a phone.
 
-## 1.4.1: live resizing and bounded video wallpaper
+## 1.4.1: live resizing and bounded video wallpaper (superseded by 1.4.2)
 
 - Drag handles immediately preview the latest geometry against the **configured**
   committed size, not the already-auto-fitted glyph size. A single render at a time
@@ -67,3 +67,43 @@ restrictions; neither browser tests nor the build prove those flows on a phone.
   Depth cutouts remain available for static photos, not video frames.
 - These are bounded-work measures, not a measured battery-life guarantee. Verify
   frame cropping, codec support, touch responsiveness and power use on a device.
+
+
+## 1.4.2: stationary resize, system biometrics and update capsule
+
+- Video wallpaper has been removed: no picker, decoder, frame sampler, executor
+  or screen receiver remains. Existing video selection migrates to the angel
+  still preset and the private video/poster files are deleted. Photo/depth paths
+  and the global fixed wallpaper ink selection are retained.
+- Resize handles use the immutable DOWN configuration and absolute pointer
+  displacement, ignore touch slop, skip duplicate geometry, and perform no
+  recurring render while held. Only the View preview moves until release, when
+  the full glyph/glass artifact is rebuilt and configuration is saved. CANCEL
+  restores the starting geometry. The original font contours remain unchanged.
+- Optional device biometric unlock is disabled by default. Change the default
+  PIN first, then enable “فتح التطبيق ببصمة الجهاز”. Enabling requires a successful
+  AndroidX BiometricPrompt authentication with BIOMETRIC_STRONG. The OS chooses
+  the enrolled strong modality (fingerprint on fingerprint devices; another
+  strong device biometric can also qualify). No fingerprint data is accessed.
+- Tapping the fingerprint affordance starts the real OS prompt. Its bounded
+  press/scan/success animation cannot authorize an unlock. Only the successful
+  system callback can. Cancellation, rejection, lockout and missing enrollment
+  leave the app locked, with the existing PIN path available. The negative prompt
+  button opens the PIN interface. Stale callbacks are invalidated on stop/destroy;
+  screen-off/background callbacks cannot unlock. Enabled biometric app locks
+  relock on background, and disabling the lock/biometric or changing the PIN
+  requires the current app session to be unlocked.
+- This is the app's visual lock, NOT an Android keyguard replacement, encryption
+  boundary, banking security product or protection against a rooted/device owner
+  attack. The system fingerprint prompt owns sensor feedback and cannot be
+  restyled by the app. UI transitions use bounded ease-out animations; system
+  animation-scale accessibility settings are respected by Android animators.
+- Update progress is passed as a numeric fraction, not parsed from localized
+  text. A glass capsule displays a rounded gradient arc and a retargetable
+  interpolated percentage, with no perpetual animation or repeated entrance on
+  polling. Unknown totals show a static download glyph rather than a false %.
+  Signature/hash/version checks and Android installation consent remain intact.
+- CI validates JVM math, source regressions, browser smoke, Android lint/build,
+  APK signature and stable-channel publication. Real-device testing is still
+  required for stationary finger/multi-touch behavior, OEM biometric prompts,
+  sensor enrollment/lockout and frame pacing. No such device test is claimed.

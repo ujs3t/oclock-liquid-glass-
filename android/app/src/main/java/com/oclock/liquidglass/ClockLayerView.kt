@@ -592,7 +592,6 @@ class ClockResizeOverlayView(
     private val getLimits: () -> Pair<Float, Float>,
     private val onConfigChanged: (syncUi: Boolean) -> Unit,
     private val onCommit: () -> Unit,
-    private val onRenderPreview: () -> Unit,
     private val onReset: () -> Unit,
     private val onUndo: () -> Unit,
     private val onClockTap: () -> Unit,
@@ -624,7 +623,9 @@ class ClockResizeOverlayView(
     private var dragX0 = 0f
     private var dragY0 = 0f
     private var startSize = 172f
-    private var startFitSize = 172f
+    private var dragMoved = false
+    private var dragPointerId = MotionEvent.INVALID_POINTER_ID
+    private val dragSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
     private var startSy = 1.22f
     private var startW = 200f
     private var startH = 200f
@@ -830,12 +831,15 @@ class ClockResizeOverlayView(
             when (ev.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     handler.removeCallbacks(autoCloseRunnable)
+                    pulseAnim?.cancel()
+                    cornerDots.forEach { it.scaleX = 1f; it.scaleY = 1f }
                     val art = clockView.activeArtifact
                     dragDir = dir
                     dragX0 = ev.rawX
                     dragY0 = ev.rawY
                     startSize = clockView.config.size
-                    startFitSize = art?.sizeDp ?: clockView.committedSize()
+                    dragMoved = false
+                    dragPointerId = ev.getPointerId(0)
                     startSy = clockView.config.sy
                     startW = art?.textWDp ?: (clockView.width / dens)
                     startH = art?.textHDp ?: (clockView.height / dens)
@@ -844,16 +848,29 @@ class ClockResizeOverlayView(
                 }
                 MotionEvent.ACTION_MOVE -> {
                     val d = dragDir ?: return@setOnTouchListener false
-                    applyDelta(d, (ev.rawX - dragX0) / dens, (ev.rawY - dragY0) / dens)
+                    val index = ev.findPointerIndex(dragPointerId)
+                    if (index < 0) return@setOnTouchListener true
+                    val dx = ev.getX(index) + (ev.rawX - ev.x) - dragX0
+                    val dy = ev.getY(index) + (ev.rawY - ev.y) - dragY0
+                    // Ignore sensor jitter and stationary presses. Never render on a timer.
+                    if (!dragMoved && hypot(dx, dy) <= dragSlop) return@setOnTouchListener true
+                    dragMoved = true
+                    applyDelta(d, dx / dens, dy / dens)
                     true
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     if (dragDir != null) {
                         dragDir = null
-                        handler.removeCallbacks(renderDrag)
-                        dragRenderPending = false
+                        dragPointerId = MotionEvent.INVALID_POINTER_ID
                         labelPill.text = "اضغط الساعة للتخصيص"
-                        onCommit()
+                        if (dragMoved) {
+                            if (ev.actionMasked == MotionEvent.ACTION_CANCEL) {
+                                clockView.config.size = startSize
+                                clockView.config.sy = startSy
+                            }
+                            onCommit()
+                        }
+                        dragMoved = false
                         scheduleAutoClose()
                         onHaptic("tick")
                     }
@@ -869,32 +886,15 @@ class ClockResizeOverlayView(
         val (maxW, maxH) = getLimits()
         val horiz = dir.contains('e') || dir.contains('w')
         val vert = dir.contains('n') || dir.contains('s')
-        val fitSz = max(40f, startFitSize)
-        val fullWidthSize = (fitSz * (maxW / max(40f, startW))).roundToInt().toFloat().coerceIn(56f, 420f)
-
-        val baseUnitH = startH / max(0.5f, startSy)
-        val maxSizeAtUnitSy = (fitSz * (maxH / max(40f, baseUnitH))).coerceIn(56f, fullWidthSize)
-
-        if (horiz) {
-            val dxOut = dx * if (dir.contains('w')) -2f else 2f
-            val nextW = (startW + dxOut).coerceIn(80f, maxW)
-            cfg.size = (fitSz * (nextW / max(40f, startW))).roundToInt().toFloat().coerceIn(56f, maxSizeAtUnitSy)
-        }
-        val baseHAtSize = baseUnitH * (cfg.size / fitSz)
-        val maxSyAtSize = (maxH / max(40f, baseHAtSize)).coerceIn(1.0f, 4.20f)
-
-        if (vert) {
-            val dyOut = dy * if (dir.contains('n')) -1f else 1f
-            if (dyOut >= 0f) {
-                val room = max(60f, maxH - startH)
-                cfg.sy = (startSy + (dyOut / room) * max(0.35f, maxSyAtSize - startSy)).coerceIn(1.0f, maxSyAtSize)
-            } else {
-                val shrink = max(70f, startH * 0.65f)
-                cfg.sy = (startSy + (dyOut / shrink) * max(0.25f, startSy - 1.0f)).coerceIn(1.0f, maxSyAtSize)
-            }
-        } else if (cfg.sy > maxSyAtSize) {
-            cfg.sy = maxSyAtSize
-        }
+        // Every MOVE is a pure function of the DOWN snapshot, never the last
+        // fitted artifact or previous MOVE. This prevents resize feedback loops.
+        val fullWidthSize = max(startSize, startSize * maxW / max(1f, startW))
+        val next = ClockStyleMath.resizeFromDown(startSize, startSy, startW, startH,
+            maxW, maxH, dx, dy, horiz, vert, dir.contains('w'), dir.contains('n'))
+        if (abs(cfg.size - next.first) < 0.001f && abs(cfg.sy - next.second) < 0.001f) return
+        cfg.size = next.first
+        cfg.sy = next.second
+        val maxSyAtSize = max(startSy, startSy * maxH / max(1f, startH))
 
         val wPct = ((cfg.size / max(56f, fullWidthSize)) * 100f).roundToInt().coerceIn(15, 100)
         val hPct = (((cfg.sy - 1f) / max(0.1f, maxSyAtSize - 1f)) * 100f).roundToInt().coerceIn(0, 100)
@@ -903,29 +903,16 @@ class ClockResizeOverlayView(
         reapplyDragPreview()
         layoutAroundClock()
         onConfigChanged(true)
-        if (!dragRenderPending) { dragRenderPending = true; handler.postDelayed(renderDrag, 48L) }
-    }
-
-    private var dragRenderPending = false
-    private val renderDrag = object : Runnable {
-        override fun run() {
-            dragRenderPending = false
-            if (!isOpen || dragDir == null) return
-            // Do not cancel an in-flight field on every MOVE: it would never commit.
-            if (!clockView.isBuildingArtifact) onRenderPreview()
-            if (dragDir != null) { dragRenderPending = true; handler.postDelayed(this, 64L) }
-        }
     }
 
     fun reapplyDragPreview() {
-        if (dragDir == null) return
+        if (dragDir == null || !dragMoved) return
         val (maxW, maxH) = getLimits()
         clockView.previewGeometry(clockView.config, maxW, maxH)
     }
 
     override fun onDetachedFromWindow() {
         viewTreeObserver.removeOnPreDrawListener(followClock)
-        handler.removeCallbacks(renderDrag)
         handler.removeCallbacks(autoCloseRunnable)
         pulseAnim?.cancel()
         super.onDetachedFromWindow()
@@ -1017,16 +1004,14 @@ class ClockResizeOverlayView(
     fun close() {
         if (!isOpen) return
         isOpen = false
-        handler.removeCallbacks(renderDrag)
-        dragRenderPending = false
         viewTreeObserver.removeOnPreDrawListener(followClock)
         pulseAnim?.cancel()
         pulseAnim = null
         handler.removeCallbacks(autoCloseRunnable)
         if (dragDir != null) {
             dragDir = null
-            clockView.clearPreviewTransform()
-            onCommit()
+            if (dragMoved) onCommit()
+            dragMoved = false
         }
         animate().cancel()
         animate()

@@ -955,41 +955,60 @@ test('in-app updates require size hash package version and identical signing cer
   assert.ok(workflow.includes('gh release upload v1.4.0-debug update.json --clobber'));
 });
 
-test('resize handles preview every move without starving the full glass worker', () => {
+test('resize is motion-driven and uses an immutable DOWN snapshot without recurring render work', () => {
   const root = 'android/app/src/main/java/com/oclock/liquidglass/';
   const clock = readFileSync(root+'ClockLayerView.kt','utf8');
   const overlay = clock.slice(clock.indexOf('class ClockResizeOverlayView'));
-  assert.ok(overlay.includes('reapplyDragPreview();') || overlay.includes('        reapplyDragPreview()'));
+  assert.ok(overlay.includes('hypot(dx, dy) <= dragSlop'));
+  assert.ok(overlay.includes('ClockStyleMath.resizeFromDown(startSize, startSy, startW, startH'));
+  assert.ok(overlay.includes('if (abs(cfg.size - next.first) < 0.001f'));
+  assert.ok(overlay.includes('if (dragMoved)'));
+  assert.ok(overlay.includes('if (dragDir == null || !dragMoved) return'));
   assert.ok(overlay.includes('clockView.previewGeometry(clockView.config, maxW, maxH)'));
-  assert.ok(overlay.includes('if (!clockView.isBuildingArtifact) onRenderPreview()'));
+  assert.ok(!overlay.includes('renderDrag'));
+  assert.ok(!overlay.includes('onRenderPreview'));
   assert.ok(clock.includes('ClockStyleMath.previewScale(cfg.size, cfg.sx, cfg.sy, committedSize()'));
-  assert.ok(!clock.includes('cfg.size / max(40f, art?.sizeDp'));
-  const main = readFileSync(root+'MainActivity.kt','utf8');
-  assert.ok(main.includes('onRenderPreview = { scheduleClockRender(force = true) }'));
-  assert.ok(main.includes('resizeOverlay.reapplyDragPreview()'));
 });
 
-test('video wallpaper has hard clip/play budgets and releases hardware outside visible use', () => {
+test('video picker decoder and sampling pipeline are removed and old state migrates', () => {
   const root = 'android/app/src/main/java/com/oclock/liquidglass/';
-  const view = readFileSync(root+'VideoWallpaperView.kt','utf8');
   const main = readFileSync(root+'MainActivity.kt','utf8');
-  const files = readFileSync(root+'VideoWallpaperFiles.kt','utf8');
-  assert.ok(view.includes('mp.setVolume(0f, 0f)'));
-  assert.ok(view.includes('mp.setScreenOnWhilePlaying(false)'));
-  assert.ok(view.includes('main.postDelayed(finish, VideoWallpaperPolicy.PLAY_WINDOW_MS)'));
-  assert.ok(view.includes('main.removeCallbacks(sample)'));
-  assert.ok(view.includes('it.release()'));
-  assert.ok(!view.includes('acquireWakeLock'));
-  assert.ok(files.includes('duration in 1..VideoWallpaperPolicy.MAX_CLIP_MS'));
-  assert.ok(files.includes('total <= VideoWallpaperPolicy.MAX_BYTES'));
-  assert.ok(main.includes('PowerManager.ACTION_POWER_SAVE_MODE_CHANGED'));
-  assert.ok(main.includes('videoResumed = false'));
-  assert.ok(main.includes('if (videoFrameBusy) { pendingVideoFrame = frame; return }'));
-  assert.ok(main.includes('updateVideoBackdrop(latestFrame)')); // Final frozen frame cannot be lost behind a blur job.
-  const frameCode = main.slice(main.indexOf('private fun updateVideoBackdrop'), main.indexOf('override fun onPickCustomWall'));
-  assert.ok(!frameCode.includes('adaptive.sample('), 'Video frames must never flip global UI ink');
-  assert.ok(frameCode.includes('createSoftBlurredBackdrop(frame'));
   const editor = readFileSync(root+'EditorSheetView.kt','utf8');
-  assert.ok(editor.includes('callbacks.onPickVideoWall()'));
-  assert.ok(editor.includes('"play" ->'));
+  assert.ok(!main.includes('VideoWallpaper'));
+  assert.ok(!main.includes('REQ_VIDEO'));
+  assert.ok(!editor.includes('onPickVideoWall'));
+  const state = readFileSync(root+'AppState.kt','utf8');
+  assert.ok(state.includes('if (cfg.wall == "video")'));
+  assert.ok(state.includes('"wallpaper_video.mp4").delete()'));
+});
+
+test('biometric authorization uses strong system authentication with lifecycle cancellation and PIN fallback', () => {
+  const root = 'android/app/src/main/java/com/oclock/liquidglass/';
+  const auth = readFileSync(root+'BiometricUnlockController.kt','utf8');
+  for (const guard of ['BiometricPrompt(activity', 'BIOMETRIC_STRONG', 'canAuthenticate(strong)',
+    'onAuthenticationSucceeded', 'token != generation', 'isInteractive', 'cancelAuthentication()',
+    '.setNegativeButtonText("استخدام رمز الدخول")']) assert.ok(auth.includes(guard), guard);
+  assert.ok(!auth.slice(auth.indexOf('override fun onAuthenticationFailed'), auth.indexOf('override fun onAuthenticationError')).includes('onVerified'));
+  const affordance = readFileSync(root+'FingerprintUnlockView.kt','utf8');
+  assert.ok(affordance.includes('setOnClickListener { onRequest() }'));
+  assert.ok(!affordance.includes('setUnlocked'));
+  const main = readFileSync(root+'MainActivity.kt','utf8');
+  assert.ok(main.includes('cfg.biometricEnabled && cfg.passcodeEnabled && !isUnlocked'));
+  assert.ok(main.includes('requireUnlockedForSecurityChange()'));
+  assert.ok(main.includes('override fun onStop()'));
+  assert.ok(main.includes('biometrics.cancel()'));
+  assert.ok(main.includes('cfg.passcodePin == "000000"'));
+});
+
+test('update download progress is structured and animates a single retargeted arc without looping', () => {
+  const root = 'android/app/src/main/java/com/oclock/liquidglass/';
+  const manager = readFileSync(root+'AppUpdateManager.kt','utf8');
+  const banner = readFileSync(root+'UpdateGlassBanner.kt','utf8');
+  assert.ok(manager.includes('onDownloadProgress(if (total > 0)'));
+  assert.ok(banner.includes('fun setDownloadProgress(value: Float?)'));
+  assert.ok(banner.includes('ValueAnimator.ofFloat(fraction, value.coerceIn(0f, 1f))'));
+  assert.ok(banner.includes('animator?.cancel()'));
+  assert.ok(banner.includes('canvas.drawArc(bounds'));
+  assert.ok(!banner.includes('ValueAnimator.INFINITE'));
+  assert.ok(banner.includes('if (!wasVisible)'));
 });

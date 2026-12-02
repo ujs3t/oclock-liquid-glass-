@@ -118,6 +118,7 @@ data class LockConfig(
     var notifications: Boolean = true,
     var dnd: Boolean = false,
     var passcodeEnabled: Boolean = true,
+    var biometricEnabled: Boolean = false,
     var passcodePin: String = "000000"
 ) {
     fun clamp() {
@@ -240,7 +241,6 @@ class StateStore(private val context: Context) {
         return try {
             val j = JSONObject(raw)
             cfg.wall = j.optString("wall", cfg.wall)
-            if (cfg.wall == "video" && !VideoWallpaperFiles(context).exists()) cfg.wall = "angel"
             cfg.hasCustomWall = j.optBoolean("hasCustomWall", false) && wallFile.exists()
             cfg.hasCustomSubject = j.optBoolean("hasCustomSubject", false) && subjectFile.exists()
             cfg.font = j.optString("font", cfg.font)
@@ -274,9 +274,18 @@ class StateStore(private val context: Context) {
             cfg.music = j.optBoolean("music", cfg.music)
             cfg.notifications = j.optBoolean("notifications", cfg.notifications)
             cfg.dnd = j.optBoolean("dnd", cfg.dnd)
+            if (cfg.wall == "video") {
+                cfg.wall = "angel"
+                cfg.depth = false
+                cfg.hasCustomSubject = false
+            }
+            java.io.File(context.filesDir, "wallpaper_video.mp4").delete()
+            java.io.File(context.filesDir, "wallpaper_video.jpg").delete()
+            cfg.biometricEnabled = j.optBoolean("biometricEnabled", false)
             cfg.passcodeEnabled = j.optBoolean("passcodeEnabled", cfg.passcodeEnabled)
             cfg.passcodePin = j.optString("passcodePin", cfg.passcodePin)
             cfg.clamp()
+            if (j.optString("wall") == "video") save(cfg)
             cfg
         } catch (_: Throwable) {
             cfg
@@ -320,6 +329,7 @@ class StateStore(private val context: Context) {
             put("music", cfg.music)
             put("notifications", cfg.notifications)
             put("dnd", cfg.dnd)
+            put("biometricEnabled", cfg.biometricEnabled)
             put("passcodeEnabled", cfg.passcodeEnabled)
             put("passcodePin", cfg.passcodePin)
         }

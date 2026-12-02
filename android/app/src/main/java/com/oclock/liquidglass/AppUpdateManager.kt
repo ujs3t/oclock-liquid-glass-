@@ -93,7 +93,13 @@ class AppUpdateWorker(context: Context, params: WorkerParameters) : CoroutineWor
 
 /** DownloadManager survives process death. Installation is only opened in a resumed activity,
  * after size, SHA-256, package, version and signer checks. Android owns user consent. */
-class AppUpdateManager(private val activity: Activity, private val show: (String, String?, (() -> Unit)?) -> Unit) {
+class AppUpdateManager(private val activity: Activity,
+    private val onDownloadProgress: (Float?) -> Unit = {},
+    private val showNotice: (String, String?, (() -> Unit)?) -> Unit) {
+    private fun show(message: String, action: String?, callback: (() -> Unit)?) {
+        showNotice(message, action, callback)
+        if (!message.startsWith("جارٍ تنزيل")) onDownloadProgress(null)
+    }
     private val prefs = UpdateRepository.prefs(activity)
     private val handler = Handler(Looper.getMainLooper())
     private val executor = Executors.newSingleThreadExecutor()
@@ -179,6 +185,7 @@ class AppUpdateManager(private val activity: Activity, private val show: (String
                 .setDestinationInExternalFilesDir(activity, Environment.DIRECTORY_DOWNLOADS, file.name)
             prefs.edit().putString("pending", update.json()).putLong("download_id", downloads.enqueue(request)).apply()
             show("جارٍ تنزيل التحديث…", "إلغاء", { clearDownload(); show("تم إلغاء التنزيل", null, null) })
+            onDownloadProgress(-1f)
             handler.removeCallbacks(poll); handler.post(poll)
         } catch (_: Exception) { show("تعذّر بدء التنزيل", "إعادة المحاولة", { download(update) }) }
     }
@@ -209,8 +216,8 @@ class AppUpdateManager(private val activity: Activity, private val show: (String
                             show("حجم التحديث غير صالح؛ تم إيقاف التنزيل", null, null)
                             return
                         }
-                        val percentage = if (total > 0) " ${(done * 100 / total).coerceIn(0, 100)}%" else ""
-                        show("جارٍ تنزيل التحديث$percentage", "إلغاء", { clearDownload(); show("تم إلغاء التنزيل", null, null) })
+                        show("جارٍ تنزيل التحديث", "إلغاء", { clearDownload(); show("تم إلغاء التنزيل", null, null) })
+                        onDownloadProgress(if (total > 0) (done.toFloat() / total).coerceIn(0f, 1f) else -1f)
                     }
                 }
             }
@@ -220,6 +227,8 @@ class AppUpdateManager(private val activity: Activity, private val show: (String
     private fun verifyAndInstall() {
         val expected = pending() ?: run { clearDownload(); return }
         busy = true
+        show("اكتمل التنزيل · جارٍ فحص الأمان", null, null)
+        onDownloadProgress(1f)
         executor.execute {
             try {
                 val file = apkFile()

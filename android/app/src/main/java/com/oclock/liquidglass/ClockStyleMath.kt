@@ -21,6 +21,19 @@ object ClockStyleMath {
         return x * fit to y * fit
     }
 
+    fun resizeFromDown(size: Float, sy: Float, width: Float, height: Float,
+        maxW: Float, maxH: Float, dx: Float, dy: Float, horizontal: Boolean, vertical: Boolean,
+        west: Boolean, north: Boolean): Pair<Float, Float> {
+        if (dx == 0f && dy == 0f) return size to sy
+        val widthRatio = if (horizontal) (1f + dx * (if (west) -2f else 2f) / width.coerceAtLeast(1f))
+            .coerceIn(minOf(1f, 56f / size), maxOf(1f, minOf(420f / size, maxW / width.coerceAtLeast(1f)))) else 1f
+        val nextSize = size * widthRatio
+        val heightRatio = if (vertical) (1f + dy * (if (north) -1f else 1f) / height.coerceAtLeast(1f)) else 1f
+        val nextSy = (sy * heightRatio / (if (vertical) widthRatio else 1f))
+            .coerceIn(minOf(1f, sy), maxOf(sy, minOf(4.2f, sy * maxH / (height * widthRatio).coerceAtLeast(1f))))
+        return nextSize to nextSy
+    }
+
     fun gradientTint(rgb: Int, opacity: Int): Int {
         val alpha = (opacity.coerceIn(0, 100) * 255f / 100f).let { it.roundToInt() }
         return (alpha shl 24) or (rgb and 0x00ffffff)
