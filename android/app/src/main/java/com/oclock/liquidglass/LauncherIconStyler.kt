@@ -41,6 +41,34 @@ internal object LauncherIconStyler {
         raw.recycle()
         return BitmapDrawable(resources,result)
     }
+    /** Original installed artwork, including its own adaptive plate, with alpha-clipped inner light only. */
+    fun original(resources: Resources, original: Drawable): BitmapDrawable {
+        val bitmap=Bitmap.createBitmap(SIZE,SIZE,Bitmap.Config.ARGB_8888)
+        original.setBounds(0,0,SIZE,SIZE); original.draw(Canvas(bitmap))
+        val pixels=IntArray(SIZE*SIZE); bitmap.getPixels(pixels,0,SIZE,0,0,SIZE,SIZE)
+        val result=originalWithInnerLight(pixels,SIZE,SIZE)
+        bitmap.setPixels(result,0,SIZE,0,0,SIZE,SIZE)
+        return BitmapDrawable(resources,bitmap)
+    }
+    fun originalWithInnerLight(pixels: IntArray,w:Int,h:Int): IntArray {
+        require(w>0 && h>0 && pixels.size==w*h)
+        fun alpha(x:Int,y:Int): Float = if(x in 0 until w && y in 0 until h) Color.alpha(pixels[y*w+x])/255f else 0f
+        return IntArray(pixels.size) { i ->
+            val x=i%w; val y=i/w; val color=pixels[i]; val a=alpha(x,y)
+            if(a==0f) color else {
+                var lighting=0f
+                val u=(x+.5f)/w; val v=(y+.5f)/h
+                for(step in 1..4) {
+                    val tl=(a-alpha(x-step,y-step)).coerceAtLeast(0f)*(1-u)*(1-v)
+                    val br=(a-alpha(x+step,y+step)).coerceAtLeast(0f)*u*v
+                    lighting+=(tl+br)*(.12f/(step+1))
+                }
+                val blend=lighting.coerceIn(0f,.32f)
+                fun channel(c:Int)=(c+(255-c)*blend).toInt().coerceIn(0,255)
+                Color.argb(Color.alpha(color),channel(Color.red(color)),channel(Color.green(color)),channel(Color.blue(color)))
+            }
+        }
+    }
     /** Uniform backplates become coverage masks, retaining subpixel edge alpha instead of hard thresholds. */
     fun mask(pixels: IntArray, w: Int, h: Int): IntArray {
         require(w>0 && h>0 && pixels.size==w*h)

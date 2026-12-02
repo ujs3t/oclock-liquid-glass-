@@ -79,6 +79,9 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         pager.onSettled = { removeCallbacks(settled); post(settled) }
         controller.onChanged = { if(resizeSession==null) rebuild(); refreshSearch?.invoke() }
         controller.onIconsChanged = { refreshAppIcons(); refreshSearch?.invoke() }
+        controller.onAppearanceChanged = {
+            finishWidgetResize(false); cancelReveal(); lastLayout=null; rebuild(); refreshSearch?.invoke()
+        }
         // Prepare persisted page views while the PIN is visible, without showing home.
         visibility = GONE
     }
@@ -132,7 +135,8 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                 val app=apps[item.target] ?: continue
                 val tile=wrapper.getChildAt(0) as? ViewGroup ?: continue
                 val image=tile.getChildAt(0) as? ImageView ?: continue
-                if(image.tag!==app.icon) { image.setImageDrawable(app.icon.constantState?.newDrawable()?.mutate()); image.tag=app.icon }
+                val glyph=app.iconFor(controller.iconMode)
+                if(image.tag!==glyph) { image.setImageDrawable(glyph.constantState?.newDrawable()?.mutate()); image.tag=glyph }
                 (wrapper.getChildAt(1) as? TextView)?.text=app.label
                 view.contentDescription=app.label+"؛ اضغط مطولًا للنقل"
             } else if(item.kind=="folder") {
@@ -141,7 +145,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                 val keys=item.target.split('\n').take(4)
                 for(i in keys.indices) {
                     val image=grid.getChildAt(i) as? ImageView ?: continue
-                    val icon=apps[keys[i]]?.icon ?: continue
+                    val icon=apps[keys[i]]?.iconFor(controller.iconMode) ?: continue
                     if(image.tag!==icon) { image.setImageDrawable(icon.constantState?.newDrawable()?.mutate()); image.tag=icon }
                 }
             }
@@ -181,7 +185,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         val left=(local[0]-root[0]).toFloat(); val top=(local[1]-root[1]).toFloat()
         val bounds=RectF(left,top,left+tile.width,top+tile.height)
         appLaunch.bringToFront()
-        appLaunch.start(bounds,controller.apps.find { it.key==key }?.icon) { controller.launch(key,source) }
+        appLaunch.start(bounds,controller.apps.find { it.key==key }?.iconFor(controller.iconMode)) { controller.launch(key,source) }
     }
     fun refreshMedia() {
         if (!active) return
@@ -252,12 +256,14 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         wrapper.tag = item.id; wrapper.clipChildren = false; wrapper.isClickable = true
         val app = controller.apps.find { it.key == item.target }
         if (item.kind == "app") {
-            val icon = HomeGlassFrame(context, backdrop, perf, shell, 22f)
+            val icon = HomeSurfaceFrame(context,22f,matte=controller.iconMode==HomeIconMode.DARK)
             val image = ImageView(context).apply {
-                scaleType = ImageView.ScaleType.FIT_CENTER; setPadding(dp(6), dp(6), dp(6), dp(6))
-                setImageDrawable(app?.icon?.constantState?.newDrawable()?.mutate())
-                tag=app?.icon
-                if(ink==Color.BLACK) setColorFilter(Color.BLACK,PorterDuff.Mode.SRC_IN)
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                val pad=if(controller.iconMode==HomeIconMode.DARK) dp(7) else 0
+                setPadding(pad,pad,pad,pad)
+                val glyph=app?.iconFor(controller.iconMode)
+                setImageDrawable(glyph?.constantState?.newDrawable()?.mutate())
+                tag=glyph
                 setLayerType(View.LAYER_TYPE_NONE, null)
                 importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
             }
@@ -271,13 +277,12 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             wrapper.addView(label, LayoutParams(-1, dp(19), Gravity.BOTTOM))
             wrapper.contentDescription = "${app?.label ?: "تطبيق غير متاح"}؛ اضغط مطولًا للنقل"
         } else if (item.kind == "folder") {
-            val tile = HomeGlassFrame(context, backdrop, perf, shell, 22f)
+            val tile = HomeSurfaceFrame(context,22f)
             val grid = GridLayout(context).apply { columnCount = 2; setPadding(dp(6),dp(6),dp(6),dp(6)) }
             item.target.split('\n').take(4).forEach { key ->
                 grid.addView(ImageView(context).apply {
-                    val drawable = controller.apps.find { it.key == key }?.icon
+                    val drawable = controller.apps.find { it.key == key }?.iconFor(controller.iconMode)
                     setImageDrawable(drawable?.constantState?.newDrawable()?.mutate()); tag=drawable
-                    if(ink==Color.BLACK) setColorFilter(Color.BLACK,PorterDuff.Mode.SRC_IN)
                     scaleType = ImageView.ScaleType.FIT_CENTER; setPadding(dp(2), dp(2), dp(2), dp(2))
                 }, GridLayout.LayoutParams().apply { width = dp(24); height = dp(24) })
             }
@@ -285,10 +290,10 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             wrapper.addView(TextView(context).apply { text = "مجلد"; textSize=11f; gravity=Gravity.CENTER; setTextColor(ink); if(item.inDock) visibility=GONE }, LayoutParams(-1,dp(19),Gravity.BOTTOM))
             wrapper.contentDescription = "مجلد تطبيقات؛ اضغط للفتح أو مطولًا للنقل"
         } else {
-            val card = HomeGlassFrame(context, backdrop, perf, shell, 27f)
+            val card = HomeSurfaceFrame(context,27f)
             val content = if (item.kind == "widget") controller.widgetView(item) ?: TextView(context).apply {
-                text = "الويدجت غير متاح\nاضغط للتعديل أو الإزالة"; setTextColor(ink); gravity = Gravity.CENTER
-            } else HomeBuiltinView(context, item.kind, music).apply { this.ink = this@LauncherHomeView.ink }
+                text = "الويدجت غير متاح\nاضغط للتعديل أو الإزالة"; setTextColor(Color.WHITE); gravity = Gravity.CENTER
+            } else HomeBuiltinView(context, item.kind, music).apply { this.ink = Color.WHITE }
             card.addView(content, LayoutParams(-1, -1)); wrapper.addView(card, LayoutParams(-1, -1))
             wrapper.contentDescription = "ويدجت ${item.kind}؛ فعّل التعديل لنقله"
             card.isClickable = false
@@ -365,9 +370,16 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
     }
     private fun showHomeMenu() {
         AlertDialog.Builder(context).setTitle("الشاشة الرئيسية الزجاجية")
-            .setItems(arrayOf("إضافة ويدجت", "ترتيب الأيقونات", "تطبيقات الجهاز والبحث", "تعيين كشاشة رئيسية", "تخصيص الخلفية والقفل", "قفل واجهة OClock")) { _, index ->
-                when (index) { 0 -> showAddMenu(); 1 -> setEditing(true); 2 -> showSearch(); 3 -> controller.requestDefaultHome(); 4 -> customize(); 5 -> lock() }
+            .setItems(arrayOf("إضافة ويدجت", "ترتيب الأيقونات", "تطبيقات الجهاز والبحث", "تعيين كشاشة رئيسية", "تخصيص الخلفية والقفل", "قفل واجهة OClock", "مظهر الأيقونات • داكن / ألوان أصلية")) { _, index ->
+                when (index) { 0 -> showAddMenu(); 1 -> setEditing(true); 2 -> showSearch(); 3 -> controller.requestDefaultHome(); 4 -> customize(); 5 -> lock(); 6 -> showAppearanceMenu() }
             }.setNegativeButton("رجوع", null).show()
+    }
+    private fun showAppearanceMenu() {
+        val modes=arrayOf("داكن • شعار أبيض وخلفية داكنة", "ألوان أصلية • بدون خلفية إضافية")
+        AlertDialog.Builder(context).setTitle("مظهر الأيقونات • الزجاج للدّوك فقط")
+            .setSingleChoiceItems(modes,controller.iconMode.ordinal) { dialog,index ->
+                controller.setIconMode(HomeIconMode.entries[index]); dialog.dismiss()
+            }.setNegativeButton("رجوع",null).show()
     }
     private fun showAddMenu() {
         AlertDialog.Builder(context).setTitle("إضافة إلى الصفحة")
@@ -399,7 +411,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                     addView(TextView(context).apply { textSize = 15f; setTextColor(Color.WHITE); setPadding(dp(14),0,dp(6),0); maxLines = 2 }, LinearLayout.LayoutParams(0, -2, 1f))
                     addView(chip("＋") {}.apply { setTextColor(Color.WHITE) })
                 }
-                (row.getChildAt(0) as ImageView).setImageDrawable(app.icon.constantState?.newDrawable()?.mutate() ?: app.icon)
+                (row.getChildAt(0) as ImageView).setImageDrawable(app.iconFor(controller.iconMode).constantState?.newDrawable()?.mutate() ?: app.iconFor(controller.iconMode))
                 (row.getChildAt(1) as TextView).text = app.label
                 row.getChildAt(2).setOnClickListener { controller.addApp(app, pager.currentPage) }
                 row.setOnClickListener { launchApp(app.key, row); closeSearch() }

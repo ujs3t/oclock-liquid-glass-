@@ -95,7 +95,10 @@ internal object HomeInnerLight {
         val nx:Float; val ny:Float
         if(qx>0 && qy>0) { val len=sqrt(ex*ex+ey*ey).coerceAtLeast(.001f); nx=sign(px)*ex/len; ny=sign(py)*ey/len }
         else if(qx>qy) { nx=sign(px); ny=0f } else { nx=0f; ny=sign(py) }
-        val lit=max(0f,(-nx*.58f-ny*.82f-.35f)/.65f).pow(3)+.65f*max(0f,(nx*.58f+ny*.82f-.55f)/.45f).pow(4)
+        val u=(x/w).coerceIn(0f,1f); val v=(y/h).coerceIn(0f,1f)
+        val tl=((1-u)*(1-v)).pow(1.25f)
+        val br=(u*v).pow(1.25f)
+        val lit=tl*max(0f,(-nx*.58f-ny*.82f-.35f)/.65f).pow(3)+.85f*br*max(0f,(nx*.58f+ny*.82f-.55f)/.45f).pow(4)
         val fade=(1f-exp(-depth/(softness*.24f)))*exp(-depth/softness)
         return (fade*lit*240).roundToInt().coerceIn(0,190)
     }

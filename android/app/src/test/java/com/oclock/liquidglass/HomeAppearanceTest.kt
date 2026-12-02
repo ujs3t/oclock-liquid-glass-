@@ -1,0 +1,63 @@
+package com.oclock.liquidglass
+
+import android.app.Activity
+import android.content.ComponentName
+import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk=[28], manifest=Config.NONE)
+class HomeAppearanceTest {
+    @Test fun originalArtworkKeepsTransparencyAndInteriorColor() {
+        val pixels=IntArray(32*32)
+        val blue=Color.rgb(20,80,180)
+        for(y in 4..27) for(x in 4..27) pixels[y*32+x]=blue
+        val styled=LauncherIconStyler.originalWithInnerLight(pixels,32,32)
+        assertEquals(blue,styled[16*32+16])
+        for(i in pixels.indices) assertEquals(Color.alpha(pixels[i]),Color.alpha(styled[i]))
+        assertTrue(Color.red(styled[4*32+4])>Color.red(blue))
+        assertTrue(Color.red(styled[27*32+27])>Color.red(blue))
+        assertTrue(Color.red(styled[4*32+4])>Color.red(styled[4*32+27]))
+        assertEquals(blue,pixels[4*32+4])
+    }
+    @Test fun appearanceSwitchPersistsWithoutChangingSavedArrangementOrDiscoveringAgain() {
+        val activityController=Robolectric.buildActivity(Activity::class.java).setup()
+        val activity=activityController.get()
+        val repo=LauncherRepository(activity); repo.prefs.edit().clear().commit()
+        val layout=LauncherLayout(mutableListOf(HomeItem("a","app","pkg/Main",-1,2)))
+        repo.save(layout)
+        val first=LauncherController(activity) {}
+        var second: LauncherController?=null
+        try {
+            assertEquals(HomeIconMode.DARK,first.iconMode)
+            var changes=0; first.onAppearanceChanged={ changes++ }
+            first.setIconMode(HomeIconMode.ORIGINAL); first.setIconMode(HomeIconMode.ORIGINAL)
+            assertEquals(1,changes)
+            assertTrue(first.apps.isEmpty())
+            second=LauncherController(activity) {}
+            assertEquals(HomeIconMode.ORIGINAL,second.iconMode)
+            assertEquals(layout.items,second.layout.items)
+            assertEquals(HomeIconMode.DARK,HomeIconMode.restore("invalid"))
+            val white=ColorDrawable(Color.WHITE); val color=ColorDrawable(Color.BLUE)
+            val app=LaunchableApp(ComponentName("pkg","Main"),"App",white,color)
+            assertSame(white,app.iconFor(HomeIconMode.DARK))
+            assertSame(color,app.iconFor(HomeIconMode.ORIGINAL))
+        } finally {
+            first.close(); second?.close(); repo.prefs.edit().clear().commit()
+            activityController.pause().stop().destroy()
+        }
+    }
+    @Test fun matteLightFadesTowardOppositeCornersAndHasNoPerimeterStroke() {
+        fun light(x:Float,y:Float)=HomeInnerLight.alphaAt(x,y,100f,100f,22f,2f)
+        assertTrue(light(22f,2f)>light(78f,2f))
+        assertTrue(light(78f,98f)>light(22f,98f))
+        assertEquals(0,light(22f,0f)); assertEquals(0,light(78f,100f))
+        assertEquals(0,light(50f,50f))
+    }
+}

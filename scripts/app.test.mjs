@@ -1088,10 +1088,26 @@ test('home optics use a single sharp sample and soft directional inner light wit
   assert.ok(home.includes('dock.translationY=dp(100)'));
   assert.ok(home.includes('if (lastLayout==snapshot'));
   assert.ok(home.includes('HomeAppLaunchView(context, backdrop)'));
-  assert.ok(repository.includes('home_glyphs_v3') && repository.includes('cachedCatalog()'));
+  assert.ok(repository.includes('home_glyphs_v4') && repository.includes('cachedCatalog()'));
   assert.ok(repository.includes('LauncherIconStyler.create'));
   assert.ok(controller.includes('refreshApps()\n    }\n    private fun invalidateApps'));
   assert.ok(controller.includes('R.anim.home_app_enter'));
   assert.ok(main.includes('homeView.revealFromUnlock()'));
   assert.ok(main.includes('homeController.showIntroduction()'));
+});
+
+test('home materials isolate dock glass from matte tiles and preserve both installed icon variants', () => {
+  const home = readFileSync('android/app/src/main/java/com/oclock/liquidglass/LauncherHomeView.kt', 'utf8');
+  const surface = readFileSync('android/app/src/main/java/com/oclock/liquidglass/HomeAppearance.kt', 'utf8');
+  const repo = readFileSync('android/app/src/main/java/com/oclock/liquidglass/LauncherRepository.kt', 'utf8');
+  const controller = readFileSync('android/app/src/main/java/com/oclock/liquidglass/LauncherController.kt', 'utf8');
+  assert.equal((home.match(/HomeGlassFrame\(context/g) || []).length, 1);
+  assert.match(home, /private val dock = HomeGlassFrame/);
+  assert.match(home, /HomeSurfaceFrame\(context,22f,matte=controller.iconMode==HomeIconMode.DARK\)/);
+  assert.doesNotMatch(surface, /BackdropState|RuntimeShader|wallShader|compositedShader/);
+  assert.match(repo, /LauncherIconStyler.original\(context.resources,original!!\)/);
+  assert.match(repo, /colorFile/);
+  assert.match(controller, /putString\("home_icon_mode",mode.storage\)/);
+  assert.match(home, /controller.onAppearanceChanged/);
+  assert.match(home, /lastLayout=null; rebuild\(\)/);
 });

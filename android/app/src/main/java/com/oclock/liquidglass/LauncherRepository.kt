@@ -11,8 +11,9 @@ import java.security.MessageDigest
 import org.json.JSONArray
 import org.json.JSONObject
 
-internal data class LaunchableApp(val component: ComponentName, val label: String, val icon: Drawable) {
+internal data class LaunchableApp(val component: ComponentName, val label: String, val icon: Drawable, val colorIcon: Drawable = icon) {
     val key get() = component.flattenToString()
+    fun iconFor(mode: HomeIconMode): Drawable = if(mode==HomeIconMode.ORIGINAL) colorIcon else icon
 }
 
 internal class LauncherRepository(private val context: Context) {
@@ -37,16 +38,19 @@ internal class LauncherRepository(private val context: Context) {
         }) }
         prefs.edit().putString("layout", array.toString()).apply()
     }
-    private val iconDir = File(context.cacheDir,"home_glyphs_v3").apply { mkdirs() }
+    private val iconDir = File(context.cacheDir,"home_glyphs_v4").apply { mkdirs() }
     private val indexFile get() = AtomicFile(File(iconDir,"catalog.json"))
     fun cachedCatalog(): List<LaunchableApp> = try {
         val entries=JSONArray(indexFile.openRead().bufferedReader().use { it.readText() })
         (0 until minOf(entries.length(),1000)).mapNotNull { i -> runCatching {
             val j=entries.getJSONObject(i); val file=j.getString("file")
             require(file.matches(Regex("[a-f0-9]{64}\\.png")))
+            val colorFile=j.getString("colorFile")
+            require(colorFile.matches(Regex("[a-f0-9]{64}_color\\.png")))
             val bitmap=BitmapFactory.decodeFile(File(iconDir,file).path) ?: return@runCatching null
+            val color=BitmapFactory.decodeFile(File(iconDir,colorFile).path) ?: return@runCatching null
             val component=ComponentName.unflattenFromString(j.getString("key")) ?: return@runCatching null
-            LaunchableApp(component,j.getString("label"),android.graphics.drawable.BitmapDrawable(context.resources,bitmap))
+            LaunchableApp(component,j.getString("label"),android.graphics.drawable.BitmapDrawable(context.resources,bitmap),android.graphics.drawable.BitmapDrawable(context.resources,color))
         }.getOrNull() }
     } catch (_: Exception) { emptyList() }
     @Suppress("DEPRECATION")
@@ -60,16 +64,23 @@ internal class LauncherRepository(private val context: Context) {
             val component=ComponentName(info.activityInfo.packageName,info.activityInfo.name)
             val stamp=info.activityInfo.applicationInfo.sourceDir?.let { File(it).lastModified() } ?: 0L
             val key=component.flattenToString()
-            val hash=MessageDigest.getInstance("SHA-256").digest((key+stamp+"glass-v3").toByteArray()).joinToString("") { "%02x".format(it) }
-            val file=File(iconDir,"$hash.png"); retained.add(file.name)
+            val hash=MessageDigest.getInstance("SHA-256").digest((key+stamp+"dual-icon-v4").toByteArray()).joinToString("") { "%02x".format(it) }
+            val file=File(iconDir,"$hash.png"); val colorFile=File(iconDir,"${hash}_color.png")
+            retained.add(file.name); retained.add(colorFile.name)
             val cached=if(file.exists()) BitmapFactory.decodeFile(file.path) else null
+            val cachedColor=if(colorFile.exists()) BitmapFactory.decodeFile(colorFile.path) else null
+            val original=if(cached==null || cachedColor==null) info.loadIcon(context.packageManager) else null
             val icon=if(cached!=null) android.graphics.drawable.BitmapDrawable(context.resources,cached)
-                else LauncherIconStyler.create(context.resources,info.loadIcon(context.packageManager)).also { drawable ->
+                else LauncherIconStyler.create(context.resources,original!!).also { drawable ->
                     runCatching { file.outputStream().use { drawable.bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG,100,it) } }
                 }
+            val colorIcon=if(cachedColor!=null) android.graphics.drawable.BitmapDrawable(context.resources,cachedColor)
+                else LauncherIconStyler.original(context.resources,original!!).also { drawable ->
+                    runCatching { colorFile.outputStream().use { drawable.bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG,100,it) } }
+                }
             val label=info.loadLabel(context.packageManager).toString()
-            found.add(LaunchableApp(component,label,icon))
-            records.put(JSONObject().apply { put("key",key); put("label",label); put("file",file.name) })
+            found.add(LaunchableApp(component,label,icon,colorIcon))
+            records.put(JSONObject().apply { put("key",key); put("label",label); put("file",file.name); put("colorFile",colorFile.name) })
             if(found.size%12==0) onBatch?.invoke(found.toList())
         }
         val sorted=found.sortedBy { it.label.lowercase() }

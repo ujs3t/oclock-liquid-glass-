@@ -27,6 +27,13 @@ internal class LauncherController(private val activity: Activity, private val no
     companion object { const val REQ_BIND = 1101; const val REQ_CONFIGURE = 1102; const val REQ_HOME = 1103 }
     private val repository = LauncherRepository(activity)
     val layout = repository.load()
+    var iconMode=HomeIconMode.restore(repository.prefs.getString("home_icon_mode",null)); private set
+    var onAppearanceChanged: () -> Unit = {}
+    fun setIconMode(mode: HomeIconMode) {
+        if(mode==iconMode) return
+        iconMode=mode; repository.prefs.edit().putString("home_icon_mode",mode.storage).apply()
+        onAppearanceChanged()
+    }
     var apps: List<LaunchableApp> = emptyList(); private set
     var onChanged: () -> Unit = {}
     var onIconsChanged: () -> Unit = {}

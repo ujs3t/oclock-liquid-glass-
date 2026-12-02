@@ -328,3 +328,12 @@ The exact home AGSL source was additionally compiled with Skia RuntimeEffect
 using CanvasKit 0.42 CPU/WASM as a local syntax check (not a phone GPU/FPS test).
 Multi-touch cancels the whole resize stream, and final native widget size options
 use the requested layout dimensions even when UP precedes the next layout frame.
+
+## 1.5.3 — dock-only glass and saved icon appearance
+
+- Corrects the home material hierarchy: `HomeGlassFrame` is instantiated only for the bottom app dock. App tiles, folders and widget shells use `HomeSurfaceFrame`, a fixed charcoal gradient with cached directional inner light and no wallpaper/shader dependency. Lock screen, Control Center and notification glass are unchanged. Provider widgets still draw their own provider-owned content inside the matte shell.
+- Default appearance is white installed-app glyphs on dark rounded tiles. Long-press the workspace → **مظهر الأيقونات • داكن / ألوان أصلية** to switch to original installed icon colors without an added tile fill. The choice persists in the existing launcher preferences; layout, dock, folders and widget IDs are not reset.
+- Original artwork is rendered from the installed drawable (including adaptive artwork), not reconstructed from the monochrome cache. Both variants are prepared on the existing discovery worker and persisted in `home_glyphs_v4`; cached catalog entries carry both files. Switching modes rebuilds visible tiles/dock and refreshes search without rescanning installed packages or changing layout.
+- Original-color inner light is baked into the icon alpha silhouette, preserving transparency and interior colors. Matte shell lighting fades from upper-left and lower-right, with zero alpha at the perimeter and no continuous stroke. Launch morph backing is matte rather than refracted wallpaper.
+- Retains paging layer cleanup, bounded shared light sprites and widget edit/reflow/cancellation behavior from 1.5.2. No per-frame bitmap processing was added.
+- Regression coverage: material-role source contract, original-color/alpha preservation and directional light, persisted appearance and unchanged arrangement, actual variant selection, and existing Android editing/launcher suites. Local Node contracts: 30/30. Android compilation/lint/unit tests and signed APK publication are checked in CI; this does not constitute a phone FPS or physical visual validation.

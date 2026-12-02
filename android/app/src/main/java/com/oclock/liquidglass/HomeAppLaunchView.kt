@@ -10,7 +10,7 @@ import android.view.View
 import android.view.animation.PathInterpolator
 
 /** Visible even on OEMs that ignore ActivityOptions; never pretends to draw the other app's content. */
-internal class HomeAppLaunchView(context: Context, private val backdrop: LiquidGlassShaders.BackdropState) : View(context) {
+internal class HomeAppLaunchView(context: Context, @Suppress("UNUSED_PARAMETER") backdrop: LiquidGlassShaders.BackdropState) : View(context) {
     private val from=RectF(); private val current=RectF()
     private val paint=Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val glyphRect=Rect()
@@ -45,8 +45,8 @@ internal class HomeAppLaunchView(context: Context, private val backdrop: LiquidG
         current.set(from.left*(1-p),from.top*(1-p),from.right+(width-from.right)*p,from.bottom+(height-from.bottom)*p)
         val radius=(19f+15f*p)*resources.displayMetrics.density
         paint.style=Paint.Style.FILL; paint.alpha=255
-        paint.shader=backdrop.compositedShader ?: backdrop.wallShader
-        if(paint.shader==null) paint.color=0xff242b38.toInt()
+        paint.shader=null
+        paint.color=0xff191a1d.toInt()
         canvas.drawRoundRect(current,radius,radius,paint); paint.shader=null
         paint.color=Color.argb((30+100*p).toInt(),235,240,249)
         canvas.drawRoundRect(current,radius,radius,paint)
