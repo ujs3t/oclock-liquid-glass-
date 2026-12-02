@@ -115,7 +115,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         else { closeGlassSheet(); finishDrag(false); finishWidgetResize(false); resizeSpring?.cancel(); resizeSpring=null; reflowMotion.finish(); cancelReveal(); closeSearch(); removeCallbacks(edgeScroll); edgeDirection = 0; dragId = null; dragRect = null; pager.stop() }
     }
     fun resetHome() {
-        closeSearch(); if (editing) setEditing(false); pager.showPage(0)
+        closeGlassSheet(); closeSearch(); if (editing) setEditing(false); pager.showPage(0)
     }
     fun goHome(): Boolean {
         if(glassOverlay!=null) { closeGlassSheet(); return true }
