@@ -37,6 +37,12 @@ class LauncherVisualTest {
         val alpha=LauncherIconStyler.mask(pixels,7,7)
         assertEquals(0,alpha[0]); assertEquals(0,alpha[3*7+3]); assertEquals(255,alpha[2*7+2])
     }
+    @Test fun roundedLegacyBackplateAlsoDisappearsWhenCornersAreTransparent() {
+        val pixels=IntArray(25) { Color.WHITE }
+        pixels[0]=0; pixels[4]=0; pixels[20]=0; pixels[24]=0; pixels[12]=Color.BLACK
+        val alpha=LauncherIconStyler.mask(pixels,5,5)
+        assertEquals(0,alpha[0]); assertEquals(0,alpha[2]); assertEquals(255,alpha[12])
+    }
     @Test fun launchMorphRunsExactlyOnceAndCancellationCannotLaunchAfterScreenOff() {
         val activityController=Robolectric.buildActivity(Activity::class.java).setup(); val activity=activityController.get()
         val root=FrameLayout(activity); activity.setContentView(root)

@@ -46,9 +46,12 @@ internal object LauncherIconStyler {
         require(w>0 && h>0 && pixels.size==w*h)
         val background=BooleanArray(pixels.size)
         val corners=intArrayOf(pixels[0],pixels[w-1],pixels[(h-1)*w],pixels.last())
-        val base=corners[0]
         fun distance(a:Int,b:Int)=max(abs(Color.red(a)-Color.red(b)),max(abs(Color.green(a)-Color.green(b)),abs(Color.blue(a)-Color.blue(b))))
-        val opaquePlate=corners.all { Color.alpha(it)>230 && distance(it,base)<32 }
+        val ix=(w/12).coerceAtMost(w-1); val iy=(h/12).coerceAtMost(h-1)
+        val edges=intArrayOf(pixels[iy*w+w/2],pixels[(h-1-iy)*w+w/2],pixels[(h/2)*w+ix],pixels[(h/2)*w+w-1-ix])
+        fun uniform(samples:IntArray)=samples.all { Color.alpha(it)>230 && distance(it,samples[0])<32 }
+        val base=if(uniform(corners)) corners[0] else edges[0]
+        val opaquePlate=uniform(corners) || uniform(edges)
         if (opaquePlate) {
             val queue=IntArray(pixels.size); var read=0; var end=0
             fun offer(i:Int) { if (!background[i] && distance(pixels[i],base)<42) { background[i]=true; queue[end++]=i } }

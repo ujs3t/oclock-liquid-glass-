@@ -260,7 +260,8 @@ Android system UI is made.
 
 - Home cards now use the sharp composited wallpaper with Snell refraction, zero
   frosted-backdrop blend and no gray opaque fill. AGSL crystal optics on API 33+;
-  existing native C++ sharp refraction below 33. All versions draw a soft inset
+  a cached six-band bitmap magnification lens below 33 (no JNI card rasterization
+  per animation frame). All versions draw a soft inset
   white highlight plus a fine specular rim explicitly. Dock, tiles and built-in
   widgets share this material; no RenderEffect blur or blur-only fallback.
 - Adaptive monochrome/foreground glyphs and legacy backplate extraction replace

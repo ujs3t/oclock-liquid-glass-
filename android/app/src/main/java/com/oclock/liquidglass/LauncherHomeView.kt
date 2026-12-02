@@ -140,10 +140,10 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                 val row=(item?.cell ?: 0)/4; val col=(item?.cell ?: 0)%4
                 v.animate().cancel(); v.alpha=0f; v.translationY=dp(38+row*3).toFloat(); v.scaleX=.88f; v.scaleY=.88f
                 v.animate().alpha(1f).translationY(0f).scaleX(1f).scaleY(1f)
-                    .setStartDelay((35+row*22+col*13).toLong()).setDuration(520L).setInterpolator(OvershootInterpolator(.48f)).start()
+                    .setUpdateListener { refreshMaterial(v) }.setStartDelay((35+row*22+col*13).toLong()).setDuration(520L).setInterpolator(OvershootInterpolator(.48f)).start()
             }
             dock.alpha=0f; dock.translationY=dp(100).toFloat(); dock.scaleX=.88f; dock.scaleY=.88f
-            dock.animate().alpha(1f).translationY(0f).scaleX(1f).scaleY(1f).setStartDelay(0L).setDuration(640L).setInterpolator(OvershootInterpolator(.55f)).start()
+            dock.animate().alpha(1f).translationY(0f).scaleX(1f).scaleY(1f).setUpdateListener { refreshMaterial(dock) }.setStartDelay(0L).setDuration(640L).setInterpolator(OvershootInterpolator(.55f)).start()
             dots.alpha=0f; dots.animate().alpha(1f).setStartDelay(230L).setDuration(280L).start()
             searchButton.alpha=0f; searchButton.animate().alpha(1f).setStartDelay(180L).setDuration(300L).start()
         }
@@ -155,7 +155,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
     private fun cancelReveal() {
         revealPending=false; removeCallbacks(reveal)
         for(v in workspaceItems()+listOf(dock,dots,searchButton)) {
-            v.animate().cancel(); v.animate().setStartDelay(0L); v.alpha=1f; v.translationY=0f; v.scaleX=1f; v.scaleY=1f
+            v.animate().cancel(); v.animate().setStartDelay(0L).setUpdateListener(null); v.alpha=1f; v.translationY=0f; v.scaleX=1f; v.scaleY=1f
         }
     }
     private fun launchApp(key: String, source: View) {
@@ -183,10 +183,11 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             for (i in 0 until page.childCount) if (page.getChildAt(i).tag in ids) refresh(page.getChildAt(i))
         }
     }
-    fun refreshGlass() {
-        fun refresh(v: View) { v.invalidate(); if (v is ViewGroup) for (i in 0 until v.childCount) refresh(v.getChildAt(i)) }
-        if (active) { refresh(pager); dock.invalidate() }
+    private fun refreshMaterial(v: View) {
+        if(v is HomeGlassFrame || v is HomeBuiltinView) v.invalidate()
+        if(v is ViewGroup) for(i in 0 until v.childCount) refreshMaterial(v.getChildAt(i))
     }
+    fun refreshGlass() { if(active) { refreshMaterial(pager); refreshMaterial(dock) } }
     private fun setEditing(value: Boolean) {
         editing=value; tools.getChildAt(0).visibility=if(value) VISIBLE else GONE
         (tools.getChildAt(1) as TextView).text=if(value) "تم" else "تعديل"
