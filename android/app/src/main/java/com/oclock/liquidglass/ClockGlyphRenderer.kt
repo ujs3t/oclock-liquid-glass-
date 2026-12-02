@@ -5,6 +5,8 @@ import android.graphics.Bitmap
 import android.graphics.BitmapShader
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Matrix
+import android.graphics.Path
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Shader
@@ -91,11 +93,6 @@ class ClockGlyphRenderer(context: Context) {
                 return size > 28
             }
         }
-        private data class StrokeSource(val trace: ClockStrokeGeometry.Trace, val midX: Float, val midY: Float)
-        private const val STROKE_SOURCE_PX = 256f
-        private val strokeSources = object : LinkedHashMap<String, StrokeSource>(32, 0.75f, true) {
-            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, StrokeSource>?): Boolean = size > 32
-        }
         private val colonCache = object : LinkedHashMap<String, ColonDots>(8, 0.75f, true) {
             override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ColonDots>?): Boolean {
                 return size > 8
@@ -115,7 +112,6 @@ class ClockGlyphRenderer(context: Context) {
     fun clearTransientGlyphs() {
         synchronized(glyphCache) { glyphCache.clear() }
         synchronized(colonCache) { colonCache.clear() }
-        synchronized(strokeSources) { strokeSources.clear() }
     }
 
     fun getTypeface(fontId: String): Typeface {
@@ -192,40 +188,6 @@ class ClockGlyphRenderer(context: Context) {
         }
     }
 
-    private fun strokeSource(ch: Char, fontId: String, refMidRel: Float): StrokeSource? {
-        val sourceKey = "$fontId|$ch"
-        synchronized(strokeSources) { strokeSources[sourceKey]?.let { return it } }
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            typeface = getTypeface(fontId)
-            textSize = STROKE_SOURCE_PX
-            color = Color.WHITE
-        }
-        val tb = android.graphics.Rect()
-        paint.getTextBounds(ch.toString(), 0, 1, tb)
-        if (tb.isEmpty) return null
-        val pad = 4
-        // Isotropic source: never scale the original outline or its stroke width.
-        val sw = tb.width() + pad * 2
-        val sh = tb.height() + pad * 2
-        val src = Bitmap.createBitmap(sw, sh, Bitmap.Config.ALPHA_8)
-        Canvas(src).drawText(ch.toString(), (pad - tb.left).toFloat(), (pad - tb.top).toFloat(), paint)
-        // ALPHA_8 rowBytes is padded on Android; do not treat padding as glyph pixels.
-        val storage = ByteArray(src.rowBytes * sh)
-        src.copyPixelsToBuffer(ByteBuffer.wrap(storage))
-        val alpha = ByteArray(sw * sh)
-        for (y in 0 until sh) System.arraycopy(storage, y * src.rowBytes, alpha, y * sw, sw)
-        src.recycle()
-        // The index grid is only needed while constructing graph links. Do not
-        // retain a bitmap-sized IntArray for each cached canonical glyph.
-        val trace = ClockStrokeGeometry.trace(alpha, sw, sh).copy(index = IntArray(0))
-        if (trace.nodes.isEmpty()) return null
-        val adv = paint.measureText(ch.toString())
-        val result = StrokeSource(trace, (pad - tb.left) + adv * 0.5f,
-            (pad - tb.top) + refMidRel * STROKE_SOURCE_PX)
-        synchronized(strokeSources) { strokeSources[sourceKey] = result }
-        return result
-    }
-
     private fun stretchDigitBitmap(
         ch: Char,
         fontPx: Float,
@@ -236,47 +198,39 @@ class ClockGlyphRenderer(context: Context) {
         refMidRel: Float,
         stretchStyle: String
     ): StretchedGlyph? {
-        val key = "stroke3|$stretchStyle|$ch|${"%.1f".format(fontPx)}|${"%.3f".format(sx)}|${"%.3f".format(sy)}|${"%.2f".format(ss)}|$fontId"
+        val key = "outline4|$stretchStyle|$ch|${"%.1f".format(fontPx)}|${"%.3f".format(sx)}|${"%.3f".format(sy)}|${"%.2f".format(ss)}|$fontId"
         synchronized(glyphCache) { glyphCache[key]?.let { return it } }
-        val source = strokeSource(ch, fontId, refMidRel) ?: return null
-        val trace = source.trace
-        // Uniform font size changes may scale weight; width/height stretch may not.
-        val unit = fontPx * ss / STROKE_SOURCE_PX
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
-        var left = Float.POSITIVE_INFINITY
-        var top = Float.POSITIVE_INFINITY
-        var right = Float.NEGATIVE_INFINITY
-        var bottom = Float.NEGATIVE_INFINITY
-        for (n in trace.nodes) {
-            val x = n.centerX * sx * unit
-            val y = n.centerY * sy * unit
-            left = min(left, x - n.radius * unit); right = max(right, x + n.radius * unit)
-            top = min(top, y - n.radius * unit); bottom = max(bottom, y + n.radius * unit)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = getTypeface(fontId)
+            textSize = fontPx * ss
+            color = Color.WHITE
+            style = Paint.Style.FILL
+            isSubpixelText = true
         }
-        val outW = ceil(right - left + 4f).toInt().coerceAtLeast(4)
-        val outH = ceil(bottom - top + 4f).toInt().coerceAtLeast(4)
+        // Preserve the typeface's real closed Bezier contours, counters and serifs.
+        // A thinned bitmap skeleton cannot reconstruct those outlines: at junctions
+        // it created the melted/pointed digits reported by the user.
+        val outline = Path()
+        paint.getTextPath(ch.toString(), 0, 1, 0f, 0f, outline)
+        if (outline.isEmpty) return null
+        val matrix = Matrix().apply { setScale(sx, sy) }
+        outline.transform(matrix)
+        val bounds = RectF()
+        outline.computeBounds(bounds, true)
+        if (bounds.isEmpty) return null
+        val padding = 3f
+        val outW = ceil(bounds.width() + padding * 2f).toInt().coerceAtLeast(4)
+        val outH = ceil(bounds.height() + padding * 2f).toInt().coerceAtLeast(4)
         val out = Bitmap.createBitmap(outW, outH, Bitmap.Config.ALPHA_8)
         val canvas = Canvas(out)
-        paint.strokeCap = Paint.Cap.ROUND
-        val shiftX = 2f - left
-        val shiftY = 2f - top
-        for ((i, n) in trace.nodes.withIndex()) {
-            val x = n.centerX * sx * unit + shiftX
-            val y = n.centerY * sy * unit + shiftY
-            // Only centres move. Original radii preserve thin, bold and serif weights.
-            canvas.drawCircle(x, y, n.radius * unit, paint)
-            for (j in trace.links[i]) {
-                if (j <= i) continue
-                val other = trace.nodes[j]
-                paint.strokeWidth = (n.radius + other.radius) * unit
-                canvas.drawLine(x, y, other.centerX * sx * unit + shiftX, other.centerY * sy * unit + shiftY, paint)
-            }
-        }
-        val res = StretchedGlyph(out, outW, outH,
-            (left + right) * 0.5f - source.midX * sx * unit,
-            (top + bottom) * 0.5f - source.midY * sy * unit)
-        synchronized(glyphCache) { glyphCache[key] = res }
-        return res
+        canvas.translate(padding - bounds.left, padding - bounds.top)
+        canvas.drawPath(outline, paint)
+        val advance = paint.measureText(ch.toString())
+        val result = StretchedGlyph(out, outW, outH,
+            bounds.centerX() - advance * sx * 0.5f,
+            bounds.centerY() - refMidRel * fontPx * ss * sy)
+        synchronized(glyphCache) { glyphCache[key] = result }
+        return result
     }
 
     private fun getColonDots(fontPx: Float, fontId: String, ss: Float, refMidRel: Float): ColonDots {
@@ -474,7 +428,7 @@ class ClockGlyphRenderer(context: Context) {
         }
 
         val minuteKey = lines.joinToString("|")
-        val fullKey = "stroke3|${cfg.clockAlignment}|${cfg.clockStretch}|${"%.2f".format(size)}|${"%.2f".format(ss)}|${cfg.font}|${cfg.sx}|${cfg.sy}|${cfg.tracking}|$minuteKey"
+        val fullKey = "outline4|${cfg.clockAlignment}|${cfg.clockStretch}|${"%.2f".format(size)}|${"%.2f".format(ss)}|${cfg.font}|${cfg.sx}|${cfg.sy}|${cfg.tracking}|$minuteKey"
         return PreparedSpec(size, ss, capRatio, refMidRel, tf, maxLineW, estWDp, estHDp, pad, minuteKey, fullKey)
     }
 

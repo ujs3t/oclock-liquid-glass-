@@ -320,6 +320,14 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
 
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
+    private lateinit var appUpdates: AppUpdateManager
+    private lateinit var updateBanner: UpdateGlassBanner
+
+    override fun onCheckForAppUpdate() {
+        if (::updateBanner.isInitialized) updateBanner.resetDismissal()
+        if (::appUpdates.isInitialized) appUpdates.check()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         val bootStartNs = SystemClock.elapsedRealtimeNanos()
         super.onCreate(savedInstanceState)
@@ -1132,6 +1140,18 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
             )
         }
         phoneShell.addView(eyeComfortOverlay)
+        updateBanner = UpdateGlassBanner(this, backdrop, perf, phoneShell).apply {
+            layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP).apply {
+                leftMargin = (16f * dens).roundToInt()
+                rightMargin = (16f * dens).roundToInt()
+                topMargin = safeTopPx + (62f * dens).roundToInt()
+            }
+        }
+        phoneShell.addView(updateBanner)
+        appUpdates = AppUpdateManager(this) { message, action, callback ->
+            updateBanner.show(message, action, callback)
+        }
 
         attachWallpaperPullAndDoubleTap()
         attachInsetsListener()
@@ -1216,6 +1236,9 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
         }
         phoneShell.layoutParams = shellLp
 
+        if (::updateBanner.isInitialized) {
+            (updateBanner.layoutParams as FrameLayout.LayoutParams).topMargin = safeTopPx + (62f * dens).roundToInt()
+        }
         (statusBar.layoutParams as FrameLayout.LayoutParams).topMargin = safeTopPx + (6f * dens).roundToInt()
         (island.layoutParams as FrameLayout.LayoutParams).topMargin = safeTopPx + (7f * dens).roundToInt()
         island.visibility = if (isShortLandscape) View.GONE else View.VISIBLE
@@ -2290,6 +2313,7 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
 
     private fun refreshAllGlass() {
         clockView.invalidate()
+        if (::updateBanner.isInitialized && updateBanner.visibility == View.VISIBLE) updateBanner.invalidate()
         if (::clockGhostView.isInitialized && clockGhostView.visibility == View.VISIBLE) {
             clockGhostView.invalidate()
         }
@@ -3791,6 +3815,7 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
 
     override fun onResume() {
         super.onResume()
+        if (::appUpdates.isInitialized) appUpdates.resume()
         perf.setVisible(true)
         media.setVisible(true)
         if (media.hasAudioPermission() && !media.hasDeviceTracks()) {
@@ -3817,6 +3842,7 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
 
     override fun onPause() {
         super.onPause()
+        if (::appUpdates.isInitialized) appUpdates.pause()
         perf.setVisible(false)
         media.setVisible(false)
         minuteTickRunnable?.let { mainHandler.removeCallbacks(it) }
@@ -3826,6 +3852,7 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
 
     override fun onDestroy() {
         super.onDestroy()
+        if (::appUpdates.isInitialized) appUpdates.close()
         cancelDepthActivationFlow()
         smartWallToken++
         smartMorphAnim?.cancel()

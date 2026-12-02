@@ -192,7 +192,7 @@ test('pure native Kotlin Liquid Glass engine and UI parity stay intact', () => {
   assert.ok(notifKt.includes('deckCycleProg'));
   assert.ok(notifKt.includes('rotateFrontCardToBack'));
   assert.ok(notifKt.includes('settleDeckCycle'));
-  assert.ok(glyphKt.includes('ClockStrokeGeometry.trace(alpha, sw, sh)'));
+  assert.ok(glyphKt.includes('paint.getTextPath(ch.toString()'));
   assert.ok(!glyphKt.includes('inValidBand')); // No font-specific row stretching heuristics.
   assert.ok(shadersKt.includes('0.75 * rg.x'));
   assert.ok(shadersKt.includes('255.0 / 1.5 - 1.0'));
@@ -870,9 +870,9 @@ test('stacked clock styles persist and invalidate every glyph and boot cache', (
   }
   const glyph = readFileSync(root+'ClockGlyphRenderer.kt','utf8');
   const layer = readFileSync(root+'ClockLayerView.kt','utf8');
-  assert.ok(glyph.includes('val key = "stroke3|$stretchStyle|$ch|'));
-  assert.ok(glyph.includes('val fullKey = "stroke3|${cfg.clockAlignment}|${cfg.clockStretch}|'));
-  assert.ok(layer.includes('val bootKey = "stroke3|${cfg.clockLayout}|${cfg.clockAlignment}|${cfg.clockStretch}|'));
+  assert.ok(glyph.includes('val key = "outline4|$stretchStyle|$ch|'));
+  assert.ok(glyph.includes('val fullKey = "outline4|${cfg.clockAlignment}|${cfg.clockStretch}|'));
+  assert.ok(layer.includes('val bootKey = "outline4|${cfg.clockLayout}|${cfg.clockAlignment}|${cfg.clockStretch}|'));
   assert.ok(layer.includes('ClockStyleMath.timeLines('));
   assert.ok(glyph.includes('ClockStyleMath.lineStart('));
   const editor = readFileSync(root+'EditorSheetView.kt','utf8');
@@ -924,15 +924,29 @@ test('clock colour UI exposes two direct independent pickers and hides technical
   assert.ok(!code.includes('gradientEndpointSegment'));
 });
 
-test('stretched masks preserve source stroke radii instead of scaling outlines or previews', () => {
+test('clock digits keep the font original closed outlines instead of reconstructing a skeleton', () => {
   const root = 'android/app/src/main/java/com/oclock/liquidglass/';
   const glyph = readFileSync(root+'ClockGlyphRenderer.kt','utf8');
+  assert.ok(glyph.includes('paint.getTextPath(ch.toString()'));
+  assert.ok(glyph.includes('outline.transform(matrix)'));
+  assert.ok(glyph.includes('canvas.drawPath(outline, paint)'));
+  assert.ok(!glyph.includes('ClockStrokeGeometry'));
+  assert.ok(!glyph.includes('canvas.drawCircle(x, y, n.radius'));
   const main = readFileSync(root+'MainActivity.kt','utf8');
-  assert.ok(glyph.includes('canvas.drawCircle(x, y, n.radius * unit, paint)'));
-  assert.ok(glyph.includes('paint.strokeWidth = (n.radius + other.radius) * unit'));
-  assert.ok(glyph.includes('val storage = ByteArray(src.rowBytes * sh)'));
-  assert.ok(!glyph.includes('sc.scale(sx, vSub.toFloat())'));
   const preview = main.slice(main.indexOf('override fun onGeometryPreview'), main.indexOf('private fun applyClockAlignment'));
   assert.ok(!preview.includes('updatePreviewTransform'));
-  assert.ok(preview.includes('if (geometryDebounce == null)'));
+});
+
+test('in-app updates require size hash package version and identical signing certificates', () => {
+  const code = readFileSync('android/app/src/main/java/com/oclock/liquidglass/AppUpdateManager.kt','utf8');
+  for (const guard of ['file.length() == expected.bytes', 'equals(expected.sha256, true)',
+    'archive.packageName == activity.packageName', 'code == expected.code',
+    'oldSigners.toSet() == newSigners.toSet()', 'canRequestPackageInstalls()',
+    'ExistingPeriodicWorkPolicy.KEEP', 'NetworkType.CONNECTED', 'DownloadManager.Request',
+    'FLAG_GRANT_READ_URI_PERMISSION']) assert.ok(code.includes(guard), guard);
+  assert.ok(!code.includes('Runtime.getRuntime().exec'));
+  const workflow = readFileSync('.github/workflows/android.yml','utf8');
+  assert.ok(workflow.includes('oclock-test-apk-signer-v1'));
+  assert.ok(workflow.includes("old['signerSha256'] == signer"));
+  assert.ok(workflow.includes('gh release upload v1.3.0-debug update.json --clobber'));
 });

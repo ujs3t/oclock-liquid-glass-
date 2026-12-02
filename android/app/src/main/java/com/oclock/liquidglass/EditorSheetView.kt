@@ -83,6 +83,7 @@ class EditorSheetView(
         fun onPickAlbumArt()
         fun onDownloadPerf()
         fun onSharePerf()
+        fun onCheckForAppUpdate()
         fun onResetPerf()
         fun onHaptic(kind: String)
     }
@@ -2505,6 +2506,8 @@ class EditorSheetView(
             topMargin = (14f * dens).roundToInt()
         })
         body.addView(advancedBody)
+        body.addView(GlassPillButton(context, "تحديث التطبيق", radiusDp = 16f) { callbacks.onCheckForAppUpdate() },
+            LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, (44f * dens).roundToInt()).apply { topMargin = (8f * dens).roundToInt() })
     }
 
     // ─────────────── Wallpaper, Depth & Lock-Screen Sheet Content ───────────────
@@ -2634,6 +2637,8 @@ class EditorSheetView(
         toolsCard.addView(makeIosActionRow("audio", 0xFFF472B6.toInt(), "ملف صوتي") { callbacks.onPickAudio() })
         toolsCard.addView(makeHairlineDivider())
         toolsCard.addView(makeIosActionRow("art", 0xFFC084FC.toInt(), "غلاف الألبوم") { callbacks.onPickAlbumArt() })
+        toolsCard.addView(makeHairlineDivider())
+        toolsCard.addView(makeIosActionRow("reset", 0xFFB3DFFF.toInt(), "التحقق من تحديث التطبيق") { callbacks.onCheckForAppUpdate() })
         body.addView(toolsCard)
 
         // 4. Performance Monitor Card

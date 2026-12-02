@@ -4,6 +4,9 @@ on:
     branches: ['main', 'arena/**']
   pull_request:
   workflow_dispatch:
+concurrency:
+  group: oclock-android-release
+  cancel-in-progress: false
 permissions:
   contents: write
 jobs:
@@ -28,6 +31,12 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
+      # Keep the test APK signer stable so Android can update without data loss.
+      # If the cache expires, publishing is blocked below rather than switching signers.
+      - uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: oclock-test-apk-signer-v1
       - name: Build installable test APK and run Android lint
         working-directory: android
         run: |
@@ -69,6 +78,31 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          set -euo pipefail
+          # Never publish an incompatible signer over the in-app update channel.
+          BT_DIR=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
+          export APK_SIGNER=$("$BT_DIR/apksigner" verify --print-certs android/app/build/outputs/apk/debug/app-debug.apk | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
+          test -n "$APK_SIGNER"
+          mkdir -p previous-update
+          if gh release view v1.3.0-debug --json assets --jq '.assets[].name' | grep -qx update.json; then
+            gh release download v1.3.0-debug --pattern update.json --dir previous-update
+          fi
+          python3 - <<'PYUPDATE'
+          import hashlib, json, os, pathlib
+          apk = pathlib.Path('android/app/build/outputs/apk/debug/app-debug.apk')
+          code = 1000 + int(os.environ['GITHUB_RUN_NUMBER'])
+          signer = os.environ['APK_SIGNER'].lower()
+          previous = pathlib.Path('previous-update/update.json')
+          if previous.exists():
+              old = json.loads(previous.read_text())
+              assert old['signerSha256'] == signer, 'Signing key changed. Restore original signing key; do not replace the release.'
+              assert code >= old['versionCode'], 'Do not publish an older build over a newer update.'
+          manifest = dict(versionCode=code, versionName='1.4.0',
+              apkUrl='https://github.com/ujs3t/oclock-liquid-glass-/releases/download/v1.3.0-debug/OClock-Liquid-Glass-v1.3.0.apk',
+              sha256=hashlib.sha256(apk.read_bytes()).hexdigest(), size=apk.stat().st_size,
+              signerSha256=signer, commit=os.environ['GITHUB_SHA'])
+          pathlib.Path('update.json').write_text(json.dumps(manifest))
+          PYUPDATE
           cp android/app/build/outputs/apk/debug/app-debug.apk OClock-Liquid-Glass-v1.3.0.apk
           zip -j OClock-Liquid-Glass-v1.3.0.zip OClock-Liquid-Glass-v1.3.0.apk
           if gh release view v1.3.0-debug >/dev/null 2>&1; then
@@ -85,3 +119,5 @@ jobs:
               --title "OClock Liquid Glass v1.3.0 (Android APK)" \
               --notes "Pure Native Kotlin + AGSL + C++ Android APK build from $GITHUB_REF_NAME ($GITHUB_SHA)."
           fi
+          # Manifest last: clients never see metadata before the verified APK is live.
+          gh release upload v1.3.0-debug update.json --clobber

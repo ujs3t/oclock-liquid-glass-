@@ -214,7 +214,7 @@ class ClockGlassView(
         availableHDp = availH
         val lines = currentTimeLines(cfg)
         val minuteKey = lines.joinToString("|")
-        val bootKey = "stroke3|${cfg.clockLayout}|${cfg.clockAlignment}|${cfg.clockStretch}|${cfg.font}|${"%.2f".format(cfg.size)}|${"%.3f".format(cfg.sx)}|${"%.3f".format(cfg.sy)}|${"%.1f".format(cfg.tracking)}|${hostW.roundToInt()}|${cfg.music}|${cfg.notifications}|$minuteKey"
+        val bootKey = "outline4|${cfg.clockLayout}|${cfg.clockAlignment}|${cfg.clockStretch}|${cfg.font}|${"%.2f".format(cfg.size)}|${"%.3f".format(cfg.sx)}|${"%.3f".format(cfg.sy)}|${"%.1f".format(cfg.tracking)}|${hostW.roundToInt()}|${cfg.music}|${cfg.notifications}|$minuteKey"
 
         val curArt = activeArtifact
         if (curArt != null && !curArt.isDraft && committedBootKey == bootKey &&
