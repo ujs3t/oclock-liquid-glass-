@@ -9,10 +9,12 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.LooperMode
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk=[28], manifest=Config.NONE)
+@LooperMode(LooperMode.Mode.PAUSED)
 class HomeAppearanceTest {
     @Test fun originalArtworkKeepsTransparencyAndInteriorColor() {
         val pixels=IntArray(32*32)
