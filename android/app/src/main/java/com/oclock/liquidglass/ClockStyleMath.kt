@@ -13,6 +13,14 @@ object ClockStyleMath {
         return if (stacked) listOf(hs, ms) else listOf("$hs:$ms")
     }
 
+    fun previewScale(size: Float, sx: Float, sy: Float, baseSize: Float, baseSx: Float, baseSy: Float,
+        inkW: Float, inkH: Float, maxW: Float, maxH: Float): Pair<Float, Float> {
+        val x = size / baseSize.coerceAtLeast(1f) * sx / baseSx.coerceAtLeast(0.1f)
+        val y = size / baseSize.coerceAtLeast(1f) * sy / baseSy.coerceAtLeast(0.1f)
+        val fit = minOf(1f, maxW / maxOf(1f, inkW * x), maxH / maxOf(1f, inkH * y))
+        return x * fit to y * fit
+    }
+
     fun gradientTint(rgb: Int, opacity: Int): Int {
         val alpha = (opacity.coerceIn(0, 100) * 255f / 100f).let { it.roundToInt() }
         return (alpha shl 24) or (rgb and 0x00ffffff)

@@ -63,6 +63,7 @@ class EditorSheetView(
         fun onFormatToggled()
         fun onColorOrOpacityChanged()
         fun onWallSelected(wallId: String)
+        fun onPickVideoWall()
         fun onPickCustomWall()
         fun onExtractAiDepth()
         fun onPickManualSubject()
@@ -1254,6 +1255,17 @@ class EditorSheetView(
         }
         val r = sz * 0.42f
         when (iconId) {
+            "play" -> {
+                val box = RectF(cx - r, cy - r * 0.8f, cx + r, cy + r * 0.8f)
+                canvas.drawRoundRect(box, r * 0.25f, r * 0.25f, p)
+                val triangle = Path().apply {
+                    moveTo(cx - r * 0.22f, cy - r * 0.4f)
+                    lineTo(cx + r * 0.45f, cy)
+                    lineTo(cx - r * 0.22f, cy + r * 0.4f)
+                    close()
+                }
+                canvas.drawPath(triangle, fillP)
+            }
             "palette" -> {
                 // Artist palette + color droplets for adaptive wallpaper clock theme
                 val ring = RectF(cx - r * 0.92f, cy - r * 0.86f, cx + r * 0.92f, cy + r * 0.86f)
@@ -2557,11 +2569,18 @@ class EditorSheetView(
             wallRow.addView(box)
         }
         wallRow.addView(IosWallActionTile(context, "gallery", "صور جهازي") { callbacks.onPickCustomWall() })
+        wallRow.addView(IosWallActionTile(context, "play", "فيديو · ٥ ثوانٍ") { callbacks.onPickVideoWall() })
         aiDepthBtn = IosWallActionTile(context, "ai", "عزل AI", accentBg = true) { callbacks.onExtractAiDepth() }
         wallRow.addView(aiDepthBtn)
         wallRow.addView(IosWallActionTile(context, "subject", "أمام الساعة") { callbacks.onPickManualSubject() })
         wallScroll.addView(wallRow)
         wallCard.addView(wallScroll)
+        wallCard.addView(TextView(context).apply {
+            text = "فيديو حتى ٥ ثوانٍ · تشغيل صامت لمدة ١٠ ثوانٍ ثم صورة ثابتة · يتوقف في وضع توفير الطاقة"
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            setPadding(0, (8f * dens).roundToInt(), 0, (4f * dens).roundToInt())
+        })
 
         wallCard.addView(makeHairlineDivider(indented = false).apply {
             (layoutParams as LinearLayout.LayoutParams).topMargin = (10f * dens).roundToInt()

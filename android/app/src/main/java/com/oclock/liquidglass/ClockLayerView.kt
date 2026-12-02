@@ -112,6 +112,16 @@ class ClockGlassView(
         fontChangeRequested = true
     }
 
+    val isBuildingArtifact: Boolean get() = inFlightBootKey.isNotEmpty()
+
+    fun previewGeometry(cfg: LockConfig, maxW: Float, maxH: Float) {
+        val art = activeArtifact ?: return
+        // Configured size is the baseline, NOT art.sizeDp (which already includes fit).
+        val (x, y) = ClockStyleMath.previewScale(cfg.size, cfg.sx, cfg.sy, committedSize(), committedSx(),
+            committedSy(), art.textWDp, art.textHDp, maxW, maxH)
+        updatePreviewTransform(x, y)
+    }
+
     fun updatePreviewTransform(sx: Float, sy: Float) {
         previewScaleX = sx
         previewScaleY = sy
@@ -283,7 +293,11 @@ class ClockGlassView(
 
             // Stage 2: full native-resolution Liquid Glass
             val t0 = SystemClock.elapsedRealtimeNanos()
-            val art = renderer.buildArtifact(lines, snapCfg, hostW, availH, dens, ver, ssOverride = null) ?: return@execute
+            val art = renderer.buildArtifact(lines, snapCfg, hostW, availH, dens, ver, ssOverride = null)
+            if (art == null) {
+                mainHandler.post { if (seq == latestScheduledSeq) inFlightBootKey = "" }
+                return@execute
+            }
             val elapsedMs = (SystemClock.elapsedRealtimeNanos() - t0) / 1_000_000.0
             perf.recordWork("clockFieldCpp", elapsedMs)
             perf.setCacheBytes(renderer.getCacheBytes())
@@ -381,7 +395,7 @@ class ClockGlassView(
             val glassAmt = (config.clockGlass / 100f).coerceIn(0f, 1f)
             val glassMode = (liveGlassModeOverride ?: if (config.clockGlassPreset) 1f else 0f).coerceIn(0f, 1f)
             val bevelWidth = (config.clockBevel / 100f).coerceIn(0f, 2.2f)
-            val key = "${art.maskKey}|${originX.roundToInt()}|${originY.roundToInt()}|${cols.clockTintTop}|${cols.clockTintBot}|${config.innerOpacity}|${config.innerThickness}|${config.innerAngle}|${config.innerFade}|${config.innerColor}|${config.clockGlass}|${config.clockRefraction}|$glassMode|${config.clockBevel}"
+            val key = "${backdrop.wallBitmap?.generationId}|${art.maskKey}|${originX.roundToInt()}|${originY.roundToInt()}|${cols.clockTintTop}|${cols.clockTintBot}|${config.innerOpacity}|${config.innerThickness}|${config.innerAngle}|${config.innerFade}|${config.innerColor}|${config.clockGlass}|${config.clockRefraction}|$glassMode|${config.clockBevel}"
             var out = cpuFallbackBmp?.takeIf { !it.isRecycled && it.width == art.wPx && it.height == art.hPx }
             if (out == null || cpuFallbackKey != key) {
                 if (out == null) {
@@ -578,6 +592,7 @@ class ClockResizeOverlayView(
     private val getLimits: () -> Pair<Float, Float>,
     private val onConfigChanged: (syncUi: Boolean) -> Unit,
     private val onCommit: () -> Unit,
+    private val onRenderPreview: () -> Unit,
     private val onReset: () -> Unit,
     private val onUndo: () -> Unit,
     private val onClockTap: () -> Unit,
@@ -835,6 +850,8 @@ class ClockResizeOverlayView(
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     if (dragDir != null) {
                         dragDir = null
+                        handler.removeCallbacks(renderDrag)
+                        dragRenderPending = false
                         labelPill.text = "اضغط الساعة للتخصيص"
                         onCommit()
                         scheduleAutoClose()
@@ -883,14 +900,28 @@ class ClockResizeOverlayView(
         val hPct = (((cfg.sy - 1f) / max(0.1f, maxSyAtSize - 1f)) * 100f).roundToInt().coerceIn(0, 100)
         labelPill.text = "الحجم $wPct% · الطول $hPct%"
 
-        clockView.clearPreviewTransform()
+        reapplyDragPreview()
         layoutAroundClock()
         onConfigChanged(true)
         if (!dragRenderPending) { dragRenderPending = true; handler.postDelayed(renderDrag, 48L) }
     }
 
     private var dragRenderPending = false
-    private val renderDrag = Runnable { dragRenderPending = false; if (isOpen) onCommit() }
+    private val renderDrag = object : Runnable {
+        override fun run() {
+            dragRenderPending = false
+            if (!isOpen || dragDir == null) return
+            // Do not cancel an in-flight field on every MOVE: it would never commit.
+            if (!clockView.isBuildingArtifact) onRenderPreview()
+            if (dragDir != null) { dragRenderPending = true; handler.postDelayed(this, 64L) }
+        }
+    }
+
+    fun reapplyDragPreview() {
+        if (dragDir == null) return
+        val (maxW, maxH) = getLimits()
+        clockView.previewGeometry(clockView.config, maxW, maxH)
+    }
 
     override fun onDetachedFromWindow() {
         viewTreeObserver.removeOnPreDrawListener(followClock)
@@ -986,6 +1017,8 @@ class ClockResizeOverlayView(
     fun close() {
         if (!isOpen) return
         isOpen = false
+        handler.removeCallbacks(renderDrag)
+        dragRenderPending = false
         viewTreeObserver.removeOnPreDrawListener(followClock)
         pulseAnim?.cancel()
         pulseAnim = null

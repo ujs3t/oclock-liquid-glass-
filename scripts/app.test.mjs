@@ -954,3 +954,41 @@ test('in-app updates require size hash package version and identical signing cer
   assert.ok(workflow.includes("old['signerSha256'] == signer"));
   assert.ok(workflow.includes('gh release upload v1.4.0-debug update.json --clobber'));
 });
+
+test('resize handles preview every move without starving the full glass worker', () => {
+  const root = 'android/app/src/main/java/com/oclock/liquidglass/';
+  const clock = readFileSync(root+'ClockLayerView.kt','utf8');
+  const overlay = clock.slice(clock.indexOf('class ClockResizeOverlayView'));
+  assert.ok(overlay.includes('reapplyDragPreview();') || overlay.includes('        reapplyDragPreview()'));
+  assert.ok(overlay.includes('clockView.previewGeometry(clockView.config, maxW, maxH)'));
+  assert.ok(overlay.includes('if (!clockView.isBuildingArtifact) onRenderPreview()'));
+  assert.ok(clock.includes('ClockStyleMath.previewScale(cfg.size, cfg.sx, cfg.sy, committedSize()'));
+  assert.ok(!clock.includes('cfg.size / max(40f, art?.sizeDp'));
+  const main = readFileSync(root+'MainActivity.kt','utf8');
+  assert.ok(main.includes('onRenderPreview = { scheduleClockRender(force = true) }'));
+  assert.ok(main.includes('resizeOverlay.reapplyDragPreview()'));
+});
+
+test('video wallpaper has hard clip/play budgets and releases hardware outside visible use', () => {
+  const root = 'android/app/src/main/java/com/oclock/liquidglass/';
+  const view = readFileSync(root+'VideoWallpaperView.kt','utf8');
+  const main = readFileSync(root+'MainActivity.kt','utf8');
+  const files = readFileSync(root+'VideoWallpaperFiles.kt','utf8');
+  assert.ok(view.includes('mp.setVolume(0f, 0f)'));
+  assert.ok(view.includes('mp.setScreenOnWhilePlaying(false)'));
+  assert.ok(view.includes('main.postDelayed(finish, VideoWallpaperPolicy.PLAY_WINDOW_MS)'));
+  assert.ok(view.includes('main.removeCallbacks(sample)'));
+  assert.ok(view.includes('it.release()'));
+  assert.ok(!view.includes('acquireWakeLock'));
+  assert.ok(files.includes('duration in 1..VideoWallpaperPolicy.MAX_CLIP_MS'));
+  assert.ok(files.includes('total <= VideoWallpaperPolicy.MAX_BYTES'));
+  assert.ok(main.includes('PowerManager.ACTION_POWER_SAVE_MODE_CHANGED'));
+  assert.ok(main.includes('videoResumed = false'));
+  assert.ok(main.includes('videoFrameBusy) return'));
+  const frameCode = main.slice(main.indexOf('private fun updateVideoBackdrop'), main.indexOf('override fun onPickCustomWall'));
+  assert.ok(!frameCode.includes('adaptive.sample('), 'Video frames must never flip global UI ink');
+  assert.ok(frameCode.includes('createSoftBlurredBackdrop(frame'));
+  const editor = readFileSync(root+'EditorSheetView.kt','utf8');
+  assert.ok(editor.includes('callbacks.onPickVideoWall()'));
+  assert.ok(editor.includes('"play" ->'));
+});

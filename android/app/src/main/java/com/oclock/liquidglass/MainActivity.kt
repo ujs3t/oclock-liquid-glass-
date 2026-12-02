@@ -31,6 +31,7 @@ import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
+import android.os.PowerManager
 import android.os.Looper
 import android.os.SystemClock
 import android.os.VibrationEffect
@@ -83,6 +84,7 @@ import kotlin.math.roundToInt
 class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
 
     companion object {
+        private const val REQ_VIDEO = 105
         private const val REQ_WALL = 101
         private const val REQ_SUBJECT = 102
         private const val REQ_AUDIO = 103
@@ -103,6 +105,28 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
 
     private lateinit var rootFrame: FrameLayout
     private lateinit var phoneShell: FrameLayout
+    private lateinit var videoWallpaper: VideoWallpaperView
+    private lateinit var videoFiles: VideoWallpaperFiles
+    private var videoSessionPlayed = false
+    private var videoResumed = false
+    private var videoImportBusy = false
+    private var videoFrameBusy = false
+    private var videoFrameToken = 0L
+    private var videoBackdropFrame: Bitmap? = null
+    private val videoFrameExecutor = Executors.newSingleThreadExecutor()
+    private val videoScreenReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                Intent.ACTION_SCREEN_OFF -> { videoSessionPlayed = false; videoWallpaper.stop() }
+                Intent.ACTION_USER_PRESENT, Intent.ACTION_SCREEN_ON -> maybePlayVideoWallpaper()
+                PowerManager.ACTION_POWER_SAVE_MODE_CHANGED -> {
+                    val power = getSystemService(Context.POWER_SERVICE) as PowerManager
+                    if (power.isPowerSaveMode) videoWallpaper.stop()
+                }
+            }
+        }
+    }
+
     private lateinit var wallView: ImageView
     private lateinit var clockContainer: FrameLayout
     private lateinit var clockGhostView: ClockGhostView
@@ -272,6 +296,7 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
     private var flashBurstTimer: Runnable? = null
     private var toastTimer: Runnable? = null
     private var geometryDebounce: Runnable? = null
+    private var geometryLiveActive = false
     private var minuteTickRunnable: Runnable? = null
     private var weatherTempStr = "☁ −3°"
     private var backCallback: OnBackInvokedCallback? = null
@@ -347,6 +372,7 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
             isAppearanceLightNavigationBars = false
         }
 
+        videoFiles = VideoWallpaperFiles(this)
         store = StateStore(this)
         cfg = store.load()
         controlCenterConfig = store.loadControlCenterConfig()
@@ -473,7 +499,7 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
         // Start clock artifact lookup/Stage-1 render immediately before first measure/layout pass
         scheduleClockRender(force = false)
 
-        val cachedPreset = if (!cfg.hasCustomWall && cfg.wall != "custom") WallpaperEngine.peekPreset(cfg.wall) else null
+        val cachedPreset = if (!cfg.hasCustomWall && cfg.wall != "custom" && cfg.wall != "video") WallpaperEngine.peekPreset(cfg.wall) else null
         val isFirstLaunch = !store.hasSavedConfig()
         if (cachedPreset != null && !cfg.hasCustomSubject) {
             applyWallpaperAndTheme(reRenderClock = false)
@@ -487,7 +513,7 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
             val needSubj = cfg.hasCustomSubject
             val wallId = cfg.wall
             bgExecutor.execute {
-                val cw = if (needWall) store.loadCustomWall() else null
+                val cw = if (wallId == "video") videoFiles.loadPoster() else if (needWall) store.loadCustomWall() else null
                 val cs = if (needSubj) store.loadCustomSubject() else null
                 WallpaperEngine.getWallpaper(wallId, cw)
                 mainHandler.post {
@@ -544,6 +570,11 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
             layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
         }
         phoneShell.addView(wallView)
+        videoWallpaper = VideoWallpaperView(this,
+            onFrame = { frame -> updateVideoBackdrop(frame) },
+            onFailure = { showToast("تعذّر تشغيل الفيديو؛ تُعرض الصورة الثابتة") }
+        ).apply { layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT) }
+        phoneShell.addView(videoWallpaper)
 
         // 2. Clock Layer (z = 2)
         clockContainer = FrameLayout(this).apply {
@@ -570,6 +601,11 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
             }
         }
         clockView.setOnArtifactCommitted { _, isFontSwitch ->
+            if (::resizeOverlay.isInitialized) resizeOverlay.reapplyDragPreview()
+            if (geometryLiveActive) {
+                val (w, h) = computeClockLimitsDp()
+                clockView.previewGeometry(cfg, w, h)
+            }
             if (resizeOverlay.isOpen) {
                 resizeOverlay.post { resizeOverlay.layoutAroundClock() }
             }
@@ -618,6 +654,7 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
                 if (syncUi && editorSheet.isOpen) editorSheet.syncFromConfig()
                 updateMusicAndNotificationsLayout(animated = true)
             },
+            onRenderPreview = { scheduleClockRender(force = true) },
             onCommit = {
                 store.save(cfg)
                 updateMusicAndNotificationsLayout(animated = true)
@@ -1163,7 +1200,7 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
             if (newW > 0 && newH > 0 && (newW != oldW || newH != oldH)) {
                 phoneShell.post {
                     if (isDestroyed) return@post
-                    val bmp = currentWallBmp
+                    val bmp = if (cfg.wall == "video") videoBackdropFrame ?: currentWallBmp else currentWallBmp
                     if (bmp != null) {
                         val subj = if (cfg.depth) customSubjectBmp else null
                         backdrop.updateWallAndSubject(bmp, subj, cfg.depth, max(1, phoneShell.width), max(1, phoneShell.height), wallView.scaleX)
@@ -1892,6 +1929,8 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
             lastAppliedWallZoom = wallZoom
             wallView.scaleX = wallZoom
             wallView.scaleY = wallZoom
+            videoWallpaper.scaleX = wallZoom
+            videoWallpaper.scaleY = wallZoom
             subjectView.scaleX = wallZoom
             subjectView.scaleY = wallZoom
             subjectView.translationY = 0f
@@ -2030,6 +2069,19 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
         val bmp = WallpaperEngine.getWallpaper(cfg.wall, customWallBmp)
         currentWallBmp = bmp
         wallView.setImageBitmap(bmp)
+        if (cfg.wall == "video") {
+            videoWallpaper.setPoster(bmp)
+            videoWallpaper.visibility = View.VISIBLE
+            videoWallpaper.scaleX = wallView.scaleX
+            videoWallpaper.scaleY = wallView.scaleY
+            maybePlayVideoWallpaper()
+        } else {
+            videoFrameToken++
+            videoSessionPlayed = false
+            videoBackdropFrame = null
+            videoWallpaper.stop(freeze = false)
+            videoWallpaper.visibility = View.GONE
+        }
 
         val subj = if (cfg.depth) customSubjectBmp else null
         if (subj != null) {
@@ -2039,14 +2091,15 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
             subjectView.visibility = View.GONE
         }
 
-        val wallKey = if (cfg.wall == "custom") "custom:${bmp.generationId}" else cfg.wall
+        val wallKey = if (cfg.wall == "video") "video:${videoFiles.video.lastModified()}" else if (cfg.wall == "custom") "custom:${bmp.generationId}" else cfg.wall
         val cols = adaptive.sample(wallKey, bmp, cfg)
         currentColors = cols
 
         val shellW = max(1, phoneShell.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels)
         val shellH = max(1, phoneShell.height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels)
+        val displayBmp = if (cfg.wall == "video") videoBackdropFrame ?: bmp else bmp
         backdrop.updateWallAndSubject(
-            bmp, subj, cfg.depth,
+            displayBmp, subj, cfg.depth,
             shellW, shellH,
             wallView.scaleX
         )
@@ -2054,7 +2107,7 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
         val token = ++blurRenderToken
         val depthOn = cfg.depth
         bgExecutor.execute {
-            val blurred = LiquidGlassShaders.createSoftBlurredBackdrop(bmp, subj, depthOn, shellW, shellH)
+            val blurred = LiquidGlassShaders.createSoftBlurredBackdrop(displayBmp, subj, depthOn, shellW, shellH)
             mainHandler.post {
                 if (token == blurRenderToken && !isDestroyed) {
                     val curW = max(1, phoneShell.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels)
@@ -2130,7 +2183,7 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
         prevConfigOverride: LockConfig? = null
     ) {
         val myToken = ++smartWallToken
-        val wallKey = if (cfg.wall == "custom") "custom:${bmp.generationId}" else cfg.wall
+        val wallKey = if (cfg.wall == "video") "video:${videoFiles.video.lastModified()}" else if (cfg.wall == "custom") "custom:${bmp.generationId}" else cfg.wall
         val startCols = prevColorsOverride ?: currentColors ?: adaptive.sample(wallKey, bmp, cfg)
         val startCfg = prevConfigOverride ?: cfg.copy()
         val analysisCfg = cfg.copy()
@@ -3123,6 +3176,12 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
     }
 
     private fun registerReceivers() {
+        ContextCompat.registerReceiver(this, videoScreenReceiver, IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_USER_PRESENT)
+            addAction(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)
+        }, ContextCompat.RECEIVER_NOT_EXPORTED)
         ContextCompat.registerReceiver(this, timeReceiver, IntentFilter(Intent.ACTION_TIME_TICK), ContextCompat.RECEIVER_NOT_EXPORTED)
         ContextCompat.registerReceiver(this, batteryReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED), ContextCompat.RECEIVER_NOT_EXPORTED)
         ContextCompat.registerReceiver(this, volumeReceiver, IntentFilter("android.media.VOLUME_CHANGED_ACTION"), ContextCompat.RECEIVER_EXPORTED)
@@ -3203,6 +3262,7 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
         if (resultCode != RESULT_OK || data?.data == null) return
         val uri = data.data!!
         when (requestCode) {
+            REQ_VIDEO -> importVideoWallpaper(uri)
             REQ_AUDIO -> {
                 media.loadLocalAudio(uri)
                 island.pulse("تم اختيار مقطع صوتي", 0xFF30D158.toInt(), 1600L)
@@ -3312,16 +3372,18 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
             layoutScreenPositions(animatedLayout = true)
             if (clockEditorStageFrac > 0.01f) applyDepthAndLayerTransforms()
         } else {
-            // Anisotropic View scaling thickens stems before the real mask arrives.
-            // Keep the current mask undistorted and coalesce real geometry renders.
-            clockView.clearPreviewTransform()
+            geometryLiveActive = true
+            val (w, h) = computeClockLimitsDp()
+            clockView.previewGeometry(cfg, w, h)
             if (sizeChanged || stretchChanged) updateMusicAndNotificationsLayout(animated = true)
         }
         if (geometryDebounce == null) {
-            geometryDebounce = Runnable {
-                geometryDebounce = null
-                store.save(cfg)
-                scheduleClockRender(force = true)
+            geometryDebounce = object : Runnable {
+                override fun run() {
+                    if (clockView.isBuildingArtifact) { mainHandler.postDelayed(this, 64L); return }
+                    geometryDebounce = null
+                    scheduleClockRender(force = true)
+                }
             }.also { mainHandler.postDelayed(it, 48L) }
         }
     }
@@ -3344,6 +3406,7 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
     }
 
     override fun onGeometryCommit() {
+        geometryLiveActive = false
         geometryDebounce?.let { mainHandler.removeCallbacks(it) }
         geometryDebounce = null
         applyClockAlignment()
@@ -3362,7 +3425,7 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
         smartBreathScale = 1f
         clockView.liveGlassModeOverride = null
         val bmp = currentWallBmp ?: return
-        val wallKey = if (cfg.wall == "custom") "custom:${bmp.generationId}" else cfg.wall
+        val wallKey = if (cfg.wall == "video") "video:${videoFiles.video.lastModified()}" else if (cfg.wall == "custom") "custom:${bmp.generationId}" else cfg.wall
         currentColors = adaptive.sample(wallKey, bmp, cfg)
         clockView.colors = currentColors
         clockView.config = cfg
@@ -3391,6 +3454,88 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
                     prevColorsOverride = prevColors,
                     prevConfigOverride = prevCfg
                 )
+            }
+        }
+    }
+
+    override fun onPickVideoWall() {
+        if (videoImportBusy) { showToast("جارٍ تجهيز الفيديو…"); return }
+        try {
+            @Suppress("DEPRECATION")
+            startActivityForResult(Intent(Intent.ACTION_GET_CONTENT).apply {
+                type = "video/*"
+                addCategory(Intent.CATEGORY_OPENABLE)
+            }, REQ_VIDEO)
+        } catch (_: Exception) { showToast("لا يوجد منتقي فيديو متاح") }
+    }
+
+    private fun importVideoWallpaper(uri: Uri) {
+        if (videoImportBusy) return
+        videoImportBusy = true
+        videoWallpaper.stop()
+        showToast("جارٍ فحص الفيديو وتجهيزه…")
+        bgExecutor.execute {
+            try {
+                val poster = videoFiles.import(uri)
+                mainHandler.post {
+                    videoImportBusy = false
+                    if (isDestroyed) return@post
+                    cancelDepthActivationFlow()
+                    smartWallToken++
+                    smartMorphAnim?.cancel()
+                    clockView.liveGlassModeOverride = null
+                    customWallBmp = poster
+                    videoWallpaper.setPoster(poster, force = true)
+                    customSubjectBmp = null
+                    cfg.hasCustomSubject = false
+                    cfg.depth = false
+                    cfg.wall = "video"
+                    videoSessionPlayed = false
+                    videoBackdropFrame = null
+                    videoFrameToken++
+                    store.save(cfg)
+                    applyWallpaperAndTheme(reRenderClock = false)
+                    editorSheet.syncFromConfig()
+                    showToast("تم تطبيق الفيديو · تشغيل ١٠ ثوانٍ ثم توقف")
+                }
+            } catch (error: Exception) {
+                mainHandler.post {
+                    videoImportBusy = false
+                    if (!isDestroyed) showToast(error.message ?: "تعذّر قراءة الفيديو")
+                }
+            }
+        }
+    }
+
+    private fun maybePlayVideoWallpaper() {
+        if (!::videoWallpaper.isInitialized || !::videoFiles.isInitialized || videoSessionPlayed || cfg.wall != "video") return
+        val power = getSystemService(Context.POWER_SERVICE) as PowerManager
+        val keyguard = getSystemService(Context.KEYGUARD_SERVICE) as android.app.KeyguardManager
+        if (!VideoWallpaperPolicy.shouldPlay(videoResumed, power.isInteractive && !keyguard.isKeyguardLocked,
+                power.isPowerSaveMode, videoFiles.exists())) return
+        videoSessionPlayed = true
+        videoWallpaper.play(videoFiles.video)
+    }
+
+    private fun updateVideoBackdrop(frame: Bitmap) {
+        if (cfg.wall != "video" || !videoResumed || isDestroyed) return
+        if (videoFrameBusy) return // Bounded single-flight blur; never queue video work.
+        videoFrameBusy = true
+        val token = videoFrameToken
+        val w = max(1, phoneShell.width)
+        val h = max(1, phoneShell.height)
+        videoBackdropFrame = frame
+        ++blurRenderToken
+        backdrop.updateWallAndSubject(frame, null, false, w, h, wallView.scaleX)
+        refreshAllGlass()
+        videoFrameExecutor.execute {
+            val blurred = try { LiquidGlassShaders.createSoftBlurredBackdrop(frame, null, false, w, h) } catch (_: Exception) { null }
+            mainHandler.post {
+                videoFrameBusy = false
+                if (token == videoFrameToken && cfg.wall == "video" && !isDestroyed && blurred != null) {
+                    backdrop.updateBlurredBackdrop(blurred, max(1, phoneShell.width), max(1, phoneShell.height), wallView.scaleX)
+                    refreshAllGlass()
+                }
             }
         }
     }
@@ -3525,11 +3670,15 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
     }
 
     override fun onExtractAiDepth() {
+        if (cfg.wall == "video") { showToast("تأثير العمق متاح للخلفيات الثابتة فقط"); return }
         haptic("pop")
         runLockScreenDepthActivation(forceAiExtract = true)
     }
 
-    override fun onPickManualSubject() = launchPhotoPicker(REQ_SUBJECT)
+    override fun onPickManualSubject() {
+        if (cfg.wall == "video") { showToast("صورة العمق متاحة للخلفيات الثابتة فقط"); return }
+        launchPhotoPicker(REQ_SUBJECT)
+    }
 
     override fun onInnerShadowChanged() {
         smartMorphAnim?.cancel()
@@ -3601,7 +3750,7 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
             return
         }
         val myToken = smartWallToken
-        val wallKey = if (cfg.wall == "custom") "custom:${bmp.generationId}" else cfg.wall
+        val wallKey = if (cfg.wall == "video") "video:${videoFiles.video.lastModified()}" else if (cfg.wall == "custom") "custom:${bmp.generationId}" else cfg.wall
         val startCols = currentColors ?: adaptive.sample(wallKey, bmp, prevCfg)
         val targetCols = adaptive.sample(wallKey, bmp, cfg)
         val fromMode = if (prevCfg.clockGlassPreset) 1f else 0f
@@ -3716,6 +3865,7 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
     }
 
     override fun onToggleDepth() {
+        if (cfg.wall == "video") { showToast("تأثير العمق متاح للخلفيات الثابتة فقط"); return }
         if (!cfg.depth) {
             if (aiDepth.isBusy) return
             haptic("pop")
@@ -3815,6 +3965,8 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
 
     override fun onResume() {
         super.onResume()
+        videoResumed = true
+        maybePlayVideoWallpaper()
         if (::appUpdates.isInitialized) appUpdates.resume()
         perf.setVisible(true)
         media.setVisible(true)
@@ -3842,6 +3994,10 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
 
     override fun onPause() {
         super.onPause()
+        videoResumed = false
+        videoSessionPlayed = false
+        videoFrameToken++
+        if (::videoWallpaper.isInitialized) videoWallpaper.stop()
         if (::appUpdates.isInitialized) appUpdates.pause()
         perf.setVisible(false)
         media.setVisible(false)
@@ -3852,6 +4008,11 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
 
     override fun onDestroy() {
         super.onDestroy()
+        videoResumed = false
+        videoFrameToken++
+        if (::videoWallpaper.isInitialized) videoWallpaper.stop(freeze = false)
+        videoFrameExecutor.shutdownNow()
+        try { unregisterReceiver(videoScreenReceiver) } catch (_: Exception) {}
         if (::appUpdates.isInitialized) appUpdates.close()
         cancelDepthActivationFlow()
         smartWallToken++

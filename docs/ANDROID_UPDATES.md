@@ -47,3 +47,23 @@ URL restrictions, hashes, increasing build codes and polling interval. CI runs
 native unit tests, lint, browser smoke tests and APK signature/alignment checks.
 Real-device validation is still needed for system installer UX and OEM background
 restrictions; neither browser tests nor the build prove those flows on a phone.
+
+## 1.4.1: live resizing and bounded video wallpaper
+
+- Drag handles immediately preview the latest geometry against the **configured**
+  committed size, not the already-auto-fitted glyph size. A single render at a time
+  refines the glass mask; rapid MOVE events no longer cancel every render. Config
+  persistence happens on release rather than on every preview tick.
+- Wallpaper picker accepts local videos up to 5,000 ms, 1080p and 40 MiB. Files
+  are copied and validated off the UI thread before replacing the saved clip.
+- A muted TextureView/MediaPlayer loops that short clip for a bounded 10-second
+  viewing session, then freezes a captured frame and releases decoder/surface.
+- Playback is scoped to this app's wallpaper, not an Android WallpaperService.
+  It starts on entry/wake while the activity is visible and unlocked, stops on
+  pause/screen-off, and is skipped in system power-saver mode. No wake lock,
+  continuous background service or audio-focus request is used.
+- Glass gets small 360px snapshots at most 4 fps (2 fps before Android 13), with
+  one blur task in flight. Per-frame updates never reselect white/black UI ink.
+  Depth cutouts remain available for static photos, not video frames.
+- These are bounded-work measures, not a measured battery-life guarantee. Verify
+  frame cropping, codec support, touch responsiveness and power use on a device.

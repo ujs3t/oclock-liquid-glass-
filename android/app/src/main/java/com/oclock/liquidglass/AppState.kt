@@ -227,7 +227,7 @@ object AppConstants {
     }
 }
 
-class StateStore(context: Context) {
+class StateStore(private val context: Context) {
     private val prefs = context.getSharedPreferences("lock_glass_native_v1", Context.MODE_PRIVATE)
     private val wallFile = File(context.filesDir, "custom_wall.jpg")
     private val subjectFile = File(context.filesDir, "custom_subject.png")
@@ -240,6 +240,7 @@ class StateStore(context: Context) {
         return try {
             val j = JSONObject(raw)
             cfg.wall = j.optString("wall", cfg.wall)
+            if (cfg.wall == "video" && !VideoWallpaperFiles(context).exists()) cfg.wall = "angel"
             cfg.hasCustomWall = j.optBoolean("hasCustomWall", false) && wallFile.exists()
             cfg.hasCustomSubject = j.optBoolean("hasCustomSubject", false) && subjectFile.exists()
             cfg.font = j.optString("font", cfg.font)
