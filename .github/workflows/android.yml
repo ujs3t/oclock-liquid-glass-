@@ -79,9 +79,12 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
+          trap 'echo "::error::Release publication failed at line $LINENO"' ERR
           # Never publish an incompatible signer over the in-app update channel.
           BT_DIR=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
-          export APK_SIGNER=$("$BT_DIR/apksigner" verify --print-certs android/app/build/outputs/apk/debug/app-debug.apk | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
+          "$BT_DIR/apksigner" verify --print-certs android/app/build/outputs/apk/debug/app-debug.apk > apk-certificates.txt
+          cat apk-certificates.txt
+          export APK_SIGNER=$(python3 -c "import re,pathlib; m=re.search(r'certificate SHA-256 digest:\s*([0-9a-fA-F]{64})',pathlib.Path('apk-certificates.txt').read_text()); assert m, 'Missing APK signing certificate'; print(m.group(1))")
           test -n "$APK_SIGNER"
           mkdir -p previous-update
           if gh release view v1.3.0-debug --json assets --jq '.assets[].name' | grep -qx update.json; then
