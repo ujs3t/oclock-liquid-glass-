@@ -1190,10 +1190,10 @@ class ShortcutCircleButton(
         innerShadow = 0f,
         useBlurredBackdrop = false,
         crystalGlassMode = true,
-        clockInnerOp = 0.96f,
-        clockInnerThick = 0.28f,
-        clockInnerAngleDeg = 36f,
-        clockInnerFade = 0.78f,
+        clockInnerOp = ShortcutInnerLight.OPACITY,
+        clockInnerThick = ShortcutInnerLight.THICKNESS,
+        clockInnerAngleDeg = ShortcutInnerLight.ANGLE,
+        clockInnerFade = ShortcutInnerLight.FADE,
         clockInnerColor = Color.WHITE,
         crystalBlur = 0.22f
     )

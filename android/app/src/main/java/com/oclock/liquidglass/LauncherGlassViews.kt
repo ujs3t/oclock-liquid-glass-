@@ -63,21 +63,39 @@ internal open class HomeGlassFrame(context: Context, private val backdrop: Liqui
                 if(aa<0.001) return half4(0.0);
                 float2 signP=sign(p-h);
                 float2 n=(q.x>0.0 && q.y>0.0) ? signP*normalize(max(q,0.001)) : (q.x>q.y ? float2(signP.x,0.0) : float2(0.0,signP.y));
-                float u=clamp(-dd/(9.0*density),0.001,0.999);
+                float u=clamp(-dd/(18.0*density),0.001,0.999);
                 float a=1.0-u;
                 float base=max(0.001,1.0-a*a*a*a);
                 float slope=a*a*a/pow(base,0.75);
                 float snz=inversesqrt(slope*slope+1.0);
                 float eta=0.685;
                 float fac=eta*snz-sqrt(max(0.0,1.0-eta*eta*(1.0-snz*snz)));
-                float disp=(-9.0*density*pow(base,0.25)/(-eta+fac*snz))*(-fac*slope*snz);
-                float edge=1.0-smoothstep(7.5*density,9.0*density,-dd);
-                half3 color=wall.eval(origin+p-n*disp*edge).rgb;
+                float disp=(-18.0*density*pow(base,0.25)/(-eta+fac*snz))*(-fac*slope*snz);
+                float edge=1.0-smoothstep(15.0*density,18.0*density,-dd);
+                half3 color=wall.eval(origin+p-n*disp*edge+(p-h)*0.045*(1.0-edge)).rgb;
                 float sheen=0.025+0.055*pow(1.0-clamp(p.y/max(size.y,1.0),0.0,1.0),2.0);
                 color=mix(color,half3(1.0),sheen);
                 return half4(color*aa,aa);
             }
         """
+    }
+}
+
+/** Same fixed optical inner-light profile as the lock-screen camera/torch controls. */
+internal object ShortcutInnerLight {
+    const val OPACITY=.96f
+    const val THICKNESS=.28f
+    const val ANGLE=36f
+    const val FADE=.78f
+    fun alpha(depth:Float,nx:Float,ny:Float,density:Float):Float {
+        if(depth<=0f) return 0f
+        val limit=(THICKNESS*4.8f+.45f)*density
+        if(depth>=limit) return 0f
+        val rad=Math.toRadians(ANGLE.toDouble())
+        val k=abs(nx*cos(rad).toFloat()+ny*sin(rad).toFloat())
+        val lit=((k-.24f)/.76f).coerceIn(0f,1f).pow(1.75f)
+        val directional=(1f-FADE)+FADE*lit
+        return (directional*(1-depth/limit).pow(2.1f)*OPACITY*.96f).coerceIn(0f,.94f)
     }
 }
 
@@ -96,11 +114,8 @@ internal object HomeInnerLight {
         if(qx>0 && qy>0) { val len=sqrt(ex*ex+ey*ey).coerceAtLeast(.001f); nx=sign(px)*ex/len; ny=sign(py)*ey/len }
         else if(qx>qy) { nx=sign(px); ny=0f } else { nx=0f; ny=sign(py) }
         val u=(x/w).coerceIn(0f,1f); val v=(y/h).coerceIn(0f,1f)
-        val tl=((1-u)*(1-v)).pow(1.25f)
-        val br=(u*v).pow(1.25f)
-        val lit=tl*max(0f,(-nx*.58f-ny*.82f-.35f)/.65f).pow(3)+.85f*br*max(0f,(nx*.58f+ny*.82f-.55f)/.45f).pow(4)
-        val fade=(1f-exp(-depth/(softness*.24f)))*exp(-depth/softness)
-        return (fade*lit*240).roundToInt().coerceIn(0,190)
+        val corner=((1-u)*(1-v)+u*v).pow(.7f)
+        return (ShortcutInnerLight.alpha(depth,nx,ny,softness/.65f)*corner*255).roundToInt().coerceIn(0,240)
     }
     fun bitmap(width:Int,height:Int,r:Float,density:Float): Bitmap? {
         if(width<=0 || height<=0) return null
@@ -121,7 +136,7 @@ private class HomeLensFallback(private val backdrop: LiquidGlassShaders.Backdrop
     private val paint=Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val base=Matrix(); private val refracted=Matrix()
     private val rect=RectF(); private val outer=RectF(); private val inner=RectF()
-    private val rings=Array(3) { Path() }
+    private val rings=Array(6) { Path() }
     private var bitmap:Bitmap?=null; private var shader:BitmapShader?=null
     private var w=0f; private var h=0f; private var radius=0f
     fun resize(width:Int,height:Int,r:Float,density:Float) {
@@ -146,7 +161,7 @@ private class HomeLensFallback(private val backdrop: LiquidGlassShaders.Backdrop
         base.reset(); base.setScale(sx,sy); base.postTranslate(left-x,top-y)
         val material=shader ?: return
         material.setLocalMatrix(base); paint.shader=material; canvas.drawRoundRect(rect,radius,radius,paint)
-        for(i in rings.indices) { refracted.set(base); val mag=1f+(3-i)*.03f; refracted.postScale(mag,mag,w/2,h/2); material.setLocalMatrix(refracted); canvas.drawPath(rings[i],paint) }
+        for(i in rings.indices) { refracted.set(base); val mag=1f+(6-i)*.028f; refracted.postScale(mag,mag,w/2,h/2); material.setLocalMatrix(refracted); canvas.drawPath(rings[i],paint) }
         paint.shader=null; paint.color=0x10ffffff; canvas.drawRoundRect(rect,radius,radius,paint)
     }
 }

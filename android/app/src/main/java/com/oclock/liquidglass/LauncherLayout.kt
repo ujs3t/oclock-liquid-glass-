@@ -63,6 +63,19 @@ internal class LauncherLayout(val items: MutableList<HomeItem> = mutableListOf()
         items.remove(first); items.remove(second); items.add(folder)
         return true
     }
+    /** Atomic multi-select folder creation/editing; existing shortcuts are consumed only on success. */
+    fun folder(keys:List<String>,folderId:String,page:Int):Boolean {
+        val members=keys.filter { it.isNotBlank() }.distinct()
+        if(members.size<2) return false
+        val existing=items.find { it.id==folderId }
+        if(existing!=null && existing.kind!="folder") return false
+        val selected=items.filter { it.kind=="app" && it.target in members }
+        val candidate=existing?.copy(target=members.joinToString("\n")) ?: HomeItem(folderId,"folder",members.joinToString("\n"),selected.firstOrNull()?.page ?: page,selected.firstOrNull()?.cell ?: 0)
+        val transaction=LauncherLayout(items.filter { it.id!=folderId && it !in selected }.map { it.copy() }.toMutableList())
+        if(transaction.fits(candidate,candidate.page,candidate.cell)) transaction.items.add(candidate)
+        else if(!transaction.add(candidate,page)) return false
+        items.clear(); items.addAll(transaction.items); return true
+    }
     fun normalize() {
         val original = items.map { it.copy() }; items.clear()
         for (item in original.distinctBy { it.id }) {

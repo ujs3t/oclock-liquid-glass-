@@ -105,6 +105,17 @@ internal class LauncherController(private val activity: Activity, private val no
         try { activity.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:$name"))) }
         catch (_: Exception) { notify("تعذّر فتح معلومات التطبيق") }
     }
+    fun uninstall(key:String) {
+        val component=ComponentName.unflattenFromString(key) ?: return
+        val info=runCatching { activity.packageManager.getApplicationInfo(component.packageName,0) }.getOrNull()
+        if(info!=null && info.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM!=0) {
+            notify("هذا تطبيق نظام محمي؛ قد يتاح تعطيله أو إزالة تحديثاته من معلومات التطبيق")
+            appInfo(key); return
+        }
+        try { activity.startActivity(Intent(Intent.ACTION_DELETE,android.net.Uri.parse("package:${component.packageName}"))) }
+        catch (_:Exception) { appInfo(key) }
+        // Never remove the shortcut until Android confirms package removal through LauncherApps.
+    }
     fun remove(item: HomeItem) {
         layout.items.removeAll { it.id == item.id }
         if (item.kind == "widget") try { host.deleteAppWidgetId(item.widgetId) } catch (_: Exception) {}
@@ -115,14 +126,16 @@ internal class LauncherController(private val activity: Activity, private val no
         if (layout.add(HomeItem(UUID.randomUUID().toString(), kind, spanX = sx, spanY = if (kind == "year") 1 else 2), page)) persist()
         else notify("لا توجد مساحة للويدجت")
     }
-    fun chooseWidget() {
-        val providers = try { widgets.installedProviders.sortedBy { it.loadLabel(activity.packageManager).toString().lowercase() } } catch (_: Exception) { emptyList() }
-        if (providers.isEmpty()) { notify("لا توجد ويدجت أندرويد متاحة لهذا المستخدم"); return }
-        AlertDialog.Builder(activity).setTitle("ويدجت التطبيقات")
-            .setItems(providers.map { it.loadLabel(activity.packageManager).toString() }.toTypedArray()) { _, index -> beginWidget(providers[index]) }
-            .setNegativeButton("إلغاء", null).show()
+    var onChooseWidget: () -> Unit = {}
+    fun chooseWidget() { onChooseWidget() }
+    fun loadWidgetProviders(result:(List<AppWidgetProviderInfo>)->Unit) {
+        if(closed) return
+        executor.execute {
+            val providers=runCatching { widgets.installedProviders.sortedBy { it.loadLabel(activity.packageManager).toString().lowercase() } }.getOrDefault(emptyList())
+            main.post { if(!closed) result(providers) }
+        }
     }
-    private fun beginWidget(info: AppWidgetProviderInfo) {
+    fun beginWidget(info: AppWidgetProviderInfo) {
         cancelPendingWidget()
         val id = try { host.allocateAppWidgetId() } catch (_: Exception) { notify("تعذّر تهيئة الويدجت على هذا الجهاز"); return }
         repository.prefs.edit().putInt("pending_widget", id).apply()

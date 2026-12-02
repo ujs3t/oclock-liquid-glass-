@@ -6,6 +6,16 @@ import java.util.Random
 
 class LauncherLayoutTest {
     private fun app(id: String, page: Int = 0, cell: Int = 0) = HomeItem(id, "app", id, page, cell)
+    @Test fun multiAppFoldersAreAtomicEditableAndPreserveOtherItems() {
+        val layout=LauncherLayout(mutableListOf(app("a",0,0),app("b",1,2),HomeItem("w","clock",cell=8,spanX=2,spanY=2)))
+        assertFalse(layout.folder(listOf("a","a"),"f",0)); assertEquals(3,layout.items.size)
+        assertTrue(layout.folder(listOf("a","b","c"),"f",0))
+        val folder=layout.items.first { it.id=="f" }; assertEquals("a\nb\nc",folder.target)
+        assertEquals(2,layout.items.size); assertNotNull(layout.items.firstOrNull { it.id=="w" })
+        assertTrue(layout.folder(listOf("a","c","d","e"),"f",0))
+        assertEquals(4,layout.items.first { it.id=="f" }.target.split('\n').size)
+        val check=layout.items.map { it.copy() }; assertFalse(layout.folder(listOf("a","b"),"w",0)); assertEquals(check,layout.items)
+    }
     @Test fun swapsDockAndWorkspaceWithoutLosingEitherIcon() {
         val a = app("a", -1, 2); val b = app("b", 3, 7)
         val layout = LauncherLayout(mutableListOf(a,b))

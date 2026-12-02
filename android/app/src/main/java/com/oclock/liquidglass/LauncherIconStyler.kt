@@ -66,15 +66,20 @@ internal object LauncherIconStyler {
         return IntArray(pixels.size) { i ->
             val x=i%w; val y=i/w; val color=pixels[i]; val a=alpha(x,y)
             if(a==0f) color else {
-                var lighting=0f
-                val u=(x+.5f)/w; val v=(y+.5f)/h
-                val steps=max(1,min(w,h)/96)
-                for(step in 1..steps) {
-                    val tl=(a-alpha(x-step,y-step)).coerceAtLeast(0f)*(1-u)*(1-v)
-                    val br=(a-alpha(x+step,y+step)).coerceAtLeast(0f)*u*v
-                    lighting+=(tl+br)*(.12f/(step+1))
+                val reach=max(2,(w/64f*1.8f).toInt())
+                var blend=0f
+                if(alpha(x-reach,y)<a || alpha(x+reach,y)<a || alpha(x,y-reach)<a || alpha(x,y+reach)<a) {
+                    for(step in 1..reach) {
+                        val depth=(step-.5f)
+                        val densities=w/64f
+                        blend=max(blend,ShortcutInnerLight.alpha(depth,-1f,0f,densities)*(a-alpha(x-step,y)).coerceAtLeast(0f))
+                        blend=max(blend,ShortcutInnerLight.alpha(depth,1f,0f,densities)*(a-alpha(x+step,y)).coerceAtLeast(0f))
+                        blend=max(blend,ShortcutInnerLight.alpha(depth,0f,-1f,densities)*(a-alpha(x,y-step)).coerceAtLeast(0f))
+                        blend=max(blend,ShortcutInnerLight.alpha(depth,0f,1f,densities)*(a-alpha(x,y+step)).coerceAtLeast(0f))
+                    }
                 }
-                val blend=lighting.coerceIn(0f,.32f)
+                val u=(x+.5f)/w; val v=(y+.5f)/h
+                blend*=((1-u)*(1-v)+u*v)
                 fun channel(c:Int)=(c+(255-c)*blend).toInt().coerceIn(0,255)
                 Color.argb(Color.alpha(color),channel(Color.red(color)),channel(Color.green(color)),channel(Color.blue(color)))
             }

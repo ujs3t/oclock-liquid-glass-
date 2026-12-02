@@ -16,6 +16,35 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk=[28], manifest = Config.NONE)
 class LauncherHomeViewTest {
+    @Test fun glassWidgetGalleryAndMultiAppFolderCanOpenAndCloseAndUninstallDoesNotDeleteShortcuts() {
+        val ac=Robolectric.buildActivity(Activity::class.java).setup(); val activity=ac.get()
+        activity.getSharedPreferences("glass_home_v1",0).edit().clear().commit()
+        val controller=LauncherController(activity) {}; val perf=PerfMonitor(activity)
+        val shell=FrameLayout(activity); activity.setContentView(shell)
+        val view=LauncherHomeView(activity,controller,LiquidGlassShaders.BackdropState(),perf,shell,{},{},{ "" to false },{},{})
+        shell.addView(view,FrameLayout.LayoutParams(-1,-1)); view.visibility=View.VISIBLE
+        val apps=listOf("a","b","c").map { name -> LaunchableApp(android.content.ComponentName("pkg.$name","Main"),name,android.graphics.drawable.ColorDrawable(android.graphics.Color.WHITE)) }
+        LauncherController::class.java.getDeclaredField("apps").apply { isAccessible=true }.set(controller,apps)
+        fun traverse() {
+            shell.measure(View.MeasureSpec.makeMeasureSpec(400,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(860,View.MeasureSpec.EXACTLY)); shell.layout(0,0,400,860)
+        }
+        fun method(name:String,vararg types:Class<*>)=LauncherHomeView::class.java.getDeclaredMethod(name,*types).apply { isAccessible=true }
+        try {
+            traverse(); traverse(); val count=view.childCount
+            method("showAddMenu").invoke(view); traverse()
+            assertEquals(count+1,view.childCount); assertTrue(view.goHome()); assertEquals(count,view.childCount)
+            method("showFolderPicker",HomeItem::class.java,String::class.java).invoke(view,null,null); traverse()
+            assertEquals(count+1,view.childCount); assertTrue(view.goHome())
+            val folder=HomeItem("f","folder",apps.joinToString("\n") { it.key })
+            method("showFolderContents",HomeItem::class.java).invoke(view,folder); traverse()
+            assertEquals(count+1,view.childCount); assertTrue(view.goHome())
+            controller.layout.items.add(HomeItem("a","app",apps.first().key))
+            val before=controller.layout.items.map { it.copy() }
+            controller.uninstall(apps.first().key)
+            assertEquals(android.content.Intent.ACTION_DELETE,org.robolectric.Shadows.shadowOf(activity).nextStartedActivity.action)
+            assertEquals(before,controller.layout.items)
+        } finally { view.close(); controller.close(); perf.shutdown(); ac.pause().stop().destroy() }
+    }
     @Test fun realHomeMeasuresDrawsOpensSearchAndReturnsHomeWithoutLocking() {
         val activityController=Robolectric.buildActivity(Activity::class.java).setup(); val activity=activityController.get()
         activity.getSharedPreferences("glass_home_v1",0).edit().clear().commit()

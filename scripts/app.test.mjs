@@ -449,7 +449,7 @@ test('pure native Kotlin Liquid Glass engine and UI parity stay intact', () => {
   assert.ok(viewsKt.includes('crystalGlassTintDark'));
   assert.ok(viewsKt.includes('crystalBlur = 0.22f'));
   assert.ok(viewsKt.includes('crystalGlassMode = true'));
-  assert.ok(viewsKt.includes('clockInnerAngleDeg = 36f'));
+  assert.ok(viewsKt.includes('clockInnerAngleDeg = ShortcutInnerLight.ANGLE'));
   assert.ok(viewsKt.includes('fun drawRect('));
   assert.ok(notifKt.includes('crystalGlassMode = false'));
   assert.ok(notifKt.includes('clockInnerOp = 1f'));
@@ -1059,7 +1059,7 @@ test('native home is registered, lifecycle-bound and cannot bypass the PIN gate'
   assert.ok(main.includes('homeController.handleResult(requestCode, resultCode, data)'));
   assert.ok(home.includes('startDragAndDrop'));
   assert.ok(home.includes('session.preview(target.first,target.second)'));
-  assert.ok(home.includes('postDelayed(edgeScroll,500L)'));
+  assert.ok(home.includes('500L else 1200L'));
   assert.ok(home.includes('ListView(context)'));
   assert.ok(controller.includes('host.startListening()') && controller.includes('host.stopListening()'));
   assert.ok(controller.includes('result != Activity.RESULT_OK || id < 0 || returned != id'));
@@ -1073,7 +1073,7 @@ test('home optics use a single sharp sample and soft directional inner light wit
   const controller = readFileSync(root+'LauncherController.kt','utf8');
   const repository = readFileSync(root+'LauncherRepository.kt','utf8');
   const main = readFileSync(root+'MainActivity.kt','utf8');
-  assert.ok(glass.includes('wall.eval(origin+p-n*disp*edge)'));
+  assert.ok(glass.includes('wall.eval(origin+p-n*disp*edge+(p-h)*0.045*(1.0-edge))'));
   assert.ok(!glass.includes('LiquidGlassCardHelper'));
   assert.ok(glass.includes('HomeInnerLight'));
   assert.ok(!glass.includes('Paint.Style.STROKE'));
@@ -1088,7 +1088,7 @@ test('home optics use a single sharp sample and soft directional inner light wit
   assert.ok(home.includes('dock.translationY=dp(100)'));
   assert.ok(home.includes('if (lastLayout==snapshot'));
   assert.ok(!home.includes('HomeAppLaunchView'));
-  assert.ok(repository.includes('home_glyphs_v5') && repository.includes('cachedCatalog()'));
+  assert.ok(repository.includes('home_glyphs_v6') && repository.includes('cachedCatalog()'));
   assert.ok(repository.includes('LauncherIconStyler.create'));
   assert.ok(controller.includes('refreshApps()\n    }\n    private fun invalidateApps'));
   assert.ok(!controller.includes('makeCustomAnimation'));
@@ -1097,12 +1097,12 @@ test('home optics use a single sharp sample and soft directional inner light wit
   assert.ok(main.includes('homeController.showIntroduction()'));
 });
 
-test('home materials isolate dock glass from matte tiles and preserve both installed icon variants', () => {
+test('home materials keep app and widget tiles matte while dock, folders and sheets use glass', () => {
   const home = readFileSync('android/app/src/main/java/com/oclock/liquidglass/LauncherHomeView.kt', 'utf8');
   const surface = readFileSync('android/app/src/main/java/com/oclock/liquidglass/HomeAppearance.kt', 'utf8');
   const repo = readFileSync('android/app/src/main/java/com/oclock/liquidglass/LauncherRepository.kt', 'utf8');
   const controller = readFileSync('android/app/src/main/java/com/oclock/liquidglass/LauncherController.kt', 'utf8');
-  assert.equal((home.match(/HomeGlassFrame\(context/g) || []).length, 1);
+  assert.ok((home.match(/HomeGlassFrame\(context/g) || []).length >= 2);
   assert.match(home, /private val dock = HomeGlassFrame/);
   assert.match(home, /HomeSurfaceFrame\(context,18f,matte=controller.iconMode==HomeIconMode.DARK\)/);
   assert.doesNotMatch(surface, /BackdropState|RuntimeShader|wallShader|compositedShader/);
@@ -1123,7 +1123,7 @@ test('live home editing previews on LOCATION/MOVE and leaves app launch transiti
   const location=home.slice(home.indexOf('DragEvent.ACTION_DRAG_LOCATION'),home.indexOf('DragEvent.ACTION_DROP'));
   assert.match(location,/previewDrag\(event.x,event.y\)/);
   assert.match(home,/session.preview\(target.first,target.second\)\?\.let \{ applyEditLayout\(it\) \}/);
-  assert.match(home,/reflowMotion.capture\(views.values.toList\(\)\)/);
+  assert.match(home,/reflowMotion.capture\(views.values.filter/);
   assert.match(home,/reflowMotion.afterLayout\(\)/);
   assert.match(motion,/view !in pending/);
   assert.match(motion,/view.scaleX=1f\+/);
@@ -1133,4 +1133,26 @@ test('live home editing previews on LOCATION/MOVE and leaves app launch transiti
   assert.match(icon,/const val SIZE = 192/);
   assert.match(icon,/roundedSquare\(bitmap\)/);
   assert.match(glass,/r,\.65f\*density/);
+});
+
+test('spring resizing reserves space without page overflow and exposes glass folders, gallery and system uninstall', () => {
+  const root='android/app/src/main/java/com/oclock/liquidglass/';
+  const home=readFileSync(root+'LauncherHomeView.kt','utf8');
+  const edit=readFileSync(root+'HomeEditSession.kt','utf8');
+  const spring=readFileSync(root+'HomeResizeSpring.kt','utf8');
+  const glass=readFileSync(root+'LauncherGlassViews.kt','utf8');
+  const lock=readFileSync(root+'LiquidGlassViews.kt','utf8');
+  const controller=readFileSync(root+'LauncherController.kt','utf8');
+  assert.match(spring,/Choreographer.FrameCallback/);
+  assert.match(spring,/vx\+=\(\(tw-w\)\*460f-vx\*33f\)/);
+  assert.match(home,/resizeSpring\?\.target\(w,h\)/);
+  assert.match(edit,/ceil\(anchor.spanX/);
+  assert.doesNotMatch(edit,/out.add\(item/);
+  assert.match(home,/showFolderPicker/); assert.match(home,/showFolderContents/);
+  assert.match(home,/showWidgetGallery/); assert.match(home,/HomeBuiltinView\(context,kind,music\)/);
+  assert.match(home,/showProviderGallery/);
+  assert.match(controller,/Intent.ACTION_DELETE/); assert.match(controller,/ApplicationInfo.FLAG_SYSTEM/);
+  assert.match(lock,/clockInnerThick = ShortcutInnerLight.THICKNESS/);
+  assert.match(glass,/ShortcutInnerLight.alpha\(depth,nx,ny/);
+  assert.match(glass,/18.0\*density/);
 });
