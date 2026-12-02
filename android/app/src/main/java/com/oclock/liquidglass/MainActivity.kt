@@ -434,7 +434,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
             if (::controlCenterOverlay.isInitialized) {
                 controlCenterOverlay.syncMediaState(track, art, playing, pos, dur)
             }
-            if (::homeView.isInitialized) homeView.refreshGlass()
+            if (::homeView.isInitialized) homeView.refreshMedia()
         }
         media.setLibraryListener { tracks ->
             if (::musicLibraryOverlay.isInitialized && musicLibraryOverlay.isOpen) {
@@ -3917,6 +3917,8 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         if (::homeController.isInitialized) homeController.setVisible(false)
         if (::homeView.isInitialized) homeView.setActive(false)
         if (::passcodeOverlay.isInitialized) passcodeOverlay.resetToClosedState(notify = false)
+        passcodeProgress = 0f
+        if (::homeView.isInitialized) applyDepthAndLayerTransforms()
         super.onStop()
     }
 

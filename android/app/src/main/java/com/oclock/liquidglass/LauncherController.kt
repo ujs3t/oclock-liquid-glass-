@@ -107,7 +107,7 @@ internal class LauncherController(private val activity: Activity, private val no
     }
     private fun beginWidget(info: AppWidgetProviderInfo) {
         cancelPendingWidget()
-        val id = host.allocateAppWidgetId()
+        val id = try { host.allocateAppWidgetId() } catch (_: Exception) { notify("تعذّر تهيئة الويدجت على هذا الجهاز"); return }
         repository.prefs.edit().putInt("pending_widget", id).apply()
         try {
             if (widgets.bindAppWidgetIdIfAllowed(id, info.provider)) configureWidget(id)

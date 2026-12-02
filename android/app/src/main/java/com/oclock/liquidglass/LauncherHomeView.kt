@@ -33,6 +33,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
     private val searchButton: TextView
     private var searchOverlay: FrameLayout? = null
     private var refreshSearch: (() -> Unit)? = null
+    private var lastMusic: Pair<String, Boolean>? = null
     private var dragRect: RectF? = null
     private val highlight = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 2f * d; color = 0xaaffffff.toInt() }
     private val edgeScroll = object : Runnable {
@@ -96,6 +97,21 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         if (editing) { setEditing(false); return true }
         if (pager.currentPage != 0) { pager.showPage(0); return true }
         return false
+    }
+    fun refreshMedia() {
+        if (!active) return
+        val state = music()
+        if (state == lastMusic) return
+        lastMusic = state
+        val ids = controller.layout.items.filter { it.kind == "music" }.map { it.id }.toSet()
+        fun refresh(view: View) {
+            if (view is HomeBuiltinView) view.invalidate()
+            if (view is ViewGroup) for (i in 0 until view.childCount) refresh(view.getChildAt(i))
+        }
+        for (p in 0 until pager.childCount) {
+            val page = pager.getChildAt(p) as ViewGroup
+            for (i in 0 until page.childCount) if (page.getChildAt(i).tag in ids) refresh(page.getChildAt(i))
+        }
     }
     fun refreshGlass() {
         fun refresh(v: View) { v.invalidate(); if (v is ViewGroup) for (i in 0 until v.childCount) refresh(v.getChildAt(i)) }
@@ -265,7 +281,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         val body = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(22), topSafe + dp(70), dp(22), bottomSafe + dp(20)) }
         val header = LinearLayout(context)
         val input = EditText(context).apply { hint = "بحث في تطبيقات الجهاز"; textSize = 17f; setSingleLine(); setTextColor(Color.WHITE); setHintTextColor(0xffaab6c7.toInt()); inputType = android.text.InputType.TYPE_CLASS_TEXT }
-        header.addView(input, LinearLayout.LayoutParams(0, dp(52), 1f)); header.addView(chip("تم") { closeSearch() })
+        header.addView(input, LinearLayout.LayoutParams(0, dp(52), 1f)); header.addView(chip("تم") { closeSearch() }.apply { setTextColor(Color.WHITE) })
         body.addView(header)
         val list = ListView(context).apply { divider = null; setBackgroundColor(Color.TRANSPARENT) }
         body.addView(list, LinearLayout.LayoutParams(-1, 0, 1f)); overlay.addView(body, LayoutParams(-1, -1))
@@ -280,7 +296,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                     gravity = Gravity.CENTER_VERTICAL; minimumHeight = dp(64); setPadding(0, dp(6), 0, dp(6))
                     addView(ImageView(context).apply { scaleType = ImageView.ScaleType.FIT_CENTER }, LinearLayout.LayoutParams(dp(44), dp(44)))
                     addView(TextView(context).apply { textSize = 15f; setTextColor(Color.WHITE); setPadding(dp(14),0,dp(6),0); maxLines = 2 }, LinearLayout.LayoutParams(0, -2, 1f))
-                    addView(chip("＋") {})
+                    addView(chip("＋") {}.apply { setTextColor(Color.WHITE) })
                 }
                 (row.getChildAt(0) as ImageView).setImageDrawable(app.icon.constantState?.newDrawable()?.mutate() ?: app.icon)
                 (row.getChildAt(1) as TextView).text = app.label
@@ -339,13 +355,13 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         val row = ((y - pager.top) / (pager.height / 6f).coerceAtLeast(1f)).toInt().coerceIn(0, 6 - item.spanY)
         return pager.currentPage to row * 4 + col
     }
-    private fun layoutCells() {
-        if (pager.width <= 0 || pager.height <= 0) return
+    private fun layoutCells(pageWidth: Int = pager.width, pageHeight: Int = pager.height) {
+        if (pageWidth <= 0 || pageHeight <= 0) return
         for (pageIndex in 0 until pager.childCount) {
             val page = pager.getChildAt(pageIndex) as FrameLayout
             for (i in 0 until page.childCount) {
                 val v = page.getChildAt(i); val item = controller.layout.items.find { it.id == v.tag } ?: continue
-                val cw = pager.width / 4f; val ch = pager.height / 6f; val gap = dp(6)
+                val cw = pageWidth / 4f; val ch = pageHeight / 6f; val gap = dp(6)
                 val lp = v.layoutParams as FrameLayout.LayoutParams
                 val nw = (cw * item.spanX).toInt() - gap * 2; val nh = (ch * item.spanY).toInt() - gap * 2
                 val left = (item.cell % 4 * cw).toInt() + gap; val top = (item.cell / 4 * ch).toInt() + gap
@@ -370,7 +386,11 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         val width = MeasureSpec.getSize(w); val height = MeasureSpec.getSize(h)
         setMeasuredDimension(width, height)
         val pageH = (height - topSafe - bottomSafe - dp(236)).coerceAtLeast(dp(120))
-        pager.measure(MeasureSpec.makeMeasureSpec((width - dp(24)).coerceAtLeast(1), MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(pageH, MeasureSpec.EXACTLY))
+        val pageW = (width - dp(24)).coerceAtLeast(1)
+        // Assign grid geometry BEFORE the page's children are measured. Updating
+        // LayoutParams after FrameLayout.onLayout otherwise leaves 1px first frames.
+        layoutCells(pageW, pageH)
+        pager.measure(MeasureSpec.makeMeasureSpec(pageW, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(pageH, MeasureSpec.EXACTLY))
         dock.measure(MeasureSpec.makeMeasureSpec((width - dp(32)).coerceAtLeast(1), MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(dp(96), MeasureSpec.EXACTLY))
         tools.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.AT_MOST), MeasureSpec.makeMeasureSpec(dp(34), MeasureSpec.EXACTLY))
         dots.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(dp(22), MeasureSpec.EXACTLY))

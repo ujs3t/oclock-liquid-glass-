@@ -14,7 +14,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk=[28])
+@Config(sdk=[28], manifest = Config.NONE)
 class LauncherHomeViewTest {
     @Test fun realHomeMeasuresDrawsOpensSearchAndReturnsHomeWithoutLocking() {
         val activityController=Robolectric.buildActivity(Activity::class.java).setup(); val activity=activityController.get()
@@ -37,7 +37,8 @@ class LauncherHomeViewTest {
             shell.layout(0,0,400,860)
             val pager=view.getChildAt(0) as HomeWorkspacePager
             val page=pager.getChildAt(0) as ViewGroup
-            assertEquals(3,page.childCount); assertTrue(page.getChildAt(0).width>1)
+            assertEquals("Visible page must contain the saved items",3,page.childCount)
+            assertTrue("First-frame widget width was ${page.getChildAt(0).width}",page.getChildAt(0).width>1)
             val image=Bitmap.createBitmap(400,860,Bitmap.Config.ARGB_8888)
             view.draw(Canvas(image)); image.recycle()
             assertFalse(view.goHome())

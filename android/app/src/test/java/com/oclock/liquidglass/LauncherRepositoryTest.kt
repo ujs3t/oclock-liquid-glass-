@@ -12,7 +12,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk=[28])
+@Config(sdk=[28], manifest = Config.NONE)
 class LauncherRepositoryTest {
     @Test fun roundTripRetainsPagesDockFoldersSpansAndWidgetIds() {
         val controller=Robolectric.buildActivity(Activity::class.java).setup(); val activity=controller.get()

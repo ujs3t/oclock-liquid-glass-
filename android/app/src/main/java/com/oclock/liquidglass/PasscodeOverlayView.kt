@@ -652,7 +652,7 @@ class PasscodeOverlayView(
         }
     }
 
-    /** PIN match or OS success only. Reveal and overlay exit run together, not in two stages. */
+    /** Verified PIN match only. Reveal and overlay exit run together, not in two stages. */
     private fun finishVerifiedUnlock() {
         cancelPendingVerification()
         val myGen = ++animGen
