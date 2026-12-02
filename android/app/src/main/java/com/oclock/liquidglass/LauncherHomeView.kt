@@ -29,6 +29,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
     private val reflowMotion=HomeReflowMotion()
     private var resizeSpring: HomeResizeSpring?=null
     private var resizeDelta=0f to 0f
+    private var pendingResizeCommit: List<HomeItem>?=null
     private var glassOverlay: FrameLayout?=null
     private var dragSession: HomeDragSession?=null
     private var dragCommitted=false
@@ -579,6 +580,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         return true
     }
     private fun beginWidgetResize(id: String) {
+        pendingResizeCommit?.let { completeWidgetResize(it,true) }
         resizeSpring?.cancel(); reflowMotion.finish(); cancelReveal(); resizeDelta=0f to 0f
         resizeSession=HomeEditSession(controller.layout,id)
         workspaceItems().find { it.tag==id }?.apply { elevation=dp(12).toFloat(); resizeSpring=HomeResizeSpring(this) }
@@ -608,15 +610,27 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
     }
     private fun finishWidgetResize(commit: Boolean) {
         val session=resizeSession ?: return
-        if(!commit) applyEditLayout(session.baseline)
-        else session.settled(resizeDelta.first,resizeDelta.second,pager.width/4f,pager.height/6f)?.let { applyEditLayout(it) }
-        val final=controller.layout.items.first { it.id==session.id }
-        resizeSpring?.target(final.spanX*pager.width/4f-dp(12),final.spanY*pager.height/6f-dp(12),true)
-        resizeSession=null
+        pendingResizeCommit?.let { completeWidgetResize(it,true); return }
+        if(!commit) { completeWidgetResize(session.baseline,false); return }
+        val result=session.settled(resizeDelta.first,resizeDelta.second,pager.width/4f,pager.height/6f)
+            ?: controller.layout.items.map { it.copy() }
+        val final=result.first { it.id==session.id }
+        // Keep the larger reservation until the release spring has contracted. Neighbors cannot
+        // enter those cells prematurely, and the widget does not jump to a smaller grid size on UP.
+        pendingResizeCommit=result
+        val spring=resizeSpring
+        if(spring==null) completeWidgetResize(result,true)
+        else {
+            spring.onSettled={ pendingResizeCommit?.let { completeWidgetResize(it,true) } }
+            spring.target(final.spanX*pager.width/4f-dp(12),final.spanY*pager.height/6f-dp(12),true)
+        }
+    }
+    private fun completeWidgetResize(result:List<HomeItem>,commit:Boolean) {
+        resizeSpring?.cancel(); resizeSpring=null
+        applyEditLayout(result); resizeSession=null; pendingResizeCommit=null
         workspaceItems().forEach { it.elevation=0f }
         lastLayout=controller.layout.items.map { it.copy() }
         if(commit) {
-            // Provider binder/options update happens once on release, never for each MOVE.
             workspaceItems().forEach { v -> findWidget(v)?.updateAppWidgetSize(Bundle(),(v.layoutParams.width/d).toInt(),(v.layoutParams.height/d).toInt(),(v.layoutParams.width/d).toInt(),(v.layoutParams.height/d).toInt()) }
             controller.persist()
         }

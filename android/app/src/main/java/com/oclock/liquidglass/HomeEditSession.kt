@@ -10,13 +10,19 @@ internal class HomeEditSession(layout: LauncherLayout, val id: String) {
     val anchor = baseline.first { it.id == id }
     private var lastX = anchor.spanX
     private var lastY = anchor.spanY
+    private var failed: Pair<Int,Int>?=null
     fun preview(dx: Float, dy: Float, cellWidth: Float, cellHeight: Float): List<HomeItem>? {
         // Reserve every touched grid cell BEFORE painting continuous growth into it.
-        val sx=ceil(anchor.spanX+dx/cellWidth.coerceAtLeast(1f)-.015f).toInt().coerceIn(1,4-anchor.cell%4)
-        val sy=ceil(anchor.spanY+dy/cellHeight.coerceAtLeast(1f)-.015f).toInt().coerceIn(1,6-anchor.cell/4)
+        fun reserve(raw:Float,previous:Int,max:Int):Int {
+            val next=ceil(raw-.015f).toInt().coerceIn(1,max)
+            return if(next<previous && raw>previous-1-.10f) previous else next
+        }
+        val sx=reserve(anchor.spanX+dx/cellWidth.coerceAtLeast(1f),lastX,4-anchor.cell%4)
+        val sy=reserve(anchor.spanY+dy/cellHeight.coerceAtLeast(1f),lastY,6-anchor.cell/4)
         if (sx==lastX && sy==lastY) return null
-        val result = reflow(baseline,id,anchor.page,anchor.cell,sx,sy) ?: return null
-        lastX=sx; lastY=sy
+        if(failed==(sx to sy)) return null
+        val result = reflow(baseline,id,anchor.page,anchor.cell,sx,sy) ?: run { failed=sx to sy; return null }
+        failed=null; lastX=sx; lastY=sy
         return result
     }
     fun settled(dx:Float,dy:Float,cw:Float,ch:Float): List<HomeItem>? {

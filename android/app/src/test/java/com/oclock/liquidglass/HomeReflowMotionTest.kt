@@ -68,12 +68,13 @@ class HomeReflowMotionTest {
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(80))
             val presentedWidth=widget.width*widget.scaleX
             val presentedX=neighbor.x; val presentedY=neighbor.y
+            val intendedWidth=pager.width-12*activity.resources.displayMetrics.density
             method("previewWidgetResize",Float::class.javaPrimitiveType!!,Float::class.javaPrimitiveType!!).invoke(home,pager.width/2f,0f)
             traverse()
             assertEquals(presentedWidth,widget.width*widget.scaleX,1.1f)
             assertEquals(presentedX,neighbor.x,1.1f); assertEquals(presentedY,neighbor.y,1.1f)
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(300))
-            assertEquals(1f,widget.scaleX,.01f)
+            assertEquals(minOf(intendedWidth,widget.width.toFloat()),widget.width*widget.scaleX,2f)
             method("finishWidgetResize",Boolean::class.javaPrimitiveType!!).invoke(home,false)
             assertEquals(2,controller.layout.items.first { it.id=="w" }.spanX)
             assertEquals(2,controller.layout.items.first { it.id=="a" }.cell)

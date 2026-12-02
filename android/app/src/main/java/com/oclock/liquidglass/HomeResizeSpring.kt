@@ -19,6 +19,9 @@ internal class HomeResizeSpring(private val view:View) : Choreographer.FrameCall
     }
     fun apply() {
         if(cancelled || view.width<=0 || view.height<=0) return
+        // Keep the integrator at the actual visible bounds when a reservation/viewport shrinks.
+        // Otherwise a later growth would expose hidden spring state as a sudden size jump.
+        w=w.coerceIn(1f,view.width.toFloat()); h=h.coerceIn(1f,view.height.toFloat())
         view.pivotX=0f; view.pivotY=0f
         // Stay within the occupied logical rectangle, even when the spring overshoots.
         view.scaleX=(w/view.width).coerceIn(.05f,1f); view.scaleY=(h/view.height).coerceIn(.05f,1f)

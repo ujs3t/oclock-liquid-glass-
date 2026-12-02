@@ -22,6 +22,7 @@ class HomeEditSessionTest {
         val edit=HomeEditSession(layout,"w")
         assertEquals(3,edit.preview(10f,0f,100f,100f)!!.first().spanX)
         assertNull(edit.preview(60f,0f,100f,100f))
+        assertNull(edit.preview(-1f,0f,100f,100f)) // Boundary jitter must not repeatedly reflow neighbors.
         assertEquals(2,edit.settled(30f,0f,100f,100f)!!.first().spanX)
         assertEquals(3,edit.settled(60f,0f,100f,100f)!!.first().spanX)
         assertEquals(4,edit.preview(9999f,9999f,100f,100f)!!.first().spanX)

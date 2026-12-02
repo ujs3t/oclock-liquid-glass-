@@ -1146,7 +1146,7 @@ test('spring resizing reserves space without page overflow and exposes glass fol
   assert.match(spring,/Choreographer.FrameCallback/);
   assert.match(spring,/vx\+=\(\(tw-w\)\*460f-vx\*33f\)/);
   assert.match(home,/resizeSpring\?\.target\(w,h\)/);
-  assert.match(edit,/ceil\(anchor.spanX/);
+  assert.match(edit,/reserve\(anchor.spanX/);
   assert.doesNotMatch(edit,/out.add\(item/);
   assert.match(home,/showFolderPicker/); assert.match(home,/showFolderContents/);
   assert.match(home,/showWidgetGallery/); assert.match(home,/HomeBuiltinView\(context,kind,music\)/);
