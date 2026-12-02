@@ -323,3 +323,8 @@ Android system UI is made.
   been replaced by direct editing. PIN/default-home/updater signing are unchanged.
 - Added grid reflow/threshold/unchanged-finger/cancel tests, real touch routing for
   resize/remove, soft-light perimeter checks and pager lifecycle tests.
+
+The exact home AGSL source was additionally compiled with Skia RuntimeEffect
+using CanvasKit 0.42 CPU/WASM as a local syntax check (not a phone GPU/FPS test).
+Multi-touch cancels the whole resize stream, and final native widget size options
+use the requested layout dimensions even when UP precedes the next layout frame.

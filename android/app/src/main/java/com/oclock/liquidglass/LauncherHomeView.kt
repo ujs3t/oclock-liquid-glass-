@@ -484,7 +484,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         lastLayout=controller.layout.items.map { it.copy() }
         if(commit) {
             // Provider binder/options update happens once on release, never for each MOVE.
-            workspaceItems().forEach { v -> findWidget(v)?.updateAppWidgetSize(Bundle(),(v.width/d).toInt(),(v.height/d).toInt(),(v.width/d).toInt(),(v.height/d).toInt()) }
+            workspaceItems().forEach { v -> findWidget(v)?.updateAppWidgetSize(Bundle(),(v.layoutParams.width/d).toInt(),(v.layoutParams.height/d).toInt(),(v.layoutParams.width/d).toInt(),(v.layoutParams.height/d).toInt()) }
             controller.persist()
         }
         populateVisiblePages(); requestLayout(); refreshGlass()

@@ -15,31 +15,33 @@ internal class HomeEditItemView(context: Context, private val editing: () -> Boo
     private val paint=Paint(Paint.ANTI_ALIAS_FLAG)
     private val rect=RectF()
     private val slop=ViewConfiguration.get(context).scaledTouchSlop
-    private var x0=0f; private var y0=0f; private var resizing=false; private var deleting=false; private var dragging=false
+    private var x0=0f; private var y0=0f; private var resizing=false; private var deleting=false; private var dragging=false; private var cancelled=false
     init { clipChildren=false; isClickable=true }
     override fun onInterceptTouchEvent(event: MotionEvent) = editing() || super.onInterceptTouchEvent(event)
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if(!editing()) return super.onTouchEvent(event)
         when(event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                x0=event.rawX; y0=event.rawY; dragging=false
+                x0=event.rawX; y0=event.rawY; dragging=false; cancelled=false
                 deleting=event.x<32*d && event.y<32*d
                 resizing=widget && !deleting && event.x>=width-44*d && event.y>=height-44*d
                 parent?.requestDisallowInterceptTouchEvent(true)
                 if(resizing) beginResize()
             }
             MotionEvent.ACTION_MOVE -> {
+                if(cancelled) return true
                 val dx=event.rawX-x0; val dy=event.rawY-y0
                 if(resizing) resize(dx,dy)
                 else if(!deleting && !dragging && (abs(dx)>slop || abs(dy)>slop)) { dragging=true; performLongClick() }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                val commit=event.actionMasked==MotionEvent.ACTION_UP
+                val commit=event.actionMasked==MotionEvent.ACTION_UP && !cancelled
                 if(resizing) { resizing=false; endResize(commit) }
                 else if(commit && !dragging) { if(deleting) remove() else performClick() }
-                deleting=false; dragging=false; parent?.requestDisallowInterceptTouchEvent(false)
+                deleting=false; dragging=false; cancelled=false; parent?.requestDisallowInterceptTouchEvent(false)
             }
             MotionEvent.ACTION_POINTER_DOWN -> {
+                cancelled=true
                 if(resizing) { resizing=false; endResize(false) }
             }
         }
