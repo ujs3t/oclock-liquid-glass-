@@ -85,22 +85,24 @@ jobs:
         if: failure()
         working-directory: android
         run: |
-          if [ -f build-log.txt ]; then
-            python3 - <<'PYBUILDLOG'
-          import pathlib
-          lines = pathlib.Path('build-log.txt').read_text(errors='replace').splitlines()
-          print('::error::Build diagnostic tail: ' + '\n'.join(lines[-90:]).replace('%', '%25').replace('\n', '%0A').replace('\r', '%0D'))
-          PYBUILDLOG
-            tail -n 120 build-log.txt | grep -A 8 -E '(^e:|error:|What went wrong|Error:|FAILURE:|Lint found)' | tail -n 80 | while IFS= read -r line; do echo "::error::$line"; done || true
-          fi
-          python3 - <<'PYTEST'
-          import glob, xml.etree.ElementTree as ET
-          for report in glob.glob('app/build/test-results/testDebugUnitTest/TEST-*.xml'):
+          python3 - <<'PYDIAG'
+          import glob, pathlib, xml.etree.ElementTree as ET
+          def annotate(message):
+              for start in range(0, len(message), 3000):
+                  print('::error::' + message[start:start+3000].replace('%', '%25').replace('\n', '%0A').replace('\r', '%0D'))
+          reports=glob.glob('app/build/test-results/testDebugUnitTest/TEST-*.xml')
+          for report in reports:
               for case in ET.parse(report).getroot().findall('testcase'):
                   for failure in case.findall('failure') + case.findall('error'):
-                      text = (case.get('classname', '') + '.' + case.get('name', '') + ': ' + (failure.text or failure.get('message', '')))[:10000]
-                      print('::error::' + text.replace('%', '%25').replace('\n', '%0A').replace('\r', '%0D'))
-          PYTEST
+                      text=(case.get('classname', '') + '.' + case.get('name', '') + ': ' + (failure.text or failure.get('message', '')))
+                      annotate(text[:6000])
+          log=pathlib.Path('build-log.txt')
+          if log.exists():
+              lines=log.read_text(errors='replace').splitlines()
+              important=[i for i,line in enumerate(lines) if any(token in line for token in [' FAILED','Caused by:','Error:','Exception:','expected:<','e: file:'])]
+              for i in important: annotate('\n'.join(lines[max(0,i-1):i+5]))
+              annotate('Final build output:\n'+'\n'.join(lines[-35:]))
+          PYDIAG
           if [ -f app/build/reports/lint-results-debug.xml ]; then
             python3 - <<'PYLINT'
           import xml.etree.ElementTree as ET
