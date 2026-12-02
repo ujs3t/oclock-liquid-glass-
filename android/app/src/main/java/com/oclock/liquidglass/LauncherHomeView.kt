@@ -195,6 +195,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             card.isClickable = false
         }
         wrapper.setOnClickListener {
+            if (!active) return@setOnClickListener
             if (editing) showItemMenu(item) else when (item.kind) {
                 "app" -> controller.launch(item.target, wrapper)
                 "folder" -> showFolder(item)
@@ -324,6 +325,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         }; searchOverlay = null; refreshSearch = null
     }
     private fun handleDrag(event: DragEvent): Boolean {
+        if (!active) return false
         when (event.action) {
             DragEvent.ACTION_DRAG_STARTED -> return event.localState is String && controller.layout.items.any { it.id == event.localState }
             DragEvent.ACTION_DRAG_LOCATION -> {
@@ -385,7 +387,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
     override fun onMeasure(w: Int, h: Int) {
         val width = MeasureSpec.getSize(w); val height = MeasureSpec.getSize(h)
         setMeasuredDimension(width, height)
-        val pageH = (height - topSafe - bottomSafe - dp(236)).coerceAtLeast(dp(120))
+        val pageH = (height - topSafe - bottomSafe - dp(264)).coerceAtLeast(dp(120))
         val pageW = (width - dp(24)).coerceAtLeast(1)
         // Assign grid geometry BEFORE the page's children are measured. Updating
         // LayoutParams after FrameLayout.onLayout otherwise leaves 1px first frames.
@@ -410,6 +412,10 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             v.layout(item.cell * cw + (cw-size)/2, (dock.height-size)/2, item.cell*cw + (cw+size)/2, (dock.height+size)/2)
         }
         layoutCells(); searchOverlay?.layout(0,0,width,height)
+    }
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        // The fading home cannot launch an app after the screen has re-locked.
+        return active && super.dispatchTouchEvent(event)
     }
     override fun dispatchDraw(canvas: Canvas) { super.dispatchDraw(canvas); dragRect?.let { canvas.drawRoundRect(it, dp(18).toFloat(), dp(18).toFloat(), highlight) } }
     fun close() { setActive(false); removeCallbacks(tick); removeCallbacks(edgeScroll); pager.stop() }

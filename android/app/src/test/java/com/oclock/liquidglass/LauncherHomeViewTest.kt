@@ -39,6 +39,7 @@ class LauncherHomeViewTest {
             val page=pager.getChildAt(0) as ViewGroup
             assertEquals("Visible page must contain the saved items",3,page.childCount)
             assertTrue("First-frame widget width was ${page.getChildAt(0).width}",page.getChildAt(0).width>1)
+            assertTrue("Grid must not overlap pagination",pager.bottom <= view.getChildAt(1).top)
             val image=Bitmap.createBitmap(400,860,Bitmap.Config.ARGB_8888)
             view.draw(Canvas(image)); image.recycle()
             assertFalse(view.goHome())

@@ -2074,6 +2074,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
                     val curW = max(1, phoneShell.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels)
                     val curH = max(1, phoneShell.height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels)
                     backdrop.updateBlurredBackdrop(blurred, curW, curH, wallView.scaleX)
+                    if (::homeView.isInitialized) homeView.refreshGlass()
                     clockView.invalidate()
                     shLeft.invalidate()
                     shRight.invalidate()

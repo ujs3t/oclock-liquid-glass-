@@ -33,7 +33,7 @@ internal class LauncherController(private val activity: Activity, private val no
     private val main = Handler(Looper.getMainLooper())
     private val widgets = AppWidgetManager.getInstance(activity)
     private val host = AppWidgetHost(activity, 1490)
-    private var listening = false; private var closed = false; private var loading = false; private var dirty = true
+    private var visible = false; private var listening = false; private var closed = false; private var loading = false; private var dirty = true
     private val launcherApps = activity.getSystemService(LauncherApps::class.java)
     private val packageCallback = object : LauncherApps.Callback() {
         override fun onPackageRemoved(packageName: String, user: UserHandle) { invalidateApps() }
@@ -66,6 +66,7 @@ internal class LauncherController(private val activity: Activity, private val no
     }
     fun setVisible(visible: Boolean) {
         if (closed) return
+        this.visible = visible
         if (visible && !listening) { try { host.startListening(); listening = true } catch (_: Exception) {} ; refreshApps() }
         if (!visible && listening) { try { host.stopListening() } catch (_: Exception) {}; listening = false }
     }
@@ -75,6 +76,7 @@ internal class LauncherController(private val activity: Activity, private val no
         if (layout.add(HomeItem(app.key, "app", app.key), page)) persist() else notify("لا توجد مساحة إضافية")
     }
     fun launch(key: String, source: View? = null) {
+        if (closed || !visible) return
         val component = ComponentName.unflattenFromString(key) ?: return
         try {
             val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setComponent(component)
@@ -84,6 +86,7 @@ internal class LauncherController(private val activity: Activity, private val no
         } catch (_: Exception) { notify("التطبيق غير متاح حاليًا"); invalidateApps() }
     }
     fun appInfo(key: String) {
+        if (closed || !visible) return
         val name = ComponentName.unflattenFromString(key)?.packageName ?: return
         try { activity.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:$name"))) }
         catch (_: Exception) { notify("تعذّر فتح معلومات التطبيق") }
@@ -171,7 +174,7 @@ internal class LauncherController(private val activity: Activity, private val no
         } catch (_: Exception) { notify("اختر OClock من إعدادات التطبيقات الافتراضية ← تطبيق الشاشة الرئيسية") }
     }
     fun close() {
-        closed = true; try { host.stopListening() } catch (_: Exception) {}
+        closed = true; visible = false; try { host.stopListening() } catch (_: Exception) {}
         try { launcherApps.unregisterCallback(packageCallback) } catch (_: Exception) {}
         executor.shutdownNow(); main.removeCallbacksAndMessages(null)
     }

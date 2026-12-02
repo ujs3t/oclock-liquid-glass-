@@ -56,7 +56,7 @@ internal class LauncherRepository(private val context: Context) {
             layout.add(HomeItem("builtin-year", "year", spanX = 4, spanY = 1))
             // Prefer resolved default handlers, not a hard-coded vendor/package inventory.
             val intents = listOf(Intent(Intent.ACTION_DIAL), Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://example.com")),
-                Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_APP_MESSAGING))
+                Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_APP_MESSAGING), Intent(android.provider.MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA))
             for (intent in intents) {
                 val match = context.packageManager.resolveActivity(intent, 0)?.activityInfo
                 val app = apps.find { it.component.packageName == match?.packageName } ?: continue
