@@ -375,7 +375,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         closeGlassSheet(); closeSearch()
         val overlay=FrameLayout(context).apply { isClickable=true; setBackgroundColor(0x55000000); setOnClickListener { closeGlassSheet() } }
         val panel=HomeGlassFrame(context,backdrop,perf,shell,30f).apply { isClickable=true }
-        val body=LinearLayout(context).apply { orientation=LinearLayout.VERTICAL; setPadding(dp(16),dp(16),dp(16),dp(16)) }
+        val body=LinearLayout(context).apply { orientation=LinearLayout.VERTICAL; setPadding(dp(16),dp(16),dp(16),dp(16)); setBackgroundColor(0x33000000) }
         val header=LinearLayout(context).apply { gravity=Gravity.CENTER_VERTICAL }
         header.addView(TextView(context).apply { text=title; textSize=21f; setTextColor(Color.WHITE); setShadowLayer(3*d,0f,d,Color.BLACK) },LinearLayout.LayoutParams(0,dp(52),1f))
         header.addView(chip("تم") { closeGlassSheet() }.apply { setTextColor(Color.WHITE) })
@@ -387,7 +387,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         requestLayout(); return body
     }
     private fun sheetButton(label:String,action:()->Unit):TextView = chip(label,action).apply {
-        setTextColor(Color.WHITE); textSize=15f; minimumHeight=dp(50)
+        setTextColor(Color.WHITE); textSize=15f; minimumHeight=dp(50); setShadowLayer(3*d,0f,d,Color.BLACK)
     }
     private fun showFolderPicker(folder:HomeItem?=null,initial:String?=null) {
         val apps=controller.apps
