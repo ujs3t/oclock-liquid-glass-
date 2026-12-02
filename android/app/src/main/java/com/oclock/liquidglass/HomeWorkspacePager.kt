@@ -1,6 +1,8 @@
 package com.oclock.liquidglass
 
 import android.animation.ValueAnimator
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
 import android.content.Context
 import android.view.MotionEvent
 import android.view.VelocityTracker
@@ -13,6 +15,21 @@ import kotlin.math.roundToInt
 
 internal class HomeWorkspacePager(context: Context, private val changed: (Int) -> Unit) : FrameLayout(context) {
     var currentPage = 0; private set
+    var isMoving = false; private set
+    var onSettled: () -> Unit = {}
+    private fun beginMotion() {
+        if(isMoving) return
+        isMoving=true
+        for(i in 0 until childCount) {
+            val page=getChildAt(i)
+            if(isHardwareAccelerated && kotlin.math.abs(i*width-scrollX)<=width*2) page.setLayerType(View.LAYER_TYPE_HARDWARE,null)
+        }
+    }
+    private fun finishMotion() {
+        val wasMoving=isMoving; isMoving=false
+        for(i in 0 until childCount) getChildAt(i).setLayerType(View.LAYER_TYPE_NONE,null)
+        if(wasMoving) onSettled()
+    }
     private var downX = 0f; private var downY = 0f; private var startScroll = 0
     private var swiping = false
     private var velocity: VelocityTracker? = null
@@ -23,13 +40,18 @@ internal class HomeWorkspacePager(context: Context, private val changed: (Int) -
         currentPage = page.coerceIn(0, (childCount - 1).coerceAtLeast(0))
         animation?.cancel()
         val target = currentPage * width
-        if (animated && width > 0) {
+        if(animated && width>0 && scrollX!=target) beginMotion()
+        changed(currentPage)
+        if (animated && width > 0 && scrollX!=target) {
+            beginMotion()
             animation = ValueAnimator.ofInt(scrollX, target).apply {
                 duration = 340L; interpolator = OvershootInterpolator(0.32f)
                 addUpdateListener { scrollTo(it.animatedValue as Int, 0) }
+                addListener(object: AnimatorListenerAdapter() {
+                    override fun onAnimationEnd(animation: Animator) { finishMotion() }
+                })
             }; animation?.start()
-        } else scrollTo(target, 0)
-        changed(currentPage)
+        } else { scrollTo(target, 0); finishMotion() }
     }
     override fun onMeasure(w: Int, h: Int) {
         setMeasuredDimension(MeasureSpec.getSize(w), MeasureSpec.getSize(h))
@@ -42,11 +64,12 @@ internal class HomeWorkspacePager(context: Context, private val changed: (Int) -
     override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
         when (ev.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                animation?.cancel()
                 downX = ev.x; downY = ev.y; startScroll = scrollX; swiping = false
                 velocity?.recycle(); velocity = VelocityTracker.obtain().apply { addMovement(ev) }
             }
             MotionEvent.ACTION_MOVE -> if (abs(ev.x - downX) > slop && abs(ev.x - downX) > abs(ev.y - downY) * 1.2f) {
-                swiping = true; animation?.cancel(); parent?.requestDisallowInterceptTouchEvent(true); return true
+                swiping = true; animation?.cancel(); beginMotion(); parent?.requestDisallowInterceptTouchEvent(true); return true
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> { velocity?.recycle(); velocity = null }
         }
@@ -65,15 +88,8 @@ internal class HomeWorkspacePager(context: Context, private val changed: (Int) -
         }
         return true
     }
-    override fun onScrollChanged(l: Int, t: Int, oldl: Int, oldt: Int) {
-        super.onScrollChanged(l, t, oldl, oldt)
-        // Shader origins are in wallpaper coordinates, not cached page coordinates.
-        fun refresh(view: View) {
-            if (view is HomeGlassFrame) view.invalidate()
-            if (view is android.view.ViewGroup) for (i in 0 until view.childCount) refresh(view.getChildAt(i))
-        }
-        for (i in 0 until childCount) if (kotlin.math.abs(i * width - l) <= width) refresh(getChildAt(i))
-    }
-    fun stop() { animation?.cancel(); velocity?.recycle(); velocity = null; swiping = false }
+    // No recursive child invalidation while scrolling: cached page display lists
+    // are translated by RenderThread. Refresh wallpaper coordinates once settled.
+    fun stop() { animation?.cancel(); animation=null; velocity?.recycle(); velocity=null; swiping=false; finishMotion() }
     override fun onDetachedFromWindow() { stop(); super.onDetachedFromWindow() }
 }

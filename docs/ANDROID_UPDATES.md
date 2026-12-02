@@ -291,3 +291,35 @@ Android system UI is made.
   renderer output and frame pacing remains required; passing CI is not a promise
   that every device will have identical animations or that all legacy logos can
   be perfectly converted automatically.
+
+## 1.5.2: bounded home rendering, soft inner light and direct widget editing
+
+- Replaced the general multi-tap crystal material on home with a dedicated
+  single-backdrop-sample Snell shader on API 33+, and reduced the older-device
+  geometric lens to three bands. No blur kernel or CPU/JNI per-frame rasterization.
+- Paging now temporarily composites hardware page layers instead of recursively
+  invalidating every glass child on every scroll pixel. Wallpaper sampling is
+  refreshed once after settling. The cached optics move with the page during the
+  gesture (a deliberate performance tradeoff); at rest refraction is registered
+  to the current wallpaper. Layers are released on settle/cancel/stop.
+- Unlock/reflow use bounded compositor animations instead of per-item material
+  update listeners. Removed the parent unlock-frame full-home redraw. This does
+  not assert a measured FPS on the user's device: OEM/GPU frame pacing must still
+  be checked physically; source/tests establish bounded work, not universal speed.
+- Removed complete white perimeter strokes from home tiles, dock, launch surface
+  and search pill. A size-bounded shared soft inner-light sprite fades to zero at
+  the outside edge and on unlit sides. Icon rounding is gentler. Legacy glyph
+  extraction now preserves fractional antialias coverage; private glyph cache v3
+  regenerates older hard-edged masks.
+- Widget editing uses Control Center's top-left minus badge, curved lower-right
+  resize grip and direct body drag. Tap Edit or hold a widget to reveal handles;
+  drag the curved grip to resize. Neighbor placement reflows without deletion,
+  can spill into following pages, and previews from an immutable DOWN baseline
+  with hysteresis. Touch cancellation restores the original arrangement. Moving
+  widgets still uses Android's native drag shadow and cross-page edge dwell.
+- Native widget views are reparented/reused rather than reinflated for previews;
+  provider size/options are published on release, not each MOVE. The provider
+  owns the content's responsive behavior. Fixed-size widget menu entries have
+  been replaced by direct editing. PIN/default-home/updater signing are unchanged.
+- Added grid reflow/threshold/unchanged-finger/cancel tests, real touch routing for
+  resize/remove, soft-light perimeter checks and pager lifecycle tests.

@@ -3,85 +3,132 @@ package com.oclock.liquidglass
 import android.content.Context
 import android.graphics.*
 import android.os.Build
-import kotlin.math.max
+import android.util.LruCache
 import android.view.View
 import android.widget.FrameLayout
+import kotlin.math.*
 
-/** Sharp wallpaper refraction, NOT a sampled blurred rectangle. Same optics on icons/dock/widgets. */
+/** One sharp backdrop tap + curved refraction. No blur kernel or per-card multi-tap crystal shader. */
 internal open class HomeGlassFrame(context: Context, private val backdrop: LiquidGlassShaders.BackdropState,
-    perf: PerfMonitor, private val shell: View, private val radiusDp: Float = 26f) : FrameLayout(context) {
-    // AGSL crystal optics on newer devices; a cached geometry lens below API 33.
-    // Inner illumination is explicit on BOTH paths, without dark CPU shadow.
-    private val glass = LiquidGlassCardHelper(backdrop, perf, radiusDp, 13f, 11f, 1.46f, 0f,
-        innerShadow = 0f, useBlurredBackdrop = false, crystalGlassMode = true, crystalBlur = 0f)
-    private val loc = IntArray(2); private val root = IntArray(2)
-    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val rect = RectF()
-    private val d = resources.displayMetrics.density
-    private val lens = HomeLensFallback(backdrop,shell)
-    private var sheen: Shader? = null
-    private var rim: Shader? = null
+    @Suppress("UNUSED_PARAMETER") perf: PerfMonitor, private val shell: View, private val radiusDp: Float = 26f) : FrameLayout(context) {
+    private val shader by lazy { if(Build.VERSION.SDK_INT>=33) RuntimeShader(HOME_GLASS) else null }
+    private val loc=IntArray(2); private val root=IntArray(2)
+    private val paint=Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val rect=RectF()
+    private val d=resources.displayMetrics.density
+    private val lens=HomeLensFallback(backdrop,shell)
+    private var innerLight: Bitmap?=null
     init {
-        setWillNotDraw(false); clipChildren = true; clipToOutline = true
-        outlineProvider = object : android.view.ViewOutlineProvider() {
-            override fun getOutline(view: View, outline: Outline) {
-                outline.setRoundRect(0, 0, view.width, view.height, radiusDp * d)
-            }
+        setWillNotDraw(false); clipChildren=true; clipToOutline=true
+        outlineProvider=object: android.view.ViewOutlineProvider() {
+            override fun getOutline(view: View, outline: Outline) { outline.setRoundRect(0,0,view.width,view.height,radiusDp*d) }
         }
     }
-    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+    override fun onSizeChanged(w:Int,h:Int,oldw:Int,oldh:Int) {
         super.onSizeChanged(w,h,oldw,oldh)
-        lens.resize(w,h,radiusDp*d,d)
-        sheen = LinearGradient(0f, 0f, w * 0.8f, h.toFloat(),
-            intArrayOf(0x2effffff, 0x0affffff, 0x04ffffff, 0x17ffffff), floatArrayOf(0f,.32f,.70f,1f), Shader.TileMode.CLAMP)
-        rim = LinearGradient(0f, 0f, w.toFloat(), h.toFloat(),
-            intArrayOf(0xf0ffffff.toInt(), 0x48ffffff, 0x28ffffff, 0xacffffff.toInt()),
-            floatArrayOf(0f,.38f,.63f,1f), Shader.TileMode.CLAMP)
+        rect.set(0f,0f,w.toFloat(),h.toFloat()); lens.resize(w,h,radiusDp*d,d)
+        innerLight=HomeInnerLight.bitmap(w,h,radiusDp*d,d)
     }
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         getLocationInWindow(loc); shell.getLocationInWindow(root)
-        val x = (loc[0] - root[0]).toFloat(); val y = (loc[1] - root[1]).toFloat()
-        if(Build.VERSION.SDK_INT>=33) glass.draw(this, canvas, 0x08ffffff, x, y)
-        else lens.draw(canvas,x,y)
-        rect.set(0f,0f,width.toFloat(),height.toFloat())
-        paint.style = Paint.Style.FILL; paint.shader = sheen
-        canvas.drawRoundRect(rect, radiusDp*d, radiusDp*d, paint); paint.shader = null
+        val x=(loc[0]-root[0]).toFloat(); val y=(loc[1]-root[1]).toFloat()
+        val source=backdrop.compositedShader ?: backdrop.wallShader
+        if(Build.VERSION.SDK_INT>=33 && source!=null) {
+            val material=shader ?: return
+            material.setInputShader("wall",source)
+            material.setFloatUniform("origin",x,y); material.setFloatUniform("size",width.toFloat(),height.toFloat())
+            material.setFloatUniform("radius",radiusDp*d); material.setFloatUniform("density",d)
+            paint.shader=material; canvas.drawRect(rect,paint); paint.shader=null
+        } else lens.draw(canvas,x,y)
     }
     override fun dispatchDraw(canvas: Canvas) {
         super.dispatchDraw(canvas)
-        // Bounded inset strokes approximate the soft internal white shadow. No
-        // blur filter, offscreen saveLayer, per-frame bitmap or exterior halo.
-        paint.style = Paint.Style.STROKE; paint.shader = rim
-        for (i in 6 downTo 0) {
-            val inset = (0.55f + i * 0.62f) * d
-            rect.set(inset, inset, width-inset, height-inset)
-            paint.strokeWidth = if (i == 0) 0.85f*d else 1.35f*d
-            paint.alpha = if (i == 0) 210 else ((7-i)*4)
-            val r = (radiusDp*d-inset).coerceAtLeast(0f)
-            canvas.drawRoundRect(rect,r,r,paint)
-        }
-        paint.alpha=255; paint.shader=null; paint.style=Paint.Style.FILL
+        // Soft, directional INSIDE light with transparent outermost edge. No closed outline.
+        innerLight?.let { canvas.drawBitmap(it,null,rect,paint) }
+    }
+    companion object {
+        private const val HOME_GLASS="""
+            uniform shader wall;
+            uniform float2 origin;
+            uniform float2 size;
+            uniform float radius;
+            uniform float density;
+            half4 main(float2 p) {
+                float2 h=size*0.5;
+                float r=min(radius,min(h.x,h.y));
+                float2 q=abs(p-h)-h+r;
+                float dd=length(max(q,0.0))+min(max(q.x,q.y),0.0)-r;
+                float aa=1.0-smoothstep(-0.8,0.8,dd);
+                if(aa<0.001) return half4(0.0);
+                float2 signP=sign(p-h);
+                float2 n=(q.x>0.0 && q.y>0.0) ? signP*normalize(max(q,0.001)) : (q.x>q.y ? float2(signP.x,0.0) : float2(0.0,signP.y));
+                float u=clamp(-dd/(9.0*density),0.001,0.999);
+                float a=1.0-u;
+                float base=max(0.001,1.0-a*a*a*a);
+                float slope=a*a*a/pow(base,0.75);
+                float snz=inversesqrt(slope*slope+1.0);
+                float eta=0.685;
+                float fac=eta*snz-sqrt(max(0.0,1.0-eta*eta*(1.0-snz*snz)));
+                float disp=(-9.0*density*pow(base,0.25)/(-eta+fac*snz))*(-fac*slope*snz);
+                float edge=1.0-smoothstep(7.5*density,9.0*density,-dd);
+                half3 color=wall.eval(origin+p-n*disp*edge).rgb;
+                float sheen=0.025+0.055*pow(1.0-clamp(p.y/max(size.y,1.0),0.0,1.0),2.0);
+                color=mix(color,half3(1.0),sheen);
+                return half4(color*aa,aa);
+            }
+        """
     }
 }
 
-/** Pre-33 GPU bitmap lens. Geometry is cached; never rasterize a whole card with JNI per frame. */
-private class HomeLensFallback(private val backdrop: LiquidGlassShaders.BackdropState, private val shell: View) {
+/** Shared, size-bounded soft-light sprites. Generated only for a new geometry, never per frame. */
+internal object HomeInnerLight {
+    private val cache=object: LruCache<String,Bitmap>(2*1024*1024) { override fun sizeOf(key:String,value:Bitmap)=value.allocationByteCount }
+    fun alphaAt(x:Float,y:Float,w:Float,h:Float,radius:Float,softness:Float): Int {
+        val r=min(radius,min(w,h)*.5f)
+        val px=x-w*.5f; val py=y-h*.5f
+        val qx=abs(px)-w*.5f+r; val qy=abs(py)-h*.5f+r
+        val ex=max(qx,0f); val ey=max(qy,0f)
+        val distance=sqrt(ex*ex+ey*ey)+min(max(qx,qy),0f)-r
+        val depth=-distance
+        if(depth<=0f || depth>softness*6) return 0
+        val nx:Float; val ny:Float
+        if(qx>0 && qy>0) { val len=sqrt(ex*ex+ey*ey).coerceAtLeast(.001f); nx=sign(px)*ex/len; ny=sign(py)*ey/len }
+        else if(qx>qy) { nx=sign(px); ny=0f } else { nx=0f; ny=sign(py) }
+        val lit=max(0f,(-nx*.58f-ny*.82f-.35f)/.65f).pow(3)+.65f*max(0f,(nx*.58f+ny*.82f-.55f)/.45f).pow(4)
+        val fade=(1f-exp(-depth/(softness*.24f)))*exp(-depth/softness)
+        return (fade*lit*240).roundToInt().coerceIn(0,190)
+    }
+    fun bitmap(width:Int,height:Int,r:Float,density:Float): Bitmap? {
+        if(width<=0 || height<=0) return null
+        val key="$width:$height:${r.roundToInt()}:${(density*100).roundToInt()}"
+        cache.get(key)?.let { return it }
+        val scale=min(1f,256f/max(width,height)); val w=max(1,(width*scale).roundToInt()); val h=max(1,(height*scale).roundToInt())
+        val pixels=IntArray(w*h)
+        for(y in 0 until h) for(x in 0 until w) {
+            val a=alphaAt((x+.5f)/scale,(y+.5f)/scale,width.toFloat(),height.toFloat(),r,2.1f*density)
+            pixels[y*w+x]=(a shl 24) or 0x00ffffff
+        }
+        return Bitmap.createBitmap(pixels,w,h,Bitmap.Config.ARGB_8888).also { cache.put(key,it) }
+    }
+}
+
+/** Cheap, sharp three-band geometric lens for API 26–32. No JNI rasterization or blurred copy. */
+private class HomeLensFallback(private val backdrop: LiquidGlassShaders.BackdropState,private val shell: View) {
     private val paint=Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val base=Matrix(); private val refracted=Matrix()
     private val rect=RectF(); private val outer=RectF(); private val inner=RectF()
-    private val rings=Array(6) { Path() }
-    private var bitmap: Bitmap?=null; private var shader: BitmapShader?=null
+    private val rings=Array(3) { Path() }
+    private var bitmap:Bitmap?=null; private var shader:BitmapShader?=null
     private var w=0f; private var h=0f; private var radius=0f
     fun resize(width:Int,height:Int,r:Float,density:Float) {
-        w=width.toFloat(); h=height.toFloat(); radius=r
-        rect.set(0f,0f,w,h)
+        w=width.toFloat(); h=height.toFloat(); radius=r; rect.set(0f,0f,w,h)
         for(i in rings.indices) {
-            val a=i*1.35f*density; val b=(i+1)*1.35f*density
+            val a=i*2.4f*density; val b=(i+1)*2.4f*density
             outer.set(a,a,w-a,h-a); inner.set(b,b,w-b,h-b)
             rings[i].reset(); rings[i].fillType=Path.FillType.EVEN_ODD
-            rings[i].addRoundRect(outer,(r-a).coerceAtLeast(0f),(r-a).coerceAtLeast(0f),Path.Direction.CW)
-            if(inner.width()>0 && inner.height()>0) rings[i].addRoundRect(inner,(r-b).coerceAtLeast(0f),(r-b).coerceAtLeast(0f),Path.Direction.CW)
+            rings[i].addRoundRect(outer,max(0f,r-a),max(0f,r-a),Path.Direction.CW)
+            if(inner.width()>0 && inner.height()>0) rings[i].addRoundRect(inner,max(0f,r-b),max(0f,r-b),Path.Direction.CW)
         }
     }
     fun draw(canvas:Canvas,x:Float,y:Float) {
@@ -91,21 +138,12 @@ private class HomeLensFallback(private val backdrop: LiquidGlassShaders.Backdrop
         val cover=max(shell.width.toFloat()/wall.width,shell.height.toFloat()/wall.height).coerceAtLeast(.001f)
         val zoom=backdrop.wallScaleX/cover
         val sx:Float; val sy:Float; val left:Float; val top:Float
-        if(source!==wall) {
-            sx=shell.width.toFloat()/source.width*zoom; sy=shell.height.toFloat()/source.height*zoom
-            left=(shell.width-source.width*sx)/2; top=(shell.height-source.height*sy)/2
-        } else { sx=backdrop.wallScaleX; sy=backdrop.wallScaleY; left=backdrop.wallLeft; top=backdrop.wallTop }
+        if(source!==wall) { sx=shell.width.toFloat()/source.width*zoom; sy=shell.height.toFloat()/source.height*zoom; left=(shell.width-source.width*sx)/2; top=(shell.height-source.height*sy)/2 }
+        else { sx=backdrop.wallScaleX; sy=backdrop.wallScaleY; left=backdrop.wallLeft; top=backdrop.wallTop }
         base.reset(); base.setScale(sx,sy); base.postTranslate(left-x,top-y)
         val material=shader ?: return
-        material.setLocalMatrix(base); paint.shader=material
-        canvas.drawRoundRect(rect,radius,radius,paint)
-        for(i in rings.indices) {
-            refracted.set(base)
-            val magnification=1f+(6-i)*.018f
-            refracted.postScale(magnification,magnification,w/2,h/2)
-            material.setLocalMatrix(refracted)
-            canvas.drawPath(rings[i],paint)
-        }
-        paint.shader=null
+        material.setLocalMatrix(base); paint.shader=material; canvas.drawRoundRect(rect,radius,radius,paint)
+        for(i in rings.indices) { refracted.set(base); val mag=1f+(3-i)*.03f; refracted.postScale(mag,mag,w/2,h/2); material.setLocalMatrix(refracted); canvas.drawPath(rings[i],paint) }
+        paint.shader=null; paint.color=0x10ffffff; canvas.drawRoundRect(rect,radius,radius,paint)
     }
 }

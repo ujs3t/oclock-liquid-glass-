@@ -41,10 +41,9 @@ internal object LauncherIconStyler {
         raw.recycle()
         return BitmapDrawable(resources,result)
     }
-    /** Edge-connected, near-uniform legacy backplates are removed, never the enclosed glyph. */
+    /** Uniform backplates become coverage masks, retaining subpixel edge alpha instead of hard thresholds. */
     fun mask(pixels: IntArray, w: Int, h: Int): IntArray {
         require(w>0 && h>0 && pixels.size==w*h)
-        val background=BooleanArray(pixels.size)
         val corners=intArrayOf(pixels[0],pixels[w-1],pixels[(h-1)*w],pixels.last())
         fun distance(a:Int,b:Int)=max(abs(Color.red(a)-Color.red(b)),max(abs(Color.green(a)-Color.green(b)),abs(Color.blue(a)-Color.blue(b))))
         val ix=(w/12).coerceAtMost(w-1); val iy=(h/12).coerceAtMost(h-1)
@@ -52,25 +51,18 @@ internal object LauncherIconStyler {
         fun uniform(samples:IntArray)=samples.all { Color.alpha(it)>230 && distance(it,samples[0])<32 }
         val base=if(uniform(corners)) corners[0] else edges[0]
         val opaquePlate=uniform(corners) || uniform(edges)
-        if (opaquePlate) {
-            val queue=IntArray(pixels.size); var read=0; var end=0
-            fun offer(i:Int) { if (!background[i] && distance(pixels[i],base)<42) { background[i]=true; queue[end++]=i } }
-            for (x in 0 until w) { offer(x); offer((h-1)*w+x) }
-            for (y in 0 until h) { offer(y*w); offer(y*w+w-1) }
-            while (read<end) {
-                val i=queue[read++]; val x=i%w; val y=i/w
-                if(x>0) offer(i-1); if(x<w-1) offer(i+1); if(y>0) offer(i-w); if(y<h-1) offer(i+w)
-            }
-        }
         var low=255; var high=0
         fun luma(c:Int)=(Color.red(c)*54+Color.green(c)*183+Color.blue(c)*19)/256
-        for(i in pixels.indices) if(!background[i] && Color.alpha(pixels[i])>64) { val l=luma(pixels[i]); low=min(low,l); high=max(high,l) }
+        var maxContrast=1
+        for(i in pixels.indices) if(Color.alpha(pixels[i])>64) {
+            val l=luma(pixels[i]); low=min(low,l); high=max(high,l)
+            maxContrast=max(maxContrast,distance(pixels[i],base))
+        }
         val tonal=high-low>70 && !opaquePlate
         return IntArray(pixels.size) { i ->
-            if(background[i] || (opaquePlate && distance(pixels[i],base)<42)) 0 else {
-                val a=Color.alpha(pixels[i])
-                if (tonal) (a*(.34f+.66f*(luma(pixels[i])-low)/(high-low).coerceAtLeast(1))).toInt().coerceIn(0,255) else a
-            }
+            val a=Color.alpha(pixels[i])
+            if(opaquePlate) (a.toFloat()*distance(pixels[i],base)/maxContrast).toInt().coerceIn(0,255)
+            else if (tonal) (a*(.34f+.66f*(luma(pixels[i])-low)/(high-low).coerceAtLeast(1))).toInt().coerceIn(0,255) else a
         }
     }
 }

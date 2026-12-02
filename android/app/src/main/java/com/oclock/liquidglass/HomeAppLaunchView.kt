@@ -14,7 +14,11 @@ internal class HomeAppLaunchView(context: Context, private val backdrop: LiquidG
     private val from=RectF(); private val current=RectF()
     private val paint=Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val glyphRect=Rect()
-    private val innerRect=RectF()
+    private var innerLight: Bitmap?=null
+    override fun onSizeChanged(w:Int,h:Int,oldw:Int,oldh:Int) {
+        super.onSizeChanged(w,h,oldw,oldh)
+        innerLight=HomeInnerLight.bitmap(w,h,34f*resources.displayMetrics.density,resources.displayMetrics.density)
+    }
     private val settle=Runnable { cancel() }
     private var glyph: Drawable?=null
     private var animator: ValueAnimator?=null
@@ -46,14 +50,7 @@ internal class HomeAppLaunchView(context: Context, private val backdrop: LiquidG
         canvas.drawRoundRect(current,radius,radius,paint); paint.shader=null
         paint.color=Color.argb((30+100*p).toInt(),235,240,249)
         canvas.drawRoundRect(current,radius,radius,paint)
-        paint.style=Paint.Style.STROKE
-        for(i in 5 downTo 0) {
-            paint.color=Color.argb(if(i==0) 220 else (6-i)*9,255,255,255)
-            paint.strokeWidth=resources.displayMetrics.density*(1+i*.3f)
-            val inset=(i*.7f+.6f)*resources.displayMetrics.density
-            val r=innerRect.apply { set(current); inset(inset,inset) }
-            canvas.drawRoundRect(r,(radius-inset).coerceAtLeast(0f),(radius-inset).coerceAtLeast(0f),paint)
-        }
+        innerLight?.let { paint.alpha=255; canvas.drawBitmap(it,null,current,paint) }
         val size=(from.width()*(.80f+.30f*p)).coerceAtMost(100f*resources.displayMetrics.density)
         glyphRect.set((current.centerX()-size/2).toInt(),(current.centerY()-size/2).toInt(),(current.centerX()+size/2).toInt(),(current.centerY()+size/2).toInt())
         glyph?.let { it.bounds=glyphRect; it.alpha=255; it.draw(canvas) }

@@ -1990,7 +1990,6 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
             homeView.scaleX = 0.98f + 0.02f * unlockedFrac
             homeView.scaleY = 0.98f + 0.02f * unlockedFrac
             homeView.translationY = (1f - unlockedFrac) * 12f * dens
-            if (homeAlpha > 0.005f && unlockAnim?.isRunning == true) homeView.refreshGlass()
         }
         // Use the REAL system bars on home; avoid a second fake status row and gesture handle.
         statusBar.alpha = ((1f - ccFadeT)*(1f-unlockedFrac)).coerceIn(0f, 1f)

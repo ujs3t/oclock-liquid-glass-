@@ -1066,21 +1066,29 @@ test('native home is registered, lifecycle-bound and cannot bypass the PIN gate'
   assert.ok(controller.includes('role.createRequestRoleIntent(RoleManager.ROLE_HOME)'));
 });
 
-test('home optics are clear refractive glass with an explicit white inner rim on every API', () => {
+test('home optics use a single sharp sample and soft directional inner light without a closed stroke', () => {
   const root = 'android/app/src/main/java/com/oclock/liquidglass/';
   const glass = readFileSync(root+'LauncherGlassViews.kt','utf8');
   const home = readFileSync(root+'LauncherHomeView.kt','utf8');
   const controller = readFileSync(root+'LauncherController.kt','utf8');
   const repository = readFileSync(root+'LauncherRepository.kt','utf8');
   const main = readFileSync(root+'MainActivity.kt','utf8');
-  assert.ok(glass.includes('useBlurredBackdrop = false, crystalGlassMode = true, crystalBlur = 0f'));
-  assert.ok(glass.includes('for (i in 6 downTo 0)'));
+  assert.ok(glass.includes('wall.eval(origin+p-n*disp*edge)'));
+  assert.ok(!glass.includes('LiquidGlassCardHelper'));
+  assert.ok(glass.includes('HomeInnerLight'));
+  assert.ok(!glass.includes('Paint.Style.STROKE'));
+  const pager=readFileSync(root+'HomeWorkspacePager.kt','utf8');
+  assert.ok(!pager.includes('override fun onScrollChanged'));
+  assert.ok(pager.includes('LAYER_TYPE_HARDWARE') && pager.includes('onSettled()'));
+  assert.ok(home.includes('HomeEditSession') && home.includes('HomeEditItemView'));
+  assert.ok(!home.includes('setUpdateListener { refreshMaterial'));
+  assert.ok(!home.includes('حجم ٢ × ٢'));
   assert.ok(!glass.includes('blurredBitmap') && !glass.includes('BlurMaskFilter'));
   assert.ok(home.includes('fun revealFromUnlock()'));
   assert.ok(home.includes('dock.translationY=dp(100)'));
   assert.ok(home.includes('if (lastLayout==snapshot'));
   assert.ok(home.includes('HomeAppLaunchView(context, backdrop)'));
-  assert.ok(repository.includes('home_glyphs_v2') && repository.includes('cachedCatalog()'));
+  assert.ok(repository.includes('home_glyphs_v3') && repository.includes('cachedCatalog()'));
   assert.ok(repository.includes('LauncherIconStyler.create'));
   assert.ok(controller.includes('refreshApps()\n    }\n    private fun invalidateApps'));
   assert.ok(controller.includes('R.anim.home_app_enter'));

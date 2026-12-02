@@ -37,7 +37,7 @@ internal class LauncherRepository(private val context: Context) {
         }) }
         prefs.edit().putString("layout", array.toString()).apply()
     }
-    private val iconDir = File(context.cacheDir,"home_glyphs_v2").apply { mkdirs() }
+    private val iconDir = File(context.cacheDir,"home_glyphs_v3").apply { mkdirs() }
     private val indexFile get() = AtomicFile(File(iconDir,"catalog.json"))
     fun cachedCatalog(): List<LaunchableApp> = try {
         val entries=JSONArray(indexFile.openRead().bufferedReader().use { it.readText() })
@@ -60,7 +60,7 @@ internal class LauncherRepository(private val context: Context) {
             val component=ComponentName(info.activityInfo.packageName,info.activityInfo.name)
             val stamp=info.activityInfo.applicationInfo.sourceDir?.let { File(it).lastModified() } ?: 0L
             val key=component.flattenToString()
-            val hash=MessageDigest.getInstance("SHA-256").digest((key+stamp+"glass-v2").toByteArray()).joinToString("") { "%02x".format(it) }
+            val hash=MessageDigest.getInstance("SHA-256").digest((key+stamp+"glass-v3").toByteArray()).joinToString("") { "%02x".format(it) }
             val file=File(iconDir,"$hash.png"); retained.add(file.name)
             val cached=if(file.exists()) BitmapFactory.decodeFile(file.path) else null
             val icon=if(cached!=null) android.graphics.drawable.BitmapDrawable(context.resources,cached)

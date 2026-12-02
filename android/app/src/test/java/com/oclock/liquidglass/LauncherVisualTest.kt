@@ -43,6 +43,11 @@ class LauncherVisualTest {
         val alpha=LauncherIconStyler.mask(pixels,5,5)
         assertEquals(0,alpha[0]); assertEquals(0,alpha[2]); assertEquals(255,alpha[12])
     }
+    @Test fun legacyAntialiasCoverageIsSmoothRatherThanThresholded() {
+        val pixels=IntArray(25) { Color.WHITE }; pixels[12]=Color.BLACK; pixels[13]=Color.rgb(230,230,230)
+        val alpha=LauncherIconStyler.mask(pixels,5,5)
+        assertTrue(alpha[13] in 1..254); assertEquals(255,alpha[12]); assertEquals(0,alpha[0])
+    }
     @Test fun launchMorphRunsExactlyOnceAndCancellationCannotLaunchAfterScreenOff() {
         val activityController=Robolectric.buildActivity(Activity::class.java).setup(); val activity=activityController.get()
         val root=FrameLayout(activity); activity.setContentView(root)
