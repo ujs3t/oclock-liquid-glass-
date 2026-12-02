@@ -29,6 +29,7 @@ internal class LauncherController(private val activity: Activity, private val no
     val layout = repository.load()
     var apps: List<LaunchableApp> = emptyList(); private set
     var onChanged: () -> Unit = {}
+    var onIconsChanged: () -> Unit = {}
     private val executor = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
     private val widgets = AppWidgetManager.getInstance(activity)
@@ -46,13 +47,20 @@ internal class LauncherController(private val activity: Activity, private val no
         try { launcherApps.registerCallback(packageCallback, main) } catch (_: Exception) {}
         val retained = layout.items.filter { it.kind == "widget" }.map { it.widgetId }.toSet() + repository.prefs.getInt("pending_widget", -1)
         try { host.appWidgetIds.filter { it !in retained }.forEach { host.deleteAppWidgetId(it) } } catch (_: Exception) {}
+        // Start while the lock/PIN is still visible, not after the unlock animation.
+        refreshApps()
     }
     private fun invalidateApps() { dirty = true; if (listening) refreshApps() }
     fun refreshApps() {
         if (closed || loading || !dirty) return
         dirty = false; loading = true
+        val priority=layout.items.filter { it.inDock || it.page==0 }.map { it.target }.toSet()
         executor.execute {
-            val found = try { repository.discover() } catch (_: Exception) { null }
+            val cached = repository.cachedCatalog()
+            if (cached.isNotEmpty()) main.post { if(!closed && apps.isEmpty()) { apps=cached; onIconsChanged() } }
+            val found = try { repository.discover(onBatch={ batch ->
+                main.post { if(!closed) { apps=(apps+batch).associateBy { it.key }.values.toList(); onIconsChanged() } }
+            }, priority=priority) } catch (_: Exception) { null }
             main.post {
                 loading = false
                 if (!closed) {
@@ -75,15 +83,16 @@ internal class LauncherController(private val activity: Activity, private val no
         if (layout.items.any { it.id == app.key }) { notify("التطبيق موجود على الشاشة الرئيسية"); return }
         if (layout.add(HomeItem(app.key, "app", app.key), page)) persist() else notify("لا توجد مساحة إضافية")
     }
-    fun launch(key: String, source: View? = null) {
-        if (closed || !visible) return
-        val component = ComponentName.unflattenFromString(key) ?: return
+    fun launch(key: String, source: View? = null): Boolean {
+        if (closed || !visible) return false
+        val component = ComponentName.unflattenFromString(key) ?: return false
         try {
             val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setComponent(component)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
-            val options = if (source != null && source.width > 0) ActivityOptions.makeClipRevealAnimation(source, 0, 0, source.width, source.height).toBundle() else null
+            val options=ActivityOptions.makeCustomAnimation(activity,R.anim.home_app_enter,R.anim.home_app_exit).toBundle()
             activity.startActivity(intent, options)
-        } catch (_: Exception) { notify("التطبيق غير متاح حاليًا"); invalidateApps() }
+            return true
+        } catch (_: Exception) { notify("التطبيق غير متاح حاليًا"); invalidateApps(); return false }
     }
     fun appInfo(key: String) {
         if (closed || !visible) return
@@ -172,6 +181,14 @@ internal class LauncherController(private val activity: Activity, private val no
             }
             activity.startActivity(Intent(Settings.ACTION_HOME_SETTINGS))
         } catch (_: Exception) { notify("اختر OClock من إعدادات التطبيقات الافتراضية ← تطبيق الشاشة الرئيسية") }
+    }
+    fun showIntroduction() {
+        if(closed || repository.prefs.getBoolean("home_intro_151",false)) return
+        repository.prefs.edit().putBoolean("home_intro_151",true).apply()
+        AlertDialog.Builder(activity).setTitle("OClock Home • لانشر Liquid Glass")
+            .setMessage("التطبيق يتضمن شاشة قفل وشاشة رئيسية حقيقية. بعد فتح PIN تظهر تطبيقاتك والدّوك الزجاجي.\n\nاختره كتطبيق الشاشة الرئيسية من أندرويد. اضغط مطولًا للنقل بين الصفحات، ومن OClock Home بالأعلى أضف الويدجت أو افتح الإعدادات. يمكنك الرجوع إلى لانشرك السابق من إعدادات التطبيقات الافتراضية.")
+            .setPositiveButton("تعيين اللانشر") { _, _ -> requestDefaultHome() }
+            .setNegativeButton("معاينة بعد فتح القفل", null).show()
     }
     fun close() {
         closed = true; visible = false; try { host.stopListening() } catch (_: Exception) {}

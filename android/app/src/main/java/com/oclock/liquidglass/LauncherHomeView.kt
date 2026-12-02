@@ -1,6 +1,7 @@
 package com.oclock.liquidglass
 
 import android.annotation.SuppressLint
+import android.view.animation.PathInterpolator
 import android.app.AlertDialog
 import android.appwidget.AppWidgetHostView
 import android.content.ClipData
@@ -31,6 +32,9 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
     private val dots = TextView(context)
     private val tools = LinearLayout(context)
     private val searchButton: TextView
+    private val appLaunch = HomeAppLaunchView(context, backdrop)
+    private var lastLayout: List<HomeItem>? = null
+    private var revealPending = false
     private var searchOverlay: FrameLayout? = null
     private var refreshSearch: (() -> Unit)? = null
     private var lastMusic: Pair<String, Boolean>? = null
@@ -58,21 +62,26 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         tools.gravity = Gravity.CENTER; tools.orientation = LinearLayout.HORIZONTAL
         tools.addView(chip("＋") { showAddMenu() })
         tools.addView(chip("تعديل") { setEditing(!editing) })
-        tools.addView(chip("⚙") { showHomeMenu() })
+        tools.addView(chip("OClock Home  ⌄") { showHomeMenu() })
+        tools.getChildAt(0).visibility=GONE
         addView(tools)
         searchButton = chip("⌕  بحث") { showSearch() }
         addView(searchButton)
         addView(dock)
+        addView(appLaunch, LayoutParams(-1,-1))
         setOnLongClickListener { showHomeMenu(); true }
         setOnDragListener { _, event -> handleDrag(event) }
-        controller.onChanged = { if (active) { rebuild(); refreshSearch?.invoke() } }
+        controller.onChanged = { rebuild(); refreshSearch?.invoke() }
+        controller.onIconsChanged = { refreshAppIcons(); refreshSearch?.invoke() }
+        // Prepare persisted page views while the PIN is visible, without showing home.
         visibility = GONE
     }
     private fun chip(value: String, click: () -> Unit): TextView = TextView(context).apply {
         text = value; textSize = 12f; gravity = Gravity.CENTER; setTextColor(ink)
         minimumHeight = dp(36); minimumWidth = dp(44); setPadding(dp(13), 0, dp(13), 0)
         background = android.graphics.drawable.GradientDrawable().apply {
-            cornerRadius = dp(24).toFloat(); setColor(0x315e6675); setStroke(dp(1).coerceAtLeast(1), 0x50ffffff)
+            cornerRadius = dp(24).toFloat(); orientation=android.graphics.drawable.GradientDrawable.Orientation.TL_BR
+            colors=intArrayOf(0x26ffffff,0x08ffffff,0x16ffffff); setStroke(dp(1).coerceAtLeast(1), 0x65ffffff)
         }
         setOnClickListener { click() }
     }
@@ -81,13 +90,13 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         if (ink == color) return
         ink = color; dots.setTextColor(color); searchButton.setTextColor(color)
         for (i in 0 until tools.childCount) (tools.getChildAt(i) as? TextView)?.setTextColor(color)
-        if (active) rebuild()
+        lastLayout=null; rebuild()
     }
     fun setActive(value: Boolean) {
         if (value == active) return
         active = value; controller.setVisible(value); removeCallbacks(tick)
-        if (value) { rebuild(); post(tick) }
-        else { closeSearch(); removeCallbacks(edgeScroll); edgeDirection = 0; dragId = null; dragRect = null; pager.stop() }
+        if (value) { appLaunch.cancel(); rebuild(); post(tick) }
+        else { cancelReveal(); appLaunch.cancel(); closeSearch(); removeCallbacks(edgeScroll); edgeDirection = 0; dragId = null; dragRect = null; pager.stop() }
     }
     fun resetHome() {
         closeSearch(); if (editing) setEditing(false); pager.showPage(0)
@@ -97,6 +106,67 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         if (editing) { setEditing(false); return true }
         if (pager.currentPage != 0) { pager.showPage(0); return true }
         return false
+    }
+    private fun workspaceItems(): List<View> {
+        val result=mutableListOf<View>()
+        for(p in 0 until pager.childCount) {
+            val page=pager.getChildAt(p) as ViewGroup
+            for(i in 0 until page.childCount) result.add(page.getChildAt(i))
+        }
+        for(i in 0 until dock.childCount) result.add(dock.getChildAt(i))
+        return result
+    }
+    private fun refreshAppIcons() {
+        val apps=controller.apps.associateBy { it.key }
+        val items=controller.layout.items.associateBy { it.id }
+        for(view in workspaceItems()) {
+            val item=items[view.tag] ?: continue
+            val wrapper=view as? ViewGroup ?: continue
+            if(item.kind=="app") {
+                val app=apps[item.target] ?: continue
+                val tile=wrapper.getChildAt(0) as? ViewGroup ?: continue
+                val image=tile.getChildAt(0) as? ImageView ?: continue
+                if(image.tag!==app.icon) { image.setImageDrawable(app.icon.constantState?.newDrawable()?.mutate()); image.tag=app.icon }
+                (wrapper.getChildAt(1) as? TextView)?.text=app.label
+                view.contentDescription=app.label+"؛ اضغط مطولًا للنقل"
+            }
+        }
+    }
+    private val reveal=Runnable {
+        if(active) {
+            val page=pager.getChildAt(pager.currentPage) as? ViewGroup
+            if(page!=null) for(i in 0 until page.childCount) {
+                val v=page.getChildAt(i); val item=controller.layout.items.find { it.id==v.tag }
+                val row=(item?.cell ?: 0)/4; val col=(item?.cell ?: 0)%4
+                v.animate().cancel(); v.alpha=0f; v.translationY=dp(38+row*3).toFloat(); v.scaleX=.88f; v.scaleY=.88f
+                v.animate().alpha(1f).translationY(0f).scaleX(1f).scaleY(1f)
+                    .setStartDelay((35+row*22+col*13).toLong()).setDuration(520L).setInterpolator(OvershootInterpolator(.48f)).start()
+            }
+            dock.alpha=0f; dock.translationY=dp(100).toFloat(); dock.scaleX=.88f; dock.scaleY=.88f
+            dock.animate().alpha(1f).translationY(0f).scaleX(1f).scaleY(1f).setStartDelay(0L).setDuration(640L).setInterpolator(OvershootInterpolator(.55f)).start()
+            dots.alpha=0f; dots.animate().alpha(1f).setStartDelay(230L).setDuration(280L).start()
+            searchButton.alpha=0f; searchButton.animate().alpha(1f).setStartDelay(180L).setDuration(300L).start()
+        }
+    }
+    fun revealFromUnlock() {
+        cancelReveal()
+        if(width>0 && pager.width>0) post(reveal) else revealPending=true
+    }
+    private fun cancelReveal() {
+        revealPending=false; removeCallbacks(reveal)
+        for(v in workspaceItems()+listOf(dock,dots,searchButton)) {
+            v.animate().cancel(); v.animate().setStartDelay(0L); v.alpha=1f; v.translationY=0f; v.scaleX=1f; v.scaleY=1f
+        }
+    }
+    private fun launchApp(key: String, source: View) {
+        if(!active || appLaunch.running) return
+        val local=IntArray(2); val root=IntArray(2)
+        val tile=if(source.tag is String && source is ViewGroup) source.getChildAt(0) ?: source else source
+        tile.getLocationInWindow(local); getLocationInWindow(root)
+        val left=(local[0]-root[0]).toFloat(); val top=(local[1]-root[1]).toFloat()
+        val bounds=RectF(left,top,left+tile.width,top+tile.height)
+        appLaunch.bringToFront()
+        appLaunch.start(bounds,controller.apps.find { it.key==key }?.icon) { controller.launch(key,source) }
     }
     fun refreshMedia() {
         if (!active) return
@@ -117,7 +187,11 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         fun refresh(v: View) { v.invalidate(); if (v is ViewGroup) for (i in 0 until v.childCount) refresh(v.getChildAt(i)) }
         if (active) { refresh(pager); dock.invalidate() }
     }
-    private fun setEditing(value: Boolean) { editing = value; tools.getChildAt(1).let { (it as TextView).text = if (value) "تم" else "تعديل" }; rebuild() }
+    private fun setEditing(value: Boolean) {
+        editing=value; tools.getChildAt(0).visibility=if(value) VISIBLE else GONE
+        (tools.getChildAt(1) as TextView).text=if(value) "تم" else "تعديل"
+        requestLayout()
+    }
     private fun ensurePages(count: Int) {
         val target = count.coerceIn(1, LauncherLayout.MAX_PAGES)
         while (pager.childCount < target) pager.addView(FrameLayout(context))
@@ -125,6 +199,10 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
     }
     private fun rebuild() {
         if (dragId != null) return
+        val snapshot=controller.layout.items.map { it.copy() }
+        if (lastLayout==snapshot && pager.childCount>0) { refreshAppIcons(); return }
+        lastLayout=snapshot
+        cancelReveal()
         ensurePages(controller.layout.pageCount)
         for (i in 0 until pager.childCount) (pager.getChildAt(i) as FrameLayout).removeAllViews()
         populateVisiblePages(); rebuildDock(); updateDots(); requestLayout()
@@ -156,14 +234,16 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         wrapper.tag = item.id; wrapper.clipChildren = false; wrapper.isClickable = true
         val app = controller.apps.find { it.key == item.target }
         if (item.kind == "app") {
-            val icon = HomeGlassFrame(context, backdrop, perf, shell, 19f)
+            val icon = HomeGlassFrame(context, backdrop, perf, shell, 20f)
             val image = ImageView(context).apply {
-                scaleType = ImageView.ScaleType.FIT_CENTER; setPadding(dp(8), dp(8), dp(8), dp(8))
-                setImageDrawable(app?.icon?.constantState?.newDrawable()?.mutate() ?: context.packageManager.defaultActivityIcon)
-                colorFilter = ColorMatrixColorFilter(ColorMatrix().apply { setSaturation(0.15f) })
+                scaleType = ImageView.ScaleType.FIT_CENTER; setPadding(dp(6), dp(6), dp(6), dp(6))
+                setImageDrawable(app?.icon?.constantState?.newDrawable()?.mutate())
+                tag=app?.icon
+                if(ink==Color.BLACK) setColorFilter(Color.BLACK,PorterDuff.Mode.SRC_IN)
+                setLayerType(View.LAYER_TYPE_NONE, null)
                 importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
             }
-            icon.addView(image, LayoutParams(-1, -1)); wrapper.addView(icon, LayoutParams(dp(60), dp(60), Gravity.TOP or Gravity.CENTER_HORIZONTAL))
+            icon.addView(image, LayoutParams(-1, -1)); wrapper.addView(icon, LayoutParams(dp(64), dp(64), Gravity.TOP or Gravity.CENTER_HORIZONTAL))
             val label = TextView(context).apply {
                 text = app?.label ?: item.target.substringBefore('/').substringAfterLast('.')
                 setTextColor(ink); textSize = 11f; maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
@@ -197,7 +277,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         wrapper.setOnClickListener {
             if (!active) return@setOnClickListener
             if (editing) showItemMenu(item) else when (item.kind) {
-                "app" -> controller.launch(item.target, wrapper)
+                "app" -> launchApp(item.target, wrapper)
                 "folder" -> showFolder(item)
                 "music" -> toggleMusic()
                 "calendar" -> try { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse("content://com.android.calendar/time/${System.currentTimeMillis()}"))) } catch (_: Exception) { notify("التاريخ الحالي معروض؛ لا يوجد تطبيق تقويم متاح") }
@@ -206,15 +286,15 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             }
         }
         wrapper.setOnLongClickListener {
-            editing = true; (tools.getChildAt(1) as TextView).text = "تم"
+            setEditing(true)
             dragId = item.id
             if (!wrapper.startDragAndDrop(ClipData.newPlainText("home-item", item.id), DragShadowBuilder(wrapper), item.id, 0)) dragId = null
             true
         }
         wrapper.setOnTouchListener { v, ev ->
             if (item.kind == "app" && !editing) when (ev.actionMasked) {
-                MotionEvent.ACTION_DOWN -> v.animate().scaleX(0.94f).scaleY(0.94f).setDuration(90L).start()
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> v.animate().scaleX(1f).scaleY(1f).setDuration(240L).setInterpolator(OvershootInterpolator(0.5f)).start()
+                MotionEvent.ACTION_DOWN -> v.animate().scaleX(0.94f).scaleY(0.94f).setStartDelay(0L).setDuration(90L).start()
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> v.animate().scaleX(1f).scaleY(1f).setStartDelay(0L).setDuration(240L).setInterpolator(OvershootInterpolator(0.5f)).start()
             }
             false
         }
@@ -302,7 +382,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                 (row.getChildAt(0) as ImageView).setImageDrawable(app.icon.constantState?.newDrawable()?.mutate() ?: app.icon)
                 (row.getChildAt(1) as TextView).text = app.label
                 row.getChildAt(2).setOnClickListener { controller.addApp(app, pager.currentPage) }
-                row.setOnClickListener { controller.launch(app.key, row); closeSearch() }
+                row.setOnClickListener { launchApp(app.key, row); closeSearch() }
                 row.setOnLongClickListener { controller.appInfo(app.key); true }
                 return row
             }
@@ -372,7 +452,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                     if (item.kind == "widget") findWidget(v)?.updateAppWidgetSize(Bundle(), (nw/d).toInt(), (nh/d).toInt(), (nw/d).toInt(), (nh/d).toInt())
                 }
                 if (item.kind in listOf("app", "folder")) {
-                    val icon = (v as ViewGroup).getChildAt(0); val size = minOf(dp(60), nw, nh - dp(20)).coerceAtLeast(dp(24))
+                    val icon = (v as ViewGroup).getChildAt(0); val size = minOf(dp(64), nw, nh - dp(20)).coerceAtLeast(dp(24))
                     val ilp = icon.layoutParams as FrameLayout.LayoutParams
                     if (ilp.width != size) { ilp.width = size; ilp.height = size; icon.layoutParams = ilp }
                 }
@@ -387,7 +467,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
     override fun onMeasure(w: Int, h: Int) {
         val width = MeasureSpec.getSize(w); val height = MeasureSpec.getSize(h)
         setMeasuredDimension(width, height)
-        val pageH = (height - topSafe - bottomSafe - dp(264)).coerceAtLeast(dp(120))
+        val pageH = (height - topSafe - bottomSafe - dp(236)).coerceAtLeast(dp(120))
         val pageW = (width - dp(24)).coerceAtLeast(1)
         // Assign grid geometry BEFORE the page's children are measured. Updating
         // LayoutParams after FrameLayout.onLayout otherwise leaves 1px first frames.
@@ -397,21 +477,23 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         tools.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.AT_MOST), MeasureSpec.makeMeasureSpec(dp(34), MeasureSpec.EXACTLY))
         dots.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(dp(22), MeasureSpec.EXACTLY))
         searchButton.measure(MeasureSpec.makeMeasureSpec(dp(112), MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(dp(32), MeasureSpec.EXACTLY))
+        appLaunch.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY))
         searchOverlay?.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY))
     }
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
-        pager.layout(dp(12), topSafe + dp(84), width - dp(12), topSafe + dp(84) + pager.measuredHeight)
+        pager.layout(dp(12), topSafe + dp(56), width - dp(12), topSafe + dp(56) + pager.measuredHeight)
         dock.layout(dp(16), height - bottomSafe - dp(104), width - dp(16), height - bottomSafe - dp(8))
         searchButton.layout((width - dp(112))/2, dock.top - dp(42), (width + dp(112))/2, dock.top - dp(10))
         dots.layout(0, searchButton.top - dp(23), width, searchButton.top - dp(1))
-        tools.layout(width - tools.measuredWidth - dp(12), topSafe + dp(49), width - dp(12), topSafe + dp(83))
+        tools.layout(width - tools.measuredWidth - dp(12), topSafe + dp(14), width - dp(12), topSafe + dp(48))
         for (i in 0 until dock.childCount) {
             val v = dock.getChildAt(i); val item = controller.layout.items.find { it.id == v.tag } ?: continue
             val cw = dock.width / 4; val size = minOf(dp(64), cw - dp(10))
             v.measure(MeasureSpec.makeMeasureSpec(size, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(size, MeasureSpec.EXACTLY))
             v.layout(item.cell * cw + (cw-size)/2, (dock.height-size)/2, item.cell*cw + (cw+size)/2, (dock.height+size)/2)
         }
-        layoutCells(); searchOverlay?.layout(0,0,width,height)
+        layoutCells(); appLaunch.layout(0,0,width,height); searchOverlay?.layout(0,0,width,height)
+        if(revealPending) { revealPending=false; post(reveal) }
     }
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
         // The fading home cannot launch an app after the screen has re-locked.
@@ -419,5 +501,6 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
     }
     override fun dispatchDraw(canvas: Canvas) { super.dispatchDraw(canvas); dragRect?.let { canvas.drawRoundRect(it, dp(18).toFloat(), dp(18).toFloat(), highlight) } }
     fun close() { setActive(false); removeCallbacks(tick); removeCallbacks(edgeScroll); pager.stop() }
-    override fun onDetachedFromWindow() { removeCallbacks(tick); removeCallbacks(edgeScroll); pager.stop(); super.onDetachedFromWindow() }
+    init { rebuild() }
+    override fun onDetachedFromWindow() { cancelReveal(); appLaunch.cancel(); removeCallbacks(tick); removeCallbacks(edgeScroll); pager.stop(); super.onDetachedFromWindow() }
 }

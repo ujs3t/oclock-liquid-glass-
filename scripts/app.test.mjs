@@ -1065,3 +1065,25 @@ test('native home is registered, lifecycle-bound and cannot bypass the PIN gate'
   assert.ok(controller.includes('result != Activity.RESULT_OK || id < 0 || returned != id'));
   assert.ok(controller.includes('role.createRequestRoleIntent(RoleManager.ROLE_HOME)'));
 });
+
+test('home optics are clear refractive glass with an explicit white inner rim on every API', () => {
+  const root = 'android/app/src/main/java/com/oclock/liquidglass/';
+  const glass = readFileSync(root+'LauncherGlassViews.kt','utf8');
+  const home = readFileSync(root+'LauncherHomeView.kt','utf8');
+  const controller = readFileSync(root+'LauncherController.kt','utf8');
+  const repository = readFileSync(root+'LauncherRepository.kt','utf8');
+  const main = readFileSync(root+'MainActivity.kt','utf8');
+  assert.ok(glass.includes('useBlurredBackdrop = false, crystalGlassMode = true, crystalBlur = 0f'));
+  assert.ok(glass.includes('for (i in 6 downTo 0)'));
+  assert.ok(!glass.includes('blurredBitmap') && !glass.includes('BlurMaskFilter'));
+  assert.ok(home.includes('fun revealFromUnlock()'));
+  assert.ok(home.includes('dock.translationY=dp(100)'));
+  assert.ok(home.includes('if (lastLayout==snapshot'));
+  assert.ok(home.includes('HomeAppLaunchView(context, backdrop)'));
+  assert.ok(repository.includes('home_glyphs_v2') && repository.includes('cachedCatalog()'));
+  assert.ok(repository.includes('LauncherIconStyler.create'));
+  assert.ok(controller.includes('refreshApps()\n    }\n    private fun invalidateApps'));
+  assert.ok(controller.includes('R.anim.home_app_enter'));
+  assert.ok(main.includes('homeView.revealFromUnlock()'));
+  assert.ok(main.includes('homeController.showIntroduction()'));
+});

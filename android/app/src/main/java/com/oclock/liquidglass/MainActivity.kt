@@ -1987,12 +1987,16 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
             val homeAlpha = (unlockedFrac * (1f - passcodeProgress) * (1f - anyEditStage) * (1f - ccFadeT)).coerceIn(0f, 1f)
             homeView.visibility = if (homeAlpha > 0.005f) View.VISIBLE else View.GONE
             homeView.alpha = homeAlpha
-            homeView.scaleX = 0.94f + 0.06f * unlockedFrac
-            homeView.scaleY = 0.94f + 0.06f * unlockedFrac
-            homeView.translationY = (1f - unlockedFrac) * 28f * dens
+            homeView.scaleX = 0.98f + 0.02f * unlockedFrac
+            homeView.scaleY = 0.98f + 0.02f * unlockedFrac
+            homeView.translationY = (1f - unlockedFrac) * 12f * dens
             if (homeAlpha > 0.005f && unlockAnim?.isRunning == true) homeView.refreshGlass()
         }
-        statusBar.alpha = (1f - ccFadeT).coerceIn(0f, 1f)
+        // Use the REAL system bars on home; avoid a second fake status row and gesture handle.
+        statusBar.alpha = ((1f - ccFadeT)*(1f-unlockedFrac)).coerceIn(0f, 1f)
+        statusBar.visibility=if(isUnlocked && unlockedFrac>.99f) View.INVISIBLE else View.VISIBLE
+        homeBar.alpha=1f-unlockedFrac
+        if(isUnlocked && !media.isPlaying() && !flashOn) island.visibility=View.INVISIBLE else island.visibility=View.VISIBLE
 
         backdrop.updateZoomOnly(phoneShell.width, phoneShell.height, wallZoom)
         if (clockContainer.alpha > 0.02f &&
@@ -2117,6 +2121,10 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
     private fun applyThemeColors(cols: AdaptiveColors) {
         currentColors = cols
         WallpaperInk.setTheme(cols)
+        WindowInsetsControllerCompat(window,window.decorView).apply {
+            isAppearanceLightStatusBars=cols.uiInk==Color.BLACK
+            isAppearanceLightNavigationBars=cols.uiInk==Color.BLACK
+        }
         if (::homeView.isInitialized) homeView.applyInk(cols.uiInk)
         clockView.colors = cols
         clockView.config = cfg
@@ -2650,7 +2658,10 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
     private fun setUnlocked(unlocked: Boolean) {
         if (isUnlocked == unlocked && unlockAnim?.isRunning != true) return
         isUnlocked = unlocked
-        if (::homeView.isInitialized) homeView.setActive(unlocked)
+        if (::homeView.isInitialized) {
+            homeView.setActive(unlocked)
+            if(unlocked) homeView.revealFromUnlock()
+        }
         if (unlocked && ::resizeOverlay.isInitialized && resizeOverlay.isOpen) {
             resizeOverlay.close()
         }
@@ -3866,9 +3877,16 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         }
     }
 
+    private val launcherIntro = Runnable {
+        if(!isFinishing && !isDestroyed && lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED) &&
+            !passcodeOverlay.isOpen && !editorSheet.isOpen) homeController.showIntroduction()
+    }
+
     override fun onResume() {
         super.onResume()
         if (::homeView.isInitialized) homeView.setActive(isUnlocked)
+        mainHandler.removeCallbacks(launcherIntro)
+        mainHandler.postDelayed(launcherIntro,650L)
         if (::appUpdates.isInitialized) appUpdates.resume()
         consumeUpdateNotificationIntent()
         updatePermissionRequest?.let { mainHandler.removeCallbacks(it) }
@@ -3904,6 +3922,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
 
     override fun onPause() {
         super.onPause()
+        mainHandler.removeCallbacks(launcherIntro)
         updatePermissionRequest?.let { mainHandler.removeCallbacks(it) }
         updatePermissionRequest = null
         if (::appUpdates.isInitialized) appUpdates.pause()

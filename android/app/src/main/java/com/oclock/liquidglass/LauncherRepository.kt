@@ -4,6 +4,10 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.graphics.drawable.Drawable
+import android.graphics.BitmapFactory
+import android.util.AtomicFile
+import java.io.File
+import java.security.MessageDigest
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -33,21 +37,47 @@ internal class LauncherRepository(private val context: Context) {
         }) }
         prefs.edit().putString("layout", array.toString()).apply()
     }
+    private val iconDir = File(context.cacheDir,"home_glyphs_v2").apply { mkdirs() }
+    private val indexFile get() = AtomicFile(File(iconDir,"catalog.json"))
+    fun cachedCatalog(): List<LaunchableApp> = try {
+        val entries=JSONArray(indexFile.openRead().bufferedReader().use { it.readText() })
+        (0 until minOf(entries.length(),1000)).mapNotNull { i -> runCatching {
+            val j=entries.getJSONObject(i); val file=j.getString("file")
+            require(file.matches(Regex("[a-f0-9]{64}\\.png")))
+            val bitmap=BitmapFactory.decodeFile(File(iconDir,file).path) ?: return@runCatching null
+            val component=ComponentName.unflattenFromString(j.getString("key")) ?: return@runCatching null
+            LaunchableApp(component,j.getString("label"),android.graphics.drawable.BitmapDrawable(context.resources,bitmap))
+        }.getOrNull() }
+    } catch (_: Exception) { emptyList() }
     @Suppress("DEPRECATION")
-    fun discover(): List<LaunchableApp> = context.packageManager.queryIntentActivities(
-        Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
-        .filter { it.activityInfo.packageName != context.packageName && it.activityInfo.exported }
-        .mapNotNull { info -> runCatching {
-            LaunchableApp(ComponentName(info.activityInfo.packageName, info.activityInfo.name),
-                info.loadLabel(context.packageManager).toString(), boundedIcon(info.loadIcon(context.packageManager)))
-        }.getOrNull() }.distinctBy { it.key }.sortedBy { it.label.lowercase() }
-
-    private fun boundedIcon(original: Drawable): Drawable {
-        val size = 160
-        val bitmap = android.graphics.Bitmap.createBitmap(size, size, android.graphics.Bitmap.Config.ARGB_8888)
-        original.setBounds(0, 0, size, size)
-        original.draw(android.graphics.Canvas(bitmap))
-        return android.graphics.drawable.BitmapDrawable(context.resources, bitmap)
+    fun discover(onBatch: ((List<LaunchableApp>) -> Unit)? = null, priority: Set<String> = emptySet()): List<LaunchableApp> {
+        val records=JSONArray(); val found=mutableListOf<LaunchableApp>(); val retained=mutableSetOf<String>()
+        val activities=context.packageManager.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER),0)
+            .filter { it.activityInfo.packageName!=context.packageName && it.activityInfo.exported }
+            .distinctBy { it.activityInfo.packageName+"/"+it.activityInfo.name }
+            .sortedBy { if(ComponentName(it.activityInfo.packageName,it.activityInfo.name).flattenToString() in priority) 0 else 1 }
+        for(info in activities) runCatching {
+            val component=ComponentName(info.activityInfo.packageName,info.activityInfo.name)
+            val stamp=info.activityInfo.applicationInfo.sourceDir?.let { File(it).lastModified() } ?: 0L
+            val key=component.flattenToString()
+            val hash=MessageDigest.getInstance("SHA-256").digest((key+stamp+"glass-v2").toByteArray()).joinToString("") { "%02x".format(it) }
+            val file=File(iconDir,"$hash.png"); retained.add(file.name)
+            val cached=if(file.exists()) BitmapFactory.decodeFile(file.path) else null
+            val icon=if(cached!=null) android.graphics.drawable.BitmapDrawable(context.resources,cached)
+                else LauncherIconStyler.create(context.resources,info.loadIcon(context.packageManager)).also { drawable ->
+                    runCatching { file.outputStream().use { drawable.bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG,100,it) } }
+                }
+            val label=info.loadLabel(context.packageManager).toString()
+            found.add(LaunchableApp(component,label,icon))
+            records.put(JSONObject().apply { put("key",key); put("label",label); put("file",file.name) })
+            if(found.size%12==0) onBatch?.invoke(found.toList())
+        }
+        val sorted=found.sortedBy { it.label.lowercase() }
+        var stream: java.io.FileOutputStream?=null
+        try { stream=indexFile.startWrite(); stream.write(records.toString().toByteArray()); indexFile.finishWrite(stream) }
+        catch (_: Exception) { stream?.let { indexFile.failWrite(it) } }
+        iconDir.listFiles()?.filter { it.extension=="png" && it.name !in retained }?.forEach { it.delete() }
+        return sorted
     }
     fun seed(layout: LauncherLayout, apps: List<LaunchableApp>) {
         if (!prefs.getBoolean("seeded", false)) {

@@ -255,3 +255,38 @@ verification. Actual HOME gestures, OEM task animations, remote widget behavior,
 frame pacing and screen-off/OS keyguard sequencing still need physical-device
 validation. No claim of universal bug-free behavior or replacement of protected
 Android system UI is made.
+
+## 1.5.1: optical and launch-path rework after device screenshot feedback
+
+- Home cards now use the sharp composited wallpaper with Snell refraction, zero
+  frosted-backdrop blend and no gray opaque fill. AGSL crystal optics on API 33+;
+  existing native C++ sharp refraction below 33. All versions draw a soft inset
+  white highlight plus a fine specular rim explicitly. Dock, tiles and built-in
+  widgets share this material; no RenderEffect blur or blur-only fallback.
+- Adaptive monochrome/foreground glyphs and legacy backplate extraction replace
+  desaturated square Android icons inside square tiles. This preserves installed
+  app artwork, not an invented Apple icon pack; complex legacy artwork is a tonal
+  interpretation, not a guarantee of perfect semantic logo segmentation.
+- App discovery starts during lock/PIN, prioritizes saved dock/first-page entries,
+  patches glyphs in batches, and stores a bounded PNG catalog in private cache.
+  APK timestamp invalidates stale glyphs. Warm resume reuses the view hierarchy
+  when the layout has not changed, rather than reinflating the home on every app
+  return. Cache is optional; corrupted/evicted entries regenerate off-main.
+- Unlock has a separate row-staggered upward icon reveal and a spring dock rising
+  from below. Animator callbacks are cancelled/reset on stop. App taps morph the
+  source icon into a wallpaper-backed full-window surface before explicit launch;
+  Android custom enter/exit transitions supplement it. Rapid duplicate requests,
+  failed launches, screen-off cancellation and multiwindow timeouts are bounded.
+  The destination app/OS still owns its actual first frame and task animation;
+  this cannot give an ordinary launcher privileged iOS/Quickstep remote control.
+- One-time introduction makes HOME/default selection discoverable without
+  bypassing PIN. Home menu is explicitly labelled OClock Home. Editing controls
+  are quiet outside edit mode. Real Android status/navigation bars are used on
+  home, rather than displaying duplicate fake status rows/gesture handles. The
+  existing lockscreen presentation and wallpaper-wide fixed ink choice remain.
+- Tests cover legacy mask holes, transparent glyph silhouettes, exactly-once
+  launch and screen-off cancellation, plus source wiring of preload/reveal and
+  non-blurred optics. Physical-device verification of OEM transition overrides,
+  renderer output and frame pacing remains required; passing CI is not a promise
+  that every device will have identical animations or that all legacy logos can
+  be perfectly converted automatically.
