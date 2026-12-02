@@ -16,6 +16,17 @@ import org.robolectric.annotation.Config
 @Config(sdk=[28], manifest=Config.NONE)
 @LooperMode(LooperMode.Mode.PAUSED)
 class HomeAppearanceTest {
+    @Test fun rimUsesPixelAreaCoverageInsteadOfAStairSteppedCenterSample() {
+        var different=0
+        for(y in 0..25) for(x in 0..25) {
+            val center=HomeInnerLight.alphaAt(x+.5f,y+.5f,64f,64f,18f,.65f)
+            val covered=HomeInnerLight.sampledAlpha(x+.5f,y+.5f,64f,64f,18f,1f)
+            assertTrue(covered in 0..240)
+            if(covered!=center) different++
+        }
+        assertTrue("Curved edge pixels must integrate subpixel coverage",different>10)
+        assertEquals(0,HomeInnerLight.sampledAlpha(32f,32f,64f,64f,18f,1f))
+    }
     @Test fun catalogReconciliationWaitsForWorkspaceTransactionToEnd() {
         val ac=Robolectric.buildActivity(Activity::class.java).setup(); val activity=ac.get()
         val repo=LauncherRepository(activity); repo.prefs.edit().clear().commit()

@@ -38,7 +38,7 @@ internal class LauncherRepository(private val context: Context) {
         }) }
         prefs.edit().putString("layout", array.toString()).apply()
     }
-    private val iconDir = File(context.cacheDir,"home_glyphs_v6").apply { mkdirs() }
+    private val iconDir = File(context.cacheDir,"home_glyphs_v7").apply { mkdirs() }
     private val indexFile get() = AtomicFile(File(iconDir,"catalog.json"))
     fun cachedCatalog(): List<LaunchableApp> = try {
         val entries=JSONArray(indexFile.openRead().bufferedReader().use { it.readText() })
@@ -64,7 +64,7 @@ internal class LauncherRepository(private val context: Context) {
             val component=ComponentName(info.activityInfo.packageName,info.activityInfo.name)
             val stamp=info.activityInfo.applicationInfo.sourceDir?.let { File(it).lastModified() } ?: 0L
             val key=component.flattenToString()
-            val hash=MessageDigest.getInstance("SHA-256").digest((key+stamp+"shortcut-light-v6").toByteArray()).joinToString("") { "%02x".format(it) }
+            val hash=MessageDigest.getInstance("SHA-256").digest((key+stamp+"smooth-distance-light-v7").toByteArray()).joinToString("") { "%02x".format(it) }
             val file=File(iconDir,"$hash.png"); val colorFile=File(iconDir,"${hash}_color.png")
             retained.add(file.name); retained.add(colorFile.name)
             val cached=if(file.exists()) BitmapFactory.decodeFile(file.path) else null
@@ -111,7 +111,8 @@ internal class LauncherRepository(private val context: Context) {
         // Only newly installed activities auto-appear. User-removed shortcuts stay removed.
         val known = prefs.getStringSet("known_apps", emptySet()) ?: emptySet()
         val first = !prefs.getBoolean("apps_seeded", false)
-        apps.forEach { app -> if ((first || app.key !in known) && layout.items.none { it.id == app.key }) layout.add(HomeItem(app.key, "app", app.key)) }
+        val folderMembers=layout.items.filter { it.kind=="folder" }.flatMap { it.target.split('\n') }.toSet()
+        apps.forEach { app -> if ((first || app.key !in known) && app.key !in folderMembers && layout.items.none { it.id == app.key }) layout.add(HomeItem(app.key, "app", app.key)) }
         if (apps.isNotEmpty()) {
             val available = apps.map { it.key }.toSet()
             layout.items.removeAll { it.kind == "app" && it.target !in available }

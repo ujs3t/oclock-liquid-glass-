@@ -31,8 +31,36 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
     private var resizeDelta=0f to 0f
     private var pendingResizeCommit: List<HomeItem>?=null
     private var glassOverlay: FrameLayout?=null
+    private var appearanceRefresh: (() -> Unit)?=null
     private var dragSession: HomeDragSession?=null
     private var dragCommitted=false
+    private val folderDwell=HomeFolderDwell()
+    private var hoverCell:Pair<Int,Int>?=null
+    private val folderHover=Runnable {
+        val session=dragSession
+        val point=lastDragPoint
+        if(session!=null && point!=null && active && !pager.isMoving && folderDwell.ready(android.os.SystemClock.uptimeMillis())) {
+            val target=dropTarget(session.draggedItem,point.first,point.second)
+            val candidate=session.folderCandidate(target.first,target.second)
+            if(candidate!=null && candidate.id==folderDwell.targetId && inFolderCenter(target,point.first,point.second)) {
+                session.previewFolder(candidate.id,"folder:${java.util.UUID.randomUUID()}")?.let { result ->
+                    applyEditLayout(result)
+                    workspaceItems().firstOrNull { it.tag==session.groupedFolderId }?.apply {
+                        scaleX=.84f; scaleY=.84f; alpha=.65f
+                        animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(320L).setInterpolator(OvershootInterpolator(.6f)).start()
+                    }
+                    performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                }
+            }
+        }
+    }
+    private val reorderHover=Runnable {
+        val session=dragSession; val point=lastDragPoint
+        if(session!=null && point!=null && !pager.isMoving && session.groupedFolderId==null && folderDwell.targetId==null) {
+            val target=dropTarget(session.draggedItem,point.first,point.second)
+            if(target==hoverCell) session.preview(target.first,target.second)?.let { applyEditLayout(it) }
+        }
+    }
     private var lastDragPoint: Pair<Float,Float>?=null
     private var edgeDirection = 0
     private val settled = Runnable {
@@ -57,6 +85,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             if (dragId == null || edgeDirection == 0 || !active) return
             val next = pager.currentPage + edgeDirection
             if (next in 0 until LauncherLayout.MAX_PAGES) {
+                clearFolderHover(true)
                 ensurePages(maxOf(controller.layout.pageCount, next + 1)); pager.showPage(next)
             }
             if(controller.layout.items.find { it.id==dragId }?.kind in listOf("app","folder")) postDelayed(this,850L)
@@ -83,11 +112,11 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         setOnLongClickListener { showHomeMenu(); true }
         setOnDragListener { _, event -> handleDrag(event) }
         pager.onSettled = { removeCallbacks(settled); post(settled) }
-        controller.onChanged = { if(resizeSession==null) rebuild(); refreshSearch?.invoke() }
+        controller.onChanged = { if(resizeSession==null) rebuild(); refreshSearch?.invoke(); appearanceRefresh?.invoke() }
         controller.onChooseWidget={ showProviderGallery() }
-        controller.onIconsChanged = { refreshAppIcons(); refreshSearch?.invoke() }
+        controller.onIconsChanged = { refreshAppIcons(); refreshSearch?.invoke(); appearanceRefresh?.invoke() }
         controller.onAppearanceChanged = {
-            finishWidgetResize(false); closeGlassSheet(); cancelReveal(); lastLayout=null; rebuild(); refreshSearch?.invoke()
+            finishWidgetResize(false); cancelReveal(); lastLayout=null; rebuild(); refreshSearch?.invoke(); appearanceRefresh?.invoke()
         }
         // Prepare persisted page views while the PIN is visible, without showing home.
         visibility = GONE
@@ -356,31 +385,92 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             }.setNegativeButton("إلغاء", null).show()
     }
     private fun showHomeMenu() {
-        AlertDialog.Builder(context).setTitle("الشاشة الرئيسية الزجاجية")
-            .setItems(arrayOf("إضافة ويدجت", "ترتيب الأيقونات", "تطبيقات الجهاز والبحث", "تعيين كشاشة رئيسية", "تخصيص الخلفية والقفل", "قفل واجهة OClock", "مظهر الأيقونات • داكن / ألوان أصلية", "إنشاء مجلد تطبيقات زجاجي")) { _, index ->
-                when (index) { 0 -> showAddMenu(); 1 -> setEditing(true); 2 -> showSearch(); 3 -> controller.requestDefaultHome(); 4 -> customize(); 5 -> lock(); 6 -> showAppearanceMenu(); 7 -> showFolderPicker() }
-            }.setNegativeButton("رجوع", null).show()
+        val body=openGlassSheet("إعدادات الشاشة الرئيسية")
+        val scroll=ScrollView(context); val list=LinearLayout(context).apply { orientation=LinearLayout.VERTICAL }
+        val options=listOf<Pair<String,()->Unit>>(
+            "◐  مظهر الأيقونات" to { showAppearanceMenu() },
+            "▦  إضافة ويدجت" to { showWidgetGallery() },
+            "▧  إنشاء مجلد زجاجي" to { showFolderPicker() },
+            "↔  ترتيب الأيقونات" to { closeGlassSheet(); setEditing(true) },
+            "⌕  تطبيقات الجهاز والبحث" to { closeGlassSheet(); showSearch() },
+            "⌂  تعيين كشاشة رئيسية" to { closeGlassSheet(); controller.requestDefaultHome() },
+            "◈  تخصيص الخلفية والقفل" to { closeGlassSheet(); customize() },
+            "▣  قفل واجهة OClock" to { closeGlassSheet(); lock() })
+        options.forEach { (label,action) ->
+            list.addView(sheetButton(label,action),LinearLayout.LayoutParams(-1,dp(58)).apply { bottomMargin=dp(10) })
+        }
+        scroll.addView(list); body.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
     }
     private fun showAppearanceMenu() {
-        val modes=arrayOf("داكن • شعار أبيض وخلفية داكنة", "ألوان أصلية • بدون خلفية إضافية")
-        AlertDialog.Builder(context).setTitle("مظهر الأيقونات • الدّوك والمجلدات زجاجية")
-            .setSingleChoiceItems(modes,controller.iconMode.ordinal) { dialog,index ->
-                controller.setIconMode(HomeIconMode.entries[index]); dialog.dismiss()
-            }.setNegativeButton("رجوع",null).show()
+        val body=openGlassSheet("مظهر الأيقونات")
+        body.addView(TextView(context).apply {
+            text="معاينة مباشرة • يُحفظ اختيارك تلقائيًا\nالأيقونات ثابتة، والدّوك والمجلدات زجاجية"
+            textSize=14f; setTextColor(Color.WHITE); setShadowLayer(3*d,0f,d,Color.BLACK)
+        },LinearLayout.LayoutParams(-1,dp(64)))
+        val scroll=ScrollView(context); val list=LinearLayout(context).apply { orientation=LinearLayout.VERTICAL }
+        val indicators=mutableMapOf<HomeIconMode,TextView>()
+        val cards=mutableMapOf<HomeIconMode,View>()
+        val images=mutableMapOf<HomeIconMode,List<ImageView>>()
+        HomeIconMode.entries.forEach { mode ->
+            val card=HomeGlassFrame(context,backdrop,perf,shell,24f)
+            val column=LinearLayout(context).apply { orientation=LinearLayout.VERTICAL; setPadding(dp(16),dp(12),dp(16),dp(12)); setBackgroundColor(0x33000000) }
+            val title=TextView(context).apply { textSize=17f; setTextColor(Color.WHITE); setShadowLayer(3*d,0f,d,Color.BLACK) }
+            indicators[mode]=title; cards[mode]=card
+            column.addView(title,LinearLayout.LayoutParams(-1,dp(40)))
+            val row=LinearLayout(context).apply { gravity=Gravity.CENTER; importantForAccessibility=IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS }
+            images[mode]=(0..2).map {
+                val tile=HomeSurfaceFrame(context,18f,mode==HomeIconMode.DARK)
+                val image=ImageView(context).apply { scaleType=ImageView.ScaleType.FIT_CENTER; val pad=if(mode==HomeIconMode.DARK) dp(7) else 0; setPadding(pad,pad,pad,pad) }
+                tile.addView(image,LayoutParams(-1,-1))
+                row.addView(tile,LinearLayout.LayoutParams(dp(64),dp(64)).apply { setMargins(dp(7),dp(5),dp(7),dp(5)) })
+                image
+            }
+            column.addView(row,LinearLayout.LayoutParams(-1,dp(80)))
+            card.addView(column,LayoutParams(-1,-1)); card.isFocusable=true
+            card.setOnClickListener { controller.setIconMode(mode) }
+            list.addView(card,LinearLayout.LayoutParams(-1,dp(150)).apply { bottomMargin=dp(16) })
+        }
+        scroll.addView(list); body.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
+        var shown:HomeIconMode?=null
+        appearanceRefresh={
+            val changed=shown!=null && shown!=controller.iconMode
+            HomeIconMode.entries.forEach { mode ->
+                val selected=controller.iconMode==mode
+                val label=if(mode==HomeIconMode.DARK) "داكن • شعار أبيض" else "ألوان أصلية • بدون خلفية إضافية"
+                indicators.getValue(mode).text=if(selected) "✓  $label" else "○  $label"
+                cards.getValue(mode).apply {
+                    isSelected=selected; contentDescription="$label؛ ${if(selected) "محدد" else "غير محدد"}"
+                    if(changed) {
+                        animate().cancel(); alpha=.70f; scaleX=.96f; scaleY=.96f
+                        animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(320L).setInterpolator(OvershootInterpolator(.5f)).start()
+                    }
+                }
+                images.getValue(mode).forEachIndexed { index,image ->
+                    val icon=controller.apps.getOrNull(index)?.iconFor(mode)
+                    if(image.tag!==icon) { image.setImageDrawable(icon?.constantState?.newDrawable()); image.tag=icon }
+                }
+            }
+            shown=controller.iconMode
+        }
+        appearanceRefresh?.invoke()
     }
     private fun showAddMenu() { showWidgetGallery() }
-    private fun closeGlassSheet() {
+    private fun closeGlassSheet(animated:Boolean=false) {
+        appearanceRefresh=null
         val overlay=glassOverlay ?: return
-        glassOverlay=null; overlay.animate().cancel(); removeView(overlay)
+        glassOverlay=null; overlay.animate().cancel()
+        if(animated) {
+            overlay.animate().alpha(0f).translationY(dp(28).toFloat()).setDuration(180L).withEndAction { removeView(overlay) }.start()
+        } else removeView(overlay)
     }
     private fun openGlassSheet(title:String): LinearLayout {
         closeGlassSheet(); closeSearch()
-        val overlay=FrameLayout(context).apply { isClickable=true; setBackgroundColor(0x55000000); setOnClickListener { closeGlassSheet() } }
+        val overlay=FrameLayout(context).apply { isClickable=true; setBackgroundColor(0x55000000); setOnClickListener { closeGlassSheet(true) } }
         val panel=HomeGlassFrame(context,backdrop,perf,shell,30f).apply { isClickable=true }
         val body=LinearLayout(context).apply { orientation=LinearLayout.VERTICAL; setPadding(dp(16),dp(16),dp(16),dp(16)); setBackgroundColor(0x33000000) }
         val header=LinearLayout(context).apply { gravity=Gravity.CENTER_VERTICAL }
         header.addView(TextView(context).apply { text=title; textSize=21f; setTextColor(Color.WHITE); setShadowLayer(3*d,0f,d,Color.BLACK) },LinearLayout.LayoutParams(0,dp(52),1f))
-        header.addView(chip("تم") { closeGlassSheet() }.apply { setTextColor(Color.WHITE) })
+        header.addView(chip("تم") { closeGlassSheet(true) }.apply { setTextColor(Color.WHITE) })
         body.addView(header); panel.addView(body,LayoutParams(-1,-1))
         overlay.addView(panel,LayoutParams(-1,-1).apply { setMargins(dp(12),topSafe+dp(58),dp(12),bottomSafe+dp(14)) })
         glassOverlay=overlay; addView(overlay,LayoutParams(-1,-1))
@@ -539,11 +629,44 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             removeView(view)
         }; searchOverlay = null; refreshSearch = null
     }
-    private fun previewDrag(x:Float,y:Float) {
+    private fun clearFolderHover(restore:Boolean) {
+        removeCallbacks(folderHover); removeCallbacks(reorderHover); folderDwell.clear(); hoverCell=null
+        if(restore) dragSession?.clearFolderPreview()?.let { applyEditLayout(it) }
+    }
+    private fun inFolderCenter(target:Pair<Int,Int>,x:Float,y:Float):Boolean {
+        val cw=if(target.first==-1) dock.width/4f else pager.width/4f
+        val ch=if(target.first==-1) dock.height.toFloat() else pager.height/6f
+        val left=if(target.first==-1) dock.left+target.second*cw else pager.left+target.second%4*cw
+        val top=if(target.first==-1) dock.top.toFloat() else pager.top+target.second/4*ch
+        return kotlin.math.abs(x-(left+cw/2))<cw*.28f && kotlin.math.abs(y-(top+ch/2))<ch*.30f
+    }
+    private fun previewDrag(x:Float,y:Float,dropping:Boolean=false) {
         val session=dragSession ?: return
-        val item=controller.layout.items.find { it.id==session.id } ?: return
+        val item=session.draggedItem
         val target=dropTarget(item,x,y)
-        session.preview(target.first,target.second)?.let { applyEditLayout(it) }
+        val grouped=controller.layout.items.firstOrNull { it.id==session.groupedFolderId }
+        if(grouped!=null) {
+            if(target==(grouped.page to grouped.cell) && inFolderCenter(target,x,y)) return
+            clearFolderHover(true)
+        }
+        val candidate=session.folderCandidate(target.first,target.second)
+        if(!dropping && candidate!=null) {
+            if(inFolderCenter(target,x,y)) {
+                removeCallbacks(reorderHover)
+                val old=folderDwell.targetId
+                val remaining=folderDwell.enter(candidate.id,android.os.SystemClock.uptimeMillis())
+                if(old!=candidate.id) { removeCallbacks(folderHover); postDelayed(folderHover,remaining) }
+                hoverCell=target
+            } else {
+                val wasCenter=folderDwell.targetId!=null
+                removeCallbacks(folderHover); folderDwell.clear()
+                if(hoverCell!=target || wasCenter) { removeCallbacks(reorderHover); postDelayed(reorderHover,140L) }
+                hoverCell=target
+            }
+        } else {
+            clearFolderHover(false)
+            session.preview(target.first,target.second)?.let { applyEditLayout(it) }
+        }
         val cellW=pager.width/4f; val cellH=pager.height/6f
         dragRect=if(target.first==-1) RectF(dock.left+dock.width/4f*target.second,dock.top.toFloat(),dock.left+dock.width/4f*(target.second+1),dock.bottom.toFloat())
             else RectF(pager.left+target.second%4*cellW,pager.top+target.second/4*cellH,
@@ -552,6 +675,8 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
     }
     private fun finishDrag(commit:Boolean) {
         val session=dragSession ?: return
+        val folderId=if(commit) session.groupedFolderId else null
+        clearFolderHover(false)
         if(!commit) applyEditLayout(session.baseline)
         workspaceItems().forEach { it.alpha=1f }
         dragId=null; dragSession=null; dragRect=null; lastDragPoint=null; dragCommitted=false
@@ -560,6 +685,10 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         controller.endWorkspaceEdit()
         if(commit) controller.persist()
         populateVisiblePages(); requestLayout(); invalidate()
+        if(folderId!=null) {
+            setEditing(false)
+            controller.layout.items.firstOrNull { it.id==folderId }?.let { folder -> if(active) showFolder(folder) }
+        }
     }
     private fun handleDrag(event: DragEvent): Boolean {
         if(!active) return false
@@ -573,10 +702,11 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             }
             DragEvent.ACTION_DROP -> {
                 if(dragSession==null) return false
-                previewDrag(event.x,event.y)
+                previewDrag(event.x,event.y,true)
                 dragCommitted=true
                 return true
             }
+            DragEvent.ACTION_DRAG_EXITED -> { clearFolderHover(true); lastDragPoint=null; edgeDirection=0; removeCallbacks(edgeScroll); dragRect=null; invalidate() }
             DragEvent.ACTION_DRAG_ENDED -> finishDrag(dragCommitted && event.result)
         }
         return true
@@ -600,6 +730,8 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
     private fun applyEditLayout(result: List<HomeItem>) {
         val views=workspaceItems().associateBy { it.tag }
         reflowMotion.capture(views.values.filter { it.tag!=resizeSession?.id })
+        val retained=result.map { it.id }.toSet()
+        views.filterKeys { it !in retained }.values.forEach { it.animate().cancel(); (it.parent as? ViewGroup)?.removeView(it) }
         controller.layout.items.clear(); controller.layout.items.addAll(result.map { it.copy() })
         ensurePages(controller.layout.pageCount)
         for(item in controller.layout.items) {

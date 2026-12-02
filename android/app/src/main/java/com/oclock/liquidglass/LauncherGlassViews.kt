@@ -87,12 +87,13 @@ internal object ShortcutInnerLight {
     const val THICKNESS=.28f
     const val ANGLE=36f
     const val FADE=.78f
+    private val dirX=cos(Math.toRadians(ANGLE.toDouble())).toFloat()
+    private val dirY=sin(Math.toRadians(ANGLE.toDouble())).toFloat()
     fun alpha(depth:Float,nx:Float,ny:Float,density:Float):Float {
         if(depth<=0f) return 0f
         val limit=(THICKNESS*4.8f+.45f)*density
         if(depth>=limit) return 0f
-        val rad=Math.toRadians(ANGLE.toDouble())
-        val k=abs(nx*cos(rad).toFloat()+ny*sin(rad).toFloat())
+        val k=abs(nx*dirX+ny*dirY)
         val lit=((k-.24f)/.76f).coerceIn(0f,1f).pow(1.75f)
         val directional=(1f-FADE)+FADE*lit
         return (directional*(1-depth/limit).pow(2.1f)*OPACITY*.96f).coerceIn(0f,.94f)
@@ -117,14 +118,33 @@ internal object HomeInnerLight {
         val corner=((1-u)*(1-v)+u*v).pow(.7f)
         return (ShortcutInnerLight.alpha(depth,nx,ny,softness/.65f)*corner*255).roundToInt().coerceIn(0,240)
     }
+    /** Pixel-area integration (2x2 RGSS); never widens the fixed optical light profile. */
+    fun sampledAlpha(x:Float,y:Float,w:Float,h:Float,r:Float,density:Float,footprint:Float=1f):Int {
+        var sum=0
+        sum+=alphaAt(x-.375f*footprint,y-.125f*footprint,w,h,r,.65f*density)
+        sum+=alphaAt(x+.125f*footprint,y-.375f*footprint,w,h,r,.65f*density)
+        sum+=alphaAt(x+.375f*footprint,y+.125f*footprint,w,h,r,.65f*density)
+        sum+=alphaAt(x-.125f*footprint,y+.375f*footprint,w,h,r,.65f*density)
+        return (sum/4f).roundToInt()
+    }
+    private fun nearEdge(x:Float,y:Float,w:Float,h:Float,radius:Float,span:Float):Boolean {
+        val r=min(radius,min(w,h)*.5f)
+        val qx=abs(x-w*.5f)-w*.5f+r; val qy=abs(y-h*.5f)-h*.5f+r
+        val ex=max(qx,0f); val ey=max(qy,0f)
+        val depth=-(sqrt(ex*ex+ey*ey)+min(max(qx,qy),0f)-r)
+        return depth>=-span && depth<=span
+    }
     fun bitmap(width:Int,height:Int,r:Float,density:Float): Bitmap? {
         if(width<=0 || height<=0) return null
         val key="$width:$height:${r.roundToInt()}:${(density*100).roundToInt()}"
         cache.get(key)?.let { return it }
         val scale=min(1f,512f/max(width,height)); val w=max(1,(width*scale).roundToInt()); val h=max(1,(height*scale).roundToInt())
         val pixels=IntArray(w*h)
+        val span=(ShortcutInnerLight.THICKNESS*4.8f+.45f)*density+1f/scale
         for(y in 0 until h) for(x in 0 until w) {
-            val a=alphaAt((x+.5f)/scale,(y+.5f)/scale,width.toFloat(),height.toFloat(),r,.65f*density)
+            val px=(x+.5f)/scale; val py=(y+.5f)/scale
+            val a=if(nearEdge(px,py,width.toFloat(),height.toFloat(),r,span))
+                sampledAlpha(px,py,width.toFloat(),height.toFloat(),r,density,1f/scale) else 0
             pixels[y*w+x]=(a shl 24) or 0x00ffffff
         }
         return Bitmap.createBitmap(pixels,w,h,Bitmap.Config.ARGB_8888).also { cache.put(key,it) }

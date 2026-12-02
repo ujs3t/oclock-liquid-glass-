@@ -1088,7 +1088,7 @@ test('home optics use a single sharp sample and soft directional inner light wit
   assert.ok(home.includes('dock.translationY=dp(100)'));
   assert.ok(home.includes('if (lastLayout==snapshot'));
   assert.ok(!home.includes('HomeAppLaunchView'));
-  assert.ok(repository.includes('home_glyphs_v6') && repository.includes('cachedCatalog()'));
+  assert.ok(repository.includes('home_glyphs_v7') && repository.includes('cachedCatalog()'));
   assert.ok(repository.includes('LauncherIconStyler.create'));
   assert.ok(controller.includes('refreshApps()\n    }\n    private fun invalidateApps'));
   assert.ok(!controller.includes('makeCustomAnimation'));
@@ -1132,7 +1132,7 @@ test('live home editing previews on LOCATION/MOVE and leaves app launch transiti
   assert.match(controller,/activity.startActivity\(intent\)/);
   assert.match(icon,/const val SIZE = 192/);
   assert.match(icon,/roundedSquare\(bitmap\)/);
-  assert.match(glass,/r,\.65f\*density/);
+  assert.match(glass,/sampledAlpha\(px,py/);
 });
 
 test('spring resizing reserves space without page overflow and exposes glass folders, gallery and system uninstall', () => {
@@ -1155,4 +1155,21 @@ test('spring resizing reserves space without page overflow and exposes glass fol
   assert.match(lock,/clockInnerThick = ShortcutInnerLight.THICKNESS/);
   assert.match(glass,/ShortcutInnerLight.alpha\(depth,nx,ny/);
   assert.match(glass,/18.0\*density/);
+});
+
+test('folder dwell preview is reversible and appearance settings stay in an animated glass sheet', () => {
+  const root='android/app/src/main/java/com/oclock/liquidglass/';
+  const home=readFileSync(root+'LauncherHomeView.kt','utf8');
+  const session=readFileSync(root+'HomeDragSession.kt','utf8');
+  const glass=readFileSync(root+'LauncherGlassViews.kt','utf8');
+  const icon=readFileSync(root+'LauncherIconStyler.kt','utf8');
+  const appearance=home.slice(home.indexOf('private fun showAppearanceMenu()'),home.indexOf('private fun showAddMenu()'));
+  assert.match(appearance,/openGlassSheet/); assert.match(appearance,/HomeSurfaceFrame/);
+  assert.match(appearance,/OvershootInterpolator/); assert.doesNotMatch(appearance,/AlertDialog/);
+  assert.match(home,/HomeFolderDwell\(\)/); assert.match(home,/session.previewFolder/);
+  assert.match(home,/DragEvent.ACTION_DRAG_EXITED/);
+  assert.match(session,/beforeFolder/); assert.match(session,/fun clearFolderPreview/);
+  assert.match(home,/views.filterKeys \{ it !in retained \}/);
+  assert.match(glass,/sampledAlpha/); assert.match(glass,/Pixel-area integration/);
+  assert.match(icon,/distance=FloatArray/);
 });

@@ -14,6 +14,18 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk=[28], manifest = Config.NONE)
 class LauncherRepositoryTest {
+    @Test fun initialCatalogSeedDoesNotRecreateStandaloneShortcutsForFolderMembers() {
+        val ac=Robolectric.buildActivity(Activity::class.java).setup(); val activity=ac.get()
+        try {
+            val repo=LauncherRepository(activity); repo.prefs.edit().clear().commit()
+            val a=LaunchableApp(ComponentName("pkg","A"),"A",ColorDrawable(Color.WHITE))
+            val b=LaunchableApp(ComponentName("pkg","B"),"B",ColorDrawable(Color.WHITE))
+            val layout=LauncherLayout(mutableListOf(HomeItem("f","folder",a.key+"\n"+b.key)))
+            repo.seed(layout,listOf(a,b))
+            assertNotNull(layout.items.find { it.id=="f" })
+            assertFalse(layout.items.any { it.kind=="app" && it.target in setOf(a.key,b.key) })
+        } finally { ac.pause().stop().destroy() }
+    }
     @Test fun roundTripRetainsPagesDockFoldersSpansAndWidgetIds() {
         val controller=Robolectric.buildActivity(Activity::class.java).setup(); val activity=controller.get()
         try {

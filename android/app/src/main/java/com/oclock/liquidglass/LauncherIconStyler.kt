@@ -62,24 +62,44 @@ internal object LauncherIconStyler {
     }
     fun originalWithInnerLight(pixels: IntArray,w:Int,h:Int): IntArray {
         require(w>0 && h>0 && pixels.size==w*h)
-        fun alpha(x:Int,y:Int): Float = if(x in 0 until w && y in 0 until h) Color.alpha(pixels[y*w+x])/255f else 0f
+        // Subpixel-seeded 8-connected distance field. Smooth normals follow curved artwork,
+        // unlike four independent axis scans which made diagonal highlights look stepped.
+        val distance=FloatArray(pixels.size) { i ->
+            val a=Color.alpha(pixels[i])/255f
+            if(a==0f) 0f else if(a<1f) .5f+a*.5f else min(min(i%w+.5f,w-i%w-.5f),min(i/w+.5f,h-i/w-.5f))
+        }
+        val diagonal=1.41421356f
+        for(y in 0 until h) for(x in 0 until w) {
+            val i=y*w+x; var d=distance[i]
+            if(x>0) d=min(d,distance[i-1]+1f)
+            if(y>0) {
+                d=min(d,distance[i-w]+1f)
+                if(x>0) d=min(d,distance[i-w-1]+diagonal)
+                if(x+1<w) d=min(d,distance[i-w+1]+diagonal)
+            }
+            distance[i]=d
+        }
+        for(y in h-1 downTo 0) for(x in w-1 downTo 0) {
+            val i=y*w+x; var d=distance[i]
+            if(x+1<w) d=min(d,distance[i+1]+1f)
+            if(y+1<h) {
+                d=min(d,distance[i+w]+1f)
+                if(x>0) d=min(d,distance[i+w-1]+diagonal)
+                if(x+1<w) d=min(d,distance[i+w+1]+diagonal)
+            }
+            distance[i]=d
+        }
+        val density=w/64f
+        val limit=(ShortcutInnerLight.THICKNESS*4.8f+.45f)*density
+        fun field(x:Int,y:Int)=if(x in 0 until w && y in 0 until h) distance[y*w+x] else 0f
         return IntArray(pixels.size) { i ->
-            val x=i%w; val y=i/w; val color=pixels[i]; val a=alpha(x,y)
-            if(a==0f) color else {
-                val reach=max(2,(w/64f*1.8f).toInt())
-                var blend=0f
-                if(alpha(x-reach,y)<a || alpha(x+reach,y)<a || alpha(x,y-reach)<a || alpha(x,y+reach)<a) {
-                    for(step in 1..reach) {
-                        val depth=(step-.5f)
-                        val densities=w/64f
-                        blend=max(blend,ShortcutInnerLight.alpha(depth,-1f,0f,densities)*(a-alpha(x-step,y)).coerceAtLeast(0f))
-                        blend=max(blend,ShortcutInnerLight.alpha(depth,1f,0f,densities)*(a-alpha(x+step,y)).coerceAtLeast(0f))
-                        blend=max(blend,ShortcutInnerLight.alpha(depth,0f,-1f,densities)*(a-alpha(x,y-step)).coerceAtLeast(0f))
-                        blend=max(blend,ShortcutInnerLight.alpha(depth,0f,1f,densities)*(a-alpha(x,y+step)).coerceAtLeast(0f))
-                    }
-                }
+            val color=pixels[i]; val x=i%w; val y=i/w
+            if(Color.alpha(color)==0 || distance[i]-.5f>=limit) color else {
+                val nx=field(x-1,y)-field(x+1,y); val ny=field(x,y-1)-field(x,y+1)
+                val length=kotlin.math.sqrt(nx*nx+ny*ny).coerceAtLeast(.001f)
+                val depth=(distance[i]-.5f).coerceAtLeast(.08f)
                 val u=(x+.5f)/w; val v=(y+.5f)/h
-                blend*=((1-u)*(1-v)+u*v)
+                val blend=ShortcutInnerLight.alpha(depth,nx/length,ny/length,density)*((1-u)*(1-v)+u*v)
                 fun channel(c:Int)=(c+(255-c)*blend).toInt().coerceIn(0,255)
                 Color.argb(Color.alpha(color),channel(Color.red(color)),channel(Color.green(color)),channel(Color.blue(color)))
             }
