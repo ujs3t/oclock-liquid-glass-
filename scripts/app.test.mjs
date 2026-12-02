@@ -1023,3 +1023,43 @@ test('AndroidX activity routes back via its lifecycle dispatcher and volume via 
   assert.ok(!main.includes('super.dispatchKeyEvent'));
   assert.ok(!main.includes('override fun onBackPressed()'));
 });
+
+
+test('PIN setup is not reset by a zero animation frame and opens only after the editor closes', () => {
+  const root = 'android/app/src/main/java/com/oclock/liquidglass/';
+  const pin = readFileSync(root+'PasscodeOverlayView.kt','utf8');
+  const frame = pin.slice(pin.indexOf('private fun applyProgressFrame'), pin.indexOf('fun setInteractiveProgress'));
+  assert.ok(!frame.includes('resetToClosedState'));
+  assert.ok(frame.includes('if (mode == Mode.UNLOCK) prepareUnlockSession()'));
+  assert.ok(pin.includes('setupSession.submit(code) == PinSetupSession.Outcome.SAVED'));
+  const open = pin.slice(pin.indexOf('fun openAnimated'), pin.indexOf('fun closeAnimated'));
+  assert.ok(open.includes('anim?.start()'));
+  const main = readFileSync(root+'MainActivity.kt','utf8');
+  const change = main.slice(main.indexOf('override fun onChangePasscodePin'), main.indexOf('override fun onPickAudio'));
+  assert.ok(change.includes('editorSheet.close(afterClose ='));
+  assert.ok(!change.includes('160L'));
+  const state = readFileSync(root+'AppState.kt','utf8');
+  assert.ok(state.includes('put("passcodePin", cfg.passcodePin)'));
+});
+
+test('new releases produce permission-gated deduplicated OS notices and a safe app-only tap', () => {
+  const root = 'android/app/src/main/java/com/oclock/liquidglass/';
+  const notifications = readFileSync(root+'AppUpdateNotifications.kt','utf8');
+  for (const guard of ['POST_NOTIFICATIONS', 'areNotificationsEnabled()', 'IMPORTANCE_NONE',
+    'AppUpdatePolicy.shouldNotify', 'PendingIntent.FLAG_IMMUTABLE', 'MainActivity::class.java',
+    'ACTION_SHOW_UPDATE', 'last_notified_code', 'manager.notify(NOTIFICATION_ID, notification)']) {
+    assert.ok(notifications.includes(guard), guard);
+  }
+  assert.ok(notifications.indexOf('manager.notify(NOTIFICATION_ID, notification)') <
+    notifications.indexOf('putLong("last_notified_code", update.code)'));
+  assert.ok(!notifications.includes('ACTION_VIEW'));
+  assert.ok(!notifications.includes('verifyAndInstall'));
+  const manager = readFileSync(root+'AppUpdateManager.kt','utf8');
+  assert.ok(manager.includes('AppUpdateNotifications.showAvailable(context, available)'));
+  assert.ok(manager.includes('UpdateRepository.check(applicationContext)'));
+  assert.ok(manager.includes('AppUpdateNotifications.clearIfInstalled(activity)'));
+  const main = readFileSync(root+'MainActivity.kt','utf8');
+  assert.ok(main.includes('override fun onNewIntent(intent: Intent)'));
+  assert.ok(main.includes('consumeUpdateNotificationIntent()'));
+  assert.ok(readFileSync('android/app/src/main/AndroidManifest.xml','utf8').includes('android.permission.POST_NOTIFICATIONS'));
+});

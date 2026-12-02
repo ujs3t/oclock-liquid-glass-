@@ -14,5 +14,7 @@ object AppUpdatePolicy {
             !u.path.contains("/../") && u.query == null && u.fragment == null
     } catch (_: Exception) { false }
     fun isNewer(remote: Long, installed: Long) = remote > installed
+    fun shouldNotify(remote: Long, installed: Long, lastNotified: Long, permitted: Boolean): Boolean =
+        permitted && isNewer(remote, installed) && remote > lastNotified
     fun validHash(hash: String) = hash.matches(Regex("[0-9a-fA-F]{64}"))
 }

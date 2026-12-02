@@ -84,6 +84,7 @@ class EditorSheetView(
         fun onPickAlbumArt()
         fun onDownloadPerf()
         fun onSharePerf()
+        fun onUpdateNotificationSettings()
         fun onCheckForAppUpdate()
         fun onResetPerf()
         fun onHaptic(kind: String)
@@ -195,6 +196,7 @@ class EditorSheetView(
     private var targetScale = 1f
     private var velScale = 0f
     private var sheetClosing = false
+    private var afterSheetClosed: (() -> Unit)? = null
     private var springRunning = false
     private var springLastNs = 0L
     private var isDraggingSheet = false
@@ -265,7 +267,10 @@ class EditorSheetView(
                 sheetCard.scaleX = 1f
                 sheetCard.scaleY = 1f
                 sheetCard.alpha = 1f
+                val completion = afterSheetClosed
+                afterSheetClosed = null
                 callbacks.onClose()
+                completion?.invoke()
                 return
             }
 
@@ -2646,6 +2651,8 @@ class EditorSheetView(
         toolsCard.addView(makeIosActionRow("art", 0xFFC084FC.toInt(), "غلاف الألبوم") { callbacks.onPickAlbumArt() })
         toolsCard.addView(makeHairlineDivider())
         toolsCard.addView(makeIosActionRow("reset", 0xFFB3DFFF.toInt(), "التحقق من تحديث التطبيق") { callbacks.onCheckForAppUpdate() })
+        toolsCard.addView(makeHairlineDivider())
+        toolsCard.addView(makeIosActionRow("notif", 0xFF75CFFF.toInt(), "إشعارات التحديث") { callbacks.onUpdateNotificationSettings() })
         body.addView(toolsCard)
 
         // 4. Performance Monitor Card
@@ -3088,6 +3095,7 @@ class EditorSheetView(
     }
 
     fun open(mode: Mode = Mode.WALLPAPER) {
+        afterSheetClosed = null
         if (isOpen && !sheetClosing) {
             if (currentMode != mode) switchMode(mode)
             return
@@ -3221,8 +3229,9 @@ class EditorSheetView(
         }
     }
 
-    fun close() {
-        if (!isOpen && !sheetClosing) return
+    fun close(afterClose: (() -> Unit)? = null) {
+        if (!isOpen && !sheetClosing) { afterClose?.invoke(); return }
+        if (afterClose != null) afterSheetClosed = afterClose
         isOpen = false
         sheetClosing = true
         animateScrimTo(0, 190L)

@@ -107,3 +107,36 @@ restrictions; neither browser tests nor the build prove those flows on a phone.
   APK signature and stable-channel publication. Real-device testing is still
   required for stationary finger/multi-touch behavior, OEM biometric prompts,
   sensor enrollment/lockout and frame pacing. No such device test is claimed.
+
+
+## 1.4.3: PIN setup repair and release-available system notifications
+
+- The opening animator is assigned before it is started. Its first/zero frame
+  no longer tears down or resets PIN setup to UNLOCK. Painting progress does not
+  own session teardown. Setup also waits for the editor's actual close callback,
+  instead of a guessed 160 ms delay while the editor may still intercept touches.
+- A separate setup session requires two matching ASCII-numeric 4/6-digit entries,
+  preserves leading zeroes, rejects the unchanged 000000 default, and clears
+  candidates on mismatch, cancellation or length changes. Only confirmed values
+  reach StateStore.save. Existing saved PINs are not changed by migration.
+- Robolectric tests exercise the real overlay opening animator, zero-frame
+  regression, confirmation/save, mismatch, cancellation and reopening. JVM tests
+  additionally cover the platform-independent setup state and notification policy.
+- The existing six-hour network-constrained WorkManager check now posts an Android
+  system notification when a newer build is discovered, even without the activity
+  visible. Foreground/manual checks use the same path. This is periodic discovery,
+  NOT server push or a guarantee of immediate delivery: Android/OEM scheduling,
+  network, notification settings and force-stop restrictions can delay/prevent it.
+- Notifications use a dedicated “تحديثات التطبيق” channel and a monochrome small
+  icon. Android 13+ POST_NOTIFICATIONS is requested once while the app is resumed
+  outside the editor/PIN screen. Denial does not consume an update notice; users
+  can enable it later from “إشعارات التحديث” in customization. Revoked permissions
+  and disabled app/channel notifications are respected without a crash.
+- Deduplication is persisted per monotonically increasing build only after
+  successful notify. Dismissing a notice does not cause it to repeat every poll.
+  An installed/current build cancels the stale update notification. Tapping opens
+  MainActivity and checks/offers the update; it does not download, unlock the app,
+  or bypass the verified system-installer consent flow.
+- This notification capability starts after installing 1.4.3 and allowing notices;
+  older installed binaries cannot be retroactively sent a notification by a GitHub
+  release. Real-device/OEM notification delivery and PIN touch testing remain needed.

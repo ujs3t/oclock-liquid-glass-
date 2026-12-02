@@ -68,7 +68,10 @@ internal object UpdateRepository {
             val update = AppUpdate.parse(raw)
             prefs(context).edit().putString("available", update.json())
                 .putLong("last_check", System.currentTimeMillis()).apply()
-            return available(context)
+            val available = available(context)
+            if (available != null) AppUpdateNotifications.showAvailable(context, available)
+            else AppUpdateNotifications.clearIfInstalled(context)
+            return available
         } finally { connection.disconnect() }
     }
     private fun java.io.InputStream.readBytesLimited(limit: Int): ByteArray {
@@ -123,6 +126,8 @@ class AppUpdateManager(private val activity: Activity,
     }
 
     init {
+        AppUpdateNotifications.ensureChannel(activity)
+        AppUpdateNotifications.clearIfInstalled(activity)
         val request = PeriodicWorkRequestBuilder<AppUpdateWorker>(6, TimeUnit.HOURS)
             .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
             .setBackoffCriteria(androidx.work.BackoffPolicy.EXPONENTIAL, 30, TimeUnit.MINUTES).build()
@@ -137,6 +142,7 @@ class AppUpdateManager(private val activity: Activity,
 
     fun resume() {
         resumed = true
+        UpdateRepository.available(activity)?.let { AppUpdateNotifications.showAvailable(activity, it) }
         // Return from the source-permission screen should continue a verified download.
         if (!prefs.getBoolean("install_prompted", false)) installerOpened = false
         handler.removeCallbacks(poll); handler.post(poll)

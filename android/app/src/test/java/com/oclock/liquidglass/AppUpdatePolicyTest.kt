@@ -28,4 +28,15 @@ class AppUpdatePolicyTest {
         assertEquals(21600000L, AppUpdatePolicy.CHECK_INTERVAL_MS)
         assertTrue(AppUpdatePolicy.MAX_APK_BYTES in 10000000L..100000000L)
     }
+    @Test fun systemNoticeRequiresPermissionANewerVersionAndNoPreviousNoticeForThatBuild() {
+        assertTrue(AppUpdatePolicy.shouldNotify(1200, 1100, -1, true))
+        assertFalse(AppUpdatePolicy.shouldNotify(1200, 1100, 1200, true))
+        assertFalse(AppUpdatePolicy.shouldNotify(1199, 1100, 1200, true))
+        assertFalse(AppUpdatePolicy.shouldNotify(1200, 1200, -1, true))
+        assertFalse(AppUpdatePolicy.shouldNotify(1100, 1200, -1, true))
+        assertFalse(AppUpdatePolicy.shouldNotify(1200, 1100, -1, false))
+        // A denied permission does not consume a version; it can alert after grant.
+        assertTrue(AppUpdatePolicy.shouldNotify(1200, 1100, -1, true))
+    }
+
 }

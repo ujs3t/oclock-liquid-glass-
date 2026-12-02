@@ -320,7 +320,30 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     private lateinit var appUpdates: AppUpdateManager
+    private var openUpdateFromNotification = false
+    private var updatePermissionRequest: Runnable? = null
     private lateinit var updateBanner: UpdateGlassBanner
+
+    override fun onUpdateNotificationSettings() {
+        AppUpdateNotifications.requestPermissionIfNeeded(this, userRequested = true)
+    }
+
+    private fun consumeUpdateNotificationIntent() {
+        if (!openUpdateFromNotification || !::appUpdates.isInitialized) return
+        openUpdateFromNotification = false
+        updateBanner.resetDismissal()
+        appUpdates.check(manual = true)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.action == AppUpdateNotifications.ACTION_SHOW_UPDATE) {
+            openUpdateFromNotification = true
+            intent.action = null
+            if (lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) consumeUpdateNotificationIntent()
+        }
+    }
 
     override fun onCheckForAppUpdate() {
         if (::updateBanner.isInitialized) updateBanner.resetDismissal()
@@ -430,6 +453,10 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
 
         buildUi()
         setContentView(rootFrame)
+        if (intent?.action == AppUpdateNotifications.ACTION_SHOW_UPDATE) {
+            openUpdateFromNotification = true
+            intent.action = null
+        }
 
         notifHub.setListener(object : NotificationHub.Listener {
             override fun onNotificationsUpdated(items: List<LockNotification>, added: LockNotification?, removedId: String?) {
@@ -3201,6 +3228,10 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == AppUpdateNotifications.REQUEST_PERMISSION) {
+            if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) appUpdates.check(manual = false)
+            else showToast("يمكنك تفعيل إشعارات التحديث لاحقًا من التخصيص")
+        }
         if (requestCode == REQ_MEDIA_PERM) {
             musicLibraryOverlay.onPermissionResult(media.hasAudioPermission())
         }
@@ -3832,12 +3863,11 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
     override fun onChangePasscodePin() {
         if (!requireUnlockedForSecurityChange()) return
         haptic("pop")
-        editorSheet.close()
-        mainHandler.postDelayed({
-            if (!isDestroyed) {
+        editorSheet.close(afterClose = {
+            if (!isDestroyed && lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) {
                 passcodeOverlay.openForSetup(cfg.passcodePin.length)
             }
-        }, 160L)
+        })
     }
 
     override fun onPickAudio() = launchPhotoPicker(REQ_AUDIO)
@@ -3891,6 +3921,14 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         super.onResume()
         if (::passcodeOverlay.isInitialized) passcodeOverlay.refreshBiometric()
         if (::appUpdates.isInitialized) appUpdates.resume()
+        consumeUpdateNotificationIntent()
+        updatePermissionRequest?.let { mainHandler.removeCallbacks(it) }
+        updatePermissionRequest = Runnable {
+            if (!isFinishing && !isDestroyed && lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED) &&
+                !passcodeOverlay.isOpen && !editorSheet.isOpen) {
+                AppUpdateNotifications.requestPermissionIfNeeded(this)
+            }
+        }.also { mainHandler.postDelayed(it, 900L) }
         perf.setVisible(true)
         media.setVisible(true)
         if (media.hasAudioPermission() && !media.hasDeviceTracks()) {
@@ -3917,6 +3955,8 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
 
     override fun onPause() {
         super.onPause()
+        updatePermissionRequest?.let { mainHandler.removeCallbacks(it) }
+        updatePermissionRequest = null
         if (::appUpdates.isInitialized) appUpdates.pause()
         perf.setVisible(false)
         media.setVisible(false)

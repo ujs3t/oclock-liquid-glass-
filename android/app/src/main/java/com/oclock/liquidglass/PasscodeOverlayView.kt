@@ -75,7 +75,7 @@ class PasscodeOverlayView(
 
     private var mode = Mode.UNLOCK
     private var targetLen = 6
-    private var pendingNewPin = ""
+    private val setupSession = PinSetupSession()
     private val entered = StringBuilder()
 
     var progress = 0f
@@ -315,7 +315,9 @@ class PasscodeOverlayView(
 
     private fun switchSetupLength(len: Int) {
         if (mode != Mode.SETUP_NEW || targetLen == len) return
+        cancelPendingVerification()
         targetLen = len
+        setupSession.begin(len)
         entered.clear()
         dotsView.configure(targetLen, 0, animateLast = false)
         updateDeleteVisibility()
@@ -411,7 +413,7 @@ class PasscodeOverlayView(
         vt = null
         mode = Mode.UNLOCK
         entered.clear()
-        pendingNewPin = ""
+        setupSession.clear()
         contentCol.alpha = 1f
         contentCol.scaleX = 1f
         contentCol.scaleY = 1f
@@ -455,7 +457,7 @@ class PasscodeOverlayView(
         mode = Mode.SETUP_NEW
         fingerprintButton?.visibility = INVISIBLE
         targetLen = if (initialLength == 4) 4 else 6
-        pendingNewPin = ""
+        setupSession.begin(targetLen)
         entered.clear()
         contentCol.alpha = 1f
         contentCol.scaleX = 1f
@@ -515,7 +517,7 @@ class PasscodeOverlayView(
 
     private fun applyProgressFrame(clamped: Float) {
         if (clamped > 0.001f && visibility != VISIBLE) {
-            prepareUnlockSession()
+            if (mode == Mode.UNLOCK) prepareUnlockSession()
             visibility = VISIBLE
             relayoutResponsive()
         }
@@ -524,9 +526,8 @@ class PasscodeOverlayView(
         onProgressChanged(clamped)
         invalidate()
         invalidateAllKeys()
-        if (clamped <= 0.001f && anim?.isRunning != true) {
-            resetToClosedState(notify = false)
-        }
+        // Rendering a zero/first animation frame must not reset a setup session.
+        // Only explicit close/cancel completion owns session teardown.
     }
 
     fun setInteractiveProgress(p: Float) {
@@ -597,8 +598,8 @@ class PasscodeOverlayView(
                     }
                 }
             })
-            start()
         }
+        anim?.start()
     }
 
     fun closeAnimated(vyPxPerSec: Float = 0f, afterClose: (() -> Unit)? = null) {
@@ -716,7 +717,11 @@ class PasscodeOverlayView(
                 }
             }
             Mode.SETUP_NEW -> {
-                pendingNewPin = code
+                if (setupSession.submit(code) != PinSetupSession.Outcome.CONFIRM) {
+                    titleLabel.text = "اختر رمزًا جديدًا غير 000000"
+                    triggerWrongCodeShake()
+                    return
+                }
                 mode = Mode.SETUP_CONFIRM
                 isVerifying = false
                 entered.clear()
@@ -730,15 +735,15 @@ class PasscodeOverlayView(
                 titleLabel.animate().translationX(0f).alpha(1f).setDuration(280L).setInterpolator(iosEase).start()
             }
             Mode.SETUP_CONFIRM -> {
-                if (code == pendingNewPin) {
+                if (setupSession.submit(code) == PinSetupSession.Outcome.SAVED) {
                     onHaptic("pop")
                     onNewPinSaved(code)
                     closeAnimated()
                 } else {
                     triggerWrongCodeShake {
                         mode = Mode.SETUP_NEW
-        fingerprintButton?.visibility = INVISIBLE
-                        pendingNewPin = ""
+                        fingerprintButton?.visibility = INVISIBLE
+                        setupSession.begin(targetLen)
                         lenSwitchRow.visibility = VISIBLE
                         styleLenChips()
                         titleLabel.text = "الرمزان غير متطابقين • حاول مجدداً"
