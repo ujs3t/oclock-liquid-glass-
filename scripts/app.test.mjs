@@ -998,6 +998,8 @@ test('biometric authorization uses strong system authentication with lifecycle c
   assert.ok(main.includes('override fun onStop()'));
   assert.ok(main.includes('biometrics.cancel()'));
   assert.ok(main.includes('cfg.passcodePin == "000000"'));
+  const stop = main.slice(main.indexOf('override fun onStop()'), main.indexOf('override fun onDestroy()'));
+  assert.ok(stop.includes('passcodeOverlay.resetToClosedState(notify = false)'));
 });
 
 test('update download progress is structured and animates a single retargeted arc without looping', () => {

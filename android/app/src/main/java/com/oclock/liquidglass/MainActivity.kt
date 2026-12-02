@@ -3938,7 +3938,12 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
 
     override fun onStop() {
         if (::biometrics.isInitialized) biometrics.cancel()
-        if (::cfg.isInitialized && cfg.biometricEnabled && isUnlocked) setUnlocked(false)
+        if (::cfg.isInitialized && cfg.biometricEnabled) {
+            // Cancel a verified-but-still-closing PIN/biometric transition too:
+            // an animation ending after backgrounding must never unlock later.
+            if (::passcodeOverlay.isInitialized) passcodeOverlay.resetToClosedState(notify = false)
+            if (isUnlocked) setUnlocked(false)
+        }
         super.onStop()
     }
 
