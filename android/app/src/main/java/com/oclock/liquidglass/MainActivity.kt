@@ -111,6 +111,7 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
     private var videoResumed = false
     private var videoImportBusy = false
     private var videoFrameBusy = false
+    private var pendingVideoFrame: Bitmap? = null
     private var videoFrameToken = 0L
     private var videoBackdropFrame: Bitmap? = null
     private val videoFrameExecutor = Executors.newSingleThreadExecutor()
@@ -2079,6 +2080,7 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
             videoFrameToken++
             videoSessionPlayed = false
             videoBackdropFrame = null
+            pendingVideoFrame = null
             videoWallpaper.stop(freeze = false)
             videoWallpaper.visibility = View.GONE
         }
@@ -3519,7 +3521,7 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
 
     private fun updateVideoBackdrop(frame: Bitmap) {
         if (cfg.wall != "video" || !videoResumed || isDestroyed) return
-        if (videoFrameBusy) return // Bounded single-flight blur; never queue video work.
+        if (videoFrameBusy) { pendingVideoFrame = frame; return } // One latest frame, never a work queue.
         videoFrameBusy = true
         val token = videoFrameToken
         val w = max(1, phoneShell.width)
@@ -3536,6 +3538,9 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
                     backdrop.updateBlurredBackdrop(blurred, max(1, phoneShell.width), max(1, phoneShell.height), wallView.scaleX)
                     refreshAllGlass()
                 }
+                val latestFrame = pendingVideoFrame
+                pendingVideoFrame = null
+                if (latestFrame != null && videoResumed && !isDestroyed && cfg.wall == "video") updateVideoBackdrop(latestFrame)
             }
         }
     }
@@ -3995,6 +4000,7 @@ class MainActivity : Activity(), EditorSheetView.EditorCallbacks {
     override fun onPause() {
         super.onPause()
         videoResumed = false
+        pendingVideoFrame = null
         videoSessionPlayed = false
         videoFrameToken++
         if (::videoWallpaper.isInitialized) videoWallpaper.stop()

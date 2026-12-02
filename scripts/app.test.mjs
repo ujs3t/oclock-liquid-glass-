@@ -984,7 +984,8 @@ test('video wallpaper has hard clip/play budgets and releases hardware outside v
   assert.ok(files.includes('total <= VideoWallpaperPolicy.MAX_BYTES'));
   assert.ok(main.includes('PowerManager.ACTION_POWER_SAVE_MODE_CHANGED'));
   assert.ok(main.includes('videoResumed = false'));
-  assert.ok(main.includes('videoFrameBusy) return'));
+  assert.ok(main.includes('if (videoFrameBusy) { pendingVideoFrame = frame; return }'));
+  assert.ok(main.includes('updateVideoBackdrop(latestFrame)')); // Final frozen frame cannot be lost behind a blur job.
   const frameCode = main.slice(main.indexOf('private fun updateVideoBackdrop'), main.indexOf('override fun onPickCustomWall'));
   assert.ok(!frameCode.includes('adaptive.sample('), 'Video frames must never flip global UI ink');
   assert.ok(frameCode.includes('createSoftBlurredBackdrop(frame'));

@@ -98,7 +98,7 @@ class VideoWallpaperView(context: Context, private val onFrame: (Bitmap) -> Unit
                 false
             }
             mp.setOnErrorListener { _, _, _ ->
-                if (token == generation) { stop(freeze = false); onFailure() }
+                if (token == generation) { stop(freeze = true); onFailure() }
                 true
             }
             mp.prepareAsync()
