@@ -1173,3 +1173,17 @@ test('folder dwell preview is reversible and appearance settings stay in an anim
   assert.match(glass,/sampledAlpha/); assert.match(glass,/Pixel-area integration/);
   assert.match(icon,/distance=FloatArray/);
 });
+
+test('PR validation cannot cache or publish its disposable signer over the stable update key', () => {
+  const workflow=readFileSync('.github/workflows/android.yml','utf8');
+  const restore=workflow.slice(workflow.indexOf('id: update-signing'),workflow.indexOf('- name: Prepare PR-only'));
+  const disposable=workflow.slice(workflow.indexOf('- name: Prepare PR-only'),workflow.indexOf('- name: Prepare stable'));
+  const save=workflow.slice(workflow.indexOf('- uses: actions/cache/save'),workflow.indexOf('- name: Build installable'));
+  assert.match(restore,/if: github.event_name != 'pull_request'/);
+  assert.match(disposable,/if: github.event_name == 'pull_request'/);
+  assert.doesNotMatch(disposable,/SIGNING_BACKUP|cache\/save/);
+  assert.match(save,/if: github.event_name != 'pull_request'/);
+  assert.match(workflow,/OClock-PR-Test-APK-not-an-update/);
+  assert.match(workflow,/oclock-android-pr-\{0\}/);
+  assert.match(workflow,/if: github.event_name == 'push' \|\| github.event_name == 'workflow_dispatch'/);
+});
