@@ -1,0 +1,178 @@
+package com.oclock.liquidglass
+
+import android.app.Activity
+import android.app.ActivityOptions
+import android.app.AlertDialog
+import android.app.WallpaperManager
+import android.app.role.RoleManager
+import android.appwidget.AppWidgetHost
+import android.appwidget.AppWidgetHostView
+import android.appwidget.AppWidgetManager
+import android.appwidget.AppWidgetProviderInfo
+import android.content.ComponentName
+import android.content.Intent
+import android.content.pm.LauncherApps
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.Process
+import android.os.UserHandle
+import android.provider.Settings
+import android.view.View
+import java.util.UUID
+import java.util.concurrent.Executors
+
+internal class LauncherController(private val activity: Activity, private val notify: (String) -> Unit) {
+    companion object { const val REQ_BIND = 1101; const val REQ_CONFIGURE = 1102; const val REQ_HOME = 1103 }
+    private val repository = LauncherRepository(activity)
+    val layout = repository.load()
+    var apps: List<LaunchableApp> = emptyList(); private set
+    var onChanged: () -> Unit = {}
+    private val executor = Executors.newSingleThreadExecutor()
+    private val main = Handler(Looper.getMainLooper())
+    private val widgets = AppWidgetManager.getInstance(activity)
+    private val host = AppWidgetHost(activity, 1490)
+    private var listening = false; private var closed = false; private var loading = false; private var dirty = true
+    private val launcherApps = activity.getSystemService(LauncherApps::class.java)
+    private val packageCallback = object : LauncherApps.Callback() {
+        override fun onPackageRemoved(packageName: String, user: UserHandle) { invalidateApps() }
+        override fun onPackageAdded(packageName: String, user: UserHandle) { invalidateApps() }
+        override fun onPackageChanged(packageName: String, user: UserHandle) { invalidateApps() }
+        override fun onPackagesAvailable(packageNames: Array<out String>, user: UserHandle, replacing: Boolean) { invalidateApps() }
+        override fun onPackagesUnavailable(packageNames: Array<out String>, user: UserHandle, replacing: Boolean) { invalidateApps() }
+    }
+    init {
+        try { launcherApps.registerCallback(packageCallback, main) } catch (_: Exception) {}
+        val retained = layout.items.filter { it.kind == "widget" }.map { it.widgetId }.toSet() + repository.prefs.getInt("pending_widget", -1)
+        try { host.appWidgetIds.filter { it !in retained }.forEach { host.deleteAppWidgetId(it) } } catch (_: Exception) {}
+    }
+    private fun invalidateApps() { dirty = true; if (listening) refreshApps() }
+    fun refreshApps() {
+        if (closed || loading || !dirty) return
+        dirty = false; loading = true
+        executor.execute {
+            val found = try { repository.discover() } catch (_: Exception) { null }
+            main.post {
+                loading = false
+                if (!closed) {
+                    if (found != null) {
+                        apps = found; repository.seed(layout, apps); onChanged()
+                    } else { dirty = true; notify("تعذّر قراءة التطبيقات؛ افتح البحث للمحاولة مجددًا") }
+                    if (dirty && found != null) refreshApps()
+                }
+            }
+        }
+    }
+    fun setVisible(visible: Boolean) {
+        if (closed) return
+        if (visible && !listening) { try { host.startListening(); listening = true } catch (_: Exception) {} ; refreshApps() }
+        if (!visible && listening) { try { host.stopListening() } catch (_: Exception) {}; listening = false }
+    }
+    fun persist() { repository.save(layout); onChanged() }
+    fun addApp(app: LaunchableApp, page: Int) {
+        if (layout.items.any { it.id == app.key }) { notify("التطبيق موجود على الشاشة الرئيسية"); return }
+        if (layout.add(HomeItem(app.key, "app", app.key), page)) persist() else notify("لا توجد مساحة إضافية")
+    }
+    fun launch(key: String, source: View? = null) {
+        val component = ComponentName.unflattenFromString(key) ?: return
+        try {
+            val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setComponent(component)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+            val options = if (source != null && source.width > 0) ActivityOptions.makeClipRevealAnimation(source, 0, 0, source.width, source.height).toBundle() else null
+            activity.startActivity(intent, options)
+        } catch (_: Exception) { notify("التطبيق غير متاح حاليًا"); invalidateApps() }
+    }
+    fun appInfo(key: String) {
+        val name = ComponentName.unflattenFromString(key)?.packageName ?: return
+        try { activity.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:$name"))) }
+        catch (_: Exception) { notify("تعذّر فتح معلومات التطبيق") }
+    }
+    fun remove(item: HomeItem) {
+        layout.items.removeAll { it.id == item.id }
+        if (item.kind == "widget") try { host.deleteAppWidgetId(item.widgetId) } catch (_: Exception) {}
+        persist()
+    }
+    fun addBuiltin(kind: String, page: Int) {
+        val sx = if (kind in listOf("year", "music")) 4 else 2
+        if (layout.add(HomeItem(UUID.randomUUID().toString(), kind, spanX = sx, spanY = if (kind == "year") 1 else 2), page)) persist()
+        else notify("لا توجد مساحة للويدجت")
+    }
+    fun chooseWidget() {
+        val providers = try { widgets.installedProviders.sortedBy { it.loadLabel(activity.packageManager).toString().lowercase() } } catch (_: Exception) { emptyList() }
+        if (providers.isEmpty()) { notify("لا توجد ويدجت أندرويد متاحة لهذا المستخدم"); return }
+        AlertDialog.Builder(activity).setTitle("ويدجت التطبيقات")
+            .setItems(providers.map { it.loadLabel(activity.packageManager).toString() }.toTypedArray()) { _, index -> beginWidget(providers[index]) }
+            .setNegativeButton("إلغاء", null).show()
+    }
+    private fun beginWidget(info: AppWidgetProviderInfo) {
+        cancelPendingWidget()
+        val id = host.allocateAppWidgetId()
+        repository.prefs.edit().putInt("pending_widget", id).apply()
+        try {
+            if (widgets.bindAppWidgetIdIfAllowed(id, info.provider)) configureWidget(id)
+            else {
+                @Suppress("DEPRECATION")
+                activity.startActivityForResult(Intent(AppWidgetManager.ACTION_APPWIDGET_BIND)
+                    .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id)
+                    .putExtra(AppWidgetManager.EXTRA_APPWIDGET_PROVIDER, info.provider), REQ_BIND)
+            }
+        } catch (_: Exception) { cancelPendingWidget(); notify("تعذّر إضافة الويدجت") }
+    }
+    private fun configureWidget(id: Int) {
+        val info = widgets.getAppWidgetInfo(id) ?: run { cancelPendingWidget(); return }
+        if (info.configure != null) {
+            try { host.startAppWidgetConfigureActivityForResult(activity, id, 0, REQ_CONFIGURE, null) }
+            catch (_: Exception) { cancelPendingWidget(); notify("تعذّر فتح إعدادات الويدجت") }
+        } else finishWidget(id)
+    }
+    private fun finishWidget(id: Int) {
+        val info = widgets.getAppWidgetInfo(id) ?: run { cancelPendingWidget(); return }
+        val density = activity.resources.displayMetrics.density
+        val sx = if (info.minWidth / density > 200) 4 else 2
+        val sy = if (info.minHeight / density > 220) 3 else 2
+        if (layout.add(HomeItem("widget:$id", "widget", info.provider.flattenToString(), spanX = sx, spanY = sy, widgetId = id))) {
+            repository.prefs.edit().remove("pending_widget").apply(); persist()
+        } else { cancelPendingWidget(); notify("لا توجد مساحة للويدجت") }
+    }
+    private fun cancelPendingWidget() {
+        val id = repository.prefs.getInt("pending_widget", -1)
+        if (id >= 0) try { host.deleteAppWidgetId(id) } catch (_: Exception) {}
+        repository.prefs.edit().remove("pending_widget").apply()
+    }
+    fun handleResult(request: Int, result: Int, data: Intent?): Boolean {
+        if (request == REQ_HOME) { notify(if (isDefaultHome()) "تم تعيين OClock كشاشة رئيسية" else "لم يتم تغيير الشاشة الرئيسية"); return true }
+        if (request != REQ_BIND && request != REQ_CONFIGURE) return false
+        val id = repository.prefs.getInt("pending_widget", -1)
+        val returned = data?.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id) ?: id
+        if (result != Activity.RESULT_OK || id < 0 || returned != id) { cancelPendingWidget(); return true }
+        if (request == REQ_BIND) configureWidget(id) else finishWidget(id)
+        return true
+    }
+    fun widgetView(item: HomeItem): AppWidgetHostView? = try {
+        val info = widgets.getAppWidgetInfo(item.widgetId)
+        if (info != null) host.createView(activity, item.widgetId, info).apply { setAppWidget(item.widgetId, info) } else null
+    } catch (_: Exception) { null }
+    fun isDefaultHome(): Boolean = if (Build.VERSION.SDK_INT >= 29) {
+        activity.getSystemService(RoleManager::class.java).isRoleHeld(RoleManager.ROLE_HOME)
+    } else {
+        activity.packageManager.resolveActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), 0)?.activityInfo?.packageName == activity.packageName
+    }
+    fun requestDefaultHome() {
+        try {
+            if (Build.VERSION.SDK_INT >= 29) {
+                val role = activity.getSystemService(RoleManager::class.java)
+                if (role.isRoleAvailable(RoleManager.ROLE_HOME) && !role.isRoleHeld(RoleManager.ROLE_HOME)) {
+                    @Suppress("DEPRECATION")
+                    activity.startActivityForResult(role.createRequestRoleIntent(RoleManager.ROLE_HOME), REQ_HOME); return
+                }
+            }
+            activity.startActivity(Intent(Settings.ACTION_HOME_SETTINGS))
+        } catch (_: Exception) { notify("اختر OClock من إعدادات التطبيقات الافتراضية ← تطبيق الشاشة الرئيسية") }
+    }
+    fun close() {
+        closed = true; try { host.stopListening() } catch (_: Exception) {}
+        try { launcherApps.unregisterCallback(packageCallback) } catch (_: Exception) {}
+        executor.shutdownNow(); main.removeCallbacksAndMessages(null)
+    }
+}

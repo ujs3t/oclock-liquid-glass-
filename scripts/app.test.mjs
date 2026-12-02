@@ -982,26 +982,6 @@ test('video picker decoder and sampling pipeline are removed and old state migra
   assert.ok(state.includes('"wallpaper_video.mp4").delete()'));
 });
 
-test('biometric authorization uses strong system authentication with lifecycle cancellation and PIN fallback', () => {
-  const root = 'android/app/src/main/java/com/oclock/liquidglass/';
-  const auth = readFileSync(root+'BiometricUnlockController.kt','utf8');
-  for (const guard of ['BiometricPrompt(activity', 'BIOMETRIC_STRONG', 'canAuthenticate(strong)',
-    'onAuthenticationSucceeded', 'token != generation', 'isInteractive', 'cancelAuthentication()',
-    '.setNegativeButtonText("استخدام رمز الدخول")']) assert.ok(auth.includes(guard), guard);
-  assert.ok(!auth.slice(auth.indexOf('override fun onAuthenticationFailed'), auth.indexOf('override fun onAuthenticationError')).includes('onVerified'));
-  const affordance = readFileSync(root+'FingerprintUnlockView.kt','utf8');
-  assert.ok(affordance.includes('setOnClickListener { onRequest() }'));
-  assert.ok(!affordance.includes('setUnlocked'));
-  const main = readFileSync(root+'MainActivity.kt','utf8');
-  assert.ok(main.includes('cfg.biometricEnabled && cfg.passcodeEnabled && !isUnlocked'));
-  assert.ok(main.includes('requireUnlockedForSecurityChange()'));
-  assert.ok(main.includes('override fun onStop()'));
-  assert.ok(main.includes('biometrics.cancel()'));
-  assert.ok(main.includes('cfg.passcodePin == "000000"'));
-  const stop = main.slice(main.indexOf('override fun onStop()'), main.indexOf('override fun onDestroy()'));
-  assert.ok(stop.includes('passcodeOverlay.resetToClosedState(notify = false)'));
-});
-
 test('update download progress is structured and animates a single retargeted arc without looping', () => {
   const root = 'android/app/src/main/java/com/oclock/liquidglass/';
   const manager = readFileSync(root+'AppUpdateManager.kt','utf8');
@@ -1064,41 +1044,24 @@ test('new releases produce permission-gated deduplicated OS notices and a safe a
   assert.ok(readFileSync('android/app/src/main/AndroidManifest.xml','utf8').includes('android.permission.POST_NOTIFICATIONS'));
 });
 
-
-test('automatic biometrics are capability gated and do not invent sensor locations from device names', () => {
+test('native home is registered, lifecycle-bound and cannot bypass the PIN gate', () => {
   const root = 'android/app/src/main/java/com/oclock/liquidglass/';
-  const profile = readFileSync(root+'BiometricDeviceProfile.kt','utf8');
-  for (const check of ['Build.MANUFACTURER', 'Build.MODEL', 'PackageManager.FEATURE_FINGERPRINT',
-      'canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG)']) assert.ok(profile.includes(check), check);
-  assert.ok(!profile.includes('getSensorPropertiesInternal'));
-  assert.ok(!profile.includes('getDeclaredMethod'));
+  const manifest = readFileSync('android/app/src/main/AndroidManifest.xml','utf8');
   const main = readFileSync(root+'MainActivity.kt','utf8');
-  assert.ok(!main.includes('fingerprintButton = FingerprintUnlockView(this)'));
-  const auto = main.slice(main.indexOf('private fun maybeStartAutomaticBiometric'), main.indexOf('override fun onWindowFocusChanged'));
-  for (const guard of ['Lifecycle.State.RESUMED', 'hasWindowFocus()', 'power.isInteractive', '!keyguard.isKeyguardLocked',
-      '!editorSheet.isOpen', '!passcodeOverlay.isOpen', '!biometrics.isAuthenticating', 'biometrics.available()',
-      'biometricAutoGate.claim(eligible)']) assert.ok(auto.includes(guard), guard);
-  const auth = readFileSync(root+'BiometricUnlockController.kt','utf8');
-  assert.ok(auth.includes('.setConfirmationRequired(enabling)'));
-  assert.ok(auth.includes('?.promptMessage'));
-  assert.ok(auth.includes('token != generation || !busy || !interactive'));
-});
-
-test('unlock decoration and user calibration cannot authorize or impersonate hardware contact', () => {
-  const root = 'android/app/src/main/java/com/oclock/liquidglass/';
-  const effect = readFileSync(root+'BiometricUnlockEffectView.kt','utf8');
-  assert.ok(effect.includes('isClickable = false'));
-  assert.ok(effect.includes('fun playVerified('));
-  assert.ok(!effect.includes('ValueAnimator.INFINITE'));
-  assert.ok(!effect.includes('onUnlocked'));
-  assert.ok(!effect.includes('setUnlocked'));
-  const settings = readFileSync(root+'BiometricFeedbackSettings.kt','utf8');
-  assert.ok(settings.includes('ضبط يدوي'));
-  assert.ok(settings.includes('coordinateSpace.getLocationOnScreen(rootLocation)'));
-  assert.ok(!settings.includes('biometrics.start'));
-  assert.ok(!settings.includes('setUnlocked'));
-  const pin = readFileSync(root+'PasscodeOverlayView.kt','utf8');
-  const finish = pin.slice(pin.indexOf('private fun finishVerifiedUnlock'), pin.indexOf('private fun handleCompleteEntry'));
-  assert.ok(finish.indexOf('onUnlocked()') < finish.indexOf('anim?.start()'));
-  assert.equal(finish.match(/onUnlocked\(\)/g)?.length, 1);
+  const home = readFileSync(root+'LauncherHomeView.kt','utf8');
+  const controller = readFileSync(root+'LauncherController.kt','utf8');
+  assert.ok(manifest.includes('android.intent.category.HOME'));
+  assert.ok(manifest.includes('android:launchMode="singleTask"'));
+  assert.ok(!manifest.includes('USE_BIOMETRIC') && !manifest.includes('USE_FINGERPRINT'));
+  assert.ok(!main.toLowerCase().includes('biometric'));
+  assert.ok(main.includes('if (cfg.passcodeEnabled) passcodeOverlay.openAnimated(velocity) else setUnlocked(true)'));
+  assert.ok(main.includes('Intent.ACTION_SCREEN_OFF && ::cfg.isInitialized && isUnlocked'));
+  assert.ok(main.includes('homeController.handleResult(requestCode, resultCode, data)'));
+  assert.ok(home.includes('startDragAndDrop'));
+  assert.ok(home.includes('controller.layout.move(item.id, target.first, target.second)'));
+  assert.ok(home.includes('postDelayed(edgeScroll, 600L)'));
+  assert.ok(home.includes('ListView(context)'));
+  assert.ok(controller.includes('host.startListening()') && controller.includes('host.stopListening()'));
+  assert.ok(controller.includes('result != Activity.RESULT_OK || id < 0 || returned != id'));
+  assert.ok(controller.includes('role.createRequestRoleIntent(RoleManager.ROLE_HOME)'));
 });

@@ -26,8 +26,7 @@ class PasscodeOverlaySetupTest {
         val saved = mutableListOf<String>()
         val view = PasscodeOverlayView(activity, LiquidGlassShaders.BackdropState(), PerfMonitor(activity),
             getRootShell = { shell }, getExpectedPin = { "000000" },
-            onUnlocked = { fail("Setup must never unlock") }, canUseBiometric = { false },
-            onBiometricRequest = { fail("Setup must not request biometrics") },
+            onUnlocked = { fail("Setup must never unlock") },
             onNewPinSaved = { saved.add(it) }, onProgressChanged = {}, onClosed = {}, onHaptic = {})
         shell.addView(view, FrameLayout.LayoutParams(-1, -1))
         try { test(view, saved) } finally { controller.pause().stop().destroy() }

@@ -205,3 +205,53 @@ effects, and wrong/correct PIN authorization exactly once across animation cance
 Existing PIN setup, notification, resize and updater tests remain required. CI
 also builds/lints and verifies/publishes the same-signer APK. OEM sensor placement,
 system prompt behavior and frame pacing still require real-device testing.
+
+## 1.5.0: native Liquid Glass home launcher (supersedes 1.4.4 biometrics)
+
+- Removed the biometric library, permissions, preference, controller, automatic
+  prompt, retry, calibration and unlock effects. Existing stored biometric keys
+  are ignored. The existing app PIN is the only app unlock mechanism; disabling
+  the PIN explicitly enables swipe-to-home. This is an application lock, **not**
+  a replacement for Android's secure system keyguard.
+- MainActivity is now an exported singleTask HOME/DEFAULT handler as well as a
+  normal launcher activity. Select it from Settings → “تعيين OClock كشاشة رئيسية”
+  or the home gear menu. Default-home selection is an Android consent dialog;
+  it is never silently forced. Existing Android launcher remains installed and
+  can be restored in system Default apps → Home app.
+- After unlock: real installed launchable activities, four-column saved grid,
+  separate saved dock, pages, slight bounded elastic paging and icon feedback,
+  wallpaper-backed glass with sampled-blur fallback before API 33, global
+  wallpaper-selected black/white labels. App icons retain a little color for
+  recognition rather than replacing brands with invented assets.
+- Long press an icon, then drag; dwell near the left/right edge to change/create
+  pages, and drop to save. One-cell shortcuts swap safely; widgets cannot be
+  overwritten. “تعديل” lets you tap native widgets to remove/resize them or long
+  press their surface to drag without triggering their remote content. Tap an
+  app in edit mode for remove/info/folder creation. Folders open real apps and
+  support extracting shortcuts. Removing a shortcut does not uninstall the app.
+- Search uses a recycling native list; tap a row to launch, + to add a shortcut,
+  long press for app info. Application discovery runs off the UI thread, caches
+  bounded icon bitmaps, observes package changes, and preserves deliberately
+  removed shortcuts. Only current-user exported MAIN/LAUNCHER activities are
+  listed; work profiles, pinned shortcuts and OEM private launch surfaces are
+  not implemented.
+- Built-in calendar, analog clock, real phone battery, real year progress and
+  device-music controls. No fabricated weather or online music. Weather and other
+  application widgets can be added through the native AppWidgetHost picker,
+  Android binding consent and provider configuration. Providers may need their
+  own permissions, network setup or location; their branding/content is owned by
+  the provider, not recolored into a fake iOS widget.
+- HOME/back close search/editing then return to page one, not relock while using
+  another app. Screen-off resets PIN UI and locks this app. Cold process startup
+  starts locked. Widget listening, page animators and periodic redraw callbacks
+  are stopped when home is not visible. Existing lockscreen/control center,
+  notification shade, camera shortcut, depth wallpaper and stable updater remain.
+
+Validation added: pure grid capacity/atomic swap/resize/grouping/randomized
+non-overlap tests, Robolectric layout persistence/removed-shortcut tests and
+home draw/search/pager tests, plus source integration checks. CI remains the
+release gate for Android compilation, unit tests, lint and same-signer APK
+verification. Actual HOME gestures, OEM task animations, remote widget behavior,
+frame pacing and screen-off/OS keyguard sequencing still need physical-device
+validation. No claim of universal bug-free behavior or replacement of protected
+Android system UI is made.

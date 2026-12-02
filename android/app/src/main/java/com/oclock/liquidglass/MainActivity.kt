@@ -91,26 +91,8 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
     private val bgExecutor = Executors.newCachedThreadPool()
 
     private lateinit var store: StateStore
-    private lateinit var biometrics: BiometricUnlockController
-    private lateinit var biometricEffect: BiometricUnlockEffectView
-    private val biometricAutoGate = BiometricAutoUnlockGate()
-    private val autoBiometric = Runnable { maybeStartAutomaticBiometric() }
-    private val biometricScreenReceiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context?, intent: Intent?) {
-            if (!::cfg.isInitialized || !cfg.biometricEnabled) return
-            when (intent?.action) {
-                Intent.ACTION_SCREEN_OFF -> {
-                    mainHandler.removeCallbacks(autoBiometric)
-                    biometricAutoGate.newSession()
-                    biometrics.cancel()
-                    biometricEffect.stop()
-                    passcodeOverlay.resetToClosedState(notify = false)
-                    if (isUnlocked) setUnlocked(false)
-                }
-                Intent.ACTION_USER_PRESENT -> scheduleAutomaticBiometric()
-            }
-        }
-    }
+    private lateinit var homeController: LauncherController
+    private lateinit var homeView: LauncherHomeView
     private lateinit var cfg: LockConfig
     private lateinit var perf: PerfMonitor
     private lateinit var glyphRenderer: ClockGlyphRenderer
@@ -137,7 +119,6 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
     private lateinit var shLeft: ShortcutCircleButton
     private lateinit var dndPill: DndPillView
     private lateinit var shRight: ShortcutCircleButton
-    private lateinit var unlockedBar: LinearLayout
     private lateinit var passcodeOverlay: PasscodeOverlayView
     private lateinit var statusBar: StatusBarView
     private lateinit var homeBar: View
@@ -356,6 +337,9 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        if (intent.action == Intent.ACTION_MAIN && intent.hasCategory(Intent.CATEGORY_HOME)) {
+            if (::homeView.isInitialized && isUnlocked) { homeView.goHome(); applyDepthAndLayerTransforms() }
+        }
         if (intent.action == AppUpdateNotifications.ACTION_SHOW_UPDATE) {
             openUpdateFromNotification = true
             intent.action = null
@@ -389,28 +373,6 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
 
         store = StateStore(this)
         cfg = store.load()
-        biometrics = BiometricUnlockController(this,
-            onState = { state ->
-                if (::biometricEffect.isInitialized) biometricEffect.state(state)
-                if (::passcodeOverlay.isInitialized) passcodeOverlay.biometricState(state)
-            },
-            onVerified = { enabling ->
-                if (enabling) {
-                    biometricAutoGate.suppress()
-                    biometricEffect.stop()
-                    cfg.biometricEnabled = true
-                    cfg.passcodeEnabled = true
-                    store.save(cfg)
-                    editorSheet.syncFromConfig()
-                    applyDepthAndLayerTransforms()
-                    showToast("تم تفعيل بصمة الجهاز لقفل التطبيق")
-                } else if (cfg.biometricEnabled && cfg.passcodeEnabled && !isUnlocked) {
-                    if (passcodeOverlay.isOpen) passcodeOverlay.completeBiometricUnlock()
-                    else performVerifiedUnlock()
-                }
-            },
-            onFallback = { if (!isUnlocked && cfg.passcodeEnabled) passcodeOverlay.openAnimated() },
-            onMessage = { showToast(it) })
         controlCenterConfig = store.loadControlCenterConfig()
 
         perf = PerfMonitor(this)
@@ -892,47 +854,19 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         bottomRow.addView(shRight)
         phoneShell.addView(bottomRow)
 
-        // 7b. Unlocked Floating Bar (visible only after PIN unlock)
-        unlockedBar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            visibility = View.GONE
-            alpha = 0f
-            layoutParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-            )
+        // Real Android home workspace, behind the PIN overlay and system-style chrome.
+        homeController = LauncherController(this) { showToast(it) }
+        homeView = LauncherHomeView(this, homeController, backdrop, perf, phoneShell,
+            customize = { media.setSheetOpen(true); editorSheet.open(EditorSheetView.Mode.WALLPAPER) },
+            lock = { setUnlocked(false) },
+            music = { val track = media.currentTrack(); (if (track.contentUri != null) track.title else "اختر موسيقى من جهازك") to (track.contentUri != null && media.isPlaying()) },
+            toggleMusic = {
+                if (media.currentTrack().contentUri == null) musicLibraryOverlay.open() else media.togglePlay()
+                homeView.refreshGlass()
+            }, notify = { showToast(it) }).apply {
+            layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
         }
-        fun makeUnlockedPill(label: String, onClick: () -> Unit): TextView {
-            return TextView(this).apply {
-                text = label
-                setTextColor(Color.WHITE)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-                setPadding((18f * dens).roundToInt(), (10f * dens).roundToInt(), (18f * dens).roundToInt(), (10f * dens).roundToInt())
-                background = GradientDrawable().apply {
-                    setColor(Color.argb(88, 18, 22, 32))
-                    cornerRadius = 999f
-                    setStroke((1f * dens).roundToInt(), Color.argb(95, 255, 255, 255))
-                }
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply {
-                    marginStart = (6f * dens).roundToInt()
-                    marginEnd = (6f * dens).roundToInt()
-                }
-                setOnClickListener { onClick() }
-            }
-        }
-        unlockedBar.addView(makeUnlockedPill("🔒 قفل الشاشة") { setUnlocked(false) })
-        unlockedBar.addView(makeUnlockedPill("⚙ تخصيص") {
-            haptic("tick")
-            media.setSheetOpen(true)
-            editorSheet.open(EditorSheetView.Mode.WALLPAPER)
-        })
-        phoneShell.addView(unlockedBar)
+        phoneShell.addView(homeView)
 
         // 7c. iOS 26 Liquid Glass Passcode Overlay (below status bar & dynamic island)
         passcodeOverlay = PasscodeOverlayView(
@@ -941,9 +875,11 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
             perf = perf,
             getRootShell = { phoneShell },
             getExpectedPin = { cfg.passcodePin },
-            canUseBiometric = { cfg.biometricEnabled && cfg.passcodeEnabled && biometrics.available() },
-            onBiometricRequest = { requestBiometricUnlock() },
-            onUnlocked = { performVerifiedUnlock() },
+            onUnlocked = {
+                passcodeProgress = 0f
+                setUnlocked(true)
+                island.pulse("تم فتح القفل ✓", 0xFF30D158.toInt(), 1800L)
+            },
             onNewPinSaved = { newPin ->
                 cfg.passcodePin = newPin
                 cfg.passcodeEnabled = true
@@ -968,10 +904,6 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
             )
         }
         phoneShell.addView(passcodeOverlay)
-        biometricEffect = BiometricUnlockEffectView(this).apply {
-            layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
-        }
-        phoneShell.addView(biometricEffect)
 
         // 8. Status Bar & Home Indicator & Dynamic Island (z = 6..7)
         statusBar = StatusBarView(this).apply {
@@ -1332,7 +1264,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         npCard.layoutParams = npLp
 
         (bottomRow.layoutParams as FrameLayout.LayoutParams).bottomMargin = safeBottomPx + (26f * dens).roundToInt()
-        (unlockedBar.layoutParams as FrameLayout.LayoutParams).bottomMargin = safeBottomPx + (28f * dens).roundToInt()
+        homeView.applyInsets(safeTopPx, safeBottomPx)
         (homeBar.layoutParams as FrameLayout.LayoutParams).bottomMargin = safeBottomPx + (7f * dens).roundToInt()
         (depthLoadingPill.layoutParams as FrameLayout.LayoutParams).bottomMargin = safeBottomPx + (102f * dens).roundToInt()
         (harmonyPillView.layoutParams as FrameLayout.LayoutParams).topMargin = safeTopPx + (42f * dens).roundToInt()
@@ -1348,7 +1280,6 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         (volumeCapsule.layoutParams as FrameLayout.LayoutParams).topMargin = (capCenterY - capH * 0.5f).roundToInt()
         (toastView.layoutParams as FrameLayout.LayoutParams).topMargin = safeTopPx + (52f * dens).roundToInt()
         passcodeOverlay.applySafeInsets(safeTopPx, safeBottomPx)
-        biometricEffect.setSafeTop(safeTopPx)
         controlCenterOverlay.applySafeInsets(safeTopPx, safeBottomPx)
         notifShadeOverlay.applySafeInsets(safeTopPx, safeBottomPx)
         musicLibraryOverlay.applySafeInsets(safeTopPx, safeBottomPx)
@@ -1957,10 +1888,6 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         }
 
         // Keep wallpaper & foreground depth subject 100% locked together during notification scroll so depth cutout stays intact!
-        if (::biometricEffect.isInitialized) {
-            biometricEffect.setLockVisible(cfg.biometricEnabled && cfg.passcodeEnabled && unlockedFrac < 0.995f &&
-                passcodeProgress < 0.01f && anyEditStage < 0.01f && overlayProgress < 0.01f)
-        }
         val wallZoom = (1f + yDp * 0.00028f + passcodeProgress * 0.015f + unlockedFrac * 0.025f) * (1f - 0.018f * wallEditorStageFrac)
         if (!isDepthRevealAnimating && abs(wallZoom - lastAppliedWallZoom) > 0.00005f) {
             lastAppliedWallZoom = wallZoom
@@ -1995,7 +1922,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
 
         val effClockRest = clockRestOffset * (1f - clockEditorStageFrac) + stageOffsetY * clockEditorStageFrac
         val effFitScale = clockFitScale * (1f - clockEditorStageFrac) + stageFit * clockEditorStageFrac
-        val clockLift = effClockRest + pullEff - clockLiftTravel * liftLead - 34f * dens * unlockedFrac
+        val clockLift = effClockRest + pullEff - clockLiftTravel * liftLead
         clockContainer.visibility = if (clockStageAlpha > 0.01f && passFadeT < 0.995f) View.VISIBLE else View.INVISIBLE
         clockContainer.cameraDistance = 12000f * dens
         clockContainer.pivotX = clockContainer.width * 0.5f
@@ -2012,14 +1939,14 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
 
         val toplineRest = if (effClockRest < 0f) max(effClockRest * 0.14f, -(3f * dens)) else effClockRest
         toplineRow.visibility = if (toplineStageAlpha > 0.01f && passFadeT < 0.995f) View.VISIBLE else View.INVISIBLE
-        toplineRow.translationY = toplineRest + pullEff - (clockLiftTravel + 18f * dens) * liftLead - 24f * dens * unlockedFrac
+        toplineRow.translationY = toplineRest + pullEff - (clockLiftTravel + 18f * dens) * liftLead
         val tScale = (1f - 0.08f * liftLead) * lockScaleMult
         toplineRow.scaleX = tScale
         toplineRow.scaleY = tScale
         toplineRow.alpha = toplineStageAlpha
 
         npCard.cameraDistance = 12000f * dens
-        npCard.translationY = npBaseTranslationY + pullEff * 0.6f + notifCouplingY - npLiftTravel * liftLead - 22f * dens * unlockedFrac
+        npCard.translationY = npBaseTranslationY + pullEff * 0.6f + notifCouplingY - npLiftTravel * liftLead
         npCard.rotationX = liftLead * 9f
         val mScale = (1f - 0.11f * liftLead) * lockScaleMult
         npCard.scaleX = mScale
@@ -2041,16 +1968,18 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
             }
         }
         bottomRow.visibility = if (hideLockChrome == View.INVISIBLE || lockOverlayAlpha <= 0.01f) View.INVISIBLE else View.VISIBLE
-        bottomRow.translationY = pullEff * 0.4f + 20f * dens * unlockedFrac
+        bottomRow.translationY = pullEff * 0.4f
         bottomRow.scaleX = lockScaleMult
         bottomRow.scaleY = lockScaleMult
         bottomRow.alpha = lockOverlayAlpha.coerceIn(0f, 1f)
 
-        if (::unlockedBar.isInitialized) {
-            val uAlpha = (unlockedFrac * (1f - passcodeProgress) * (1f - anyEditStage) * (1f - ccFadeT)).coerceIn(0f, 1f)
-            unlockedBar.visibility = if (uAlpha > 0.01f) View.VISIBLE else View.GONE
-            unlockedBar.alpha = uAlpha
-            unlockedBar.translationY = (1f - unlockedFrac) * 18f * dens
+        if (::homeView.isInitialized) {
+            val homeAlpha = (unlockedFrac * (1f - passcodeProgress) * (1f - anyEditStage) * (1f - ccFadeT)).coerceIn(0f, 1f)
+            homeView.visibility = if (homeAlpha > 0.005f) View.VISIBLE else View.GONE
+            homeView.alpha = homeAlpha
+            homeView.scaleX = 0.94f + 0.06f * unlockedFrac
+            homeView.scaleY = 0.94f + 0.06f * unlockedFrac
+            homeView.translationY = (1f - unlockedFrac) * 28f * dens
         }
         statusBar.alpha = (1f - ccFadeT).coerceIn(0f, 1f)
 
@@ -2176,7 +2105,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
     private fun applyThemeColors(cols: AdaptiveColors) {
         currentColors = cols
         WallpaperInk.setTheme(cols)
-        if (::biometricEffect.isInitialized) biometricEffect.setInk(cols.uiInk)
+        if (::homeView.isInitialized) homeView.applyInk(cols.uiInk)
         clockView.colors = cols
         clockView.config = cfg
         dateText.setTextColor(cols.uiInk)
@@ -2388,6 +2317,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
 
     private fun refreshAllGlass() {
         clockView.invalidate()
+        if (::homeView.isInitialized) homeView.refreshGlass()
         if (::updateBanner.isInitialized && updateBanner.visibility == View.VISIBLE) updateBanner.invalidate()
         if (::clockGhostView.isInitialized && clockGhostView.visibility == View.VISIBLE) {
             clockGhostView.invalidate()
@@ -2459,6 +2389,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
     }
 
     private fun updateDateLabel() {
+        if (::homeView.isInitialized) homeView.refreshGlass()
         val cal = Calendar.getInstance()
         val sdf = SimpleDateFormat("EEE، d MMM", Locale("ar"))
         val shortDate = sdf.format(cal.time)
@@ -2707,6 +2638,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
     private fun setUnlocked(unlocked: Boolean) {
         if (isUnlocked == unlocked && unlockAnim?.isRunning != true) return
         isUnlocked = unlocked
+        if (::homeView.isInitialized) homeView.setActive(unlocked)
         if (unlocked && ::resizeOverlay.isInitialized && resizeOverlay.isOpen) {
             resizeOverlay.close()
         }
@@ -2714,9 +2646,6 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
             notificationCenter.collapseScrollIfExpanded()
         }
         if (!unlocked) {
-            biometricAutoGate.newSession()
-            biometricEffect.stop()
-            biometrics.cancel()
             if (::passcodeOverlay.isInitialized) passcodeOverlay.resetToClosedState(notify = false)
             passcodeProgress = 0f
             haptic("tick")
@@ -2734,7 +2663,17 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
             }
             start()
         }
-        if (!unlocked) scheduleAutomaticBiometric()
+    }
+
+    private fun previewUnlockGate(progress: Float) {
+        if (cfg.passcodeEnabled) passcodeOverlay.setInteractiveProgress(progress)
+    }
+    private fun openUnlockGate(velocity: Float) {
+        if (cfg.passcodeEnabled) passcodeOverlay.openAnimated(velocity) else setUnlocked(true)
+    }
+    private fun settleUnlockGate(velocity: Float, distance: Float) {
+        if (cfg.passcodeEnabled) passcodeOverlay.settleInteractive(velocity, distance)
+        else if (distance >= 44f * resources.displayMetrics.density || velocity < -140f * resources.displayMetrics.density) setUnlocked(true)
     }
 
     private fun isPointInView(v: View, rawX: Float, rawY: Float, padPx: Float = 0f): Boolean {
@@ -2783,8 +2722,8 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         val shellH = max(1f, phoneShell.height.toFloat())
         val inSide = if (wantLeft) localX < shellW * 0.50f else localX >= shellW * 0.50f
         if (!inSide) return false
+        if (isUnlocked) return localY <= safeTopPx + 44f * dens
         if (localY <= safeTopPx + 148f * dens) return true
-        if (isUnlocked && localY <= shellH * 0.72f) return true
         return localY <= shellH * 0.52f &&
             !isPointInView(clockContainer, rawX, rawY, 10f * dens) &&
             !isPointInView(npCard, rawX, rawY) &&
@@ -2860,7 +2799,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
                 }
                 return false
             }
-            val canPasscodeSwipe = cfg.passcodeEnabled && !isUnlocked
+            val canPasscodeSwipe = !isUnlocked
             when (ev.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     activePointerId = ev.getPointerId(0)
@@ -2930,7 +2869,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
                         if (resizeOverlay.isOpen) resizeOverlay.close()
                         val travel = max(220f * dens, height * 0.42f)
                         val p = ((startSwipeY - curRawY) / travel).coerceIn(0.01f, 1f)
-                        passcodeOverlay.setInteractiveProgress(p)
+                        previewUnlockGate(p)
                         return true
                     }
                 }
@@ -2955,7 +2894,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
                             -vy > 280f * dens && -netDy > 12f * dens && abs(netDy) > abs(netDx) * 1.15f
                         ) {
                             cancelActivePullForPasscode()
-                            passcodeOverlay.openAnimated(vy)
+                            openUnlockGate(vy)
                             return true
                         }
                     } else {
@@ -2971,7 +2910,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
 
         @SuppressLint("ClickableViewAccessibility")
         override fun onTouchEvent(ev: MotionEvent): Boolean {
-            val canPasscodeSwipe = cfg.passcodeEnabled && !isUnlocked
+            val canPasscodeSwipe = !isUnlocked
             if (!canPasscodeSwipe && !ccEligible && !nsEligible && !pullingControlCenter && !pullingNotifShade) {
                 return super.onTouchEvent(ev)
             }
@@ -3051,7 +2990,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
                     if (swipingUp) {
                         val travel = max(220f * dens, height * 0.42f)
                         val p = ((startSwipeY - curRawY) / travel).coerceIn(0f, 1f)
-                        passcodeOverlay.setInteractiveProgress(p)
+                        previewUnlockGate(p)
                     }
                     return true
                 }
@@ -3073,12 +3012,12 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
                         } else if (wasNsPull) {
                             notifShadeOverlay.settleInteractive(vy, draggedDownPx = max(0f, netDy))
                         } else if (wasSwipe) {
-                            passcodeOverlay.settleInteractive(vy, draggedUpPx = max(0f, -netDy))
+                            settleUnlockGate(vy, max(0f, -netDy))
                         } else if (!isWallOrClockPulling && pullY <= 6f * dens &&
                             -vy > 280f * dens && -netDy > 12f * dens && abs(netDy) > abs(netDx) * 1.15f
                         ) {
                             cancelActivePullForPasscode()
-                            passcodeOverlay.openAnimated(vy)
+                            openUnlockGate(vy)
                         }
                     }
                     return true
@@ -3130,7 +3069,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
                         if (ev.actionMasked == MotionEvent.ACTION_CANCEL) {
                             passcodeOverlay.closeAnimated()
                         } else {
-                            passcodeOverlay.settleInteractive(vy, draggedUpPx = max(0f, -netDy))
+                            settleUnlockGate(vy, max(0f, -netDy))
                         }
                         return true
                     }
@@ -3139,7 +3078,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
                         -vy > 280f * dens && -netDy > 12f * dens && abs(netDy) > abs(netDx) * 1.15f
                     ) {
                         cancelActivePullForPasscode()
-                        passcodeOverlay.openAnimated(vy)
+                        openUnlockGate(vy)
                         return true
                     }
                 }
@@ -3160,8 +3099,8 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
             ::notificationCenter.isInitialized && notificationCenter.expandFrac > 0.08f -> {
                 notificationCenter.collapseScrollIfExpanded()
             }
-            isUnlocked -> setUnlocked(false)
-            else -> finish()
+            isUnlocked -> { homeView.goHome() }
+            else -> if (!homeController.isDefaultHome()) finish()
         }
     }
 
@@ -3198,11 +3137,14 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         }
     }
 
+    private val homeScreenReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == Intent.ACTION_SCREEN_OFF && ::cfg.isInitialized && isUnlocked) setUnlocked(false)
+        }
+    }
+
     private fun registerReceivers() {
-        ContextCompat.registerReceiver(this, biometricScreenReceiver, IntentFilter().apply {
-            addAction(Intent.ACTION_SCREEN_OFF)
-            addAction(Intent.ACTION_USER_PRESENT)
-        }, ContextCompat.RECEIVER_NOT_EXPORTED)
+        ContextCompat.registerReceiver(this, homeScreenReceiver, IntentFilter(Intent.ACTION_SCREEN_OFF), ContextCompat.RECEIVER_NOT_EXPORTED)
         ContextCompat.registerReceiver(this, timeReceiver, IntentFilter(Intent.ACTION_TIME_TICK), ContextCompat.RECEIVER_NOT_EXPORTED)
         ContextCompat.registerReceiver(this, batteryReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED), ContextCompat.RECEIVER_NOT_EXPORTED)
         ContextCompat.registerReceiver(this, volumeReceiver, IntentFilter("android.media.VOLUME_CHANGED_ACTION"), ContextCompat.RECEIVER_EXPORTED)
@@ -3284,6 +3226,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
     @Suppress("DEPRECATION")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (::homeController.isInitialized && homeController.handleResult(requestCode, resultCode, data)) return
         if (resultCode != RESULT_OK || data?.data == null) return
         val uri = data.data!!
         when (requestCode) {
@@ -3372,7 +3315,6 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
 
     // ─────────────── EditorCallbacks ───────────────
     override fun onClose() {
-        scheduleAutomaticBiometric()
         media.setSheetOpen(false)
         animateEditorStage(clockTarget = 0f, wallTarget = 0f)
     }
@@ -3834,80 +3776,18 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         haptic("tick")
     }
 
-    override fun onBiometricExperienceSettings() { BiometricFeedbackSettings.show(this, phoneShell) }
-
-    @Suppress("DEPRECATION")
-    private fun performVerifiedUnlock() {
-        biometricAutoGate.suppress()
-        passcodeProgress = 0f
-        biometricEffect.playVerified(BiometricFeedbackSettings.anchor(this, windowManager.defaultDisplay.rotation))
-        haptic("pop")
-        setUnlocked(true)
-        updatePermissionRequest?.let {
-            mainHandler.removeCallbacks(it)
-            mainHandler.postDelayed(it, 1100L)
-        }
-    }
-
-    private fun scheduleAutomaticBiometric() {
-        mainHandler.removeCallbacks(autoBiometric)
-        mainHandler.postDelayed(autoBiometric, 380L)
-    }
-
-    private fun maybeStartAutomaticBiometric() {
-        if (!::cfg.isInitialized || !::biometrics.isInitialized || !::passcodeOverlay.isInitialized) return
-        val power = getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
-        val keyguard = getSystemService(Context.KEYGUARD_SERVICE) as android.app.KeyguardManager
-        val eligible = !isFinishing && !isDestroyed &&
-            lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED) &&
-            hasWindowFocus() && power.isInteractive && !keyguard.isKeyguardLocked &&
-            cfg.biometricEnabled && cfg.passcodeEnabled && !isUnlocked && !editorSheet.isOpen &&
-            !passcodeOverlay.isOpen && passcodeProgress <= 0.01f && controlCenterProgress <= 0.01f &&
-            notifShadeProgress <= 0.01f && !musicLibraryOverlay.isOpen && !biometrics.isAuthenticating && biometrics.available()
-        if (biometricAutoGate.claim(eligible)) biometrics.start()
-    }
-
-    override fun onWindowFocusChanged(hasFocus: Boolean) {
-        super.onWindowFocusChanged(hasFocus)
-        if (hasFocus && ::biometrics.isInitialized) scheduleAutomaticBiometric()
-    }
-
-    private fun requestBiometricUnlock() {
-        if (!cfg.biometricEnabled || !cfg.passcodeEnabled || isUnlocked || editorSheet.isOpen) return
-        biometricAutoGate.suppress()
-        biometrics.start()
-    }
-
-    override fun onToggleBiometric() {
-        if (cfg.biometricEnabled && !requireUnlockedForSecurityChange()) return
-        if (!cfg.biometricEnabled && cfg.passcodePin == "000000") {
-            showToast("غيّر رمز الدخول الافتراضي أولًا ليبقى بديلًا آمنًا للبصمة")
-            onChangePasscodePin()
-            return
-        }
-        if (cfg.biometricEnabled) {
-            biometrics.cancel()
-            cfg.biometricEnabled = false
-            store.save(cfg)
-            applyDepthAndLayerTransforms()
-        } else {
-            // Verify the enrolled owner before enabling. Never auto-enroll or fake success.
-            biometrics.start(enabling = true)
-        }
-    }
+    override fun onChooseDefaultHome() { homeController.requestDefaultHome() }
 
     private fun requireUnlockedForSecurityChange(): Boolean {
-        if (!cfg.biometricEnabled || isUnlocked) return true
-        showToast("افتح القفل أولًا لتغيير إعدادات الأمان")
-        editorSheet.close()
-        passcodeOverlay.openAnimated()
+        if (isUnlocked || cfg.passcodePin == "000000" || !cfg.passcodeEnabled) return true
+        showToast("افتح القفل أولًا لتغيير رمز الدخول")
+        editorSheet.close(afterClose = { passcodeOverlay.openAnimated() })
         return false
     }
 
     override fun onTogglePasscode() {
         if (!requireUnlockedForSecurityChange()) return
         cfg.passcodeEnabled = !cfg.passcodeEnabled
-        if (!cfg.passcodeEnabled) { biometrics.cancel(); cfg.biometricEnabled = false }
         applyDepthAndLayerTransforms()
         if (!cfg.passcodeEnabled && isUnlocked) {
             setUnlocked(false)
@@ -3976,14 +3856,13 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
 
     override fun onResume() {
         super.onResume()
-        if (::passcodeOverlay.isInitialized) passcodeOverlay.refreshBiometric()
+        if (::homeView.isInitialized) homeView.setActive(isUnlocked)
         if (::appUpdates.isInitialized) appUpdates.resume()
         consumeUpdateNotificationIntent()
-        scheduleAutomaticBiometric()
         updatePermissionRequest?.let { mainHandler.removeCallbacks(it) }
         updatePermissionRequest = Runnable {
             if (!isFinishing && !isDestroyed && lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED) &&
-                !passcodeOverlay.isOpen && !editorSheet.isOpen && !biometrics.isAuthenticating) {
+                !passcodeOverlay.isOpen && !editorSheet.isOpen) {
                 AppUpdateNotifications.requestPermissionIfNeeded(this)
             }
         }.also { mainHandler.postDelayed(it, 900L) }
@@ -4013,7 +3892,6 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
 
     override fun onPause() {
         super.onPause()
-        mainHandler.removeCallbacks(autoBiometric)
         updatePermissionRequest?.let { mainHandler.removeCallbacks(it) }
         updatePermissionRequest = null
         if (::appUpdates.isInitialized) appUpdates.pause()
@@ -4025,24 +3903,16 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
     }
 
     override fun onStop() {
-        mainHandler.removeCallbacks(autoBiometric)
-        biometricAutoGate.newSession()
-        if (::biometricEffect.isInitialized) biometricEffect.stop()
-        if (::biometrics.isInitialized) biometrics.cancel()
-        if (::cfg.isInitialized && cfg.biometricEnabled) {
-            // Cancel a verified-but-still-closing PIN/biometric transition too:
-            // an animation ending after backgrounding must never unlock later.
-            if (::passcodeOverlay.isInitialized) passcodeOverlay.resetToClosedState(notify = false)
-            if (isUnlocked) setUnlocked(false)
-        }
+        if (::homeController.isInitialized) homeController.setVisible(false)
+        if (::homeView.isInitialized) homeView.setActive(false)
+        if (::passcodeOverlay.isInitialized) passcodeOverlay.resetToClosedState(notify = false)
         super.onStop()
     }
 
     override fun onDestroy() {
         super.onDestroy()
-        if (::biometrics.isInitialized) biometrics.cancel()
-        mainHandler.removeCallbacks(autoBiometric)
-        try { unregisterReceiver(biometricScreenReceiver) } catch (_: Exception) {}
+        if (::homeView.isInitialized) homeView.close()
+        if (::homeController.isInitialized) homeController.close()
         if (::appUpdates.isInitialized) appUpdates.close()
         cancelDepthActivationFlow()
         smartWallToken++
@@ -4056,6 +3926,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         wallHoldPendingRunnable?.let { mainHandler.removeCallbacks(it) }
         springRunning = false
         Choreographer.getInstance().removeFrameCallback(layoutSpringCallback)
+        try { unregisterReceiver(homeScreenReceiver) } catch (_: Exception) {}
         try { unregisterReceiver(timeReceiver) } catch (_: Throwable) {}
         try { unregisterReceiver(batteryReceiver) } catch (_: Throwable) {}
         try { unregisterReceiver(volumeReceiver) } catch (_: Throwable) {}

@@ -75,8 +75,7 @@ class EditorSheetView(
         fun onToggleSmartWallTheme(enabled: Boolean)
         fun onApplySmartWallThemeNow()
         fun onToggleDnd()
-        fun onBiometricExperienceSettings()
-        fun onToggleBiometric()
+        fun onChooseDefaultHome()
         fun onTogglePasscode()
         fun onChangePasscodePin()
         fun onTestNotification()
@@ -162,7 +161,6 @@ class EditorSheetView(
     private lateinit var togDepth: IosToggleRow
     private lateinit var togSmartWallTheme: IosToggleRow
     private lateinit var togDnd: IosToggleRow
-    private lateinit var togBiometric: IosToggleRow
     private lateinit var togPasscode: IosToggleRow
 
     private lateinit var perfMeta: TextView
@@ -2632,16 +2630,12 @@ class EditorSheetView(
         togglesCard.addView(makeHairlineDivider())
         togglesCard.addView(togPasscode)
         togglesCard.addView(makeHairlineDivider())
-        togBiometric = IosToggleRow(context, "lock", 0xFF64DCC4.toInt(), "فتح التطبيق ببصمة الجهاز") {
-            callbacks.onToggleBiometric(); syncFromConfig()
-        }
-        togglesCard.addView(togBiometric)
         body.addView(togglesCard)
 
         // 3. Grouped iOS Action Rows
         body.addView(secHeader("أدوات سريعة"))
         val toolsCard = GlassSectionCard(context, padHdp = 12f, padVdp = 6f)
-        toolsCard.addView(makeIosActionRow("lock", 0xFF94DCCE.toInt(), "البصمة وتأثير الفتح · معلومات وضبط") { callbacks.onBiometricExperienceSettings() })
+        toolsCard.addView(makeIosActionRow("lock", 0xFF94DCCE.toInt(), "تعيين OClock كشاشة رئيسية") { callbacks.onChooseDefaultHome() })
         toolsCard.addView(makeHairlineDivider())
         toolsCard.addView(makeIosActionRow("pin", 0xFF93C5FD.toInt(), "تغيير الرمز") { callbacks.onChangePasscodePin() })
         toolsCard.addView(makeHairlineDivider())
@@ -3015,7 +3009,6 @@ class EditorSheetView(
         togSmartWallTheme.setChecked(cfg.smartWallTheme)
         togDnd.setChecked(cfg.dnd)
         togPasscode.setChecked(cfg.passcodeEnabled)
-        togBiometric.setChecked(cfg.biometricEnabled && cfg.passcodeEnabled)
         suppressSeek = false
     }
 

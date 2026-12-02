@@ -1,0 +1,60 @@
+package com.oclock.liquidglass
+
+import android.app.Activity
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.view.View
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk=[28])
+class LauncherHomeViewTest {
+    @Test fun realHomeMeasuresDrawsOpensSearchAndReturnsHomeWithoutLocking() {
+        val activityController=Robolectric.buildActivity(Activity::class.java).setup(); val activity=activityController.get()
+        activity.getSharedPreferences("glass_home_v1",0).edit().clear().commit()
+        val controller=LauncherController(activity) {}; val perf=PerfMonitor(activity)
+        val shell=FrameLayout(activity); activity.setContentView(shell)
+        var locks=0
+        val view=LauncherHomeView(activity,controller,LiquidGlassShaders.BackdropState(),perf,shell,{}, { locks++ }, { "لا توجد موسيقى" to false }, {}, {})
+        try {
+            controller.layout.items.add(HomeItem("calendar","calendar",spanX=2,spanY=2))
+            controller.layout.items.add(HomeItem("clock","clock",cell=2,spanX=2,spanY=2))
+            controller.layout.items.add(HomeItem("year","year",cell=8,spanX=4,spanY=1))
+            shell.addView(view,FrameLayout.LayoutParams(-1,-1)); view.visibility=View.VISIBLE
+            view.applyInsets(28,24)
+            val rebuild=LauncherHomeView::class.java.getDeclaredMethod("rebuild").apply { isAccessible=true }
+            rebuild.invoke(view)
+            shell.measure(View.MeasureSpec.makeMeasureSpec(400,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(860,View.MeasureSpec.EXACTLY))
+            shell.layout(0,0,400,860)
+            shell.measure(View.MeasureSpec.makeMeasureSpec(400,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(860,View.MeasureSpec.EXACTLY))
+            shell.layout(0,0,400,860)
+            val pager=view.getChildAt(0) as HomeWorkspacePager
+            val page=pager.getChildAt(0) as ViewGroup
+            assertEquals(3,page.childCount); assertTrue(page.getChildAt(0).width>1)
+            val image=Bitmap.createBitmap(400,860,Bitmap.Config.ARGB_8888)
+            view.draw(Canvas(image)); image.recycle()
+            assertFalse(view.goHome())
+            val open=LauncherHomeView::class.java.getDeclaredMethod("showSearch").apply { isAccessible=true }
+            val original=view.childCount; open.invoke(view); assertEquals(original+1,view.childCount)
+            assertTrue(view.goHome()); assertEquals(original,view.childCount); assertEquals(0,locks)
+        } finally { view.close(); controller.close(); perf.shutdown(); activityController.pause().stop().destroy() }
+    }
+    @Test fun pagerKeepsTheSelectedPageAcrossLayoutAndClampsInvalidRequests() {
+        val controller=Robolectric.buildActivity(Activity::class.java).setup(); val activity=controller.get()
+        try {
+            val pager=HomeWorkspacePager(activity) {}
+            repeat(3) { pager.addView(FrameLayout(activity)) }
+            pager.measure(View.MeasureSpec.makeMeasureSpec(400,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(600,View.MeasureSpec.EXACTLY)); pager.layout(0,0,400,600)
+            pager.showPage(99,false); assertEquals(2,pager.currentPage); assertEquals(800,pager.scrollX)
+            pager.showPage(-1,false); assertEquals(0,pager.currentPage); assertEquals(0,pager.scrollX)
+            pager.stop()
+        } finally { controller.pause().stop().destroy() }
+    }
+}

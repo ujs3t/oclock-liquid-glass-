@@ -118,7 +118,6 @@ data class LockConfig(
     var notifications: Boolean = true,
     var dnd: Boolean = false,
     var passcodeEnabled: Boolean = true,
-    var biometricEnabled: Boolean = false,
     var passcodePin: String = "000000"
 ) {
     fun clamp() {
@@ -281,7 +280,6 @@ class StateStore(private val context: Context) {
             }
             java.io.File(context.filesDir, "wallpaper_video.mp4").delete()
             java.io.File(context.filesDir, "wallpaper_video.jpg").delete()
-            cfg.biometricEnabled = j.optBoolean("biometricEnabled", false)
             cfg.passcodeEnabled = j.optBoolean("passcodeEnabled", cfg.passcodeEnabled)
             cfg.passcodePin = j.optString("passcodePin", cfg.passcodePin)
             cfg.clamp()
@@ -329,7 +327,6 @@ class StateStore(private val context: Context) {
             put("music", cfg.music)
             put("notifications", cfg.notifications)
             put("dnd", cfg.dnd)
-            put("biometricEnabled", cfg.biometricEnabled)
             put("passcodeEnabled", cfg.passcodeEnabled)
             put("passcodePin", cfg.passcodePin)
         }
