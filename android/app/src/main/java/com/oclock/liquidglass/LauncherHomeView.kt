@@ -129,6 +129,15 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                 if(image.tag!==app.icon) { image.setImageDrawable(app.icon.constantState?.newDrawable()?.mutate()); image.tag=app.icon }
                 (wrapper.getChildAt(1) as? TextView)?.text=app.label
                 view.contentDescription=app.label+"؛ اضغط مطولًا للنقل"
+            } else if(item.kind=="folder") {
+                val tile=wrapper.getChildAt(0) as? ViewGroup ?: continue
+                val grid=tile.getChildAt(0) as? ViewGroup ?: continue
+                val keys=item.target.split('\n').take(4)
+                for(i in keys.indices) {
+                    val image=grid.getChildAt(i) as? ImageView ?: continue
+                    val icon=apps[keys[i]]?.icon ?: continue
+                    if(image.tag!==icon) { image.setImageDrawable(icon.constantState?.newDrawable()?.mutate()); image.tag=icon }
+                }
             }
         }
     }
@@ -161,7 +170,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
     private fun launchApp(key: String, source: View) {
         if(!active || appLaunch.running) return
         val local=IntArray(2); val root=IntArray(2)
-        val tile=if(source.tag is String && source is ViewGroup) source.getChildAt(0) ?: source else source
+        val tile=if(source is ViewGroup) source.getChildAt(0) ?: source else source
         tile.getLocationInWindow(local); getLocationInWindow(root)
         val left=(local[0]-root[0]).toFloat(); val top=(local[1]-root[1]).toFloat()
         val bounds=RectF(left,top,left+tile.width,top+tile.height)
@@ -259,12 +268,13 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             item.target.split('\n').take(4).forEach { key ->
                 grid.addView(ImageView(context).apply {
                     val drawable = controller.apps.find { it.key == key }?.icon
-                    setImageDrawable(drawable?.constantState?.newDrawable()?.mutate() ?: context.packageManager.defaultActivityIcon)
+                    setImageDrawable(drawable?.constantState?.newDrawable()?.mutate()); tag=drawable
+                    if(ink==Color.BLACK) setColorFilter(Color.BLACK,PorterDuff.Mode.SRC_IN)
                     scaleType = ImageView.ScaleType.FIT_CENTER; setPadding(dp(2), dp(2), dp(2), dp(2))
                 }, GridLayout.LayoutParams().apply { width = dp(24); height = dp(24) })
             }
             tile.addView(grid, LayoutParams(-1,-1)); wrapper.addView(tile, LayoutParams(dp(60),dp(60),Gravity.TOP or Gravity.CENTER_HORIZONTAL))
-            wrapper.addView(TextView(context).apply { text = "مجلد"; textSize=11f; gravity=Gravity.CENTER; setTextColor(ink) }, LayoutParams(-1,dp(19),Gravity.BOTTOM))
+            wrapper.addView(TextView(context).apply { text = "مجلد"; textSize=11f; gravity=Gravity.CENTER; setTextColor(ink); if(item.inDock) visibility=GONE }, LayoutParams(-1,dp(19),Gravity.BOTTOM))
             wrapper.contentDescription = "مجلد تطبيقات؛ اضغط للفتح أو مطولًا للنقل"
         } else {
             val card = HomeGlassFrame(context, backdrop, perf, shell, 27f)
