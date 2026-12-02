@@ -58,7 +58,7 @@ test('pure native Kotlin Liquid Glass engine and UI parity stay intact', () => {
   const mainKt = readFileSync(ktDir + 'MainActivity.kt','utf8');
   assert.ok(!mainKt.includes('WebView'));
   assert.ok(mainKt.includes('setTorchMode'));
-  assert.ok(mainKt.includes('OnBackInvokedCallback'));
+  assert.ok(mainKt.includes('OnBackPressedCallback'));
   assert.ok(mainKt.includes('ACTION_PICK_IMAGES'));
   assert.ok(mainKt.includes('ClockGlassView'));
   assert.ok(mainKt.includes('EditorSheetView'));
@@ -1013,4 +1013,13 @@ test('update download progress is structured and animates a single retargeted ar
   assert.ok(banner.includes('canvas.drawArc(bounds'));
   assert.ok(!banner.includes('ValueAnimator.INFINITE'));
   assert.ok(banner.includes('if (!wasVisible)'));
+});
+
+test('AndroidX activity routes back via its lifecycle dispatcher and volume via public key hooks', () => {
+  const main = readFileSync('android/app/src/main/java/com/oclock/liquidglass/MainActivity.kt','utf8');
+  assert.ok(main.includes('onBackPressedDispatcher.addCallback(this'));
+  assert.ok(main.includes('override fun onKeyDown(keyCode: Int, event: KeyEvent)'));
+  assert.ok(main.includes('override fun onKeyUp(keyCode: Int, event: KeyEvent)'));
+  assert.ok(!main.includes('super.dispatchKeyEvent'));
+  assert.ok(!main.includes('override fun onBackPressed()'));
 });

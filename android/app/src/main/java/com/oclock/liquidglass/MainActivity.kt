@@ -2,7 +2,6 @@ package com.oclock.liquidglass
 
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
-import android.app.Activity
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -55,8 +54,6 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
-import android.window.OnBackInvokedCallback
-import android.window.OnBackInvokedDispatcher
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
@@ -277,7 +274,6 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
     private var geometryLiveActive = false
     private var minuteTickRunnable: Runnable? = null
     private var weatherTempStr = "☁ −3°"
-    private var backCallback: OnBackInvokedCallback? = null
 
     private val timeReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -466,13 +462,9 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
             notifShadeOverlay.setNotifications(initialItems, null, null)
         }
 
-        if (Build.VERSION.SDK_INT >= 33) {
-            backCallback = OnBackInvokedCallback { handleBackNavigation() }
-            onBackInvokedDispatcher.registerOnBackInvokedCallback(
-                OnBackInvokedDispatcher.PRIORITY_DEFAULT,
-                backCallback!!
-            )
-        }
+        onBackPressedDispatcher.addCallback(this, object : androidx.activity.OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() { handleBackNavigation() }
+        })
 
         media.emit()
         if (media.hasAudioPermission()) {
@@ -3133,16 +3125,18 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         }
     }
 
-    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        val code = event.keyCode
-        if (code == KeyEvent.KEYCODE_VOLUME_UP || code == KeyEvent.KEYCODE_VOLUME_DOWN) {
-            if (event.action == KeyEvent.ACTION_DOWN) {
-                val dir = if (code == KeyEvent.KEYCODE_VOLUME_UP) AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER
-                handleHardwareVolumeKey(dir)
-            }
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        if (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
+            handleHardwareVolumeKey(if (keyCode == KeyEvent.KEYCODE_VOLUME_UP)
+                AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER)
             return true
         }
-        return super.dispatchKeyEvent(event)
+        return super.onKeyDown(keyCode, event)
+    }
+
+    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
+        if (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) return true
+        return super.onKeyUp(keyCode, event)
     }
 
     private fun handleHardwareVolumeKey(direction: Int) {
@@ -3162,11 +3156,6 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         if (::volumeCapsule.isInitialized) {
             volumeCapsule.showFromHardwareKey(curVol, maxVol, direction, hitEdge)
         }
-    }
-
-    @Suppress("DEPRECATION")
-    override fun onBackPressed() {
-        handleBackNavigation()
     }
 
     private fun registerReceivers() {
@@ -3963,9 +3952,6 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         wallHoldPendingRunnable?.let { mainHandler.removeCallbacks(it) }
         springRunning = false
         Choreographer.getInstance().removeFrameCallback(layoutSpringCallback)
-        if (Build.VERSION.SDK_INT >= 33 && backCallback != null) {
-            try { onBackInvokedDispatcher.unregisterOnBackInvokedCallback(backCallback!!) } catch (_: Throwable) {}
-        }
         try { unregisterReceiver(timeReceiver) } catch (_: Throwable) {}
         try { unregisterReceiver(batteryReceiver) } catch (_: Throwable) {}
         try { unregisterReceiver(volumeReceiver) } catch (_: Throwable) {}
