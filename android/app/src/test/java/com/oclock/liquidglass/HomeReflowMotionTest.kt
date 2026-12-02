@@ -28,8 +28,11 @@ class HomeReflowMotionTest {
             motion.capture(listOf(view)); (view.layoutParams as FrameLayout.LayoutParams).leftMargin=100; view.layout(100,0,180,80)
             motion.capture(listOf(view)); (view.layoutParams as FrameLayout.LayoutParams).leftMargin=200; view.layout(200,0,280,80); motion.afterLayout()
             assertTrue(motion.isRunning); assertEquals(-200f,view.translationX,.5f)
-            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(80))
-            assertTrue(view.x>0f && view.x<200f)
+            // Seek this isolated animator deterministically: decor's unrelated first layout must
+            // not overwrite manually positioned synthetic test children during an idle traversal.
+            val animator=HomeReflowMotion::class.java.getDeclaredField("animation").apply { isAccessible=true }.get(motion) as android.animation.ValueAnimator
+            animator.currentPlayTime=80L
+            assertTrue("Presentation x=${view.x}",view.x>0f && view.x<200f)
             val presentation=view.x
             motion.capture(listOf(view)); (view.layoutParams as FrameLayout.LayoutParams).leftMargin=300; view.layout(300,0,380,80); motion.afterLayout()
             assertEquals(presentation,view.x,1.1f)
@@ -62,6 +65,13 @@ class HomeReflowMotionTest {
             assertEquals(3,controller.layout.items.first { it.id=="w" }.spanX)
             assertTrue("Widget must morph while finger is still down",widget.scaleX<1f)
             assertTrue("Neighbor must move before UP",kotlin.math.abs(neighbor.translationX)+kotlin.math.abs(neighbor.translationY)>0f)
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(80))
+            val presentedWidth=widget.width*widget.scaleX
+            val presentedX=neighbor.x; val presentedY=neighbor.y
+            method("previewWidgetResize",Float::class.javaPrimitiveType!!,Float::class.javaPrimitiveType!!).invoke(home,pager.width/2f,0f)
+            traverse()
+            assertEquals(presentedWidth,widget.width*widget.scaleX,1.1f)
+            assertEquals(presentedX,neighbor.x,1.1f); assertEquals(presentedY,neighbor.y,1.1f)
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(300))
             assertEquals(1f,widget.scaleX,.01f)
             method("finishWidgetResize",Boolean::class.javaPrimitiveType!!).invoke(home,false)
