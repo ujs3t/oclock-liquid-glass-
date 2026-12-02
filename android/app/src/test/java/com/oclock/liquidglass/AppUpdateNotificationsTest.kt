@@ -1,7 +1,6 @@
 package com.oclock.liquidglass
 
 import android.Manifest
-import android.app.Application
 import android.app.NotificationManager
 import android.content.Context
 import org.junit.Assert.*
@@ -16,7 +15,7 @@ import org.robolectric.annotation.Config
 @Config(sdk = [33], manifest = Config.NONE)
 class AppUpdateNotificationsTest {
     @Test fun deniedPermissionDoesNotConsumeNoticeAndGrantProducesASafeTapTarget() {
-        val app = RuntimeEnvironment.getApplication<Application>()
+        val app = RuntimeEnvironment.getApplication()
         val manager = app.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         val prefs = UpdateRepository.prefs(app)
         prefs.edit().clear().commit()
