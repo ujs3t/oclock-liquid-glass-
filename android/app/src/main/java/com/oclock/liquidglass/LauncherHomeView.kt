@@ -1,7 +1,6 @@
 package com.oclock.liquidglass
 
 import android.annotation.SuppressLint
-import android.view.animation.PathInterpolator
 import android.app.AlertDialog
 import android.appwidget.AppWidgetHostView
 import android.content.ClipData
@@ -27,17 +26,21 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
     private var topSafe = 0; private var bottomSafe = 0; private var ink = Color.WHITE
     private var editing = false; private var active = false; private var dragId: String? = null
     private var resizeSession: HomeEditSession? = null
-    private var reflowFrom: Map<View, Pair<Float,Float>>? = null
+    private val reflowMotion=HomeReflowMotion()
+    private var dragSession: HomeDragSession?=null
+    private var dragCommitted=false
+    private var lastDragPoint: Pair<Float,Float>?=null
     private var edgeDirection = 0
     private val settled = Runnable {
-        if(!pager.isMoving && resizeSession==null) { populateVisiblePages(); refreshGlass() }
+        if(!pager.isMoving && resizeSession==null) {
+            populateVisiblePages(); lastDragPoint?.let { if(dragSession!=null) previewDrag(it.first,it.second) }; refreshGlass()
+        }
     }
     private val pager = HomeWorkspacePager(context) { updateDots(); populateVisiblePages() }
     private val dock = HomeGlassFrame(context, backdrop, perf, shell, 34f)
     private val dots = TextView(context)
     private val tools = LinearLayout(context)
     private val searchButton: TextView
-    private val appLaunch = HomeAppLaunchView(context, backdrop)
     private var lastLayout: List<HomeItem>? = null
     private var revealPending = false
     private var searchOverlay: FrameLayout? = null
@@ -73,7 +76,6 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         searchButton = chip("⌕  بحث") { showSearch() }
         addView(searchButton)
         addView(dock)
-        addView(appLaunch, LayoutParams(-1,-1))
         setOnLongClickListener { showHomeMenu(); true }
         setOnDragListener { _, event -> handleDrag(event) }
         pager.onSettled = { removeCallbacks(settled); post(settled) }
@@ -104,8 +106,8 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
     fun setActive(value: Boolean) {
         if (value == active) return
         active = value; controller.setVisible(value); removeCallbacks(tick)
-        if (value) { appLaunch.cancel(); rebuild(); post(tick) }
-        else { finishWidgetResize(false); reflowFrom=null; cancelReveal(); appLaunch.cancel(); closeSearch(); removeCallbacks(edgeScroll); edgeDirection = 0; dragId = null; dragRect = null; pager.stop() }
+        if (value) { rebuild(); post(tick) }
+        else { finishDrag(false); finishWidgetResize(false); reflowMotion.finish(); cancelReveal(); closeSearch(); removeCallbacks(edgeScroll); edgeDirection = 0; dragId = null; dragRect = null; pager.stop() }
     }
     fun resetHome() {
         closeSearch(); if (editing) setEditing(false); pager.showPage(0)
@@ -177,15 +179,8 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             v.animate().cancel(); v.animate().setStartDelay(0L).setUpdateListener(null); v.setLayerType(View.LAYER_TYPE_NONE,null); v.alpha=1f; v.translationX=0f; v.translationY=0f; v.scaleX=1f; v.scaleY=1f
         }
     }
-    private fun launchApp(key: String, source: View) {
-        if(!active || appLaunch.running) return
-        val local=IntArray(2); val root=IntArray(2)
-        val tile=if(source is ViewGroup) source.getChildAt(0) ?: source else source
-        tile.getLocationInWindow(local); getLocationInWindow(root)
-        val left=(local[0]-root[0]).toFloat(); val top=(local[1]-root[1]).toFloat()
-        val bounds=RectF(left,top,left+tile.width,top+tile.height)
-        appLaunch.bringToFront()
-        appLaunch.start(bounds,controller.apps.find { it.key==key }?.iconFor(controller.iconMode)) { controller.launch(key,source) }
+    private fun launchApp(key: String) {
+        if(active) controller.launch(key) // Only the phone's own activity transition.
     }
     fun refreshMedia() {
         if (!active) return
@@ -223,7 +218,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         val snapshot=controller.layout.items.map { it.copy() }
         if (lastLayout==snapshot && pager.childCount>0) { refreshAppIcons(); return }
         lastLayout=snapshot
-        cancelReveal()
+        reflowMotion.finish(); cancelReveal()
         ensurePages(controller.layout.pageCount)
         for (i in 0 until pager.childCount) (pager.getChildAt(i) as FrameLayout).removeAllViews()
         populateVisiblePages(); rebuildDock(); updateDots(); requestLayout()
@@ -233,10 +228,10 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         if (pager.childCount == 0) return
         for (i in 0 until pager.childCount) {
             val page = pager.getChildAt(i) as FrameLayout
-            if(pager.isMoving && i!=pager.currentPage) continue
             if (kotlin.math.abs(i - pager.currentPage) > 1) { page.removeAllViews(); continue }
-            if (page.childCount == 0) controller.layout.items.filter { it.page == i }.forEach { item ->
-                page.addView(makeItem(item), FrameLayout.LayoutParams(1, 1))
+            val present=(0 until page.childCount).map { page.getChildAt(it).tag }.toSet()
+            controller.layout.items.filter { it.page==i && it.id !in present }.forEach { item ->
+                page.addView(makeItem(item).apply { if(item.id==dragId) alpha=0f },FrameLayout.LayoutParams(1,1))
             }
         }
         layoutCells()
@@ -256,7 +251,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         wrapper.tag = item.id; wrapper.clipChildren = false; wrapper.isClickable = true
         val app = controller.apps.find { it.key == item.target }
         if (item.kind == "app") {
-            val icon = HomeSurfaceFrame(context,22f,matte=controller.iconMode==HomeIconMode.DARK)
+            val icon = HomeSurfaceFrame(context,18f,matte=controller.iconMode==HomeIconMode.DARK)
             val image = ImageView(context).apply {
                 scaleType = ImageView.ScaleType.FIT_CENTER
                 val pad=if(controller.iconMode==HomeIconMode.DARK) dp(7) else 0
@@ -277,7 +272,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             wrapper.addView(label, LayoutParams(-1, dp(19), Gravity.BOTTOM))
             wrapper.contentDescription = "${app?.label ?: "تطبيق غير متاح"}؛ اضغط مطولًا للنقل"
         } else if (item.kind == "folder") {
-            val tile = HomeSurfaceFrame(context,22f)
+            val tile = HomeSurfaceFrame(context,18f)
             val grid = GridLayout(context).apply { columnCount = 2; setPadding(dp(6),dp(6),dp(6),dp(6)) }
             item.target.split('\n').take(4).forEach { key ->
                 grid.addView(ImageView(context).apply {
@@ -301,7 +296,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         wrapper.setOnClickListener {
             if (!active) return@setOnClickListener
             if (editing) { if(item.kind in listOf("app","folder")) showItemMenu(item) } else when (item.kind) {
-                "app" -> launchApp(item.target, wrapper)
+                "app" -> launchApp(item.target)
                 "folder" -> showFolder(item)
                 "music" -> toggleMusic()
                 "calendar" -> try { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse("content://com.android.calendar/time/${System.currentTimeMillis()}"))) } catch (_: Exception) { notify("التاريخ الحالي معروض؛ لا يوجد تطبيق تقويم متاح") }
@@ -313,8 +308,11 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             val wasEditing=editing
             setEditing(true)
             if(!wasEditing && item.kind !in listOf("app","folder")) return@setOnLongClickListener true
-            dragId = item.id
-            if (!wrapper.startDragAndDrop(ClipData.newPlainText("home-item", item.id), DragShadowBuilder(wrapper), item.id, 0)) dragId = null
+            reflowMotion.finish(); cancelReveal()
+            dragId=item.id; dragSession=HomeDragSession(controller.layout,item.id); dragCommitted=false
+            if(wrapper.startDragAndDrop(ClipData.newPlainText("home-item",item.id),DragShadowBuilder(wrapper),item.id,0)) {
+                wrapper.alpha=0f // The system drag shadow follows the finger; keep only a layout placeholder.
+            } else { dragId=null; dragSession=null }
             true
         }
         wrapper.setOnTouchListener { v, ev ->
@@ -414,7 +412,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                 (row.getChildAt(0) as ImageView).setImageDrawable(app.iconFor(controller.iconMode).constantState?.newDrawable()?.mutate() ?: app.iconFor(controller.iconMode))
                 (row.getChildAt(1) as TextView).text = app.label
                 row.getChildAt(2).setOnClickListener { controller.addApp(app, pager.currentPage) }
-                row.setOnClickListener { launchApp(app.key, row); closeSearch() }
+                row.setOnClickListener { launchApp(app.key); closeSearch() }
                 row.setOnLongClickListener { controller.appInfo(app.key); true }
                 return row
             }
@@ -436,39 +434,49 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             removeView(view)
         }; searchOverlay = null; refreshSearch = null
     }
+    private fun previewDrag(x:Float,y:Float) {
+        val session=dragSession ?: return
+        val item=controller.layout.items.find { it.id==session.id } ?: return
+        val target=dropTarget(item,x,y)
+        session.preview(target.first,target.second)?.let { applyEditLayout(it) }
+        val cellW=pager.width/4f; val cellH=pager.height/6f
+        dragRect=if(target.first==-1) RectF(dock.left+dock.width/4f*target.second,dock.top.toFloat(),dock.left+dock.width/4f*(target.second+1),dock.bottom.toFloat())
+            else RectF(pager.left+target.second%4*cellW,pager.top+target.second/4*cellH,
+                pager.left+(target.second%4+item.spanX)*cellW,pager.top+(target.second/4+item.spanY)*cellH)
+        invalidate()
+    }
+    private fun finishDrag(commit:Boolean) {
+        val session=dragSession ?: return
+        if(!commit) applyEditLayout(session.baseline)
+        workspaceItems().forEach { it.alpha=1f }
+        dragId=null; dragSession=null; dragRect=null; lastDragPoint=null; dragCommitted=false
+        edgeDirection=0; removeCallbacks(edgeScroll)
+        lastLayout=controller.layout.items.map { it.copy() }
+        if(commit) controller.persist()
+        populateVisiblePages(); requestLayout(); invalidate()
+    }
     private fun handleDrag(event: DragEvent): Boolean {
-        if (!active) return false
-        when (event.action) {
-            DragEvent.ACTION_DRAG_STARTED -> return event.localState is String && controller.layout.items.any { it.id == event.localState }
+        if(!active) return false
+        when(event.action) {
+            DragEvent.ACTION_DRAG_STARTED -> return dragSession!=null && event.localState==dragId
             DragEvent.ACTION_DRAG_LOCATION -> {
-                val item = controller.layout.items.find { it.id == dragId } ?: return true
-                val direction = if (event.x < dp(30)) -1 else if (event.x > width - dp(30)) 1 else 0
-                if (direction != edgeDirection) { removeCallbacks(edgeScroll); edgeDirection = direction; if (direction != 0) postDelayed(edgeScroll, 600L) }
-                val target = dropTarget(item, event.x, event.y)
-                val cellW = pager.width / 4f; val cellH = pager.height / 6f
-                dragRect = if (target.first == -1) RectF(dock.left + dock.width / 4f * target.second, dock.top.toFloat(), dock.left + dock.width / 4f * (target.second+1), dock.bottom.toFloat())
-                    else RectF(pager.left + target.second % 4 * cellW, pager.top + target.second / 4 * cellH,
-                        pager.left + (target.second % 4 + item.spanX) * cellW, pager.top + (target.second / 4 + item.spanY) * cellH)
-                invalidate()
+                lastDragPoint=event.x to event.y
+                val direction=if(event.x<dp(30)) -1 else if(event.x>width-dp(30)) 1 else 0
+                if(direction!=edgeDirection) { removeCallbacks(edgeScroll); edgeDirection=direction; if(direction!=0) postDelayed(edgeScroll,500L) }
+                if(!pager.isMoving) previewDrag(event.x,event.y)
             }
             DragEvent.ACTION_DROP -> {
-                val item = controller.layout.items.find { it.id == dragId } ?: return false
-                val target = dropTarget(item, event.x, event.y)
-                val moved = if(item.kind in listOf("app","folder")) controller.layout.move(item.id, target.first, target.second)
-                    else HomeEditSession.reflow(controller.layout.items,item.id,target.first,target.second,item.spanX,item.spanY)?.let { result ->
-                        applyEditLayout(result); true
-                    } ?: false
-                dragId = null
-                if(moved) applyEditLayout(controller.layout.items.map { it.copy() })
-                if (moved) { lastLayout=controller.layout.items.map { it.copy() }; controller.persist() } else notify("المكان مشغول أو غير مناسب لحجم العنصر")
-                rebuild(); return moved
+                if(dragSession==null) return false
+                previewDrag(event.x,event.y)
+                dragCommitted=true
+                return true
             }
-            DragEvent.ACTION_DRAG_ENDED -> { dragId = null; dragRect = null; edgeDirection = 0; removeCallbacks(edgeScroll); rebuild(); invalidate() }
+            DragEvent.ACTION_DRAG_ENDED -> finishDrag(dragCommitted && event.result)
         }
         return true
     }
     private fun beginWidgetResize(id: String) {
-        cancelReveal(); resizeSession=HomeEditSession(controller.layout,id)
+        reflowMotion.finish(); cancelReveal(); resizeSession=HomeEditSession(controller.layout,id)
         workspaceItems().find { it.tag==id }?.apply { elevation=dp(12).toFloat() }
     }
     private fun previewWidgetResize(dx: Float,dy: Float) {
@@ -478,13 +486,14 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
     }
     private fun applyEditLayout(result: List<HomeItem>) {
         val views=workspaceItems().associateBy { it.tag }
-        reflowFrom=views.values.filter { it.tag!=resizeSession?.id }.associateWith { it.x to it.y }
+        reflowMotion.capture(views.values.toList())
         controller.layout.items.clear(); controller.layout.items.addAll(result.map { it.copy() })
         ensurePages(controller.layout.pageCount)
         for(item in controller.layout.items) {
-            val view=views[item.id] ?: continue
+            val view=views[item.id] ?: if(item.inDock || kotlin.math.abs(item.page-pager.currentPage)<=1)
+                makeItem(item).apply { if(item.id==dragId) alpha=0f } else continue
             val parent=if(item.inDock) dock else pager.getChildAt(item.page) as FrameLayout
-            if(view.parent!==parent) { reflowFrom=reflowFrom?.minus(view); (view.parent as? ViewGroup)?.removeView(view); parent.addView(view,LayoutParams(1,1)) }
+            if(view.parent!==parent) { (view.parent as? ViewGroup)?.removeView(view); parent.addView(view,LayoutParams(1,1)) }
         }
         layoutCells(); requestLayout()
     }
@@ -547,7 +556,6 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         tools.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.AT_MOST), MeasureSpec.makeMeasureSpec(dp(34), MeasureSpec.EXACTLY))
         dots.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(dp(22), MeasureSpec.EXACTLY))
         searchButton.measure(MeasureSpec.makeMeasureSpec(dp(112), MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(dp(32), MeasureSpec.EXACTLY))
-        appLaunch.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY))
         searchOverlay?.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY))
     }
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
@@ -562,18 +570,8 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             v.measure(MeasureSpec.makeMeasureSpec(size, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(size, MeasureSpec.EXACTLY))
             v.layout(item.cell * cw + (cw-size)/2, (dock.height-size)/2, item.cell*cw + (cw+size)/2, (dock.height+size)/2)
         }
-        layoutCells(); appLaunch.layout(0,0,width,height); searchOverlay?.layout(0,0,width,height)
-        reflowFrom?.let { positions ->
-            reflowFrom=null
-            for((view,position) in positions) {
-                val dx=position.first-view.left; val dy=position.second-view.top
-                if(kotlin.math.abs(dx)+kotlin.math.abs(dy)>1f) {
-                    view.animate().cancel(); view.translationX=dx; view.translationY=dy
-                    view.animate().translationX(0f).translationY(0f).withLayer().setStartDelay(0L).setDuration(190L)
-                        .setInterpolator(PathInterpolator(.2f,.85f,.25f,1f)).withEndAction { refreshMaterial(view) }.start()
-                }
-            }
-        }
+        layoutCells(); searchOverlay?.layout(0,0,width,height)
+        reflowMotion.afterLayout()
         if(revealPending) { revealPending=false; post(reveal) }
     }
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
@@ -581,7 +579,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         return active && super.dispatchTouchEvent(event)
     }
     override fun dispatchDraw(canvas: Canvas) { super.dispatchDraw(canvas); dragRect?.let { canvas.drawRoundRect(it, dp(18).toFloat(), dp(18).toFloat(), highlight) } }
-    fun close() { setActive(false); removeCallbacks(settled); removeCallbacks(tick); removeCallbacks(edgeScroll); pager.stop() }
+    fun close() { finishDrag(false); reflowMotion.finish(); setActive(false); removeCallbacks(settled); removeCallbacks(tick); removeCallbacks(edgeScroll); pager.stop() }
     init { rebuild() }
-    override fun onDetachedFromWindow() { finishWidgetResize(false); removeCallbacks(settled); cancelReveal(); appLaunch.cancel(); removeCallbacks(tick); removeCallbacks(edgeScroll); pager.stop(); super.onDetachedFromWindow() }
+    override fun onDetachedFromWindow() { finishDrag(false); finishWidgetResize(false); reflowMotion.finish(); removeCallbacks(settled); cancelReveal(); removeCallbacks(tick); removeCallbacks(edgeScroll); pager.stop(); super.onDetachedFromWindow() }
 }

@@ -1,7 +1,6 @@
 package com.oclock.liquidglass
 
 import android.app.Activity
-import android.app.ActivityOptions
 import android.app.AlertDialog
 import android.app.WallpaperManager
 import android.app.role.RoleManager
@@ -90,14 +89,13 @@ internal class LauncherController(private val activity: Activity, private val no
         if (layout.items.any { it.id == app.key }) { notify("التطبيق موجود على الشاشة الرئيسية"); return }
         if (layout.add(HomeItem(app.key, "app", app.key), page)) persist() else notify("لا توجد مساحة إضافية")
     }
-    fun launch(key: String, source: View? = null): Boolean {
+    fun launch(key: String): Boolean {
         if (closed || !visible) return false
         val component = ComponentName.unflattenFromString(key) ?: return false
         try {
             val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setComponent(component)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
-            val options=ActivityOptions.makeCustomAnimation(activity,R.anim.home_app_enter,R.anim.home_app_exit).toBundle()
-            activity.startActivity(intent, options)
+            activity.startActivity(intent)
             return true
         } catch (_: Exception) { notify("التطبيق غير متاح حاليًا"); invalidateApps(); return false }
     }

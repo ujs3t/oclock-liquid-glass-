@@ -12,7 +12,7 @@ import kotlin.math.min
 
 /** Keeps the actual app's glyph. No invented logos, downloaded packs or UI-thread pixel work. */
 internal object LauncherIconStyler {
-    const val SIZE = 128
+    const val SIZE = 192
     fun create(resources: Resources, original: Drawable): BitmapDrawable {
         val glyph = if (original is AdaptiveIconDrawable) {
             if (Build.VERSION.SDK_INT >= 33) original.monochrome ?: original.foreground else original.foreground
@@ -39,16 +39,26 @@ internal object LauncherIconStyler {
             Canvas(result).drawBitmap(raw,Rect(left,top,right,bottom),RectF((SIZE-dw)/2,(SIZE-dh)/2,(SIZE+dw)/2,(SIZE+dh)/2),Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
         }
         raw.recycle()
-        return BitmapDrawable(resources,result)
+        return BitmapDrawable(resources,roundedSquare(result))
+    }
+    private fun roundedSquare(source: Bitmap): Bitmap {
+        val out=Bitmap.createBitmap(source.width,source.height,Bitmap.Config.ARGB_8888)
+        val paint=Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        paint.shader=BitmapShader(source,Shader.TileMode.CLAMP,Shader.TileMode.CLAMP)
+        val radius=min(source.width,source.height)*.26f
+        Canvas(out).drawRoundRect(0f,0f,source.width.toFloat(),source.height.toFloat(),radius,radius,paint)
+        source.recycle()
+        return out
     }
     /** Original installed artwork, including its own adaptive plate, with alpha-clipped inner light only. */
     fun original(resources: Resources, original: Drawable): BitmapDrawable {
         val bitmap=Bitmap.createBitmap(SIZE,SIZE,Bitmap.Config.ARGB_8888)
         original.setBounds(0,0,SIZE,SIZE); original.draw(Canvas(bitmap))
-        val pixels=IntArray(SIZE*SIZE); bitmap.getPixels(pixels,0,SIZE,0,0,SIZE,SIZE)
+        val masked=roundedSquare(bitmap)
+        val pixels=IntArray(SIZE*SIZE); masked.getPixels(pixels,0,SIZE,0,0,SIZE,SIZE)
         val result=originalWithInnerLight(pixels,SIZE,SIZE)
-        bitmap.setPixels(result,0,SIZE,0,0,SIZE,SIZE)
-        return BitmapDrawable(resources,bitmap)
+        masked.setPixels(result,0,SIZE,0,0,SIZE,SIZE)
+        return BitmapDrawable(resources,masked)
     }
     fun originalWithInnerLight(pixels: IntArray,w:Int,h:Int): IntArray {
         require(w>0 && h>0 && pixels.size==w*h)
@@ -58,7 +68,8 @@ internal object LauncherIconStyler {
             if(a==0f) color else {
                 var lighting=0f
                 val u=(x+.5f)/w; val v=(y+.5f)/h
-                for(step in 1..4) {
+                val steps=max(1,min(w,h)/96)
+                for(step in 1..steps) {
                     val tl=(a-alpha(x-step,y-step)).coerceAtLeast(0f)*(1-u)*(1-v)
                     val br=(a-alpha(x+step,y+step)).coerceAtLeast(0f)*u*v
                     lighting+=(tl+br)*(.12f/(step+1))
@@ -74,11 +85,22 @@ internal object LauncherIconStyler {
         require(w>0 && h>0 && pixels.size==w*h)
         val corners=intArrayOf(pixels[0],pixels[w-1],pixels[(h-1)*w],pixels.last())
         fun distance(a:Int,b:Int)=max(abs(Color.red(a)-Color.red(b)),max(abs(Color.green(a)-Color.green(b)),abs(Color.blue(a)-Color.blue(b))))
-        val ix=(w/12).coerceAtMost(w-1); val iy=(h/12).coerceAtMost(h-1)
-        val edges=intArrayOf(pixels[iy*w+w/2],pixels[(h-1-iy)*w+w/2],pixels[(h/2)*w+ix],pixels[(h/2)*w+w-1-ix])
+        // Legacy artwork may be a square plate INSET inside transparent margins. Sample its
+        // opaque bounds rather than the bitmap's transparent corners, so it is not a gray stamp.
+        var left=w; var top=h; var right=-1; var bottom=-1
+        for(y in 0 until h) for(x in 0 until w) if(Color.alpha(pixels[y*w+x])>230) {
+            left=min(left,x); right=max(right,x); top=min(top,y); bottom=max(bottom,y)
+        }
+        val hasBounds=right>=left && bottom>=top
+        val bx=if(hasBounds) left else 0; val by=if(hasBounds) top else 0
+        val bw=if(hasBounds) right-left+1 else w; val bh=if(hasBounds) bottom-top+1 else h
+        val ix=bx+(bw/12); val iy=by+(bh/12)
+        val rx=(bx+bw-1-bw/12).coerceIn(0,w-1); val ry=(by+bh-1-bh/12).coerceIn(0,h-1)
+        val edges=intArrayOf(pixels[iy*w+(bx+bw/2).coerceAtMost(w-1)],pixels[ry*w+(bx+bw/2).coerceAtMost(w-1)],
+            pixels[(by+bh/2).coerceAtMost(h-1)*w+ix.coerceAtMost(w-1)],pixels[(by+bh/2).coerceAtMost(h-1)*w+rx])
         fun uniform(samples:IntArray)=samples.all { Color.alpha(it)>230 && distance(it,samples[0])<32 }
         val base=if(uniform(corners)) corners[0] else edges[0]
-        val opaquePlate=uniform(corners) || uniform(edges)
+        val plateCandidate=uniform(corners) || (bw>=w*.55f && bh>=h*.55f && uniform(edges))
         var low=255; var high=0
         fun luma(c:Int)=(Color.red(c)*54+Color.green(c)*183+Color.blue(c)*19)/256
         var maxContrast=1
@@ -86,6 +108,7 @@ internal object LauncherIconStyler {
             val l=luma(pixels[i]); low=min(low,l); high=max(high,l)
             maxContrast=max(maxContrast,distance(pixels[i],base))
         }
+        val opaquePlate=plateCandidate && maxContrast>40
         val tonal=high-low>70 && !opaquePlate
         return IntArray(pixels.size) { i ->
             val a=Color.alpha(pixels[i])

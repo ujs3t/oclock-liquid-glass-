@@ -8,7 +8,7 @@ import android.view.MotionEvent
 import android.view.VelocityTracker
 import android.view.View
 import android.view.ViewConfiguration
-import android.view.animation.OvershootInterpolator
+import android.view.animation.PathInterpolator
 import android.widget.FrameLayout
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -40,12 +40,12 @@ internal class HomeWorkspacePager(context: Context, private val changed: (Int) -
         currentPage = page.coerceIn(0, (childCount - 1).coerceAtLeast(0))
         animation?.cancel()
         val target = currentPage * width
-        if(animated && width>0 && scrollX!=target) beginMotion()
-        changed(currentPage)
+        changed(currentPage) // Prepare target + neighbors before capturing their hardware layers.
         if (animated && width > 0 && scrollX!=target) {
             beginMotion()
             animation = ValueAnimator.ofInt(scrollX, target).apply {
-                duration = 340L; interpolator = OvershootInterpolator(0.32f)
+                duration = (180f+160f*(abs(target-scrollX).toFloat()/width).coerceAtMost(1f)).toLong()
+                interpolator = PathInterpolator(.22f,.8f,.2f,1f)
                 addUpdateListener { scrollTo(it.animatedValue as Int, 0) }
                 addListener(object: AnimatorListenerAdapter() {
                     override fun onAnimationEnd(animation: Animator) { finishMotion() }

@@ -12,6 +12,7 @@ import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.GraphicsMode
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.LooperMode
 import java.time.Duration
@@ -20,6 +21,25 @@ import java.time.Duration
 @Config(sdk=[28], manifest=Config.NONE)
 @LooperMode(LooperMode.Mode.PAUSED)
 class LauncherVisualTest {
+    @Test fun insetLegacyBackplateIsRemovedBeforeRoundedMasking() {
+        val pixels=IntArray(32*32)
+        for(y in 5..26) for(x in 5..26) pixels[y*32+x]=Color.GRAY
+        for(y in 11..20) for(x in 11..20) pixels[y*32+x]=Color.WHITE
+        val alpha=LauncherIconStyler.mask(pixels,32,32)
+        assertEquals(0,alpha[5*32+5]); assertEquals(0,alpha[7*32+16])
+        assertEquals(255,alpha[16*32+16]); assertEquals(0,alpha[0])
+    }
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Test fun originalArtworkHasAnAntialiasedRoundedSquareMaskAtHigherResolution() {
+        val activity=Robolectric.buildActivity(Activity::class.java).setup()
+        try {
+            val icon=LauncherIconStyler.original(activity.get().resources,android.graphics.drawable.ColorDrawable(Color.BLUE)).bitmap
+            assertEquals(192,icon.width); assertEquals(192,icon.height)
+            assertEquals(0,Color.alpha(icon.getPixel(0,0)))
+            assertEquals(Color.BLUE,icon.getPixel(96,96))
+            assertEquals(255,Color.alpha(icon.getPixel(96,1)))
+        } finally { activity.pause().stop().destroy() }
+    }
     @Test fun whiteLegacyBackplateIsRemovedButBlackLogoBecomesAnOpaqueGlyph() {
         val pixels=IntArray(25) { Color.WHITE }; pixels[12]=Color.BLACK
         val alpha=LauncherIconStyler.mask(pixels,5,5)
@@ -47,21 +67,5 @@ class LauncherVisualTest {
         val pixels=IntArray(25) { Color.WHITE }; pixels[12]=Color.BLACK; pixels[13]=Color.rgb(230,230,230)
         val alpha=LauncherIconStyler.mask(pixels,5,5)
         assertTrue(alpha[13] in 1..254); assertEquals(255,alpha[12]); assertEquals(0,alpha[0])
-    }
-    @Test fun launchMorphRunsExactlyOnceAndCancellationCannotLaunchAfterScreenOff() {
-        val activityController=Robolectric.buildActivity(Activity::class.java).setup(); val activity=activityController.get()
-        val root=FrameLayout(activity); activity.setContentView(root)
-        val view=HomeAppLaunchView(activity,LiquidGlassShaders.BackdropState()); root.addView(view,FrameLayout.LayoutParams(-1,-1))
-        root.measure(View.MeasureSpec.makeMeasureSpec(400,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(800,View.MeasureSpec.EXACTLY)); root.layout(0,0,400,800)
-        var count=0
-        try {
-            view.start(RectF(30f,100f,94f,164f),null) { count++; true }
-            view.start(RectF(0f,0f,64f,64f),null) { count++; true }
-            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(400)); assertEquals(1,count)
-            view.cancel(); assertFalse(view.running)
-            view.start(RectF(30f,100f,94f,164f),null) { count++; true }
-            view.cancel()
-            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(2)); assertEquals(1,count); assertFalse(view.running)
-        } finally { view.cancel(); activityController.pause().stop().destroy() }
     }
 }

@@ -83,7 +83,7 @@ internal open class HomeGlassFrame(context: Context, private val backdrop: Liqui
 
 /** Shared, size-bounded soft-light sprites. Generated only for a new geometry, never per frame. */
 internal object HomeInnerLight {
-    private val cache=object: LruCache<String,Bitmap>(2*1024*1024) { override fun sizeOf(key:String,value:Bitmap)=value.allocationByteCount }
+    private val cache=object: LruCache<String,Bitmap>(4*1024*1024) { override fun sizeOf(key:String,value:Bitmap)=value.allocationByteCount }
     fun alphaAt(x:Float,y:Float,w:Float,h:Float,radius:Float,softness:Float): Int {
         val r=min(radius,min(w,h)*.5f)
         val px=x-w*.5f; val py=y-h*.5f
@@ -106,10 +106,10 @@ internal object HomeInnerLight {
         if(width<=0 || height<=0) return null
         val key="$width:$height:${r.roundToInt()}:${(density*100).roundToInt()}"
         cache.get(key)?.let { return it }
-        val scale=min(1f,256f/max(width,height)); val w=max(1,(width*scale).roundToInt()); val h=max(1,(height*scale).roundToInt())
+        val scale=min(1f,512f/max(width,height)); val w=max(1,(width*scale).roundToInt()); val h=max(1,(height*scale).roundToInt())
         val pixels=IntArray(w*h)
         for(y in 0 until h) for(x in 0 until w) {
-            val a=alphaAt((x+.5f)/scale,(y+.5f)/scale,width.toFloat(),height.toFloat(),r,2.1f*density)
+            val a=alphaAt((x+.5f)/scale,(y+.5f)/scale,width.toFloat(),height.toFloat(),r,.65f*density)
             pixels[y*w+x]=(a shl 24) or 0x00ffffff
         }
         return Bitmap.createBitmap(pixels,w,h,Bitmap.Config.ARGB_8888).also { cache.put(key,it) }
