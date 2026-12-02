@@ -86,6 +86,11 @@ jobs:
         working-directory: android
         run: |
           if [ -f build-log.txt ]; then
+            python3 - <<'PYBUILDLOG'
+          import pathlib
+          lines = pathlib.Path('build-log.txt').read_text(errors='replace').splitlines()
+          print('::error::Build diagnostic tail: ' + '\n'.join(lines[-90:]).replace('%', '%25').replace('\n', '%0A').replace('\r', '%0D'))
+          PYBUILDLOG
             tail -n 120 build-log.txt | grep -A 8 -E '(^e:|error:|What went wrong|Error:|FAILURE:|Lint found)' | tail -n 80 | while IFS= read -r line; do echo "::error::$line"; done
           fi
           python3 - <<'PYTEST'

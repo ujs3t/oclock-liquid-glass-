@@ -65,6 +65,15 @@ internal class HomeWorkspacePager(context: Context, private val changed: (Int) -
         }
         return true
     }
+    override fun onScrollChanged(l: Int, t: Int, oldl: Int, oldt: Int) {
+        super.onScrollChanged(l, t, oldl, oldt)
+        // Shader origins are in wallpaper coordinates, not cached page coordinates.
+        fun refresh(view: View) {
+            if (view is HomeGlassFrame) view.invalidate()
+            if (view is android.view.ViewGroup) for (i in 0 until view.childCount) refresh(view.getChildAt(i))
+        }
+        for (i in 0 until childCount) if (kotlin.math.abs(i * width - l) <= width) refresh(getChildAt(i))
+    }
     fun stop() { animation?.cancel(); velocity?.recycle(); velocity = null; swiping = false }
     override fun onDetachedFromWindow() { stop(); super.onDetachedFromWindow() }
 }

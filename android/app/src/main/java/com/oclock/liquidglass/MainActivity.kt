@@ -338,7 +338,16 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         super.onNewIntent(intent)
         setIntent(intent)
         if (intent.action == Intent.ACTION_MAIN && intent.hasCategory(Intent.CATEGORY_HOME)) {
-            if (::homeView.isInitialized && isUnlocked) { homeView.goHome(); applyDepthAndLayerTransforms() }
+            if (::homeView.isInitialized && isUnlocked) {
+                if (::controlCenterOverlay.isInitialized) controlCenterOverlay.closeImmediate()
+                if (::notifShadeOverlay.isInitialized) notifShadeOverlay.closeImmediate()
+                if (musicLibraryOverlay.isOpen) musicLibraryOverlay.close()
+                if (resizeOverlay.isOpen) resizeOverlay.close()
+                if (editorSheet.isOpen) editorSheet.close()
+                if (passcodeOverlay.isOpen) passcodeOverlay.closeAnimated()
+                island.collapseIfExpanded()
+                homeView.resetHome(); applyDepthAndLayerTransforms()
+            }
         }
         if (intent.action == AppUpdateNotifications.ACTION_SHOW_UPDATE) {
             openUpdateFromNotification = true
@@ -425,6 +434,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
             if (::controlCenterOverlay.isInitialized) {
                 controlCenterOverlay.syncMediaState(track, art, playing, pos, dur)
             }
+            if (::homeView.isInitialized) homeView.refreshGlass()
         }
         media.setLibraryListener { tracks ->
             if (::musicLibraryOverlay.isInitialized && musicLibraryOverlay.isOpen) {
@@ -857,7 +867,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         // Real Android home workspace, behind the PIN overlay and system-style chrome.
         homeController = LauncherController(this) { showToast(it) }
         homeView = LauncherHomeView(this, homeController, backdrop, perf, phoneShell,
-            customize = { media.setSheetOpen(true); editorSheet.open(EditorSheetView.Mode.WALLPAPER) },
+            customize = { openWallpaperCustomizer() },
             lock = { setUnlocked(false) },
             music = { val track = media.currentTrack(); (if (track.contentUri != null) track.title else "اختر موسيقى من جهازك") to (track.contentUri != null && media.isPlaying()) },
             toggleMusic = {
@@ -1980,6 +1990,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
             homeView.scaleX = 0.94f + 0.06f * unlockedFrac
             homeView.scaleY = 0.94f + 0.06f * unlockedFrac
             homeView.translationY = (1f - unlockedFrac) * 28f * dens
+            if (homeAlpha > 0.005f && unlockAnim?.isRunning == true) homeView.refreshGlass()
         }
         statusBar.alpha = (1f - ccFadeT).coerceIn(0f, 1f)
 

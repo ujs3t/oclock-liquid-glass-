@@ -88,6 +88,9 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         if (value) { rebuild(); post(tick) }
         else { closeSearch(); removeCallbacks(edgeScroll); edgeDirection = 0; dragId = null; dragRect = null; pager.stop() }
     }
+    fun resetHome() {
+        closeSearch(); if (editing) setEditing(false); pager.showPage(0)
+    }
     fun goHome(): Boolean {
         if (searchOverlay != null) { closeSearch(); return true }
         if (editing) { setEditing(false); return true }
