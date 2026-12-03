@@ -75,7 +75,7 @@ jobs:
               -alias AndroidDebugKey -dname "CN=Android Debug,O=Android,C=US" -keyalg RSA -keysize 2048 -validity 10000
           fi
       - uses: actions/cache/save@v4
-        if: (github.event_name != 'pull_request' || env.OCLOCK_LEGACY_SIGNER_PR == 'true') && steps.update-signing.outputs.cache-hit != 'true'
+        if: github.event_name != 'pull_request' && steps.update-signing.outputs.cache-hit != 'true'
         with:
           path: .signing/debug.keystore
           key: oclock-update-signer-v2
