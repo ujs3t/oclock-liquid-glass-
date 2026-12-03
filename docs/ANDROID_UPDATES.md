@@ -1,0 +1,382 @@
+# Android update channel
+
+The installable 1.4 channel is `v1.4.0-debug`. Its `update.json` is uploaded
+**after** the APK, with an increasing CI build code, APK SHA-256 and size.
+The old 1.3 download channel is retained for historical links, not used by 1.4 clients.
+
+## Device flow
+
+- A unique WorkManager task checks every six hours with a network constraint;
+  Android battery/Doze/force-stop policies can postpone work.
+- The resumed activity also checks when due and offers new cached metadata.
+- The clock editor and wallpaper tools have a manual check button.
+- A live-glass banner offers a download. DownloadManager owns the transfer, so
+  it can continue after the activity/process is gone. The banner supports cancel/retry.
+- On completion, while the app is resumed, verify size, SHA-256, application ID,
+  increasing version code and **identical installed signer(s)** before opening
+  Android's installer via a narrowly scoped FileProvider URI.
+- Unknown-source permission and installation require Android's system consent.
+  There is no root/silent-install bypass. Android may terminate the app while
+  replacing it; automatic relaunch is not promised. The next app launch detects
+  a higher installed version and shows a success notice. Cancelling the installer
+  does not delete the app or its data, and installation can be retried.
+
+## Signing / maintenance
+
+Previous 1.3 builds used AGP's runner-local debug key and may not be upgrade
+compatible. The 1.4 channel explicitly uses `.signing/debug.keystore`, cached
+under `oclock-update-signer-v2` **before** building. Keep this file out of Git.
+This is still a test/debug distribution, not a production signing infrastructure.
+
+A long-term encrypted backup of this signing key should be held by the maintainer.
+The workflow optionally restores it from the repository Actions secret
+`OCLOCK_UPDATE_KEYSTORE_B64`; its password/alias are the standard debug values.
+Configure that secret only in GitHub settings, never in source or chat.
+If both cache and backup are missing once the channel exists, the workflow
+**fails instead of generating an incompatible new signer**. Release publication
+also rejects a changed signing certificate or an older build code.
+
+Changing keys cannot update existing Android installs transparently. Do not ask
+users to uninstall (and lose settings) as an automatic recovery strategy.
+
+## Checks
+
+`npm test` covers source integration, original vector glyph contours, update
+security guards and persistent signer configuration. JVM tests exercise release
+URL restrictions, hashes, increasing build codes and polling interval. CI runs
+native unit tests, lint, browser smoke tests and APK signature/alignment checks.
+Real-device validation is still needed for system installer UX and OEM background
+restrictions; neither browser tests nor the build prove those flows on a phone.
+
+## 1.4.1: live resizing and bounded video wallpaper (superseded by 1.4.2)
+
+- Drag handles immediately preview the latest geometry against the **configured**
+  committed size, not the already-auto-fitted glyph size. A single render at a time
+  refines the glass mask; rapid MOVE events no longer cancel every render. Config
+  persistence happens on release rather than on every preview tick.
+- Wallpaper picker accepts local videos up to 5,000 ms, 1080p and 40 MiB. Files
+  are copied and validated off the UI thread before replacing the saved clip.
+- A muted TextureView/MediaPlayer loops that short clip for a bounded 10-second
+  viewing session, then freezes a captured frame and releases decoder/surface.
+- Playback is scoped to this app's wallpaper, not an Android WallpaperService.
+  It starts on entry/wake while the activity is visible and unlocked, stops on
+  pause/screen-off, and is skipped in system power-saver mode. No wake lock,
+  continuous background service or audio-focus request is used.
+- Glass gets small 360px snapshots at most 4 fps (2 fps before Android 13), with
+  one blur task in flight. Per-frame updates never reselect white/black UI ink.
+  Depth cutouts remain available for static photos, not video frames.
+- These are bounded-work measures, not a measured battery-life guarantee. Verify
+  frame cropping, codec support, touch responsiveness and power use on a device.
+
+
+## 1.4.2: stationary resize, system biometrics and update capsule
+
+- Video wallpaper has been removed: no picker, decoder, frame sampler, executor
+  or screen receiver remains. Existing video selection migrates to the angel
+  still preset and the private video/poster files are deleted. Photo/depth paths
+  and the global fixed wallpaper ink selection are retained.
+- Resize handles use the immutable DOWN configuration and absolute pointer
+  displacement, ignore touch slop, skip duplicate geometry, and perform no
+  recurring render while held. Only the View preview moves until release, when
+  the full glyph/glass artifact is rebuilt and configuration is saved. CANCEL
+  restores the starting geometry. The original font contours remain unchanged.
+- Optional device biometric unlock is disabled by default. Change the default
+  PIN first, then enable “فتح التطبيق ببصمة الجهاز”. Enabling requires a successful
+  AndroidX BiometricPrompt authentication with BIOMETRIC_STRONG. The OS chooses
+  the enrolled strong modality (fingerprint on fingerprint devices; another
+  strong device biometric can also qualify). No fingerprint data is accessed.
+- Tapping the fingerprint affordance starts the real OS prompt. Its bounded
+  press/scan/success animation cannot authorize an unlock. Only the successful
+  system callback can. Cancellation, rejection, lockout and missing enrollment
+  leave the app locked, with the existing PIN path available. The negative prompt
+  button opens the PIN interface. Stale callbacks are invalidated on stop/destroy;
+  screen-off/background callbacks cannot unlock. Enabled biometric app locks
+  relock on background, and disabling the lock/biometric or changing the PIN
+  requires the current app session to be unlocked.
+- This is the app's visual lock, NOT an Android keyguard replacement, encryption
+  boundary, banking security product or protection against a rooted/device owner
+  attack. The system fingerprint prompt owns sensor feedback and cannot be
+  restyled by the app. UI transitions use bounded ease-out animations; system
+  animation-scale accessibility settings are respected by Android animators.
+- Update progress is passed as a numeric fraction, not parsed from localized
+  text. A glass capsule displays a rounded gradient arc and a retargetable
+  interpolated percentage, with no perpetual animation or repeated entrance on
+  polling. Unknown totals show a static download glyph rather than a false %.
+  Signature/hash/version checks and Android installation consent remain intact.
+- CI validates JVM math, source regressions, browser smoke, Android lint/build,
+  APK signature and stable-channel publication. Real-device testing is still
+  required for stationary finger/multi-touch behavior, OEM biometric prompts,
+  sensor enrollment/lockout and frame pacing. No such device test is claimed.
+
+
+## 1.4.3: PIN setup repair and release-available system notifications
+
+- The opening animator is assigned before it is started. Its first/zero frame
+  no longer tears down or resets PIN setup to UNLOCK. Painting progress does not
+  own session teardown. Setup also waits for the editor's actual close callback,
+  instead of a guessed 160 ms delay while the editor may still intercept touches.
+- A separate setup session requires two matching ASCII-numeric 4/6-digit entries,
+  preserves leading zeroes, rejects the unchanged 000000 default, and clears
+  candidates on mismatch, cancellation or length changes. Only confirmed values
+  reach StateStore.save. Existing saved PINs are not changed by migration.
+- Robolectric tests exercise the real overlay opening animator, zero-frame
+  regression, confirmation/save, mismatch, cancellation and reopening. JVM tests
+  additionally cover the platform-independent setup state and notification policy.
+- The existing six-hour network-constrained WorkManager check now posts an Android
+  system notification when a newer build is discovered, even without the activity
+  visible. Foreground/manual checks use the same path. This is periodic discovery,
+  NOT server push or a guarantee of immediate delivery: Android/OEM scheduling,
+  network, notification settings and force-stop restrictions can delay/prevent it.
+- Notifications use a dedicated “تحديثات التطبيق” channel and a monochrome small
+  icon. Android 13+ POST_NOTIFICATIONS is requested once while the app is resumed
+  outside the editor/PIN screen. Denial does not consume an update notice; users
+  can enable it later from “إشعارات التحديث” in customization. Revoked permissions
+  and disabled app/channel notifications are respected without a crash.
+- Deduplication is persisted per monotonically increasing build only after
+  successful notify. Dismissing a notice does not cause it to repeat every poll.
+  An installed/current build cancels the stale update notification. Tapping opens
+  MainActivity and checks/offers the update; it does not download, unlock the app,
+  or bypass the verified system-installer consent flow.
+- This notification capability starts after installing 1.4.3 and allowing notices;
+  older installed binaries cannot be retroactively sent a notification by a GitHub
+  release. Real-device/OEM notification delivery and PIN touch testing remain needed.
+
+
+## 1.4.4: multi-device biometric experience without fabricated sensor detection
+
+### Verified public API boundaries
+
+- Android reports a manufacturer/model (Build), advertised fingerprint hardware
+  (PackageManager.FEATURE_FINGERPRINT), and strong/weak biometric readiness
+  (BiometricManager.canAuthenticate). These are different facts: fingerprint
+  hardware does not prove enrolled fingerprints, and strong readiness can be a
+  different enrolled modality such as face. The local settings profile makes this
+  distinction. Device identity is displayed locally, never uploaded or used as a
+  guessed coordinate database.
+- There is no supported third-party API in this app's Android API surface that
+  provides every vendor's sensor coordinates or a BiometricPrompt finger-down
+  callback. AOSP FingerprintManager's UDFPS pointer/sensor details are @hide.
+  We do not use hidden APIs, reflection, root, accessibility interception, camera
+  analysis or the deprecated direct fingerprint path to fake universal support.
+- Android 12+ device-aware BiometricManager.Strings.promptMessage is used when
+  available. The OS owns modality selection, physical/UDFPS sensor activation,
+  touch feedback, positioning and its secure prompt UI. This update does NOT
+  remove that prompt or promise pre-authentication touch animations at a sensor.
+  Sources: https://source.android.com/docs/security/features/biometric and
+  https://android.googlesource.com/platform/frameworks/base/+/master/core/java/android/hardware/fingerprint/FingerprintManager.java
+  Confirmation hint: https://developer.android.com/identity/sign-in/biometric-auth
+
+### Interaction and visual changes
+
+- Remove the bottom fingerprint launcher. When enabled, one automatic prompt is
+  attempted per visible lock session, after the activity is resumed, focused,
+  interactive, outside the OS keyguard and outside editor/PIN/other major sheets.
+  Returning from a prompt, focus changes and cancellations do not repeatedly
+  launch it. Screen-off/background invalidate callbacks and reset the next session.
+- Cancellation/lockout/error offers the existing PIN fallback, with a small
+  optional retry action inside that fallback only. Setting up a new PIN remains
+  separate. There is no background fingerprint listener or service.
+- Unlock requests confirmationRequired(false) as an OS hint; enabling still
+  requests explicit confirmation. The OS may ignore the hint. BIOMETRIC_STRONG
+  and existing PIN authorization remain unchanged. Success callbacks now require
+  RESUMED + interactive + a current generation, never merely STARTED.
+- A non-interactive lock-shackle reveal and restrained light ripple replace the
+  old fingerprint circle. They run only after verified success, with upward
+  lock-content motion and a gentle wallpaper transition. PIN exit and main unlock
+  animate concurrently instead of closing back onto a locked screen first.
+  No animation completion can grant authorization. All effects are bounded and
+  cancelled on stop/detach; no looping scanner, per-frame blur or haptics.
+- Default feedback is neutral, NOT a claimed sensor location. For devices whose
+  position is not exposed (the general case), users may optionally calibrate only
+  the cosmetic SUCCESS origin: left/right edge at a tapped height, or a tapped
+  on-screen point. It does not move/activate the sensor or accept a fingerprint.
+  Coordinates are normalized in the root's screen space and stored privately per
+  install; orientation mismatch falls back to neutral. No calibration is required
+  for real OS authentication. Rear sensors should retain the neutral option.
+- Settings: “البصمة وتأثير الفتح · معلومات وضبط” shows readiness/model and explains
+  these limits; “موضع التأثير” contains explicitly labelled manual options.
+
+### Validation
+
+Pure JVM tests cover automatic-session deduplication, unavailable states, neutral
+origins, both manual edges, screen clamps/NaN and orientation fallback. Robolectric
+covers capability/profile distinctions, calibration storage, non-interactive
+effects, and wrong/correct PIN authorization exactly once across animation cancel.
+Existing PIN setup, notification, resize and updater tests remain required. CI
+also builds/lints and verifies/publishes the same-signer APK. OEM sensor placement,
+system prompt behavior and frame pacing still require real-device testing.
+
+## 1.5.0: native Liquid Glass home launcher (supersedes 1.4.4 biometrics)
+
+- Removed the biometric library, permissions, preference, controller, automatic
+  prompt, retry, calibration and unlock effects. Existing stored biometric keys
+  are ignored. The existing app PIN is the only app unlock mechanism; disabling
+  the PIN explicitly enables swipe-to-home. This is an application lock, **not**
+  a replacement for Android's secure system keyguard.
+- MainActivity is now an exported singleTask HOME/DEFAULT handler as well as a
+  normal launcher activity. Select it from Settings → “تعيين OClock كشاشة رئيسية”
+  or the home gear menu. Default-home selection is an Android consent dialog;
+  it is never silently forced. Existing Android launcher remains installed and
+  can be restored in system Default apps → Home app.
+- After unlock: real installed launchable activities, four-column saved grid,
+  separate saved dock, pages, slight bounded elastic paging and icon feedback,
+  wallpaper-backed glass with sampled-blur fallback before API 33, global
+  wallpaper-selected black/white labels. App icons retain a little color for
+  recognition rather than replacing brands with invented assets.
+- Long press an icon, then drag; dwell near the left/right edge to change/create
+  pages, and drop to save. One-cell shortcuts swap safely; widgets cannot be
+  overwritten. “تعديل” lets you tap native widgets to remove/resize them or long
+  press their surface to drag without triggering their remote content. Tap an
+  app in edit mode for remove/info/folder creation. Folders open real apps and
+  support extracting shortcuts. Removing a shortcut does not uninstall the app.
+- Search uses a recycling native list; tap a row to launch, + to add a shortcut,
+  long press for app info. Application discovery runs off the UI thread, caches
+  bounded icon bitmaps, observes package changes, and preserves deliberately
+  removed shortcuts. Only current-user exported MAIN/LAUNCHER activities are
+  listed; work profiles, pinned shortcuts and OEM private launch surfaces are
+  not implemented.
+- Built-in calendar, analog clock, real phone battery, real year progress and
+  device-music controls. No fabricated weather or online music. Weather and other
+  application widgets can be added through the native AppWidgetHost picker,
+  Android binding consent and provider configuration. Providers may need their
+  own permissions, network setup or location; their branding/content is owned by
+  the provider, not recolored into a fake iOS widget.
+- HOME/back close search/editing then return to page one, not relock while using
+  another app. Screen-off resets PIN UI and locks this app. Cold process startup
+  starts locked. Widget listening, page animators and periodic redraw callbacks
+  are stopped when home is not visible. Existing lockscreen/control center,
+  notification shade, camera shortcut, depth wallpaper and stable updater remain.
+
+Validation added: pure grid capacity/atomic swap/resize/grouping/randomized
+non-overlap tests, Robolectric layout persistence/removed-shortcut tests and
+home draw/search/pager tests, plus source integration checks. CI remains the
+release gate for Android compilation, unit tests, lint and same-signer APK
+verification. Actual HOME gestures, OEM task animations, remote widget behavior,
+frame pacing and screen-off/OS keyguard sequencing still need physical-device
+validation. No claim of universal bug-free behavior or replacement of protected
+Android system UI is made.
+
+## 1.5.1: optical and launch-path rework after device screenshot feedback
+
+- Home cards now use the sharp composited wallpaper with Snell refraction, zero
+  frosted-backdrop blend and no gray opaque fill. AGSL crystal optics on API 33+;
+  a cached six-band bitmap magnification lens below 33 (no JNI card rasterization
+  per animation frame). All versions draw a soft inset
+  white highlight plus a fine specular rim explicitly. Dock, tiles and built-in
+  widgets share this material; no RenderEffect blur or blur-only fallback.
+- Adaptive monochrome/foreground glyphs and legacy backplate extraction replace
+  desaturated square Android icons inside square tiles. This preserves installed
+  app artwork, not an invented Apple icon pack; complex legacy artwork is a tonal
+  interpretation, not a guarantee of perfect semantic logo segmentation.
+- App discovery starts during lock/PIN, prioritizes saved dock/first-page entries,
+  patches glyphs in batches, and stores a bounded PNG catalog in private cache.
+  APK timestamp invalidates stale glyphs. Warm resume reuses the view hierarchy
+  when the layout has not changed, rather than reinflating the home on every app
+  return. Cache is optional; corrupted/evicted entries regenerate off-main.
+- Unlock has a separate row-staggered upward icon reveal and a spring dock rising
+  from below. Animator callbacks are cancelled/reset on stop. App taps morph the
+  source icon into a wallpaper-backed full-window surface before explicit launch;
+  Android custom enter/exit transitions supplement it. Rapid duplicate requests,
+  failed launches, screen-off cancellation and multiwindow timeouts are bounded.
+  The destination app/OS still owns its actual first frame and task animation;
+  this cannot give an ordinary launcher privileged iOS/Quickstep remote control.
+- One-time introduction makes HOME/default selection discoverable without
+  bypassing PIN. Home menu is explicitly labelled OClock Home. Editing controls
+  are quiet outside edit mode. Real Android status/navigation bars are used on
+  home, rather than displaying duplicate fake status rows/gesture handles. The
+  existing lockscreen presentation and wallpaper-wide fixed ink choice remain.
+- Tests cover legacy mask holes, transparent glyph silhouettes, exactly-once
+  launch and screen-off cancellation, plus source wiring of preload/reveal and
+  non-blurred optics. Physical-device verification of OEM transition overrides,
+  renderer output and frame pacing remains required; passing CI is not a promise
+  that every device will have identical animations or that all legacy logos can
+  be perfectly converted automatically.
+
+## 1.5.2: bounded home rendering, soft inner light and direct widget editing
+
+- Replaced the general multi-tap crystal material on home with a dedicated
+  single-backdrop-sample Snell shader on API 33+, and reduced the older-device
+  geometric lens to three bands. No blur kernel or CPU/JNI per-frame rasterization.
+- Paging now temporarily composites hardware page layers instead of recursively
+  invalidating every glass child on every scroll pixel. Wallpaper sampling is
+  refreshed once after settling. The cached optics move with the page during the
+  gesture (a deliberate performance tradeoff); at rest refraction is registered
+  to the current wallpaper. Layers are released on settle/cancel/stop.
+- Unlock/reflow use bounded compositor animations instead of per-item material
+  update listeners. Removed the parent unlock-frame full-home redraw. This does
+  not assert a measured FPS on the user's device: OEM/GPU frame pacing must still
+  be checked physically; source/tests establish bounded work, not universal speed.
+- Removed complete white perimeter strokes from home tiles, dock, launch surface
+  and search pill. A size-bounded shared soft inner-light sprite fades to zero at
+  the outside edge and on unlit sides. Icon rounding is gentler. Legacy glyph
+  extraction now preserves fractional antialias coverage; private glyph cache v3
+  regenerates older hard-edged masks.
+- Widget editing uses Control Center's top-left minus badge, curved lower-right
+  resize grip and direct body drag. Tap Edit or hold a widget to reveal handles;
+  drag the curved grip to resize. Neighbor placement reflows without deletion,
+  can spill into following pages, and previews from an immutable DOWN baseline
+  with hysteresis. Touch cancellation restores the original arrangement. Moving
+  widgets still uses Android's native drag shadow and cross-page edge dwell.
+- Native widget views are reparented/reused rather than reinflated for previews;
+  provider size/options are published on release, not each MOVE. The provider
+  owns the content's responsive behavior. Fixed-size widget menu entries have
+  been replaced by direct editing. PIN/default-home/updater signing are unchanged.
+- Added grid reflow/threshold/unchanged-finger/cancel tests, real touch routing for
+  resize/remove, soft-light perimeter checks and pager lifecycle tests.
+
+The exact home AGSL source was additionally compiled with Skia RuntimeEffect
+using CanvasKit 0.42 CPU/WASM as a local syntax check (not a phone GPU/FPS test).
+Multi-touch cancels the whole resize stream, and final native widget size options
+use the requested layout dimensions even when UP precedes the next layout frame.
+
+## 1.5.3 — dock-only glass and saved icon appearance
+
+- Corrects the home material hierarchy: `HomeGlassFrame` is instantiated only for the bottom app dock. App tiles, folders and widget shells use `HomeSurfaceFrame`, a fixed charcoal gradient with cached directional inner light and no wallpaper/shader dependency. Lock screen, Control Center and notification glass are unchanged. Provider widgets still draw their own provider-owned content inside the matte shell.
+- Default appearance is white installed-app glyphs on dark rounded tiles. Long-press the workspace → **مظهر الأيقونات • داكن / ألوان أصلية** to switch to original installed icon colors without an added tile fill. The choice persists in the existing launcher preferences; layout, dock, folders and widget IDs are not reset.
+- Original artwork is rendered from the installed drawable (including adaptive artwork), not reconstructed from the monochrome cache. Both variants are prepared on the existing discovery worker and persisted in `home_glyphs_v4`; cached catalog entries carry both files. Switching modes rebuilds visible tiles/dock and refreshes search without rescanning installed packages or changing layout.
+- Original-color inner light is baked into the icon alpha silhouette, preserving transparency and interior colors. Matte shell lighting fades from upper-left and lower-right, with zero alpha at the perimeter and no continuous stroke. Launch morph backing is matte rather than refracted wallpaper.
+- Retains paging layer cleanup, bounded shared light sprites and widget edit/reflow/cancellation behavior from 1.5.2. No per-frame bitmap processing was added.
+- Regression coverage: material-role source contract, original-color/alpha preservation and directional light, persisted appearance and unchanged arrangement, actual variant selection, and existing Android editing/launcher suites. Local Node contracts: 30/30. Android compilation/lint/unit tests and signed APK publication are checked in CI; this does not constitute a phone FPS or physical visual validation.
+
+- CI hardening: use Maven Central's canonical endpoint for Robolectric runtime SDK resolution after a runtime download I/O failure; make the test-XML diagnostic step run even when the build-tail grep has no matches. Appearance persistence test explicitly pauses the main looper to prevent asynchronous catalog delivery from racing assertions.
+
+## 1.5.4 — live hover reordering, live widget morphing and thin icon light
+
+- Home drag operations are now reversible `HomeDragSession` transactions. Every new hovered cell previews a swap/reflow during `ACTION_DRAG_LOCATION`, including dock/page swaps and widget relocation. Repeated events over one cell do not swap back. Drop commits once; a cancelled/system-ended drag restores the complete baseline without saving a partial preview. The platform drag shadow follows the finger; the source tile is hidden until the transaction ends.
+- `HomeReflowMotion` captures on-screen bounds before changing the model and keeps that snapshot across coalesced MOVE events until layout finishes. A shared 220ms animator interpolates translation and scale after target layout, including the actively resized widget. Retargeting starts from the current presentation rather than the previous endpoint. Neighbor motion runs before UP; widget provider options are still sent once on commit, not on every frame.
+- Existing page children are reused/reparented, with missing visible children reconciled when dragging across pages. Neighbor preparation happens before page hardware-layer capture. Page settling uses a monotone easing curve rather than an overshooting stop, retaining finger tracking and temporary layer cleanup.
+- Inner-light falloff reduced from 2.1dp to 0.65dp; the shared sprite budget is bounded at 4MiB with up to 512px geometry to preserve the finer edge on large widgets. No closed stroke was added, and only the dock refracts wallpaper.
+- Installed icon processing increases from 128px to 192px, with filtered antialiased rounded-square masking of the actual artwork (not just the outer tile). Monochrome extraction now samples opaque artwork bounds to detect inset legacy backplates. Cache v5 invalidates old unmasked 128px results while keeping layout/preferences/widget IDs intact. Processing remains on the discovery worker.
+- Deletes the custom full-screen app-launch morph and its animation XML resources. Applications, folder entries and search results launch immediately with `startActivity(intent)` and Android/OEM-default transitions only.
+- Regression coverage includes hover-time swaps and stationary-target stability, dock/widget hover validity, cancellation baselines, coalesced-layout and mid-animation retargeting, widget/neighbor movement before release, inset plate extraction and native-rendered icon mask pixels. Node contracts: 31. Android CI covers compilation, unit tests, lint, signing/alignment and publication. Phone GPU/FPS and OEM launcher transitions require device testing; CI is not a claim of measured device smoothness.
+
+- Regression test timing: the synthetic bare-child animator test seeks its play time directly so the activity decor's first scheduled traversal cannot reset its manually assigned bounds. The real-home integration test also retargets during a live resize and checks continuity of widget width and neighbor x/y before commit.
+
+## 1.5.5 — finger-following spring resize, safe packing and glass home tools
+
+- Replaces grid-only active-widget morphs with a persistent damped `HomeResizeSpring`. Every MOVE, even within one cell, retargets continuous width/height without restarting an animator. Grid cells are reserved using ceiling bounds before the widget grows; release snaps to the nearest valid span. Presentation is clamped to the occupied rectangle, and provider options remain release-only. Cancellation/screen-off/detachment remove spring callbacks.
+- Reflow uses bounded, same-page nearest-slot packing (larger widgets first when fragmentation requires repacking). Insufficient space rejects growth atomically rather than silently spilling neighbors to another page. Other pages and widget IDs remain unchanged. Widget edge paging requires a longer dwell and does not repeatedly auto-advance while stationary at an edge. Existing app hover swaps remain supported.
+- Camera/torch and home icons now reference a shared immutable `ShortcutInnerLight` profile: opacity .96, thickness .28, angle 36°, fade .78. Static home tiles use cached white inner-light sprites with that profile; original-color artwork uses alpha-clipped lighting. No wallpaper refraction is added to app tiles. Icon cache v6 invalidates old lighting without resetting arrangement.
+- By explicit new request, folders are glass as well as the dock. A multi-select picker creates or edits folders containing two or more installed apps, with atomic consumption of existing workspace shortcuts. Folder contents open in an animated glass grid with an add/remove-members action. Long-press home → إنشاء مجلد تطبيقات زجاجي, or the app's edit menu → إنشاء مجلد مع عدة تطبيقات.
+- Widget addition is an in-home animated glass gallery with live built-in previews, not a plain system-style list dialog. Installed providers load on the discovery worker into a recycled list inside the glass sheet; Android still owns binding/configuration consent. Protected provider content is not recolored or replaced.
+- App edit/minus menus distinguish remove-shortcut from uninstall. Uninstall launches Android's confirmed ACTION_DELETE flow and never deletes the shortcut optimistically. Protected system packages open app details with a clear explanation that disable/remove-updates availability is OEM-controlled; no root/device-owner privileges are assumed.
+- Dock and glass folders/sheets keep a sharp wallpaper input with an 18dp refracting edge and slight center lens displacement; API 26–32 uses six geometric bands rather than the old three. Exact AGSL compiled successfully through Skia/CanvasKit CPU/WASM. This is shader syntax validation, not a phone GPU performance measurement.
+- Tests cover sub-cell spring motion/retargeting/reservation bounds, same-page rejection and mixed widget packing, multi-app folder transactions, gallery/folder open-close behavior and system uninstall intent semantics. Node source contracts: 32. Android CI checks tests/lint/build/signature/alignment before publication; physical-device visual, touch latency and FPS validation remains necessary.
+
+- Glass sheets add a restrained translucent dark wash behind their content for legibility on bright wallpapers; refraction still samples the unblurred wallpaper. Explicit workflow dispatch now runs the same guarded signed-publication stage as push, allowing a manual retry when a push event does not start Actions. Signer/hash/version monotonicity checks are unchanged.
+
+- Continuity hardening: spring integration is clamped to the visible reservation when viewport dimensions shrink, preventing hidden spring state from appearing as a jump on the next growth. Shrinking releases retain their larger occupied rectangle until the release spring settles, then atomically apply/persist final spans and notify providers. Reservation shrink hysteresis avoids boundary jitter; identical rejected packing targets are memoized during a gesture.
+
+- Catalog reconciliation is now deferred throughout drag/resize transactions (including the release spring). Installed-app discovery may refresh glyphs, but cannot seed/save/mutate the working layout halfway through a gesture. Deferred seeding runs only after commit/rollback; a regression test covers this first-load/package-update race.
+
+- Spring targets also respect updated layout reservations after viewport changes, so a released spring cannot wait forever for a now-unreachable size. Home intent dismisses glass sheets. CI emits per-test start notices to expose stalled runtime/test execution through check annotations instead of depending solely on external log downloads.
+
+## 1.5.6 — dwell-to-folder, antialiased inner light and glass appearance settings
+
+- App-on-app center hover now arms a 420ms monotonic dwell. Crossing a cell without holding does not accidentally create a folder. The target gets an elastic glass-folder preview and haptic tick; dropping commits and opens its contents outside edit mode. Leaving the center, exiting the workspace, paging or cancelling restores the reversible preview. Border hover still reorders after a short 140ms debounce. Apps can also join an existing folder without nesting/duplicating members.
+- Folder previews occupy the target icon's position (including dock targets). Applying a preview removes consumed icon views, and rollback reconciles them back without leftover/overlapping tiles. Catalog seeding recognizes folder membership so initial discovery cannot recreate consumed shortcuts alongside the new folder.
+- White inner light retains the camera/torch optical parameters and thin falloff, but cached shell lighting integrates four rotated subpixel samples near the edge instead of sampling only a pixel center. Far-interior pixels take the cheap path; cache stays bounded at 4MiB, with no per-frame bitmap generation. Original-color icon lighting uses a subpixel-seeded chamfer distance field and smooth contour normals rather than four axis scans. The v7 icon cache regenerates old stepped edges on the discovery worker.
+- Home settings and icon appearance no longer use plain AlertDialog radio lists. In-home glass sheets provide actual installed-icon dark/original previews, selected/accessibility state, spring selection feedback and animated Done/scrim dismissal. Mode changes save immediately and keep the appearance sheet open; incoming icon batches refresh the existing previews without rebuilding the entire sheet. Home app tiles remain non-refracting; dock, folders and sheets remain glass.
+- Coverage: monotonic dwell timing/reset, transactional creation/add-to-folder/rollback, target placement, preview tile reconciliation, commit opening folder contents, in-place persisted appearance selection, area-sampled edge pixels and initial catalog folder membership. Local Node contracts: 33/33. Android tests/lint/build remain CI-verified before delivery; no physical-device FPS or pixel-perfect comparison is claimed.
+
+- PR CI uses a clearly labelled disposable test signer because pull-request cache scopes cannot restore the branch-scoped official signing key. PR jobs neither restore nor save the stable signer cache, never read its backup secret in a running step, and never publish update assets. Official push/dispatch builds retain the original stable certificate and strict signer checks. PR validation runs in its own concurrency group so it cannot supersede or block release builds.
