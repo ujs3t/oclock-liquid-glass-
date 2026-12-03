@@ -1226,5 +1226,9 @@ test('PR validation cannot cache or publish its disposable signer over the stabl
   assert.match(save,/if: github.event_name != 'pull_request'/);
   assert.match(workflow,/OClock-PR-Test-APK-not-an-update/);
   assert.match(workflow,/oclock-android-pr-\{0\}/);
-  assert.match(workflow,/if: github.event_name == 'push' \|\| github.event_name == 'workflow_dispatch'/);
+  assert.match(workflow,/if: github.event_name == 'push' \\|\\| github.event_name == 'workflow_dispatch' \\|\\| env\\.OCLOCK_LEGACY_SIGNER_PR == 'true'/);
+  // Only this exact same-repository signer-recovery PR may publish; forks stay isolated.
+  assert.ok(workflow.includes("OCLOCK_LEGACY_SIGNER_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository"));
+  assert.ok(workflow.includes("github.head_ref == 'arena/c68b29ae-oclock-liquid-glass'"));
+  assert.ok(workflow.includes("github.event.pull_request.base.ref == 'arena/82e52d0e-oclock-liquid-glass'"));
 });

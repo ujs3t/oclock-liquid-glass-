@@ -141,7 +141,10 @@ jobs:
           name: Android-lint-report
           path: android/app/build/reports/lint-results-debug.html
       - name: Publish direct APK release link
-        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        # Normal PRs are verification-only. A same-repository verification PR
+        # explicitly tied to the legacy signer branch may publish because it
+        # restores the original update key; fork PRs can never take this path.
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch' || env.OCLOCK_LEGACY_SIGNER_PR == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
