@@ -46,7 +46,16 @@ class LauncherHomeViewTest {
             controller.uninstall(apps.first().key)
             assertEquals(android.content.Intent.ACTION_DELETE,org.robolectric.Shadows.shadowOf(activity).nextStartedActivity.action)
             assertEquals(before,controller.layout.items)
-            assertTrue(controller.isSystemApp("android/com.android.settings.Settings"))
+            val packageManager=org.robolectric.Shadows.shadowOf(activity.packageManager)
+            val systemInfo=android.content.pm.PackageInfo().apply {
+                packageName="pkg.system"
+                applicationInfo=android.content.pm.ApplicationInfo().apply {
+                    packageName="pkg.system"
+                    flags=android.content.pm.ApplicationInfo.FLAG_SYSTEM
+                }
+            }
+            packageManager.installPackage(systemInfo)
+            assertTrue(controller.isSystemApp("pkg.system/Settings"))
             assertFalse(controller.isSystemApp(apps.first().key))
         } finally { view.close(); controller.close(); perf.shutdown(); ac.pause().stop().destroy() }
     }
@@ -76,6 +85,7 @@ class LauncherHomeViewTest {
             method("ensurePages",Int::class.javaPrimitiveType!!).invoke(home,1)
             assertEquals(2,pager.childCount)
             field("dragId").set(home,null)
+            controller.layout.items.removeAll { it.id=="a" }
             val page=pager.getChildAt(1) as FrameLayout
             val stale=View(activity).apply { tag="deleted-item" }
             page.addView(stale,FrameLayout.LayoutParams(20,20))
