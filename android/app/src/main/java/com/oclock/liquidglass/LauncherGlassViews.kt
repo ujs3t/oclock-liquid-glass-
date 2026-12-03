@@ -8,7 +8,15 @@ import android.view.View
 import android.widget.FrameLayout
 import kotlin.math.*
 
-/** One sharp backdrop tap + curved refraction. No blur kernel or per-card multi-tap crystal shader. */
+/**
+ * Launcher Liquid Glass: a clear, physically curved lens with a soft frosted
+ * interior, directional specular rim and restrained chromatic dispersion.
+ *
+ * It deliberately keeps the same one-source optical contract as the lock
+ * screen: no per-card blur pass, no closed perimeter stroke, and a shared
+ * ShortcutInnerLight profile on top. One sharp wallpaper sample + the already
+ * prepared soft backdrop keeps scrolling and resizing on the RenderThread.
+ */
 internal open class HomeGlassFrame(context: Context, private val backdrop: LiquidGlassShaders.BackdropState,
     @Suppress("UNUSED_PARAMETER") perf: PerfMonitor, private val shell: View, private val radiusDp: Float = 26f,
     private val opticalPower: Float = 1f) : FrameLayout(context) {
@@ -38,6 +46,9 @@ internal open class HomeGlassFrame(context: Context, private val backdrop: Liqui
         if(Build.VERSION.SDK_INT>=33 && source!=null) {
             val material=shader ?: return
             material.setInputShader("wall",source)
+            val frost=backdrop.blurredShader
+            material.setInputShader("frost",frost ?: source)
+            material.setFloatUniform("hasFrost",if(frost!=null) 1f else 0f)
             material.setFloatUniform("origin",x,y); material.setFloatUniform("size",width.toFloat(),height.toFloat())
             material.setFloatUniform("radius",radiusDp*d); material.setFloatUniform("density",d)
             material.setFloatUniform("power",opticalPower)
@@ -52,6 +63,8 @@ internal open class HomeGlassFrame(context: Context, private val backdrop: Liqui
     companion object {
         private const val HOME_GLASS="""
             uniform shader wall;
+            uniform shader frost;
+            uniform float hasFrost;
             uniform float2 origin;
             uniform float2 size;
             uniform float radius;
@@ -66,32 +79,50 @@ internal open class HomeGlassFrame(context: Context, private val backdrop: Liqui
                 if(aa<0.001) return half4(0.0);
                 float2 signP=sign(p-h);
                 float2 n=(q.x>0.0 && q.y>0.0) ? signP*normalize(max(q,0.001)) : (q.x>q.y ? float2(signP.x,0.0) : float2(0.0,signP.y));
-                float u=clamp(-dd/(18.0*density),0.001,0.999);
+                float band=18.0*density;
+                float u=clamp(-dd/band,0.001,0.999);
                 float a=1.0-u;
                 float base=max(0.001,1.0-a*a*a*a);
                 float slope=a*a*a/pow(base,0.75);
                 float snz=inversesqrt(slope*slope+1.0);
                 float eta=0.685;
                 float fac=eta*snz-sqrt(max(0.0,1.0-eta*eta*(1.0-snz*snz)));
-                float disp=(-18.0*density*pow(base,0.25)/(-eta+fac*snz))*(-fac*slope*snz)*max(0.65,power);
-                float edge=1.0-smoothstep(15.0*density,18.0*density,-dd);
+                float disp=(-band*pow(base,0.25)/(-eta+fac*snz))*(-fac*slope*snz)*max(0.65,power);
+                float edge=1.0-smoothstep(band*0.78,band,-dd);
                 float2 basePos=origin+p-n*disp*edge+(p-h)*0.045*(1.0-edge);
                 half3 color=wall.eval(origin+p-n*disp*edge+(p-h)*0.045*(1.0-edge)).rgb;
+                // Chromatic separation is optical, confined to the refracting rim.
+                float ca=(0.55+0.018*abs(disp))*density*edge;
+                half3 sharp=wall.eval(basePos).rgb;
+                color=half3(wall.eval(basePos+n*ca).r,sharp.g,wall.eval(basePos-n*ca).b);
+                // The prepared soft backdrop gives small cards an iOS-like body
+                // without paying for a blur kernel per card per frame.
+                if(hasFrost>0.5) {
+                    float2 frostPos=origin+p-n*disp*edge*0.35;
+                    half3 soft=frost.eval(frostPos).rgb;
+                    color=mix(color,soft,0.16*hasFrost);
+                }
                 if(power>1.01) {
                     // The dock is a thicker lens: split the rim into RGB, bend the
                     // wallpaper along the capsule and add a restrained specular lift.
-                    float band=smoothstep(0.0,18.0*density,-dd);
-                    float split=(0.7+0.05*abs(disp))*density*band;
-                    float wave=sin((p.x-p.y)*0.055/density)*density*0.8*band;
+                    float dockBand=smoothstep(0.0,band,-dd);
+                    float split=(0.7+0.05*abs(disp))*density*dockBand;
+                    float wave=sin((p.x-p.y)*0.055/density)*density*0.8*dockBand;
                     float2 dir=normalize(n+float2(0.0001,0.0));
                     float2 tangent=float2(-dir.y,dir.x);
                     float2 bend=tangent*wave;
-                    color.r=wall.eval(basePos+dir*split+bend).r;
-                    color.b=wall.eval(basePos-dir*split-bend).b;
-                    color=mix(color,half3(1.0),0.025*band);
+                    color=half3(wall.eval(basePos+dir*split+bend).r,color.g,wall.eval(basePos-dir*split-bend).b);
+                    color=mix(color,half3(1.0),0.025*dockBand);
                 }
-                float sheen=0.025+0.055*pow(1.0-clamp(p.y/max(size.y,1.0),0.0,1.0),2.0);
-                color=mix(color,half3(1.0),sheen);
+                // Directional liquid-glass specular and a faint top sheen.
+                float2 lightDir=normalize(float2(-0.45,-0.82));
+                float ndl=clamp(dot(n,lightDir)*0.5+0.5,0.0,1.0);
+                float spec=pow(ndl,7.0)*(1.0-smoothstep(0.0,2.4*density,-dd));
+                color=mix(color,half3(1.0),clamp(spec*0.58,0.0,0.72));
+                float top=pow(1.0-clamp(p.y/max(size.y,1.0),0.0,1.0),2.0);
+                color=mix(color,half3(1.0),0.028+0.050*top);
+                float bottom=smoothstep(h.y*0.45,h.y,p.y);
+                color*=1.0-0.09*bottom;
                 return half4(color*aa,aa);
             }
         """

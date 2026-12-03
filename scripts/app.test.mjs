@@ -1157,6 +1157,44 @@ test('spring resizing reserves space without page overflow and exposes glass fol
   assert.match(glass,/18.0\*density/);
 });
 
+
+test('top-center pull opens an elastic liquid-glass search without stealing pager gestures', () => {
+  const root='android/app/src/main/java/com/oclock/liquidglass/';
+  const home=readFileSync(root+'LauncherHomeView.kt','utf8');
+  const gesture=readFileSync(root+'HomePullSearchGesture.kt','utf8');
+  const pull=readFileSync(root+'HomeSearchPullView.kt','utf8');
+  assert.ok(home.includes('private val pullGesture = HomePullSearchGesture'));
+  assert.ok(home.includes('private val pullSearch = HomeSearchPullView'));
+  assert.ok(home.includes('handlePullSearch'));
+  assert.ok(home.includes('onInterceptTouchEvent'));
+  assert.ok(home.includes('pullSearchEligible'));
+  assert.ok(home.includes('openSearchFromPull'));
+  assert.ok(gesture.includes('State.PULLING'));
+  assert.ok(gesture.includes('abs(dx) > abs(dy)'));
+  assert.ok(gesture.includes('progress >= .72f'));
+  assert.ok(pull.includes('HomeGlassFrame'));
+  assert.ok(pull.includes('اسحب للبحث') && pull.includes('اترك للبحث'));
+  assert.ok(pull.includes('setPull'));
+  // Search itself uses the same glass surface, not a flat opaque panel.
+  assert.ok(home.includes('private fun showSearch()'));
+  assert.ok(home.includes('HomeGlassFrame(context,backdrop,perf,shell,30f,1.08f)'));
+  assert.ok(!home.includes('0xe6101520'));
+});
+
+test('elastic resize release preserves velocity and the curved grip has rich tactile feedback', () => {
+  const root='android/app/src/main/java/com/oclock/liquidglass/';
+  const spring=readFileSync(root+'HomeResizeSpring.kt','utf8');
+  const edit=readFileSync(root+'HomeEditItemView.kt','utf8');
+  const home=readFileSync(root+'LauncherHomeView.kt','utf8');
+  assert.ok(spring.includes('fun releaseVelocity()'));
+  assert.ok(spring.includes('releaseVelocityX'));
+  assert.ok(spring.includes('releaseStarted'));
+  assert.ok(home.includes('spring.releaseVelocity()'));
+  assert.ok(edit.includes('CLOCK_TICK'));
+  assert.ok(edit.includes('RadialGradient'));
+  assert.ok(edit.includes('gripPulse'));
+});
+
 test('folder dwell preview is reversible and appearance settings stay in an animated glass sheet', () => {
   const root='android/app/src/main/java/com/oclock/liquidglass/';
   const home=readFileSync(root+'LauncherHomeView.kt','utf8');

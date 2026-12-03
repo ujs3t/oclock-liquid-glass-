@@ -87,9 +87,26 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
     private var revealPending = false
     private var searchOverlay: FrameLayout? = null
     private var refreshSearch: (() -> Unit)? = null
+    private val pullSearch = HomeSearchPullView(context,backdrop,perf,shell)
+    private val pullGesture = HomePullSearchGesture(ViewConfiguration.get(context).scaledTouchSlop.toFloat(),dp(132).toFloat())
+    private var pullTouchId = MotionEvent.INVALID_POINTER_ID
+    private var pullOwnsTouch = false
+    private val searchMarks=Regex("\\p{Mn}+")
+    private fun searchKey(value:String):String {
+        // Arabic search ignores diacritics/tatweel and unifies alef/ya forms.
+        val normalized=java.text.Normalizer.normalize(value,java.text.Normalizer.Form.NFD)
+            .replace(searchMarks,"").replace("\u0640","")
+            .replace('أ','ا').replace('إ','ا').replace('آ','ا').replace('ٱ','ا')
+            .replace('ى','ي').replace('ؤ','و').replace('ئ','ي')
+        return normalized.trim().lowercase(Locale.ROOT)
+    }
     private var lastMusic: Pair<String, Boolean>? = null
     private var dragRect: RectF? = null
     private val highlight = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 2f * d; color = 0xaaffffff.toInt() }
+    private val resizeGhostPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 1.25f * d; color = 0x52ffffff }
+    private val resizeGhostRect = RectF()
+    private val ghostLoc = IntArray(2)
+    private val homeLoc = IntArray(2)
     private val edgeScroll = object : Runnable {
         override fun run() {
             if (dragId == null || edgeDirection == 0 || !active) return
@@ -119,6 +136,8 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         searchButton = chip("⌕  بحث") { showSearch() }
         addView(searchButton)
         addView(dock)
+        // Top-center pull-down lens; invisible until the deliberate gesture.
+        addView(pullSearch, LayoutParams(dp(150),dp(58)))
         setOnLongClickListener { showHomeMenu(); true }
         setOnDragListener { _, event -> handleDrag(event) }
         pager.onSettled = { removeCallbacks(settled); post(settled) }
@@ -151,10 +170,10 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         if (value == active) return
         active = value; controller.setVisible(value); removeCallbacks(tick)
         if (value) { rebuild(); post(tick) }
-        else { closeGlassSheet(); finishDrag(false); finishWidgetResize(false); resizeSpring?.cancel(); resizeSpring=null; reflowMotion.finish(); cancelReveal(); closeSearch(); removeCallbacks(edgeScroll); edgeDirection = 0; dragId = null; dragRect = null; pager.stop() }
+        else { closeGlassSheet(); cancelPullSearch(); finishDrag(false); finishWidgetResize(false); resizeSpring?.cancel(); resizeSpring=null; reflowMotion.finish(); cancelReveal(); closeSearch(); removeCallbacks(edgeScroll); edgeDirection = 0; dragId = null; dragRect = null; pager.stop() }
     }
     fun resetHome() {
-        closeGlassSheet(); closeSearch(); if (editing) setEditing(false); pager.showPage(0)
+        closeGlassSheet(); cancelPullSearch(); closeSearch(); if (editing) setEditing(false); pager.showPage(0)
     }
     fun goHome(): Boolean {
         if(glassOverlay!=null) { closeGlassSheet(); return true }
@@ -382,7 +401,10 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             controller.beginWorkspaceEdit()
             dragId=item.id; dragSession=HomeDragSession(controller.layout,item.id); dragCommitted=false
             if(wrapper.startDragAndDrop(ClipData.newPlainText("home-item",item.id),DragShadowBuilder(wrapper),item.id,0)) {
-                wrapper.alpha=0f // The system drag shadow follows the finger; keep only a layout placeholder.
+                // Fade the source on the RenderThread; the soft drag shadow and
+                // neighbor FLIP motion provide the elastic movement.
+                wrapper.animate().cancel(); wrapper.alpha=.22f
+                wrapper.animate().alpha(0f).setDuration(170L).start()
             } else { dragId=null; dragSession=null; controller.endWorkspaceEdit() }
             true
         }
@@ -735,15 +757,43 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
     }
     private fun showSearch() {
         if (searchOverlay != null) return
+        cancelPullSearch()
         controller.refreshApps()
-        val overlay = FrameLayout(context).apply { setBackgroundColor(0xe6101520.toInt()); isClickable = true }
-        val body = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(22), topSafe + dp(70), dp(22), bottomSafe + dp(20)) }
-        val header = LinearLayout(context)
-        val input = EditText(context).apply { hint = "بحث في تطبيقات الجهاز"; textSize = 17f; setSingleLine(); setTextColor(Color.WHITE); setHintTextColor(0xffaab6c7.toInt()); inputType = android.text.InputType.TYPE_CLASS_TEXT }
-        header.addView(input, LinearLayout.LayoutParams(0, dp(52), 1f)); header.addView(chip("تم") { closeSearch() }.apply { setTextColor(Color.WHITE) })
+        // Same glass material and optical language as the lock screen: the
+        // prepared soft backdrop, a curved refracting lens, no opaque sheet.
+        val overlay = FrameLayout(context).apply {
+            setBackgroundColor(0x66000000)
+            isClickable = true
+        }
+        val panel = HomeGlassFrame(context,backdrop,perf,shell,30f,1.08f).apply { isClickable=true }
+        val body = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18),topSafe+dp(18),dp(18),bottomSafe+dp(18))
+            setBackgroundColor(0x24000000)
+        }
+        val input = EditText(context).apply {
+            hint = "ابحث في تطبيقات الجهاز"
+            textSize = 17f
+            setSingleLine()
+            setTextColor(Color.WHITE)
+            setHintTextColor(0xffc2cbd8.toInt())
+            setPadding(dp(18),0,dp(18),0)
+            inputType = android.text.InputType.TYPE_CLASS_TEXT
+            background = android.graphics.drawable.GradientDrawable().apply {
+                cornerRadius = dp(26).toFloat()
+                setColor(0x2affffff)
+                setStroke(dp(1),0x44ffffff)
+            }
+        }
+        val done = glassAction("تم") { closeSearch() }
+        val header = LinearLayout(context).apply { gravity=Gravity.CENTER_VERTICAL }
+        header.addView(input,LinearLayout.LayoutParams(0,dp(54),1f))
+        header.addView(done,LinearLayout.LayoutParams(dp(74),dp(48)).apply { marginStart=dp(10) })
         body.addView(header)
-        val list = ListView(context).apply { divider = null; setBackgroundColor(Color.TRANSPARENT) }
-        body.addView(list, LinearLayout.LayoutParams(-1, 0, 1f)); overlay.addView(body, LayoutParams(-1, -1))
+        val list = ListView(context).apply { divider=null; setBackgroundColor(Color.TRANSPARENT); selector=android.graphics.drawable.ColorDrawable(Color.TRANSPARENT) }
+        body.addView(list,LinearLayout.LayoutParams(-1,0,1f).apply { topMargin=dp(12) })
+        panel.addView(body,LayoutParams(-1,-1))
+        overlay.addView(panel,LayoutParams(-1,-1).apply { setMargins(dp(14),topSafe+dp(54),dp(14),bottomSafe+dp(18)) })
         var filtered = controller.apps
         val adapter = object : BaseAdapter() {
             override fun getCount() = filtered.size
@@ -752,14 +802,22 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             override fun getView(position: Int, convert: View?, parent: ViewGroup): View {
                 val app = getItem(position)
                 val row = (convert as? LinearLayout) ?: LinearLayout(context).apply {
-                    gravity = Gravity.CENTER_VERTICAL; minimumHeight = dp(64); setPadding(0, dp(6), 0, dp(6))
-                    addView(ImageView(context).apply { scaleType = ImageView.ScaleType.FIT_CENTER }, LinearLayout.LayoutParams(dp(44), dp(44)))
-                    addView(TextView(context).apply { textSize = 15f; setTextColor(Color.WHITE); setPadding(dp(14),0,dp(6),0); maxLines = 2 }, LinearLayout.LayoutParams(0, -2, 1f))
+                    gravity = Gravity.CENTER_VERTICAL
+                    minimumHeight = dp(64)
+                    setPadding(dp(8),dp(6),dp(8),dp(6))
+                    addView(ImageView(context).apply { scaleType = ImageView.ScaleType.FIT_CENTER },LinearLayout.LayoutParams(dp(44),dp(44)))
+                    addView(TextView(context).apply {
+                        textSize = 15f
+                        setTextColor(Color.WHITE)
+                        setPadding(dp(14),0,dp(6),0)
+                        maxLines = 2
+                        setShadowLayer(3*d,0f,d,0x99000000.toInt())
+                    },LinearLayout.LayoutParams(0,-2,1f))
                     addView(chip("＋") {}.apply { setTextColor(Color.WHITE) })
                 }
                 (row.getChildAt(0) as ImageView).setImageDrawable(app.iconFor(controller.iconMode).constantState?.newDrawable()?.mutate() ?: app.iconFor(controller.iconMode))
                 (row.getChildAt(1) as TextView).text = app.label
-                row.getChildAt(2).setOnClickListener { controller.addApp(app, pager.currentPage) }
+                row.getChildAt(2).setOnClickListener { controller.addApp(app,pager.currentPage) }
                 row.setOnClickListener { launchApp(app.key); closeSearch() }
                 row.setOnLongClickListener { controller.appInfo(app.key); true }
                 return row
@@ -767,20 +825,99 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         }
         list.adapter = adapter
         fun results(query: String) {
-            filtered = controller.apps.filter { it.label.lowercase(Locale.getDefault()).contains(query.lowercase(Locale.getDefault())) || it.component.packageName.contains(query, true) }
+            val key=searchKey(query)
+            filtered = if(key.isEmpty()) controller.apps else controller.apps.filter {
+                searchKey(it.label).contains(key) || searchKey(it.component.packageName).contains(key)
+            }
             adapter.notifyDataSetChanged()
         }
-        input.addTextChangedListener(object : TextWatcher { override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {} ; override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) { results(s?.toString() ?: "") }; override fun afterTextChanged(s: Editable?) {} })
+        input.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?,start: Int,count: Int,after: Int) {}
+            override fun onTextChanged(s: CharSequence?,start: Int,before: Int,count: Int) { results(s?.toString() ?: "") }
+            override fun afterTextChanged(s: Editable?) {}
+        })
         refreshSearch = { results(input.text.toString()) }
-        searchOverlay = overlay; addView(overlay, LayoutParams(-1, -1)); overlay.alpha = 0f
-        overlay.animate().alpha(1f).setDuration(180L).start(); results("")
+        searchOverlay = overlay
+        addView(overlay,LayoutParams(-1,-1))
+        overlay.alpha = 0f
+        panel.translationY = dp(36).toFloat()
+        panel.scaleX = .96f
+        panel.scaleY = .96f
+        overlay.animate().alpha(1f).setDuration(210L).start()
+        panel.animate().translationY(0f).scaleX(1f).scaleY(1f).setDuration(420L).setInterpolator(OvershootInterpolator(.5f)).start()
+        results("")
         input.requestFocus()
     }
     private fun closeSearch() {
         searchOverlay?.let { view ->
-            (context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(view.windowToken, 0)
+            (context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(view.windowToken,0)
             removeView(view)
-        }; searchOverlay = null; refreshSearch = null
+        }
+        searchOverlay=null; refreshSearch=null
+    }
+    private fun pullSearchEligible() =
+        active && !editing && dragId==null && resizeSession==null && glassOverlay==null &&
+            searchOverlay==null && !pager.isMoving && !pullOwnsTouch
+    /** Top-center pull-to-search: elastic lens first, then the full glass search. */
+    private fun handlePullSearch(event: MotionEvent): Boolean {
+        when(event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                if(pullSearchEligible()) {
+                    pullGesture.down(event.x,event.y,width,(topSafe+dp(126)).toFloat(),true)
+                    if(pullGesture.state==HomePullSearchGesture.State.TRACKING) {
+                        pullTouchId=event.getPointerId(event.actionIndex)
+                        return false
+                    }
+                }
+                pullTouchId=MotionEvent.INVALID_POINTER_ID
+            }
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                if(pullGesture.state!=HomePullSearchGesture.State.IDLE) {
+                    pullGesture.cancel(); cancelPullSearch(); pullTouchId=MotionEvent.INVALID_POINTER_ID
+                }
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if(pullTouchId==MotionEvent.INVALID_POINTER_ID) return false
+                val index=event.findPointerIndex(pullTouchId)
+                if(index<0) { cancelPullSearch(); return false }
+                if(pullGesture.state==HomePullSearchGesture.State.TRACKING) {
+                    if(!pullGesture.move(event.getX(index),event.getY(index))) {
+                        pullGesture.cancel(); pullTouchId=MotionEvent.INVALID_POINTER_ID; return false
+                    }
+                }
+                if(pullGesture.state==HomePullSearchGesture.State.PULLING) {
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                    val open=pullGesture.progress>=.72f
+                    pullSearch.setPull(pullGesture.progress,open)
+                    pullSearch.show()
+                    return true
+                }
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                if(pullTouchId==MotionEvent.INVALID_POINTER_ID) return false
+                val pulling=pullGesture.state==HomePullSearchGesture.State.PULLING
+                val open=event.actionMasked==MotionEvent.ACTION_UP && pulling && pullGesture.release()
+                pullTouchId=MotionEvent.INVALID_POINTER_ID
+                parent?.requestDisallowInterceptTouchEvent(false)
+                if(open) openSearchFromPull() else cancelPullSearch()
+                // A tap in the gesture lane is still a normal tap, not a search.
+                return pulling && event.actionMasked==MotionEvent.ACTION_UP
+            }
+        }
+        return false
+    }
+    private fun openSearchFromPull() {
+        performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+        pullSearch.hide()
+        pullGesture.cancel()
+        showSearch()
+    }
+    private fun cancelPullSearch() {
+        pullGesture.cancel()
+        pullTouchId=MotionEvent.INVALID_POINTER_ID
+        pullOwnsTouch=false
+        pullSearch.hide()
+        parent?.requestDisallowInterceptTouchEvent(false)
     }
     private fun clearFolderHover(restore:Boolean) {
         removeCallbacks(folderHover); removeCallbacks(reorderHover); folderDwell.clear(); hoverCell=null
@@ -881,7 +1018,18 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         pendingResizeCommit?.let { completeWidgetResize(it,true) }
         resizeSpring?.cancel(); reflowMotion.finish(); cancelReveal(); resizeDelta=0f to 0f
         controller.beginWorkspaceEdit(); resizeSession=HomeEditSession(controller.layout,id)
-        workspaceItems().find { it.tag==id }?.apply { elevation=dp(12).toFloat(); resizeSpring=HomeResizeSpring(this) }
+        workspaceItems().find { it.tag==id }?.apply {
+            elevation=dp(12).toFloat()
+            val card=(this as? ViewGroup)?.getChildAt(0) as? ViewGroup
+            val content=card?.getChildAt(0)
+            content?.setLayerType(View.LAYER_TYPE_HARDWARE,null)
+            resizeSpring=HomeResizeSpring(this).apply { onPresentation={ sx,sy ->
+                content?.pivotX=0f; content?.pivotY=0f
+                content?.scaleX=1f/sx.coerceAtLeast(.05f)
+                content?.scaleY=1f/sy.coerceAtLeast(.05f)
+            } }
+            (this as? HomeEditItemView)?.setResizeCaption("${resizeSession?.anchor?.spanX ?: 1} × ${resizeSession?.anchor?.spanY ?: 1}")
+        }
     }
     private fun previewWidgetResize(dx: Float,dy: Float) {
         val session=resizeSession ?: return
@@ -901,6 +1049,11 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         val w=rubber(session.anchor.spanX*cw-gap+dx,minW,maxW,cw*.55f)
         val h=rubber(session.anchor.spanY*ch-gap+dy,minH,maxH,ch*.55f)
         resizeSpring?.target(w,h)
+        val itemNow=controller.layout.items.first { it.id==session.id }
+        val caption="${itemNow.spanX} × ${itemNow.spanY}"
+        workspaceItems().firstOrNull { it.tag==session.id }?.let { view ->
+            (view as? HomeEditItemView)?.setResizeCaption(caption)
+        }
     }
     private fun applyEditLayout(result: List<HomeItem>) {
         val views=workspaceItems().associateBy { it.tag }
@@ -934,13 +1087,19 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         if(spring==null) completeWidgetResize(result,true)
         else {
             spring.onSettled={ pendingResizeCommit?.let { completeWidgetResize(it,true) } }
-            post { spring.target(final.spanX*pager.width/4f-dp(12),final.spanY*pager.height/6f-dp(12),true) }
+            val (releaseVx,releaseVy)=spring.releaseVelocity()
+            post { spring.target(final.spanX*pager.width/4f-dp(12),final.spanY*pager.height/6f-dp(12),true,releaseVx,releaseVy) }
         }
     }
     private fun completeWidgetResize(result:List<HomeItem>,commit:Boolean) {
+        val resizedId=resizeSession?.id
         resizeSpring?.cancel(); resizeSpring=null
         applyEditLayout(result); resizeSession=null; pendingResizeCommit=null
         workspaceItems().forEach { it.elevation=0f }
+        if(resizedId!=null) workspaceItems().firstOrNull { it.tag==resizedId }?.let { view ->
+            val card=(view as? ViewGroup)?.getChildAt(0) as? ViewGroup
+            card?.getChildAt(0)?.apply { setLayerType(View.LAYER_TYPE_NONE,null); scaleX=1f; scaleY=1f }
+        }
         lastLayout=controller.layout.items.map { it.copy() }
         controller.endWorkspaceEdit()
         if(commit) {
@@ -997,6 +1156,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         tools.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.AT_MOST), MeasureSpec.makeMeasureSpec(dp(34), MeasureSpec.EXACTLY))
         dots.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(dp(22), MeasureSpec.EXACTLY))
         searchButton.measure(MeasureSpec.makeMeasureSpec(dp(112), MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(dp(32), MeasureSpec.EXACTLY))
+        pullSearch.measure(MeasureSpec.makeMeasureSpec(dp(150), MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(dp(58), MeasureSpec.EXACTLY))
         glassOverlay?.measure(MeasureSpec.makeMeasureSpec(width,MeasureSpec.EXACTLY),MeasureSpec.makeMeasureSpec(height,MeasureSpec.EXACTLY))
         searchOverlay?.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY))
     }
@@ -1006,6 +1166,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         searchButton.layout((width - dp(112))/2, dock.top - dp(42), (width + dp(112))/2, dock.top - dp(10))
         dots.layout(0, searchButton.top - dp(23), width, searchButton.top - dp(1))
         tools.layout(width - tools.measuredWidth - dp(12), topSafe + dp(14), width - dp(12), topSafe + dp(48))
+        pullSearch.layout((width-dp(150))/2, topSafe+dp(10)-dp(76), (width+dp(150))/2, topSafe+dp(10)-dp(18))
         for (i in 0 until dock.childCount) {
             val v = dock.getChildAt(i); val item = controller.layout.items.find { it.id == v.tag } ?: continue
             val cw = dock.width / 4; val size = minOf(dp(64), cw - dp(10))
@@ -1017,12 +1178,54 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         glassOverlay?.layout(0,0,width,height)
         if(revealPending) { revealPending=false; post(reveal) }
     }
+    override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
+        // Pull claiming is handled in dispatchTouchEvent so a child (including
+        // a widget host) cannot opt out via requestDisallowInterceptTouchEvent.
+        return super.onInterceptTouchEvent(event)
+    }
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
         // The fading home cannot launch an app after the screen has re-locked.
-        return active && super.dispatchTouchEvent(event)
+        if(!active) return false
+        if(pullOwnsTouch) {
+            handlePullSearch(event)
+            if(event.actionMasked==MotionEvent.ACTION_UP || event.actionMasked==MotionEvent.ACTION_CANCEL ||
+                pullGesture.state==HomePullSearchGesture.State.IDLE) {
+                pullOwnsTouch=false
+                parent?.requestDisallowInterceptTouchEvent(false)
+            }
+            return true
+        }
+        val claimed=handlePullSearch(event)
+        if(claimed && pullGesture.state==HomePullSearchGesture.State.PULLING) {
+            // Cancel the child stream exactly once, then own the rest of the
+            // pull at this level. This path works over icons, widgets and pages.
+            pullOwnsTouch=true
+            val cancel=MotionEvent.obtain(event)
+            cancel.action=MotionEvent.ACTION_CANCEL
+            super.dispatchTouchEvent(cancel)
+            cancel.recycle()
+            parent?.requestDisallowInterceptTouchEvent(true)
+            return true
+        }
+        return super.dispatchTouchEvent(event)
     }
-    override fun dispatchDraw(canvas: Canvas) { super.dispatchDraw(canvas); dragRect?.let { canvas.drawRoundRect(it, dp(18).toFloat(), dp(18).toFloat(), highlight) } }
-    fun close() { closeGlassSheet(); finishWidgetResize(false); resizeSpring?.cancel(); resizeSpring=null; finishDrag(false); reflowMotion.finish(); setActive(false); removeCallbacks(settled); removeCallbacks(tick); removeCallbacks(edgeScroll); pager.stop() }
+    override fun dispatchDraw(canvas: Canvas) {
+        super.dispatchDraw(canvas)
+        dragRect?.let { canvas.drawRoundRect(it,dp(18).toFloat(),dp(18).toFloat(),highlight) }
+        // Elastic resize ghost: the card itself is already at its reserved
+        // bounds, so only a soft optical outline follows the continuous spring.
+        val session=resizeSession
+        val spring=resizeSpring
+        if(session!=null && spring!=null) {
+            val view=workspaceItems().firstOrNull { it.tag==session.id } ?: return
+            view.getLocationInWindow(ghostLoc); getLocationInWindow(homeLoc)
+            val x=ghostLoc[0]-homeLoc[0]+view.translationX
+            val y=ghostLoc[1]-homeLoc[1]+view.translationY
+            resizeGhostRect.set(x,y,x+view.width*view.scaleX,y+view.height*view.scaleY)
+            canvas.drawRoundRect(resizeGhostRect,27*d,27*d,resizeGhostPaint)
+        }
+    }
+    fun close() { closeGlassSheet(); cancelPullSearch(); finishWidgetResize(false); resizeSpring?.cancel(); resizeSpring=null; finishDrag(false); reflowMotion.finish(); setActive(false); removeCallbacks(settled); removeCallbacks(tick); removeCallbacks(edgeScroll); pager.stop() }
     init { rebuild() }
-    override fun onDetachedFromWindow() { closeGlassSheet(); finishDrag(false); finishWidgetResize(false); resizeSpring?.cancel(); resizeSpring=null; reflowMotion.finish(); removeCallbacks(settled); cancelReveal(); removeCallbacks(tick); removeCallbacks(edgeScroll); pager.stop(); super.onDetachedFromWindow() }
+    override fun onDetachedFromWindow() { closeGlassSheet(); cancelPullSearch(); finishDrag(false); finishWidgetResize(false); resizeSpring?.cancel(); resizeSpring=null; reflowMotion.finish(); removeCallbacks(settled); cancelReveal(); removeCallbacks(tick); removeCallbacks(edgeScroll); pager.stop(); super.onDetachedFromWindow() }
 }
