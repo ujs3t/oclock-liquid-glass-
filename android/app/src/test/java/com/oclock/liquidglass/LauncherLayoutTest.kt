@@ -20,7 +20,8 @@ class LauncherLayoutTest {
         val f2=pages.items.first { it.id=="f2" }
         assertEquals(0,f2.page); assertEquals(setOf("a","b"),f2.target.split('\n').toSet())
         assertTrue(pages.items.none { it.kind=="app" && it.target in setOf("a","b") })
-        assertEquals(0,pages.items.first { it.id=="other" }.cell)
+        assertEquals(0,f2.cell)
+        assertEquals(1,pages.items.first { it.id=="other" }.cell)
     }
     @Test fun swapsDockAndWorkspaceWithoutLosingEitherIcon() {
         val a = app("a", -1, 2); val b = app("b", 3, 7)

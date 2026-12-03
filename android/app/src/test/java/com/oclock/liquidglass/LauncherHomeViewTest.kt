@@ -65,6 +65,7 @@ class LauncherHomeViewTest {
         try {
             controller.layout.items.clear()
             controller.layout.items.addAll(listOf(HomeItem("a","app","pkg/A",1,0),HomeItem("b","app","pkg/B",1,1)))
+            method("rebuild").invoke(home)
             traverse(); traverse()
             val pager=home.getChildAt(0) as HomeWorkspacePager
             pager.showPage(1,false); traverse()

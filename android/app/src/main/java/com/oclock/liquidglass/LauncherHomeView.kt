@@ -597,7 +597,6 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         body.addView(search,LinearLayout.LayoutParams(-1,dp(50)).apply { bottomMargin=dp(10) })
         body.addView(chosen,LinearLayout.LayoutParams(-1,dp(44)))
         body.addView(status,LinearLayout.LayoutParams(-1,dp(30)))
-        body.addView(chosen,LinearLayout.LayoutParams(-1,dp(44)))
         val list=ListView(context).apply { divider=null; cacheColorHint=Color.TRANSPARENT; selector=android.graphics.drawable.ColorDrawable(Color.TRANSPARENT) }
         var filtered=apps
         val adapter=object:BaseAdapter() {
