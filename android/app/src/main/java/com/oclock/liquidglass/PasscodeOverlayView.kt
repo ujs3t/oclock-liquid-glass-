@@ -673,6 +673,10 @@ class PasscodeOverlayView(
                     contentCol.scaleX = sc
                     contentCol.scaleY = sc
                     contentCol.translationY = -(1f - p) * 26f * dens
+                    // Let the host crossfade home in while the PIN exits. The
+                    // close used to keep MainActivity at progress=1 until the
+                    // final frame, which made the reveal feel like a second step.
+                    onProgressChanged(p)
                     invalidate()
                     invalidateAllKeys()
                 }
@@ -682,7 +686,7 @@ class PasscodeOverlayView(
                 override fun onAnimationEnd(animation: Animator) {
                     if (!cancelled && myGen == animGen) {
                         anim = null
-                        resetToClosedState(notify = false)
+                        resetToClosedState(notify = true)
                     }
                 }
             })

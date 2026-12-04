@@ -1078,7 +1078,10 @@ test('home optics use a single sharp sample and soft directional inner light wit
   assert.ok(glass.includes('HomeInnerLight'));
   assert.ok(!glass.includes('Paint.Style.STROKE'));
   const pager=readFileSync(root+'HomeWorkspacePager.kt','utf8');
-  assert.ok(!pager.includes('override fun onScrollChanged'));
+  // Live glass follows the wallpaper while swiping: the pager reports real scroll deltas and opts out of hardware freezing for live-content pages.
+  assert.ok(pager.includes('override fun onScrollChanged'));
+  assert.ok(pager.includes('onScrolled()'));
+  assert.ok(pager.includes('shouldCachePage'));
   assert.ok(pager.includes('LAYER_TYPE_HARDWARE') && pager.includes('onSettled()'));
   assert.ok(home.includes('HomeEditSession') && home.includes('HomeEditItemView'));
   assert.ok(!home.includes('setUpdateListener { refreshMaterial'));

@@ -886,7 +886,12 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
             getRootShell = { phoneShell },
             getExpectedPin = { cfg.passcodePin },
             onUnlocked = {
-                passcodeProgress = 0f
+                // Sequence the close with the reveal: home starts becoming visible
+                // immediately (via setUnlocked), while the PIN overlay keeps
+                // owning passcodeProgress until its 520ms exit finishes. Resetting
+                // progress here would pop the lock chrome back for one frame.
+                passcodeProgress = 1f
+                homeView.prepareUnlockReveal()
                 setUnlocked(true)
                 island.pulse("تم فتح القفل ✓", 0xFF30D158.toInt(), 1800L)
             },
@@ -903,6 +908,8 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
                 applyDepthAndLayerTransforms()
             },
             onClosed = {
+                // The verified PIN exit has finished: hand the last bit of home
+                // alpha over without the lock chrome ever reappearing.
                 passcodeProgress = 0f
                 applyDepthAndLayerTransforms()
             },
@@ -1984,8 +1991,18 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         bottomRow.alpha = lockOverlayAlpha.coerceIn(0f, 1f)
 
         if (::homeView.isInitialized) {
-            val homeAlpha = (unlockedFrac * (1f - passcodeProgress) * (1f - anyEditStage) * (1f - ccFadeT)).coerceIn(0f, 1f)
-            homeView.visibility = if (homeAlpha > 0.005f) View.VISIBLE else View.GONE
+            val homeAlpha = if (isUnlocked) {
+                (unlockedFrac * (1f - passcodeProgress) * (1f - anyEditStage) * (1f - ccFadeT)).coerceIn(0f, 1f)
+            } else {
+                // Lock/relock must never leak the fading home through the lock
+                // chrome while the passcode progress is being reset.
+                (unlockedFrac * (1f - anyEditStage) * (1f - ccFadeT)).coerceIn(0f, 1f)
+            }
+            // INVISIBLE (not GONE) keeps the launcher laid out and its glass
+            // shaders warm while the lock screen is showing. The old GONE path
+            // forced first layout + first shader draw into the unlock animation,
+            // which produced the visible glass glitch.
+            homeView.visibility = if (homeAlpha > 0.005f) View.VISIBLE else View.INVISIBLE
             homeView.alpha = homeAlpha
             homeView.scaleX = 0.98f + 0.02f * unlockedFrac
             homeView.scaleY = 0.98f + 0.02f * unlockedFrac

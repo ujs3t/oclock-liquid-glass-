@@ -17,12 +17,18 @@ internal class HomeWorkspacePager(context: Context, private val changed: (Int) -
     var currentPage = 0; private set
     var isMoving = false; private set
     var onSettled: () -> Unit = {}
+    /** Fired for every real scroll delta so live glass can follow the wallpaper. */
+    var onScrolled: () -> Unit = {}
+    /** Pages with live glass must not be frozen into a hardware texture while swiping. */
+    var shouldCachePage: (Int) -> Boolean = { true }
     private fun beginMotion() {
         if(isMoving) return
         isMoving=true
         for(i in 0 until childCount) {
             val page=getChildAt(i)
-            if(isHardwareAccelerated && kotlin.math.abs(i*width-scrollX)<=width*2) page.setLayerType(View.LAYER_TYPE_HARDWARE,null)
+            val cache=shouldCachePage(i)
+            if(cache && isHardwareAccelerated && kotlin.math.abs(i*width-scrollX)<=width*2) page.setLayerType(View.LAYER_TYPE_HARDWARE,null)
+            else page.setLayerType(View.LAYER_TYPE_NONE,null)
         }
     }
     private fun finishMotion() {
@@ -60,6 +66,10 @@ internal class HomeWorkspacePager(context: Context, private val changed: (Int) -
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
         for (i in 0 until childCount) getChildAt(i).layout(i * width, 0, (i + 1) * width, height)
         if (changed && !swiping) scrollTo(currentPage * width, 0)
+    }
+    override fun onScrollChanged(l: Int, t: Int, oldl: Int, oldt: Int) {
+        super.onScrollChanged(l, t, oldl, oldt)
+        if (l != oldl) onScrolled()
     }
     override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
         when (ev.actionMasked) {

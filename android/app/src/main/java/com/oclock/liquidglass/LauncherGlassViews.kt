@@ -38,6 +38,13 @@ internal open class HomeGlassFrame(context: Context, private val backdrop: Liqui
         rect.set(0f,0f,w.toFloat(),h.toFloat()); lens.resize(w,h,radiusDp*d,d)
         innerLight=HomeInnerLight.bitmap(w,h,radiusDp*d,d)
     }
+    /** Compile the AGSL program and build the shared inner-light sprite before the reveal. */
+    fun prewarm() {
+        if(width<=0 || height<=0) return
+        if(Build.VERSION.SDK_INT>=33) shader
+        if(innerLight==null) innerLight=HomeInnerLight.bitmap(width,height,radiusDp*d,d)
+        lens.resize(width,height,radiusDp*d,d)
+    }
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         getLocationInWindow(loc); shell.getLocationInWindow(root)
@@ -133,14 +140,15 @@ internal open class HomeGlassFrame(context: Context, private val backdrop: Liqui
  * Single optical inner-light contract shared by the lock-screen camera/torch
  * buttons, launcher glass, folder/dock surfaces and icon mattes.
  *
- * The constants mirror the crystal branch of CARD_AGSL: fill opacity 18/255,
- * exponential decay, directional light and the small crystal additive lift.
+ * The constants mirror the lock-screen notification glass recipe: 100% opacity,
+ * 0.3 thickness, a 76° key light and full directional fade; exponential decay,
+ * RGSS edge integration and the small crystal lift keep it soft, never a stroke.
  */
 internal object ShortcutInnerLight {
-    const val OPACITY=.96f
-    const val THICKNESS=.28f
-    const val ANGLE=36f
-    const val FADE=.78f
+    const val OPACITY=1f
+    const val THICKNESS=.3f
+    const val ANGLE=76f
+    const val FADE=1f
     const val CRYSTAL_FILL=18f/255f
     private val dirX=cos(Math.toRadians(ANGLE.toDouble())).toFloat()
     private val dirY=sin(Math.toRadians(ANGLE.toDouble())).toFloat()
@@ -163,7 +171,7 @@ internal object ShortcutInnerLight {
 
 /** Shared, size-bounded soft-light sprites. Generated only for a new geometry, never per frame. */
 internal object HomeInnerLight {
-    private val cache=object: LruCache<String,Bitmap>(4*1024*1024) { override fun sizeOf(key:String,value:Bitmap)=value.allocationByteCount }
+    private val cache=object: LruCache<String,Bitmap>(12*1024*1024) { override fun sizeOf(key:String,value:Bitmap)=value.allocationByteCount }
     fun alphaAt(x:Float,y:Float,w:Float,h:Float,radius:Float,softness:Float): Int {
         val r=min(radius,min(w,h)*.5f)
         val px=x-w*.5f; val py=y-h*.5f
@@ -200,9 +208,9 @@ internal object HomeInnerLight {
     }
     fun bitmap(width:Int,height:Int,r:Float,density:Float): Bitmap? {
         if(width<=0 || height<=0) return null
-        val key="v2:$width:$height:${r.roundToInt()}:${(density*100).roundToInt()}"
+        val key="v3:$width:$height:${r.roundToInt()}:${(density*100).roundToInt()}"
         cache.get(key)?.let { return it }
-        val scale=min(1f,512f/max(width,height)); val w=max(1,(width*scale).roundToInt()); val h=max(1,(height*scale).roundToInt())
+        val scale=min(1f,1024f/max(width,height)); val w=max(1,(width*scale).roundToInt()); val h=max(1,(height*scale).roundToInt())
         val pixels=IntArray(w*h)
         val span=(ShortcutInnerLight.THICKNESS*4.8f+.45f)*density+1f/scale
         for(y in 0 until h) for(x in 0 until w) {
