@@ -14,9 +14,9 @@ import android.view.animation.OvershootInterpolator
 import android.view.inputmethod.InputMethodManager
 import android.widget.*
 import androidx.dynamicanimation.animation.DynamicAnimation
+import androidx.dynamicanimation.animation.FloatPropertyCompat
 import androidx.dynamicanimation.animation.SpringAnimation
 import androidx.dynamicanimation.animation.SpringForce
-import android.util.FloatProperty
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -604,7 +604,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         "إغلاق" -> "✕" to 0
         else -> "ℹ️" to 0
     }
-    private fun springFor(view:View, property:FloatProperty<View>, stiffness:Float, damping:Float):SpringAnimation =
+    private fun springFor(view:View, property:FloatPropertyCompat<View>, stiffness:Float, damping:Float):SpringAnimation =
         SpringAnimation(view,property).setSpring(SpringForce().apply { this.stiffness=stiffness; this.dampingRatio=damping })
     private fun positionMenu(panel:View,anchor:View) {
         panel.measure(
