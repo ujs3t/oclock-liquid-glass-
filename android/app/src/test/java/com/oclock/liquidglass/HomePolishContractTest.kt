@@ -84,6 +84,11 @@ class HomePolishContractTest {
             traverse()
             val overlay=field("glassOverlay").get(home) as FrameLayout
             val panel=overlay.getChildAt(0)
+            // Fully dark, elevated panel: opaque gradient background, real drop elevation, header tile icon.
+            assertTrue("menu panel must use the dark gradient, not glass",panel.background is android.graphics.drawable.GradientDrawable)
+            assertTrue("menu must cast a real drop shadow",panel.elevation>0f)
+            assertEquals("menuSpring",overlay.tag)
+            assertTrue("menu header must show the app icon",descendants(overlay).any { it is android.widget.ImageView })
             val anchor=descendants(home).first { it.tag=="a" }
             method("positionMenu",View::class.java,View::class.java).invoke(home,panel,anchor)
             val margin=10f
@@ -94,8 +99,8 @@ class HomePolishContractTest {
             listOf("إزالة الاختصار من الرئيسية","معلومات التطبيق","إنشاء مجلد زجاجي مع عدة تطبيقات","إلغاء تثبيت التطبيق","إغلاق").forEach { expected ->
                 assertTrue("menu lost its '$expected' command",labels.contains(expected))
             }
-            val remove=descendants(overlay).filterIsInstance<TextView>().first { it.text=="إزالة الاختصار من الرئيسية" }
-            remove.performClick()
+            val removeRow=descendants(overlay).first { it.contentDescription=="إزالة الاختصار من الرئيسية" }
+            removeRow.performClick()
             assertTrue(controller.layout.items.none { it.id=="a" })
         }
     }
@@ -117,6 +122,49 @@ class HomePolishContractTest {
             val title=method("folderTitle",HomeItem::class.java,List::class.java).invoke(home,folder,keys) as String
             assertEquals("A وB",title)
         }
+    }
+    @Test fun folderWindowSpringsOutOfIconAndSettlesAsElevatedCenteredGlass() {
+        fixture { home,controller,apps,traverse ->
+            val folder=HomeItem("f","folder",apps.joinToString("\n") { it.key })
+            controller.layout.items.add(folder)
+            method("rebuild").invoke(home)
+            traverse(); traverse()
+            method("showFolderContents",HomeItem::class.java).invoke(home,folder)
+            traverse()
+            val overlay=field("glassOverlay").get(home) as FrameLayout
+            assertEquals("folder:f",overlay.tag)
+            val panel=overlay.getChildAt(0)
+            assertTrue("folder window must be a liquid-glass panel",panel is HomeGlassFrame)
+            assertTrue("folder window must sit above the workspace",panel.elevation>0f)
+            val anchorView=descendants(home).first { it.tag=="f" }
+            val a=IntArray(2); val h=IntArray(2)
+            anchorView.getLocationInWindow(a); home.getLocationInWindow(h)
+            val pw=panel.measuredWidth.toFloat(); val ph=panel.measuredHeight.toFloat()
+            val restX=(home.width-pw)/2f; val restY=(home.height-ph)/2f
+            val t=folderOpenTransform((a[0]-h[0]).toFloat(),(a[1]-h[1]).toFloat(),anchorView.width.toFloat(),anchorView.height.toFloat(),restX,restY,pw,ph)
+            // Springs never run under the paused looper, so the panel still sits at the anchor pose.
+            assertEquals(t.startScale,panel.scaleX,1e-4f)
+            assertEquals(t.startScale,panel.scaleY,1e-4f)
+            assertEquals(t.startDx,panel.translationX,1e-3f)
+            assertEquals(t.startDy,panel.translationY,1e-3f)
+            assertEquals(t.pivotX,panel.pivotX,1e-3f)
+            assertEquals(t.pivotY,panel.pivotY,1e-3f)
+            val grid=descendants(overlay).filterIsInstance<GridLayout>().single()
+            assertEquals(4,grid.columnCount)
+        }
+    }
+    @Test fun folderOpenTransformSpringsFromAnchorToCenterGeometry() {
+        val t=folderOpenTransform(anchorX=20f,anchorY=600f,anchorWidth=54f,anchorHeight=54f,restX=10f,restY=200f,panelWidth=340f,panelHeight=300f)
+        assertEquals(54f/340f,t.startScale,1e-4f)
+        assertEquals(-133f,t.startDx,1e-3f)
+        assertEquals(277f,t.startDy,1e-3f)
+        assertEquals(37f,t.pivotX,1e-3f)
+        assertEquals(300f,t.pivotY,1e-3f)
+        val clamped=folderOpenTransform(anchorX=-500f,anchorY=-500f,anchorWidth=1f,anchorHeight=1f,restX=10f,restY=10f,panelWidth=200f,panelHeight=200f)
+        assertEquals(0f,clamped.pivotX,0f)
+        assertEquals(0f,clamped.pivotY,0f)
+        assertEquals(.14f,clamped.startScale,1e-4f)
+        assertTrue(clamped.startDx<0f)
     }
     @Test fun shortcutInnerLightMatchesLockScreenRecipeAndSpritesAreCached() {
         assertEquals(1f,ShortcutInnerLight.OPACITY,0f)

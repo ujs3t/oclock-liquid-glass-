@@ -27,8 +27,8 @@ internal open class HomeGlassFrame(context: Context, private val backdrop: Liqui
     private val d=resources.displayMetrics.density
     private val lens=HomeLensFallback(backdrop,shell,opticalPower)
     private var innerLight: Bitmap?=null
-    init {
-        setWillNotDraw(false); clipChildren=true; clipToOutline=true
+    init { setWillNotDraw(false); clipChildren=true; clipToOutline=true
+        paint.isDither=true
         outlineProvider=object: android.view.ViewOutlineProvider() {
             override fun getOutline(view: View, outline: Outline) { outline.setRoundRect(0,0,view.width,view.height,radiusDp*d) }
         }
@@ -171,7 +171,7 @@ internal object ShortcutInnerLight {
 
 /** Shared, size-bounded soft-light sprites. Generated only for a new geometry, never per frame. */
 internal object HomeInnerLight {
-    private val cache=object: LruCache<String,Bitmap>(12*1024*1024) { override fun sizeOf(key:String,value:Bitmap)=value.allocationByteCount }
+    private val cache=object: LruCache<String,Bitmap>(16*1024*1024) { override fun sizeOf(key:String,value:Bitmap)=value.allocationByteCount }
     fun alphaAt(x:Float,y:Float,w:Float,h:Float,radius:Float,softness:Float): Int {
         val r=min(radius,min(w,h)*.5f)
         val px=x-w*.5f; val py=y-h*.5f
@@ -190,14 +190,14 @@ internal object HomeInnerLight {
         val cornerGain=.55f+.45f*corner
         return (ShortcutInnerLight.alpha(depth,nx,ny,softness/.65f)*cornerGain*255).roundToInt().coerceIn(0,240)
     }
-    /** Pixel-area integration (2x2 RGSS); never widens the fixed optical light profile. */
+    /** Pixel-area integration (3x3 supersampling): a noticeably softer, jaggies-free white inner light. */
     fun sampledAlpha(x:Float,y:Float,w:Float,h:Float,r:Float,density:Float,footprint:Float=1f):Int {
         var sum=0
-        sum+=alphaAt(x-.375f*footprint,y-.125f*footprint,w,h,r,.65f*density)
-        sum+=alphaAt(x+.125f*footprint,y-.375f*footprint,w,h,r,.65f*density)
-        sum+=alphaAt(x+.375f*footprint,y+.125f*footprint,w,h,r,.65f*density)
-        sum+=alphaAt(x-.125f*footprint,y+.375f*footprint,w,h,r,.65f*density)
-        return (sum/4f).roundToInt()
+        val offsets=floatArrayOf(-.375f,0f,.375f)
+        for(oy in offsets) for(ox in offsets) {
+            sum+=alphaAt(x+ox*footprint,y+oy*footprint,w,h,r,.65f*density)
+        }
+        return (sum/9f).roundToInt()
     }
     private fun nearEdge(x:Float,y:Float,w:Float,h:Float,radius:Float,span:Float):Boolean {
         val r=min(radius,min(w,h)*.5f)
@@ -208,9 +208,10 @@ internal object HomeInnerLight {
     }
     fun bitmap(width:Int,height:Int,r:Float,density:Float): Bitmap? {
         if(width<=0 || height<=0) return null
-        val key="v3:$width:$height:${r.roundToInt()}:${(density*100).roundToInt()}"
+        val key="v4:$width:$height:${r.roundToInt()}:${(density*100).roundToInt()}"
         cache.get(key)?.let { return it }
-        val scale=min(1f,1024f/max(width,height)); val w=max(1,(width*scale).roundToInt()); val h=max(1,(height*scale).roundToInt())
+        // Full-resolution sprites (no downscale below view size); the 2048px cap only bounds huge frames.
+        val scale=min(1f,2048f/max(width,height)); val w=max(1,(width*scale).roundToInt()); val h=max(1,(height*scale).roundToInt())
         val pixels=IntArray(w*h)
         val span=(ShortcutInnerLight.THICKNESS*4.8f+.45f)*density+1f/scale
         for(y in 0 until h) for(x in 0 until w) {

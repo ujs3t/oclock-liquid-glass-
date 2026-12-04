@@ -13,6 +13,10 @@ import android.view.*
 import android.view.animation.OvershootInterpolator
 import android.view.inputmethod.InputMethodManager
 import android.widget.*
+import androidx.dynamicanimation.animation.DynamicAnimation
+import androidx.dynamicanimation.animation.SpringAnimation
+import androidx.dynamicanimation.animation.SpringForce
+import android.util.FloatProperty
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -458,9 +462,8 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         showFolderContents(item)
     }
     private fun showItemMenu(item: HomeItem) {
-        val anchor=workspaceItems().firstOrNull { it.tag==item.id }
-        if(anchor==null) return
-        closeGlassSheet()
+        val anchor=workspaceItems().firstOrNull { it.tag==item.id } ?: return
+        closeGlassSheet(); closeSearch()
         val system=item.kind=="app" && controller.isSystemApp(item.target)
         val actions=when {
             item.kind=="folder" -> listOf("فتح المجلد","تعديل التطبيقات","إزالة المجلد من الرئيسية")
@@ -476,22 +479,59 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             item.kind=="folder" -> "مجلد زجاجي"
             else -> "الويدجت"
         }
+        val appIcon=if(item.kind=="app") controller.apps.find { it.key==item.target }?.iconFor(controller.iconMode) else null
+        // Fully dark, elevated context menu: opaque near-black rounded panel, a real
+        // drop shadow, an iPhone-like elastic spring opening from the tapped icon,
+        // and a scrim behind. No glass refraction here by design.
         val overlay=FrameLayout(context).apply {
-            isClickable=true
-            setBackgroundColor(0x38000000)
+            isClickable=true; setBackgroundColor(0x3d000000)
             setOnClickListener { closeGlassSheet(true) }
+            tag="menuSpring"; alpha=0f
         }
-        // Compact, anchored glass menu: no full-height sheet and no lost commands.
-        val panel=HomeGlassFrame(context,backdrop,perf,shell,24f,1.06f).apply { isClickable=true }
-        val body=LinearLayout(context).apply {
-            orientation=LinearLayout.VERTICAL
-            setPadding(dp(8),dp(8),dp(8),dp(8))
-            setBackgroundColor(0x24000000)
+        val panel=FrameLayout(context).apply {
+            isClickable=true
+            background=android.graphics.drawable.GradientDrawable().apply {
+                cornerRadius=dp(24).toFloat()
+                orientation=android.graphics.drawable.GradientDrawable.Orientation.TL_BR
+                colors=intArrayOf(0xff2d2d33.toInt(),0xff1a1a1f.toInt(),0xff232329.toInt())
+            }
+            setOutlineProvider(android.view.ViewOutlineProvider.BACKGROUND)
+            clipToOutline=true
+            elevation=dp(30).toFloat()*d
+            contentDescription=title
         }
-        body.addView(glassText(title,15f,true).apply { setPadding(dp(10),dp(7),dp(10),dp(7)); maxLines=1; ellipsize=android.text.TextUtils.TruncateAt.END },LinearLayout.LayoutParams(-1,dp(40)))
-        body.addView(glassText(if(system) "تطبيق نظام" else "خيارات",11f).apply { setPadding(dp(10),0,dp(10),dp(4)); alpha=.72f },LinearLayout.LayoutParams(-1,dp(24)))
+        val body=LinearLayout(context).apply { orientation=LinearLayout.VERTICAL; setPadding(dp(10),dp(12),dp(10),dp(12)) }
+        // Header: the app's own icon in a rounded tile next to its name, iOS-style.
+        val header=LinearLayout(context).apply { gravity=Gravity.CENTER_VERTICAL; setPadding(dp(4),0,dp(4),dp(4)) }
+        val iconTile=FrameLayout(context).apply {
+            background=android.graphics.drawable.GradientDrawable().apply { cornerRadius=dp(13).toFloat(); setColor(0x1fffffff) }
+        }
+        if(appIcon!=null) {
+            iconTile.addView(ImageView(context).apply {
+                setImageDrawable(appIcon.constantState?.newDrawable()?.mutate())
+                scaleType=ImageView.ScaleType.FIT_CENTER; setPadding(dp(5),dp(5),dp(5),dp(5))
+            },LayoutParams(-1,-1))
+        } else {
+            iconTile.addView(TextView(context).apply {
+                text=if(item.kind=="folder") "📂" else "▦"
+                textSize=18f; gravity=Gravity.CENTER; setTextColor(Color.WHITE)
+            },LayoutParams(-1,-1))
+        }
+        header.addView(iconTile,LinearLayout.LayoutParams(dp(42),dp(42)))
+        val headerText=LinearLayout(context).apply { orientation=LinearLayout.VERTICAL; setPadding(dp(12),0,0,0) }
+        headerText.addView(TextView(context).apply {
+            text=title; textSize=15.5f; setTextColor(0xfff2f2f7.toInt()); maxLines=1
+            ellipsize=android.text.TextUtils.TruncateAt.END
+            typeface=Typeface.create(Typeface.SANS_SERIF,Typeface.BOLD)
+        },LinearLayout.LayoutParams(-1,dp(22)))
+        headerText.addView(TextView(context).apply {
+            text=if(system) "تطبيق نظام محمي" else if(item.kind=="folder") "مجلد زجاجي" else if(item.kind=="widget") "ويدجت" else "خيارات"
+            textSize=11f; setTextColor(0xff9a9aa3.toInt())
+        },LinearLayout.LayoutParams(-1,dp(17)))
+        header.addView(headerText,LinearLayout.LayoutParams(0,dp(42),1f))
+        body.addView(header)
         actions.forEach { label ->
-            body.addView(menuItem(label) {
+            body.addView(menuRow(label) {
                 closeGlassSheet()
                 when(label) {
                     "فتح المجلد" -> { closeGlassSheet(); showFolder(item) }
@@ -505,28 +545,67 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                     "إزالة الويدجت" -> { closeGlassSheet(); controller.remove(item) }
                     else -> { closeGlassSheet(); controller.appInfo(item.target) }
                 }
-            },LinearLayout.LayoutParams(-1,dp(44)))
+            },LinearLayout.LayoutParams(-1,dp(46)).apply { topMargin=dp(6) })
         }
-        body.addView(menuItem("إغلاق") { closeGlassSheet(true) },LinearLayout.LayoutParams(-1,dp(42)).apply { topMargin=dp(4) })
+        body.addView(menuRow("إغلاق") { closeGlassSheet(true) },LinearLayout.LayoutParams(-1,dp(42)).apply { topMargin=dp(8) })
         panel.addView(body,LayoutParams(-1,-1))
         overlay.addView(panel,LayoutParams(dp(252),LayoutParams.WRAP_CONTENT))
         glassOverlay=overlay
         addView(overlay,LayoutParams(-1,-1))
-        panel.post { positionMenu(panel,anchor) }
-        panel.alpha=0f; panel.scaleX=.90f; panel.scaleY=.90f
-        panel.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(220L).setInterpolator(OvershootInterpolator(.55f)).start()
-        requestLayout()
+        positionMenu(panel,anchor)
+        // Elastic spring open from the anchor side, like an iPhone context menu.
+        panel.scaleX=.30f; panel.scaleY=.30f; panel.alpha=0f
+        springFor(panel,DynamicAnimation.SCALE_X,430f,.58f).animateToFinalPosition(1f)
+        springFor(panel,DynamicAnimation.SCALE_Y,430f,.58f).animateToFinalPosition(1f)
+        springFor(panel,DynamicAnimation.ALPHA,900f,1f).animateToFinalPosition(1f)
+        overlay.animate().alpha(1f).setDuration(160L).start()
     }
-    private fun menuItem(label:String,action:()->Unit):TextView = TextView(context).apply {
-        text=label; textSize=13.5f; gravity=Gravity.CENTER_VERTICAL; setTextColor(Color.WHITE)
-        typeface=Typeface.create(Typeface.SANS_SERIF,Typeface.NORMAL)
-        setPadding(dp(12),0,dp(12),0); maxLines=1; ellipsize=android.text.TextUtils.TruncateAt.END
-        setShadowLayer(2.5f*d,0f,.8f*d,0x99000000.toInt())
-        background=android.graphics.drawable.GradientDrawable().apply {
-            cornerRadius=dp(14).toFloat(); setColor(0x16ffffff)
+    /** One menu row: circular icon badge plus a clear label; destructive rows glow red, warnings amber. */
+    private fun menuRow(label:String, action:()->Unit): View {
+        val (glyph,kind)=menuGlyph(label)
+        val tint=if(kind==1) 0xffff6f66.toInt() else if(kind==2) 0xffffc94d.toInt() else 0xfff2f2f7.toInt()
+        val badge=FrameLayout(context).apply {
+            background=android.graphics.drawable.GradientDrawable().apply {
+                shape=android.graphics.drawable.GradientDrawable.OVAL
+                setColor(if(kind==1) 0x2eff453a else if(kind==2) 0x2effc94d else 0x1fffffff)
+            }
         }
-        setOnClickListener { performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP); action() }
+        badge.addView(TextView(context).apply {
+            text=glyph; textSize=14.5f; gravity=Gravity.CENTER; setTextColor(tint)
+        },LayoutParams(-1,-1))
+        val row=LinearLayout(context).apply {
+            gravity=Gravity.CENTER_VERTICAL
+            isClickable=true; isFocusable=true
+            background=android.graphics.drawable.GradientDrawable().apply { cornerRadius=dp(14).toFloat(); setColor(0x14ffffff) }
+            setPadding(dp(8),0,dp(10),0)
+            contentDescription=label
+            setOnClickListener { performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP); action() }
+        }
+        row.addView(badge,LinearLayout.LayoutParams(dp(30),dp(30)))
+        row.addView(TextView(context).apply {
+            text=label; textSize=13f; setTextColor(tint)
+            typeface=Typeface.create(Typeface.SANS_SERIF,Typeface.NORMAL)
+            maxLines=1; ellipsize=android.text.TextUtils.TruncateAt.END; setPadding(dp(12),0,0,0)
+        },LinearLayout.LayoutParams(0,-1,1f))
+        return row
     }
+    private fun menuGlyph(label:String):Pair<String,Int> = when(label) {
+        "فتح المجلد" -> "📂" to 0
+        "تعديل التطبيقات" -> "✏️" to 0
+        "إزالة المجلد من الرئيسية" -> "🗑️" to 1
+        "إزالة الاختصار من الرئيسية" -> "🗑️" to 1
+        "تعطيل التطبيق أو إزالة تحديثاته" -> "⏸️" to 0
+        "معلومات التطبيق" -> "ℹ️" to 0
+        "إنشاء مجلد زجاجي مع عدة تطبيقات" -> "➕" to 0
+        "إلغاء تثبيت التطبيق" -> "🗑️" to 1
+        "تطبيق نظام محمي • لا يمكن حذفه كالمعتاد" -> "🛡️" to 2
+        "تعديل الحجم والمكان" -> "↔️" to 0
+        "إزالة الويدجت" -> "🗑️" to 1
+        "إغلاق" -> "✕" to 0
+        else -> "ℹ️" to 0
+    }
+    private fun springFor(view:View, property:FloatProperty<View>, stiffness:Float, damping:Float):SpringAnimation =
+        SpringAnimation(view,property).setSpring(SpringForce().apply { this.stiffness=stiffness; this.dampingRatio=damping })
     private fun positionMenu(panel:View,anchor:View) {
         panel.measure(
             View.MeasureSpec.makeMeasureSpec(dp(252),View.MeasureSpec.EXACTLY),
@@ -628,9 +707,40 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         appearanceRefresh=null
         val overlay=glassOverlay ?: return
         glassOverlay=null; overlay.animate().cancel()
-        if(animated) {
-            overlay.animate().alpha(0f).translationY(dp(28).toFloat()).setDuration(180L).withEndAction { removeView(overlay) }.start()
-        } else removeView(overlay)
+        if(!animated) { removeView(overlay); return }
+        val tag=overlay.tag as? String
+        val panel=overlay.getChildAt(0)
+        if(panel!=null && tag=="menuSpring") {
+            // Menus collapse back toward their anchor side, never a plain slide.
+            panel.animate().scaleX(.72f).scaleY(.72f).alpha(0f).setDuration(140L)
+                .setInterpolator(android.view.animation.AccelerateInterpolator()).start()
+            overlay.animate().alpha(0f).setDuration(150L).withEndAction { removeView(overlay) }.start()
+            return
+        }
+        if(panel!=null && tag!=null && tag.startsWith("folder:")) {
+            // The folder window springs back into the icon it came from.
+            val folderId=tag.substringAfter("folder:")
+            val anchor=workspaceItems().firstOrNull { it.tag==folderId }
+            val pw=(panel.measuredWidth.takeIf { it>0 } ?: panel.width).toFloat()
+            val ph=(panel.measuredHeight.takeIf { it>0 } ?: panel.height).toFloat()
+            if(anchor!=null && pw>0f && ph>0f) {
+                val restX=(width-pw)/2f; val restY=(height-ph)/2f
+                val a=IntArray(2); val h=IntArray(2); anchor.getLocationInWindow(a); getLocationInWindow(h)
+                val t=folderOpenTransform((a[0]-h[0]).toFloat(),(a[1]-h[1]).toFloat(),anchor.width.toFloat(),anchor.height.toFloat(),restX,restY,pw,ph)
+                panel.pivotX=t.pivotX; panel.pivotY=t.pivotY
+                springFor(panel,DynamicAnimation.SCALE_X,420f,.78f).animateToFinalPosition(t.startScale)
+                springFor(panel,DynamicAnimation.SCALE_Y,420f,.78f).animateToFinalPosition(t.startScale)
+                springFor(panel,DynamicAnimation.TRANSLATION_X,420f,.78f).animateToFinalPosition(t.startDx)
+                springFor(panel,DynamicAnimation.TRANSLATION_Y,420f,.78f).animateToFinalPosition(t.startDy)
+                panel.animate().alpha(0f).setDuration(150L).start()
+                overlay.animate().alpha(0f).setDuration(180L).withEndAction { removeView(overlay) }.start()
+                return
+            }
+            panel.animate().scaleX(.82f).scaleY(.82f).alpha(0f).setDuration(150L).start()
+            overlay.animate().alpha(0f).setDuration(150L).withEndAction { removeView(overlay) }.start()
+            return
+        }
+        overlay.animate().alpha(0f).translationY(dp(28).toFloat()).setDuration(180L).withEndAction { removeView(overlay) }.start()
     }
     private fun openGlassSheet(title:String): LinearLayout {
         closeGlassSheet(); closeSearch()
@@ -756,28 +866,39 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
     }
     private fun showFolderContents(item:HomeItem) {
         val keys=item.target.split('\n').filter { it.isNotBlank() }
-        // Reference-style folder: a large translucent glass panel, compact icon
-        // grid, and the folder name beneath it instead of a list of heavy cards.
-        val body=openGlassSheet("مجلد زجاجي")
-        val title=glassText(folderTitle(item,keys),20f,true).apply { gravity=Gravity.CENTER; setPadding(0,dp(4),0,dp(2)) }
-        body.addView(title,LinearLayout.LayoutParams(-1,dp(44)))
-        body.addView(glassText("${keys.size} تطبيقات",12f).apply { gravity=Gravity.CENTER; alpha=.72f },LinearLayout.LayoutParams(-1,dp(26)))
-        val scroll=ScrollView(context)
+        // iPhone-style folder window: a rounded-square, elevated liquid-glass
+        // panel with real drop elevation that springs out of the tapped folder
+        // icon and settles in the middle of the screen. The dimmed, frosted
+        // workspace sits behind the lens, so the panel reads as physically above it.
+        closeGlassSheet(); closeSearch()
+        val overlay=FrameLayout(context).apply {
+            isClickable=true; setBackgroundColor(0x59000000)
+            setOnClickListener { closeGlassSheet(true) }
+            tag="folder:${item.id}"; alpha=0f
+        }
+        val panelWidth=minOf(width-dp(30),dp(396))
+        val panel=HomeGlassFrame(context,backdrop,perf,shell,32f,1.28f).apply {
+            isClickable=true; elevation=dp(34).toFloat()*d
+        }
+        val body=LinearLayout(context).apply { orientation=LinearLayout.VERTICAL; setPadding(dp(14),dp(12),dp(14),dp(14)); setBackgroundColor(0x26000000) }
+        body.addView(glassText(folderTitle(item,keys),20f,true).apply { gravity=Gravity.CENTER; setPadding(0,dp(2),0,dp(2)) },LinearLayout.LayoutParams(-1,dp(40)))
+        body.addView(glassText(if(keys.size==1) "تطبيق واحد" else "${keys.size} تطبيقات",11.5f).apply { gravity=Gravity.CENTER; alpha=.72f },LinearLayout.LayoutParams(-1,dp(22)))
+        val scroll=ScrollView(context).apply { maxHeight=dp(430) }
         val grid=GridLayout(context).apply {
             columnCount=4
-            setPadding(dp(4),dp(10),dp(4),dp(8))
+            setPadding(dp(2),dp(8),dp(2),dp(8))
         }
         keys.forEach { key ->
             val app=controller.apps.find { it.key==key }
-            val cell=LinearLayout(context).apply { orientation=LinearLayout.VERTICAL; gravity=Gravity.CENTER; setPadding(dp(5),dp(7),dp(5),dp(7)) }
-            val tile=HomeSurfaceFrame(context,16f,matte=controller.iconMode==HomeIconMode.DARK)
+            val cell=LinearLayout(context).apply { orientation=LinearLayout.VERTICAL; gravity=Gravity.CENTER; setPadding(dp(4),dp(7),dp(4),dp(7)) }
+            val tile=HomeSurfaceFrame(context,18f,matte=controller.iconMode==HomeIconMode.DARK)
             tile.addView(ImageView(context).apply {
                 setImageDrawable(app?.iconFor(controller.iconMode)?.constantState?.newDrawable()?.mutate())
                 scaleType=ImageView.ScaleType.FIT_CENTER
                 val pad=if(controller.iconMode==HomeIconMode.DARK) dp(6) else 0; setPadding(pad,pad,pad,pad)
             },LayoutParams(-1,-1))
-            cell.addView(tile,LinearLayout.LayoutParams(dp(54),dp(54)))
-            cell.addView(glassText(app?.label ?: "تطبيق غير متاح",10.5f).apply {
+            cell.addView(tile,LinearLayout.LayoutParams(dp(60),dp(60)))
+            cell.addView(glassText(app?.label ?: "تطبيق غير متاح",11f).apply {
                 gravity=Gravity.CENTER; maxLines=1; ellipsize=android.text.TextUtils.TruncateAt.END
             },LinearLayout.LayoutParams(-1,dp(24)).apply { topMargin=dp(4) })
             cell.setOnClickListener {
@@ -787,10 +908,54 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                 }.start()
             }
             cell.setOnLongClickListener { controller.appInfo(key); true }
-            grid.addView(cell,GridLayout.LayoutParams(GridLayout.spec(GridLayout.UNDEFINED),GridLayout.spec(GridLayout.UNDEFINED,1f)).apply { width=0; height=dp(96); setMargins(dp(3),dp(3),dp(3),dp(3)) })
+            grid.addView(cell,GridLayout.LayoutParams(GridLayout.spec(GridLayout.UNDEFINED),GridLayout.spec(GridLayout.UNDEFINED,1f)).apply { width=0; height=dp(104); setMargins(dp(3),dp(3),dp(3),dp(3)) })
         }
-        scroll.addView(grid); body.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
-        body.addView(glassAction("إضافة / إزالة تطبيقات") { showFolderPicker(item) },LinearLayout.LayoutParams(-1,dp(50)).apply { topMargin=dp(8) })
+        scroll.addView(grid); body.addView(scroll,LinearLayout.LayoutParams(-1,LayoutParams.WRAP_CONTENT))
+        // Footer action: same icon-badge language as the context menu.
+        val actionRow=LinearLayout(context).apply {
+            gravity=Gravity.CENTER_VERTICAL; isClickable=true; isFocusable=true
+            background=android.graphics.drawable.GradientDrawable().apply { cornerRadius=dp(15).toFloat(); setColor(0x1fffffff) }
+            setOnClickListener { performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP); showFolderPicker(item) }
+            contentDescription="إضافة / إزالة تطبيقات"
+        }
+        actionRow.addView(TextView(context).apply {
+            text="➕"; textSize=14f; gravity=Gravity.CENTER
+            background=android.graphics.drawable.GradientDrawable().apply { shape=android.graphics.drawable.GradientDrawable.OVAL; setColor(0x2effffff) }
+        },LinearLayout.LayoutParams(dp(30),dp(30)).apply { marginStart=dp(12) })
+        actionRow.addView(TextView(context).apply {
+            text="إضافة / إزالة تطبيقات"; textSize=13.5f; setTextColor(Color.WHITE)
+            typeface=Typeface.create(Typeface.SANS_SERIF,Typeface.BOLD); setPadding(dp(12),0,0,0)
+        },LinearLayout.LayoutParams(0,-1,1f))
+        body.addView(actionRow,LinearLayout.LayoutParams(-1,dp(48)).apply { topMargin=dp(8) })
+        panel.addView(body,LayoutParams(-1,-1))
+        overlay.addView(panel,LayoutParams(panelWidth,LayoutParams.WRAP_CONTENT,Gravity.CENTER))
+        glassOverlay=overlay
+        addView(overlay,LayoutParams(-1,-1))
+        // Geometry of the emerge transform: the panel starts as a small box over
+        // the folder icon, then springs into its centered rest position.
+        panel.measure(View.MeasureSpec.makeMeasureSpec(panelWidth,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(0,View.MeasureSpec.UNSPECIFIED))
+        val pw=panel.measuredWidth; val ph=panel.measuredHeight
+        val restX=(width-pw)/2f; val restY=(height-ph)/2f
+        val anchor=workspaceItems().firstOrNull { it.tag==item.id }
+        if(anchor!=null) {
+            val a=IntArray(2); val h=IntArray(2); anchor.getLocationInWindow(a); getLocationInWindow(h)
+            val t=folderOpenTransform((a[0]-h[0]).toFloat(),(a[1]-h[1]).toFloat(),anchor.width.toFloat(),anchor.height.toFloat(),restX,restY,pw.toFloat(),ph.toFloat())
+            panel.pivotX=t.pivotX; panel.pivotY=t.pivotY
+            panel.scaleX=t.startScale; panel.scaleY=t.startScale
+            panel.translationX=t.startDx; panel.translationY=t.startDy
+            panel.alpha=0f
+        } else {
+            panel.pivotX=pw/2f; panel.pivotY=ph/2f
+            panel.scaleX=.72f; panel.scaleY=.72f
+            panel.translationY=dp(36).toFloat(); panel.alpha=0f
+        }
+        // Underdamped spring, like iOS: the window overshoots a few percent and settles.
+        springFor(panel,DynamicAnimation.SCALE_X,320f,.58f).animateToFinalPosition(1f)
+        springFor(panel,DynamicAnimation.SCALE_Y,320f,.58f).animateToFinalPosition(1f)
+        springFor(panel,DynamicAnimation.TRANSLATION_X,320f,.58f).animateToFinalPosition(0f)
+        springFor(panel,DynamicAnimation.TRANSLATION_Y,320f,.58f).animateToFinalPosition(0f)
+        springFor(panel,DynamicAnimation.ALPHA,900f,1f).animateToFinalPosition(1f)
+        overlay.animate().alpha(1f).setDuration(200L).start()
     }
     private fun folderTitle(item:HomeItem,keys:List<String>):String {
         if(keys.size<2) return "مجلد زجاجي"
@@ -1342,4 +1507,21 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
     fun close() { closeGlassSheet(); cancelPullSearch(); finishWidgetResize(false); resizeSpring?.cancel(); resizeSpring=null; finishDrag(false); reflowMotion.finish(); setActive(false); removeCallbacks(settled); removeCallbacks(tick); removeCallbacks(edgeScroll); pager.stop() }
     init { rebuild() }
     override fun onDetachedFromWindow() { closeGlassSheet(); cancelPullSearch(); finishDrag(false); finishWidgetResize(false); resizeSpring?.cancel(); resizeSpring=null; reflowMotion.finish(); removeCallbacks(settled); cancelReveal(); removeCallbacks(tick); removeCallbacks(edgeScroll); pager.stop(); super.onDetachedFromWindow() }
+}
+
+/** Geometry for a folder window that springs out of (or back into) its icon. */
+internal data class FolderOpenTransform(
+    val startScale:Float, val startDx:Float, val startDy:Float, val pivotX:Float, val pivotY:Float
+)
+internal fun folderOpenTransform(
+    anchorX:Float, anchorY:Float, anchorWidth:Float, anchorHeight:Float,
+    restX:Float, restY:Float, panelWidth:Float, panelHeight:Float
+): FolderOpenTransform {
+    val anchorCx=anchorX+anchorWidth/2f; val anchorCy=anchorY+anchorHeight/2f
+    val restCx=restX+panelWidth/2f; val restCy=restY+panelHeight/2f
+    val scale=(anchorWidth/panelWidth).coerceIn(.14f,.62f)
+    return FolderOpenTransform(
+        scale, anchorCx-restCx, anchorCy-restCy,
+        (anchorCx-restX).coerceIn(0f,panelWidth), (anchorCy-restY).coerceIn(0f,panelHeight)
+    )
 }
