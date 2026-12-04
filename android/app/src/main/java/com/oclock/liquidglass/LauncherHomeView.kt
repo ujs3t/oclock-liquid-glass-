@@ -883,7 +883,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         val body=LinearLayout(context).apply { orientation=LinearLayout.VERTICAL; setPadding(dp(14),dp(12),dp(14),dp(14)); setBackgroundColor(0x26000000) }
         body.addView(glassText(folderTitle(item,keys),20f,true).apply { gravity=Gravity.CENTER; setPadding(0,dp(2),0,dp(2)) },LinearLayout.LayoutParams(-1,dp(40)))
         body.addView(glassText(if(keys.size==1) "تطبيق واحد" else "${keys.size} تطبيقات",11.5f).apply { gravity=Gravity.CENTER; alpha=.72f },LinearLayout.LayoutParams(-1,dp(22)))
-        val scroll=ScrollView(context).apply { maxHeight=dp(430) }
+        val scroll=ScrollView(context).apply { isFillViewport=true }
         val grid=GridLayout(context).apply {
             columnCount=4
             setPadding(dp(2),dp(8),dp(2),dp(8))
@@ -910,7 +910,11 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             cell.setOnLongClickListener { controller.appInfo(key); true }
             grid.addView(cell,GridLayout.LayoutParams(GridLayout.spec(GridLayout.UNDEFINED),GridLayout.spec(GridLayout.UNDEFINED,1f)).apply { width=0; height=dp(104); setMargins(dp(3),dp(3),dp(3),dp(3)) })
         }
-        scroll.addView(grid); body.addView(scroll,LinearLayout.LayoutParams(-1,LayoutParams.WRAP_CONTENT))
+        scroll.addView(grid)
+        // Cap the scroll area for very large folders; small grids size themselves.
+        val gridRows=(keys.size+3)/4
+        val scrollHeight=minOf(dp(430),gridRows*dp(104)+dp(16))
+        body.addView(scroll,LinearLayout.LayoutParams(-1,scrollHeight))
         // Footer action: same icon-badge language as the context menu.
         val actionRow=LinearLayout(context).apply {
             gravity=Gravity.CENTER_VERTICAL; isClickable=true; isFocusable=true
