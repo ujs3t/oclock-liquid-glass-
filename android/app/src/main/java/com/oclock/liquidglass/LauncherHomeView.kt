@@ -541,8 +541,8 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         val ay=anchorLoc[1]-homeLoc[1]
         val margin=dp(10).toFloat()
         val desiredX=(ax-pw/2f).coerceIn(margin,(width-pw-margin).coerceAtLeast(margin))
-        val below=ay+anchor.height+dp(8)
-        val above=ay-ph-dp(8)
+        val below=(ay+anchor.height+dp(8)).toFloat()
+        val above=(ay-ph-dp(8)).toFloat()
         val y=when {
             below+ph<=height-bottomSafe-margin -> below
             above>=topSafe+margin -> above
