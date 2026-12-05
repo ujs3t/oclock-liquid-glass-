@@ -42,22 +42,39 @@ internal class HomeReflowMotion {
             view.scaleY=1f+(old.height()/view.height-1f)*(1f-progress)
         }
     }
+    private fun integrate(dt:Float) {
+        val omega=15.2f; val zeta=.78f
+        repeat(3) {
+            val step=dt/3f
+            val force=(1f-t)*(omega*omega)-v*(2f*zeta*omega)
+            v+=force*step; t+=v*step
+        }
+        present(t.coerceIn(0f,1.09f))
+    }
+    private fun settleIfDone(): Boolean {
+        if(abs(1f-t)>=.0025f || abs(v)>=.015f) return false
+        t=1f; v=0f; present(1f); running=false; lastNs=0L
+        tracks.keys.forEach { reset(it) }; tracks=emptyMap()
+        return true
+    }
+    /** Deterministic clock for the JVM contract test; production uses the Choreographer. */
+    internal fun advanceForTest(seconds:Float) {
+        if(!running) return
+        var remaining=seconds.coerceAtLeast(0f)
+        while(remaining>0f) {
+            val step=minOf(remaining,1f/60f)
+            integrate(step)
+            remaining-=step
+            if(settleIfDone()) return
+        }
+    }
     private val spring=object:Choreographer.FrameCallback {
         override fun doFrame(frameTimeNanos:Long) {
             if(!running) return
             val dt=if(lastNs==0L) 1f/60f else ((frameTimeNanos-lastNs)/1_000_000_000f).coerceIn(.004f,.032f)
             lastNs=frameTimeNanos
-            val omega=15.2f; val zeta=.78f
-            repeat(3) {
-                val step=dt/3f
-                val force=(1f-t)*(omega*omega)-v*(2f*zeta*omega)
-                v+=force*step; t+=v*step
-            }
-            present(t.coerceIn(0f,1.09f))
-            if(abs(1f-t)<.0025f && abs(v)<.015f) {
-                t=1f; v=0f; present(1f); running=false; lastNs=0L
-                tracks.keys.forEach { reset(it) }; tracks=emptyMap()
-            } else Choreographer.getInstance().postFrameCallback(this)
+            integrate(dt)
+            if(!settleIfDone()) Choreographer.getInstance().postFrameCallback(this)
         }
     }
     fun capture(views:List<View>) {
