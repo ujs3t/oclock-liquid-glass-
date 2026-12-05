@@ -86,12 +86,19 @@ class HomePolishContractTest {
             traverse()
             val overlay=field("glassOverlay").get(home) as FrameLayout
             val panel=overlay.getChildAt(0) as MenuDragPanel
-            // iOS 26.2 Beta 3 frosted Liquid Glass panel: custom glass renderer (not opaque static drawable),
-            // active droplet morph spring starting from the anchor bud, real elevation, and crisp header icon.
+            // #1D1E20 frosted Liquid Glass panel emerging physically from the tapped icon/folder center:
+            // custom glass renderer, droplet morph spring starting right at the anchor, real elevation, crisp header icon.
             assertTrue("menu panel must render live Liquid Glass instead of a flat static background",panel.background == null)
+            assertEquals("menu surface color must be exact #1D1E20",0xFF1D1E20.toInt(),panel.baseSurfaceColor)
+            assertFalse("menu must use dark #1D1E20 Liquid Glass surface",panel.isLightGlass)
             assertTrue("menu morph should start emerging from the icon anchor bud",panel.morphProgress < 0.5f)
+            assertTrue("menu must physically start traveling from the tapped icon center, not static thin air",
+                kotlin.math.abs(panel.translationY - panel.restTranslationY) > 1f ||
+                    kotlin.math.abs(panel.translationX - panel.restTranslationX) > 1f)
             assertTrue("menu must cast a real drop shadow",panel.elevation>0f)
             panel.applyMorphProgress(1f)
+            assertEquals(panel.restTranslationX,panel.translationX,0.01f)
+            assertEquals(panel.restTranslationY,panel.translationY,0.01f)
             assertTrue("settled Liquid Glass menu must elevate cleanly",panel.elevation>=20f)
             assertEquals("menuSpring",overlay.tag)
             assertTrue("menu header must show the app icon",descendants(overlay).any { it is android.widget.ImageView })
@@ -672,13 +679,30 @@ class HomePolishContractTest {
             assertSame("overlay must stay the same anchored menuSpring popup",overlay,field("glassOverlay").get(home))
             assertSame("panel must stay the same MenuDragPanel instance",panel,overlay.getChildAt(0))
             val input=descendants(panel).filterIsInstance<EditText>().single { it.tag=="folderNameInput" }
+            assertEquals("inline folder editor input text must be pure white",Color.WHITE,input.currentTextColor)
+            assertEquals("inline folder editor input must be horizontally centered",
+                Gravity.CENTER_HORIZONTAL,input.gravity and Gravity.HORIZONTAL_GRAVITY_MASK)
             assertNotNull(descendants(panel).firstOrNull { it.tag=="folderEditorBack" })
 
-            // Back tile morphs cleanly back to the action list inside the same panel.
+            // Selecting a color & typing updates the ACTUAL folder tile on the home screen LIVE
+            // while keeping the editor window text pure white; pressing Back reverts cleanly!
+            val folderWrapper=descendants(home).first { it.tag=="f1" } as ViewGroup
+            val folderTileLabel=folderWrapper.getChildAt(1) as TextView
+            val originalTileColor=folderTileLabel.currentTextColor
+            val coral=0xffff6b6b.toInt()
+            descendants(panel).first { it.tag=="colorSwatch:$coral" }.performClick()
+            assertEquals("folder tile on home screen must update color immediately during preview",coral,folderTileLabel.currentTextColor)
+            assertEquals("editor input text must stay pure white, not tinted",Color.WHITE,input.currentTextColor)
+            input.setText("تجربة")
+            assertEquals("تجربة",folderTileLabel.text.toString())
+
+            // Back tile morphs cleanly back to the action list AND reverts unsaved live folder preview.
             descendants(panel).first { it.tag=="folderEditorBack" }.performClick()
             traverse()
             assertSame(panel,overlay.getChildAt(0))
             assertTrue(descendants(panel).any { it.contentDescription=="فتح المجلد" })
+            assertEquals("unsaved color preview must revert on back",originalTileColor,folderTileLabel.currentTextColor)
+            assertNotEquals("تجربة",folderTileLabel.text.toString())
 
             // Re-enter inline editor, change name & color, and save.
             descendants(panel).first { it.contentDescription=="تعديل المجلد" }.performClick()
@@ -687,12 +711,15 @@ class HomePolishContractTest {
             input2.setText("أدواتي")
             val gold=0xffffd166.toInt()
             descendants(panel).first { it.tag=="colorSwatch:$gold" }.performClick()
+            assertEquals("live folder tile must reflect gold before saving",gold,folderTileLabel.currentTextColor)
+            assertEquals("editor input stays white for dark/bright swatches alike",Color.WHITE,input2.currentTextColor)
             descendants(panel).filterIsInstance<TextView>().first { it.text.toString()=="حفظ" }.performClick()
             traverse()
             val saved=controller.layout.items.single { it.id=="f1" }
             assertEquals("أدواتي",saved.customTitle)
             assertEquals(gold,saved.titleColor)
             assertEquals(keys,saved.target)
+            assertEquals(gold,folderTileLabel.currentTextColor)
         }
     }
     @Test fun folderPullOpenAndMoveDragAreMutuallyExclusive() {
@@ -813,6 +840,43 @@ class HomePolishContractTest {
             assertEquals("menuSpring",overlay?.tag)
             assertTrue("anchored panel must be MenuDragPanel",overlay?.getChildAt(0) is MenuDragPanel)
             assertFalse("stationary long-press context menu should not leave icons wiggling",field("editing").getBoolean(home))
+        }
+    }
+    @Test fun pullDownSearchExpandsFromTopAndFiltersLiveWithEmptyState() {
+        fixtureWithApps(listOf("Camera","Notes","MyCam","Music")) { home,_,_,traverse ->
+            home.setActive(true)
+            traverse(); traverse()
+            method("openSearchFromPull").invoke(home)
+            traverse()
+            val overlay=field("searchOverlay").get(home) as FrameLayout
+            assertEquals("searchGlass",overlay.tag)
+            val panel=(0 until overlay.childCount).map { overlay.getChildAt(it) }.first { it is HomeGlassFrame }
+            assertEquals("pull search must expand from top edge pivot",0f,panel.pivotY,0.01f)
+            assertTrue("pull search starts compact near top capsule",panel.scaleY < 0.5f && panel.scaleX < 0.8f)
+
+            val input=descendants(overlay).filterIsInstance<EditText>().single { it.tag=="searchInput" }
+            val results=descendants(overlay).first { it.tag=="searchResultsContainer" } as ViewGroup
+            val empty=descendants(overlay).first { it.tag=="searchEmptyState" }
+            val countHeader=descendants(overlay).filterIsInstance<TextView>().single { it.tag=="searchCountHeader" }
+            assertEquals(4,results.childCount)
+            assertEquals(View.GONE,empty.visibility)
+
+            // Prefix match ("Camera") ranks ahead of substring match ("MyCam").
+            input.setText("cam")
+            assertEquals(2,results.childCount)
+            assertTrue(countHeader.text.toString().contains("2"))
+            val firstRowTitle=descendants(results.getChildAt(0)).filterIsInstance<TextView>().first().text.toString()
+            assertEquals("Camera",firstRowTitle)
+
+            // Non-matching query blooms empty state smoothly.
+            input.setText("zzzzzz")
+            assertEquals(View.GONE,results.visibility)
+            assertEquals(View.VISIBLE,empty.visibility)
+
+            // Synchronous dismiss via goHome() cleans up immediately and restores workspace alpha.
+            assertTrue(home.goHome())
+            assertNull(field("searchOverlay").get(home))
+            assertEquals(1f,home.getChildAt(0).alpha,0.01f)
         }
     }
     private fun field(name:String)=LauncherHomeView::class.java.getDeclaredField(name).apply { isAccessible=true }

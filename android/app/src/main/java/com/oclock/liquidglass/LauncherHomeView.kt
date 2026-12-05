@@ -57,6 +57,9 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
     private var pendingAbsorbSlot: Pair<String,String>?=null
     private val activeDropSprings=mutableListOf<SpringAnimation>()
     private val activeMenuSprings=mutableListOf<SpringAnimation>()
+    private val activeSearchSprings=mutableListOf<SpringAnimation>()
+    /** Restores unsaved live folder name/color preview if the inline editor closes without saving. */
+    private var menuDismissRevert: (()->Unit)?=null
     /** Guards against phantom folder open/pull gestures immediately after moving a folder. */
     private var lastDraggedItemId: String?=null
     private var lastDragEndedAtMs: Long=0L
@@ -66,6 +69,12 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         if(activeMenuSprings.isEmpty()) return
         val copy=activeMenuSprings.toList()
         activeMenuSprings.clear()
+        copy.forEach { it.cancel() }
+    }
+    private fun cancelSearchSprings() {
+        if(activeSearchSprings.isEmpty()) return
+        val copy=activeSearchSprings.toList()
+        activeSearchSprings.clear()
         copy.forEach { it.cancel() }
     }
     private fun hideSoftKeyboard(target: View? = null) {
@@ -225,7 +234,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         dock.clipChildren = false; dock.clipToPadding = false; dock.clipToOutline = false
         addView(dock)
         // Top-center pull-down lens; invisible until the deliberate gesture.
-        addView(pullSearch, LayoutParams(dp(150),dp(58)))
+        addView(pullSearch, LayoutParams(dp(168),dp(54)))
         setOnLongClickListener { showHomeMenu(); true }
         setOnDragListener { _, event -> handleDrag(event) }
         pager.onSettled = { removeCallbacks(settled); post(settled) }
@@ -266,7 +275,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         if (value == active) return
         active = value; controller.setVisible(value); removeCallbacks(tick)
         if (value) { rebuild(); post(tick) }
-        else { closeGlassSheet(); cancelMenuSprings(); cancelPullSearch(); finishDrag(false); finishWidgetResize(false); cancelDropSprings(); pendingAbsorbSlot=null; resizeSpring?.cancel(); resizeSpring=null; reflowMotion.finish(); dragGhostMotion.finish(); cancelReveal(); closeSearch(); removeCallbacks(edgeScroll); edgeDirection = 0; dragId = null; dragMovedFromOrigin = false; dragStartedOutsideEdit = false; dragOriginSlot = null; dragGrabOffset = null; setFolderDropTarget(null); pager.stop() }
+        else { closeGlassSheet(); cancelMenuSprings(); cancelSearchSprings(); cancelPullSearch(); finishDrag(false); finishWidgetResize(false); cancelDropSprings(); pendingAbsorbSlot=null; resizeSpring?.cancel(); resizeSpring=null; reflowMotion.finish(); dragGhostMotion.finish(); cancelReveal(); closeSearch(); setSearchPullDepth(0f,false); removeCallbacks(edgeScroll); edgeDirection = 0; dragId = null; dragMovedFromOrigin = false; dragStartedOutsideEdit = false; dragOriginSlot = null; dragGrabOffset = null; setFolderDropTarget(null); pager.stop() }
     }
     fun resetHome() {
         closeGlassSheet(); cancelPullSearch(); closeSearch(); if (editing) setEditing(false); pager.showPage(0)
@@ -922,15 +931,17 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         val menuSnap=captureFolderBlurBackdrop(null)
         val estH=dp(if(latest.kind=="folder") 250 else if(latest.kind=="app") 340 else 190)
         val (estX, estY, _)=computeMenuPos(menuW,estH,anchor,0)
+        // Always use the user-requested #1D1E20 dark smoked Liquid Glass tint with crisp white ink;
+        // region luminance modulates only subtle scrim depth so live folder previews stay vivid.
         val regionLum=sampleMenuRegionLuminance(menuSnap,estX,estY,estX+menuW,estY+estH)
-        val lightGlass=ink==Color.BLACK || regionLum>=0.28f
-        val primaryInk=if(lightGlass) 0xff16181d.toInt() else 0xfff5f6fa.toInt()
-        val secondaryInk=if(lightGlass) 0x9916181d.toInt() else 0xa6f2f2f7.toInt()
+        val lightGlass=false
+        val primaryInk=0xfff5f6fa.toInt()
+        val secondaryInk=0xa8f2f2f7.toInt()
 
         var imeBottom=0
-        // Ultra-subtle dimming so surrounding bright wallpaper stays crisp and vivid like iOS 26.2.
+        // Gentle dimming so the tapped folder/app tile beside the menu stays clearly legible during live preview.
         val overlay=FrameLayout(context).apply {
-            isClickable=true; setBackgroundColor(if(lightGlass) 0x16000000 else 0x26000000)
+            isClickable=true; setBackgroundColor(if(regionLum>=0.5f) 0x16000000 else 0x20000000)
             setOnClickListener { hideSoftKeyboard(this); closeGlassSheet(true) }
             tag="menuSpring"; alpha=0f
         }
@@ -943,10 +954,16 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         val stage=FrameLayout(context).apply { clipChildren=true; clipToPadding=false }
         var currentBody: View? = null
 
-        fun updateAnchorMetrics(pw: Int, panelX: Float, pivotY: Float) {
+        fun anchorCenter(): Pair<Float,Float> {
             val anchorLoc=IntArray(2); val homeLoc=IntArray(2)
             anchor.getLocationInWindow(anchorLoc); getLocationInWindow(homeLoc)
-            val ax=anchorLoc[0]-homeLoc[0]+anchor.width*0.5f
+            val cx=anchorLoc[0]-homeLoc[0]+anchor.width*0.5f
+            val cy=anchorLoc[1]-homeLoc[1]+anchor.height*0.44f
+            return cx to cy
+        }
+
+        fun updateAnchorMetrics(pw: Int, panelX: Float, pivotY: Float) {
+            val (ax, _)=anchorCenter()
             val normX=(((ax-panelX)/pw.coerceAtLeast(1).toFloat())-0.5f)*2f
             panel.setMorphAnchor(anchorAbovePanel=pivotY<1f, normalizedOffsetX=normX)
         }
@@ -1030,6 +1047,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                 panel.allowDrag=dragEnabled
             }
             panel.pivotX=menuW/2f; panel.pivotY=targetPivotY
+            panel.updateRestPosition(targetX,targetY)
             val ySpring=springFor(panel,DynamicAnimation.TRANSLATION_Y,360f,0.78f)
             activeMenuSprings.add(ySpring)
             ySpring.addEndListener { _, _, _, _ -> activeMenuSprings.remove(ySpring) }
@@ -1087,13 +1105,8 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             orientation=LinearLayout.VERTICAL
             setPadding(dp(10),0,dp(10),0)
         }
-        val headerTitleColor=if(latest.kind=="folder" && latest.titleColor!=0) {
-            val c=latest.titleColor
-            val lum=0.2126f*Color.red(c)+0.7152f*Color.green(c)+0.0722f*Color.blue(c)
-            if(lightGlass) (if(lum<=185f) c else primaryInk) else (if(lum>=72f) c else primaryInk)
-        } else primaryInk
         headerText.addView(TextView(context).apply {
-            text=title; textSize=14f; setTextColor(headerTitleColor); maxLines=1
+            text=title; textSize=14f; setTextColor(Color.WHITE); maxLines=1
             ellipsize=android.text.TextUtils.TruncateAt.END
             typeface=Typeface.create(Typeface.SANS_SERIF,Typeface.BOLD)
         },LinearLayout.LayoutParams(-1,LayoutParams.WRAP_CONTENT))
@@ -1163,6 +1176,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                 if(h>0) {
                     val (tx, targetY, pivY)=computeMenuPos(menuW,h,anchor,imeBottom)
                     updateAnchorMetrics(menuW,tx,pivY)
+                    panel.updateRestPosition(tx,targetY)
                     springFor(panel,DynamicAnimation.TRANSLATION_Y,340f,0.82f).animateToFinalPosition(targetY)
                 }
             }
@@ -1171,97 +1185,153 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         glassOverlay=overlay
         addView(overlay,LayoutParams(-1,-1))
         positionMenu(panel,anchor)
-        updateAnchorMetrics(menuW,panel.translationX,panel.pivotY)
-        // iOS 26.2 Beta 3 spring droplet morph: metaball bud -> blurred teardrop -> barrel-lens -> crisp menu.
+        val restX=panel.translationX
+        val restY=panel.translationY
+        val measuredH=panel.measuredHeight.coerceAtLeast(dp(120))
+        val (acx, acy)=anchorCenter()
+        updateAnchorMetrics(menuW,restX,panel.pivotY)
+        // Bind exact tapped app/folder center so the popup literally emerges from & collapses into it.
+        panel.setAnchorTravel(restX,restY,acx,acy,menuW,measuredH)
+        // Tactile birth pop on the pressed app/folder tile as the droplet buds out of it.
+        anchor.animate().cancel()
+        anchor.animate().scaleX(0.91f).scaleY(0.91f).setDuration(68L)
+            .withEndAction {
+                if(anchor.isAttachedToWindow) {
+                    anchor.animate().scaleX(1f).scaleY(1f).setDuration(260L)
+                        .setInterpolator(OvershootInterpolator(2.0f)).start()
+                }
+            }.start()
+        // #1D1E20 Liquid Glass droplet morph directly out of the tapped icon/folder center.
         panel.scaleX=1f; panel.scaleY=1f; panel.alpha=1f
         panel.animateLiquidOpen()
         overlay.animate().alpha(1f).setDuration(150L).start()
     }
-    /** Compact inline folder name + text-color editor rendered inside the same Liquid Glass menu card. */
+    /**
+     * Compact inline folder name + text-color editor rendered inside the same #1D1E20 Liquid Glass card:
+     * - All text inside the editor window stays pure crisp WHITE and cleanly CENTERED.
+     * - Picking any color swatch (or typing a name) updates the ACTUAL folder tile on the home screen
+     *   live in real time, and reverts cleanly if cancelled/dismissed without pressing "حفظ".
+     */
     private fun buildInlineFolderEditorBody(
         folder: HomeItem,
         showBack: Boolean,
-        lightGlass: Boolean,
+        @Suppress("UNUSED_PARAMETER") lightGlass: Boolean,
         onBack: () -> Unit,
         onSaved: () -> Unit
     ): LinearLayout {
         val latest=liveItem(folder)
+        val originalTitle=latest.customTitle
+        val originalColor=latest.titleColor
         val keys=latest.target.split('\n').filter { it.isNotBlank() }
         val defaultTitle=folderTitle(latest.copy(customTitle=""),keys)
-        var selectedColor=latest.titleColor
-        val baseInk=if(lightGlass) 0xff16181d.toInt() else 0xfff5f6fa.toInt()
-        val mutedInk=if(lightGlass) 0x9916181d.toInt() else 0xffaeaeb6.toInt()
-        val fieldFill=if(lightGlass) 0x14000000 else 0x1affffff
-        val fieldStroke=if(lightGlass) 0x22000000 else 0x2effffff
+        var selectedColor=originalColor
+        var committed=false
+
+        fun applyLiveFolderPreview(titleText: String, colorInt: Int, pulseLabel: Boolean) {
+            val preview=liveItem(latest).copy(customTitle=titleText,titleColor=colorInt)
+            workspaceItems().firstOrNull { it.tag==preview.id }?.let { v ->
+                if(v is ViewGroup) {
+                    updateFolderTileInPlace(v,preview)
+                    if(pulseLabel) {
+                        (v.getChildAt(1) as? TextView)?.apply {
+                            animate().cancel()
+                            scaleX=1.09f; scaleY=1.09f
+                            animate().scaleX(1f).scaleY(1f).setDuration(190L)
+                                .setInterpolator(OvershootInterpolator(1.7f)).start()
+                        }
+                    }
+                }
+            }
+        }
+        fun revertLivePreview() {
+            if(committed) return
+            applyLiveFolderPreview(originalTitle,originalColor,pulseLabel=false)
+        }
+        menuDismissRevert={ revertLivePreview() }
+
         val box=LinearLayout(context).apply {
             orientation=LinearLayout.VERTICAL
+            gravity=Gravity.CENTER_HORIZONTAL
             layoutDirection=LAYOUT_DIRECTION_RTL
             setPadding(dp(12),dp(12),dp(12),dp(12))
             clipChildren=false; clipToPadding=false
             tag="folderInlineEditor"
         }
+        // Balanced symmetric header so title & subtitle sit dead-center inside the popup window.
         val header=LinearLayout(context).apply {
             gravity=Gravity.CENTER_VERTICAL
-            setPadding(dp(2),0,dp(2),dp(6))
+            setPadding(dp(2),0,dp(2),dp(8))
         }
+        val sideSize=dp(30)
         if(showBack) {
             val backTile=MenuIconTile(context,MenuGlyph.BACK,framed=true).apply {
-                setGlyphTint(baseInk, if(lightGlass) 0x14000000 else 0x1cffffff)
+                setGlyphTint(Color.WHITE, 0x1cffffff)
                 isClickable=true; isFocusable=true
                 contentDescription="رجوع"
                 tag="folderEditorBack"
                 setOnClickListener {
                     performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    revertLivePreview()
+                    menuDismissRevert=null
                     onBack()
                 }
             }
-            header.addView(backTile,LinearLayout.LayoutParams(dp(32),dp(32)))
+            header.addView(backTile,LinearLayout.LayoutParams(sideSize,sideSize))
         } else {
-            header.addView(MenuIconTile(context,MenuGlyph.PENCIL).apply { setGlyphTint(baseInk) },LinearLayout.LayoutParams(dp(24),dp(24)))
+            header.addView(View(context),LinearLayout.LayoutParams(sideSize,sideSize))
         }
-        val previewBadge=FrameLayout(context).apply {
-            background=android.graphics.drawable.GradientDrawable().apply {
-                cornerRadius=dp(10).toFloat()
-                setColor(0x00000000)
-            }
-            setPadding(dp(8),dp(2),dp(8),dp(2))
+        val previewCol=LinearLayout(context).apply {
+            orientation=LinearLayout.VERTICAL
+            gravity=Gravity.CENTER_HORIZONTAL
         }
-        val previewCol=LinearLayout(context).apply { orientation=LinearLayout.VERTICAL }
         val previewLabel=TextView(context).apply {
             textSize=15f; maxLines=1
+            gravity=Gravity.CENTER
+            textAlignment=View.TEXT_ALIGNMENT_CENTER
+            setTextColor(Color.WHITE)
             ellipsize=android.text.TextUtils.TruncateAt.END
             typeface=Typeface.create(Typeface.SANS_SERIF,Typeface.BOLD)
         }
         val subtitle=TextView(context).apply {
-            text="تعديل الاسم ولون النص"; textSize=10.5f; setTextColor(mutedInk)
+            text="تعديل الاسم ولون النص"; textSize=10.5f
+            gravity=Gravity.CENTER
+            textAlignment=View.TEXT_ALIGNMENT_CENTER
+            setTextColor(0xb3ffffff.toInt())
             maxLines=1
         }
         previewCol.addView(previewLabel,LinearLayout.LayoutParams(-1,LayoutParams.WRAP_CONTENT))
         previewCol.addView(subtitle,LinearLayout.LayoutParams(-1,LayoutParams.WRAP_CONTENT))
-        previewBadge.addView(previewCol,LayoutParams(-1,LayoutParams.WRAP_CONTENT))
-        header.addView(previewBadge,LinearLayout.LayoutParams(0,LayoutParams.WRAP_CONTENT,1f).apply {
-            leftMargin=dp(6); rightMargin=dp(6)
+        header.addView(previewCol,LinearLayout.LayoutParams(0,LayoutParams.WRAP_CONTENT,1f).apply {
+            leftMargin=dp(4); rightMargin=dp(4)
         })
-        box.addView(header)
+        // Mirror spacer on the far side so previewCol is mathematically centered.
+        header.addView(View(context),LinearLayout.LayoutParams(sideSize,sideSize))
+        box.addView(header,LinearLayout.LayoutParams(-1,LayoutParams.WRAP_CONTENT))
 
         val input=EditText(context).apply {
             setText(latest.customTitle)
             setSelection(text.length)
             hint=defaultTitle
             textSize=14f; setSingleLine()
-            setHintTextColor(if(lightGlass) 0x7016181d else 0xff7d7d86.toInt())
+            gravity=Gravity.CENTER
+            textAlignment=View.TEXT_ALIGNMENT_CENTER
+            setTextColor(Color.WHITE)
+            setHintTextColor(0x80ffffff.toInt())
             setPadding(dp(12),0,dp(12),0)
             tag="folderNameInput"
             background=android.graphics.drawable.GradientDrawable().apply {
                 cornerRadius=dp(14).toFloat()
-                setColor(fieldFill)
-                setStroke(dp(1),fieldStroke)
+                setColor(0x18ffffff)
+                setStroke(dp(1),0x30ffffff)
             }
         }
-        box.addView(input,LinearLayout.LayoutParams(-1,dp(42)).apply { topMargin=dp(4); bottomMargin=dp(10) })
+        box.addView(input,LinearLayout.LayoutParams(-1,dp(42)).apply { topMargin=dp(2); bottomMargin=dp(10) })
 
         box.addView(TextView(context).apply {
-            text="لون نص اسم المجلد"; textSize=11f; setTextColor(mutedInk)
+            text="لون نص اسم المجلد"; textSize=11f
+            gravity=Gravity.CENTER
+            textAlignment=View.TEXT_ALIGNMENT_CENTER
+            setTextColor(0xd8ffffff.toInt())
             setPadding(dp(4),0,dp(4),0)
         },LinearLayout.LayoutParams(-1,LayoutParams.WRAP_CONTENT).apply { bottomMargin=dp(6) })
 
@@ -1282,46 +1352,23 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         )
         val swatchViews=mutableListOf<Pair<Int,View>>()
 
-        fun refreshPreview(animated: Boolean) {
-            val activeColor=if(selectedColor!=0) selectedColor else if(lightGlass) 0xff16181d.toInt() else Color.WHITE
-            val textNow=input.text?.toString()?.trim().orEmpty().ifEmpty { defaultTitle }
-            val lum=0.2126f*Color.red(activeColor)+0.7152f*Color.green(activeColor)+0.0722f*Color.blue(activeColor)
-            val isDarkText=lum<72f
-            val isVeryLightOnLightGlass=lightGlass && selectedColor!=0 && lum>195f
+        fun refreshPreview(animated: Boolean, pushToFolderTile: Boolean = false) {
+            val rawInput=input.text?.toString()?.trim().orEmpty()
+            val textNow=rawInput.ifEmpty { defaultTitle }
+            // Keep popup editor text ALWAYS pure centered WHITE (never tinted inside the dialog).
             previewLabel.text=textNow
-            previewLabel.setTextColor(activeColor)
-            previewLabel.setShadowLayer(if(isDarkText || (lightGlass && !isVeryLightOnLightGlass)) 0f else 2.5f*d,0f,d*0.6f,titleShadowColor(activeColor))
-            (previewBadge.background as? android.graphics.drawable.GradientDrawable)?.setColor(
-                when {
-                    isVeryLightOnLightGlass -> 0xb8181c24.toInt()
-                    !lightGlass && isDarkText -> 0xd9e5e7eb.toInt()
-                    else -> 0x00000000
-                }
-            )
-            subtitle.setTextColor(when {
-                isVeryLightOnLightGlass -> 0xcce2e8f0.toInt()
-                !lightGlass && isDarkText -> 0xff475569.toInt()
-                else -> mutedInk
-            })
-            input.setTextColor(activeColor)
-            (input.background as? android.graphics.drawable.GradientDrawable)?.apply {
-                setColor(when {
-                    isVeryLightOnLightGlass -> 0xc4181c24.toInt()
-                    !lightGlass && isDarkText -> 0xe6e5e7eb.toInt()
-                    else -> fieldFill
-                })
-                setStroke(dp(1),if(selectedColor!=0) (selectedColor and 0x00ffffff) or 0x77000000 else fieldStroke)
-            }
+            previewLabel.setTextColor(Color.WHITE)
+            input.setTextColor(Color.WHITE)
             swatchViews.forEach { (stored, view) ->
                 val chosen=stored==selectedColor
                 val display=swatches.first { it.first==stored }.second
                 (view.background as? android.graphics.drawable.GradientDrawable)?.apply {
                     setColor(display)
-                    val ringColor=if(display==Color.WHITE || display==0xffd9f99d.toInt() || lightGlass) 0xff0a84ff.toInt() else Color.WHITE
-                    setStroke(if(chosen) dp(2) else dp(1), if(chosen) ringColor else if(lightGlass) 0x33000000 else 0x44ffffff)
+                    val ringColor=if(display==Color.WHITE || display==0xffd9f99d.toInt()) 0xff38bdf8.toInt() else Color.WHITE
+                    setStroke(if(chosen) dp(2) else dp(1), if(chosen) ringColor else 0x44ffffff)
                 }
                 view.isSelected=chosen
-                val targetScale=if(chosen) 1.18f else 1f
+                val targetScale=if(chosen) 1.20f else 1f
                 if(animated) {
                     view.animate().scaleX(targetScale).scaleY(targetScale).setDuration(200L)
                         .setInterpolator(OvershootInterpolator(2.15f)).start()
@@ -1329,14 +1376,18 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                     view.scaleX=targetScale; view.scaleY=targetScale
                 }
             }
+            if(pushToFolderTile) {
+                applyLiveFolderPreview(rawInput,selectedColor,pulseLabel=animated)
+            }
         }
 
         val palette=LinearLayout(context).apply {
             orientation=LinearLayout.VERTICAL
+            gravity=Gravity.CENTER
             clipChildren=false; clipToPadding=false
             background=android.graphics.drawable.GradientDrawable().apply {
                 cornerRadius=dp(14).toFloat()
-                setColor(if(lightGlass) 0x0f000000 else 0x10ffffff)
+                setColor(0x12ffffff)
             }
             setPadding(dp(4),dp(7),dp(4),dp(7))
         }
@@ -1352,12 +1403,12 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                     background=android.graphics.drawable.GradientDrawable().apply {
                         shape=android.graphics.drawable.GradientDrawable.OVAL
                         setColor(display)
-                        setStroke(dp(1),if(lightGlass) 0x33000000 else 0x44ffffff)
+                        setStroke(dp(1),0x44ffffff)
                     }
                     setOnClickListener {
                         selectedColor=stored
                         performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                        refreshPreview(animated=true)
+                        refreshPreview(animated=true, pushToFolderTile=true)
                     }
                 }
                 swatchViews.add(stored to dot)
@@ -1373,15 +1424,17 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
 
         input.addTextChangedListener(object: TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
-            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) { refreshPreview(animated=false) }
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                refreshPreview(animated=false, pushToFolderTile=true)
+            }
             override fun afterTextChanged(s: Editable?) {}
         })
-        refreshPreview(animated=false)
+        refreshPreview(animated=false, pushToFolderTile=false)
 
-        val btnRow=LinearLayout(context).apply { orientation=LinearLayout.HORIZONTAL; gravity=Gravity.CENTER_VERTICAL }
+        val btnRow=LinearLayout(context).apply { orientation=LinearLayout.HORIZONTAL; gravity=Gravity.CENTER }
         val savePill=TextView(context).apply {
             text="حفظ"; textSize=13f; gravity=Gravity.CENTER
-            setTextColor(0xffffffff.toInt())
+            setTextColor(Color.WHITE)
             typeface=Typeface.create(Typeface.SANS_SERIF,Typeface.BOLD)
             isClickable=true; isFocusable=true
             background=android.graphics.drawable.GradientDrawable().apply {
@@ -1390,6 +1443,8 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             }
             setOnClickListener {
                 performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                committed=true
+                menuDismissRevert=null
                 val current=liveItem(latest)
                 val idx=controller.layout.items.indexOfFirst { it.id==current.id }
                 if(idx>=0) {
@@ -1408,15 +1463,17 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             }
         }
         val cancelPill=TextView(context).apply {
-            text="إلغاء"; textSize=13f; gravity=Gravity.CENTER; setTextColor(baseInk)
+            text="إلغاء"; textSize=13f; gravity=Gravity.CENTER; setTextColor(Color.WHITE)
             typeface=Typeface.create(Typeface.SANS_SERIF,Typeface.NORMAL)
             isClickable=true; isFocusable=true
             background=android.graphics.drawable.GradientDrawable().apply {
                 cornerRadius=dp(99).toFloat()
-                setColor(if(lightGlass) 0x16000000 else 0x18ffffff)
+                setColor(0x1cffffff)
             }
             setOnClickListener {
                 performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                revertLivePreview()
+                menuDismissRevert=null
                 if(showBack) onBack() else { hideSoftKeyboard(box); closeGlassSheet(true) }
             }
         }
@@ -1525,6 +1582,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         panel.translationX=desiredX
         panel.translationY=y
         panel.pivotX=pw/2f; panel.pivotY=pivotY
+        (panel as? MenuDragPanel)?.updateRestPosition(desiredX,y)
         parent.invalidate()
     }
     /**
@@ -1737,7 +1795,10 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         cancelMenuSprings()
         glassOverlay=null; overlay.animate().cancel()
         val tag=overlay.tag as? String
-        if(tag=="menuSpring") hideSoftKeyboard(overlay)
+        if(tag=="menuSpring") {
+            hideSoftKeyboard(overlay)
+            menuDismissRevert?.let { revert -> menuDismissRevert=null; revert() }
+        }
         if(tag?.startsWith("folder:")==true && folderWindow?.overlay!==overlay) setWorkspaceBlurred(false)
         if(!animated) {
             folderDrag=null
@@ -3051,115 +3112,708 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             body.addView(list,LinearLayout.LayoutParams(-1,0,1f)); requestLayout()
         }
     }
-    private fun showSearch() {
-        if (searchOverlay != null) return
-        cancelPullSearch()
-        controller.refreshApps()
-        // Same glass material and optical language as the lock screen: the
-        // prepared soft backdrop, a curved refracting lens, no opaque sheet.
-        val overlay = FrameLayout(context).apply {
-            setBackgroundColor(0x66000000)
-            isClickable = true
+    private fun setSearchPullDepth(fraction: Float, animated: Boolean = false) {
+        val f=fraction.coerceIn(0f,1f)
+        val wsScale=1f-0.032f*f
+        val dkScale=1f-0.022f*f
+        val wsAlpha=1f-0.18f*f
+        if(animated) {
+            pager.animate().cancel(); dock.animate().cancel()
+            pager.animate().scaleX(wsScale).scaleY(wsScale).alpha(wsAlpha)
+                .setDuration(240L).setInterpolator(android.view.animation.DecelerateInterpolator(1.6f)).start()
+            dock.animate().scaleX(dkScale).scaleY(dkScale).alpha(wsAlpha)
+                .setDuration(240L).setInterpolator(android.view.animation.DecelerateInterpolator(1.6f)).start()
+        } else {
+            pager.animate().cancel(); dock.animate().cancel()
+            pager.scaleX=wsScale; pager.scaleY=wsScale; pager.alpha=wsAlpha
+            dock.scaleX=dkScale; dock.scaleY=dkScale; dock.alpha=wsAlpha
         }
-        val panel = HomeGlassFrame(context,backdrop,perf,shell,30f,1.08f).apply { isClickable=true }
+    }
+    /** Builds an app label with matched query characters softly tinted in luminous sky-blue. */
+    private fun highlightSearchMatch(label: String, query: String): CharSequence {
+        val trimmed=query.trim()
+        if(trimmed.isEmpty()) return label
+        val idx=label.indexOf(trimmed,ignoreCase=true)
+        if(idx<0) return label
+        return android.text.SpannableString(label).apply {
+            setSpan(
+                android.text.style.ForegroundColorSpan(0xFF7DD3FC.toInt()),
+                idx,(idx+trimmed.length).coerceAtMost(label.length),
+                android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+            )
+        }
+    }
+    private fun showSearch() {
+        openSearchSheet(fromPull=false)
+    }
+    /**
+     * Spotlight-grade Liquid Glass search overlay matching the lock-screen & #1D1E20 identity:
+     * - Smooth cached bokeh wallpaper backdrop + elastic SpringAnimation morph straight out of
+     *   the top-center pull capsule (with reverse spring collapse on dismiss).
+     * - Drag handle & swipe-up-to-dismiss gesture.
+     * - Quick-access horizontal suggestions strip collapsing smoothly as you type.
+     * - Pooled FLIP-animated live search filtering (staying rows glide smoothly to their new slot,
+     *   entering rows spring in with subtle stagger, matched query text highlights in sky cyan,
+     *   clear button pops with spring bounce, and empty state blooms cleanly).
+     */
+    private fun openSearchSheet(fromPull: Boolean) {
+        if (searchOverlay != null) return
+        if (!fromPull) cancelPullSearch()
+        cancelSearchSprings()
+        controller.refreshApps()
+
+        val blurBmp=captureFolderBlurBackdrop(null)
+        val overlay = FrameLayout(context).apply {
+            tag="searchGlass"
+            setBackgroundColor(0x4a000000)
+            isClickable = true
+            setOnClickListener { closeSearch(animated=true) }
+        }
+        if(blurBmp!=null && !blurBmp.isRecycled) {
+            overlay.addView(ImageView(context).apply {
+                setImageBitmap(blurBmp)
+                scaleType=ImageView.ScaleType.CENTER_CROP
+                alpha=0.88f
+                importantForAccessibility=IMPORTANT_FOR_ACCESSIBILITY_NO
+            },LayoutParams(-1,-1))
+            overlay.addView(View(context).apply {
+                setBackgroundColor(0x460c0e14)
+                importantForAccessibility=IMPORTANT_FOR_ACCESSIBILITY_NO
+            },LayoutParams(-1,-1))
+        }
+
+        // Preserve shared HomeGlassFrame optical surface coated with #1D1E20 dark smoked Liquid Glass.
+        val panel = HomeGlassFrame(context,backdrop,perf,shell,30f,1.08f).apply {
+            isClickable=true
+            clipToOutline=true
+            outlineProvider=object: ViewOutlineProvider() {
+                override fun getOutline(v: View, outline: Outline) {
+                    outline.setRoundRect(0,0,v.width,v.height,30f*d)
+                }
+            }
+            elevation=26f*d
+        }
+        val sheetBg=android.graphics.drawable.GradientDrawable().apply {
+            cornerRadius=30f*d
+            setColor(Color.argb(208,29,30,32)) // #1D1E20 cohesive dark Liquid Glass
+            setStroke(maxOf(1,(0.9f*d).roundToInt()),Color.argb(46,255,255,255))
+        }
         val body = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(18),topSafe+dp(18),dp(18),bottomSafe+dp(18))
-            setBackgroundColor(0x24000000)
+            layoutDirection = LAYOUT_DIRECTION_RTL
+            background = sheetBg
+            setPadding(dp(14),dp(6),dp(14),dp(12))
+        }
+
+        // Top drag grabber pill supporting smooth swipe-up-to-dismiss.
+        val grabberWrap=FrameLayout(context).apply {
+            layoutParams=LinearLayout.LayoutParams(-1,dp(18))
+            addView(View(context).apply {
+                background=android.graphics.drawable.GradientDrawable().apply {
+                    setColor(Color.argb(104,255,255,255))
+                    cornerRadius=99f*d
+                }
+                layoutParams=LayoutParams(dp(36),dp(4),Gravity.CENTER)
+            })
+        }
+
+        // Sleek glowing pill search field with vector icon & spring-animated clear button.
+        val barBg=android.graphics.drawable.GradientDrawable().apply {
+            cornerRadius=999f*d
+            setColor(Color.argb(182,19,20,24))
+            setStroke(maxOf(1,(1f*d).roundToInt()),Color.argb(58,255,255,255))
+        }
+        val searchIcon=MenuIconTile(context,MenuGlyph.SEARCH).apply {
+            setGlyphTint(0xCCFFFFFF.toInt())
+        }
+        val clearBtn=MenuIconTile(context,MenuGlyph.CLOSE,framed=true).apply {
+            setGlyphTint(0xF0FFFFFF.toInt(), Color.argb(46,255,255,255))
+            contentDescription="مسح البحث"
+            isClickable=true; isFocusable=true
+            visibility=GONE
+            alpha=0f; scaleX=0.4f; scaleY=0.4f
         }
         val input = EditText(context).apply {
             hint = "ابحث في تطبيقات الجهاز"
-            textSize = 17f
+            setTextSize(TypedValue.COMPLEX_UNIT_SP,14.5f)
+            typeface = Typeface.create("sans-serif-medium",Typeface.NORMAL)
             setSingleLine()
             setTextColor(Color.WHITE)
-            setHintTextColor(0xffc2cbd8.toInt())
-            setPadding(dp(18),0,dp(18),0)
+            setHintTextColor(Color.argb(140,255,255,255))
+            background = null
+            gravity = Gravity.CENTER_VERTICAL or Gravity.START
+            setPadding(dp(8),0,dp(8),0)
             inputType = android.text.InputType.TYPE_CLASS_TEXT
-            background = android.graphics.drawable.GradientDrawable().apply {
-                cornerRadius = dp(26).toFloat()
-                setColor(0x2affffff)
-                setStroke(dp(1),0x44ffffff)
+            imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
+            tag = "searchInput"
+            setOnFocusChangeListener { _, focused ->
+                barBg.setStroke(
+                    maxOf(1,((if(focused) 1.3f else 0.9f)*d).roundToInt()),
+                    if(focused) Color.argb(175,56,189,248) else Color.argb(54,255,255,255)
+                )
             }
         }
-        val done = glassAction("تم") { closeSearch() }
-        val header = LinearLayout(context).apply { gravity=Gravity.CENTER_VERTICAL }
-        header.addView(input,LinearLayout.LayoutParams(0,dp(54),1f))
-        header.addView(done,LinearLayout.LayoutParams(dp(74),dp(48)).apply { marginStart=dp(10) })
-        body.addView(header)
-        val list = ListView(context).apply { divider=null; setBackgroundColor(Color.TRANSPARENT); selector=android.graphics.drawable.ColorDrawable(Color.TRANSPARENT) }
-        body.addView(list,LinearLayout.LayoutParams(-1,0,1f).apply { topMargin=dp(12) })
-        panel.addView(body,LayoutParams(-1,-1))
-        overlay.addView(panel,LayoutParams(-1,-1).apply { setMargins(dp(14),topSafe+dp(54),dp(14),bottomSafe+dp(18)) })
-        var filtered = controller.apps
-        val adapter = object : BaseAdapter() {
-            override fun getCount() = filtered.size
-            override fun getItem(position: Int) = filtered[position]
-            override fun getItemId(position: Int) = position.toLong()
-            override fun getView(position: Int, convert: View?, parent: ViewGroup): View {
-                val app = getItem(position)
-                val row = (convert as? LinearLayout) ?: LinearLayout(context).apply {
-                    gravity = Gravity.CENTER_VERTICAL
-                    minimumHeight = dp(64)
-                    setPadding(dp(8),dp(6),dp(8),dp(6))
-                    addView(ImageView(context).apply { scaleType = ImageView.ScaleType.FIT_CENTER },LinearLayout.LayoutParams(dp(44),dp(44)))
-                    addView(TextView(context).apply {
-                        textSize = 15f
-                        setTextColor(Color.WHITE)
-                        setPadding(dp(14),0,dp(6),0)
-                        maxLines = 2
-                        setShadowLayer(3*d,0f,d,0x99000000.toInt())
-                    },LinearLayout.LayoutParams(0,-2,1f))
-                    addView(chip("＋") {}.apply { setTextColor(Color.WHITE) })
+        clearBtn.setOnClickListener {
+            performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+            input.setText("")
+            input.requestFocus()
+        }
+        val searchPill=LinearLayout(context).apply {
+            orientation=LinearLayout.HORIZONTAL
+            gravity=Gravity.CENTER_VERTICAL
+            layoutDirection=LAYOUT_DIRECTION_RTL
+            background=barBg
+            setPadding(dp(12),0,dp(8),0)
+            addView(searchIcon,LinearLayout.LayoutParams(dp(18),dp(18)).apply { marginEnd=dp(6) })
+            addView(input,LinearLayout.LayoutParams(0,-1,1f))
+            addView(clearBtn,LinearLayout.LayoutParams(dp(26),dp(26)).apply { marginStart=dp(4) })
+        }
+        val done = SettingsGlassPill(context,backdrop,perf,shell,"تم",isAccent=true,minWidthDp=54f) {
+            closeSearch(animated=true)
+        }
+        val header = LinearLayout(context).apply {
+            orientation=LinearLayout.HORIZONTAL
+            gravity=Gravity.CENTER_VERTICAL
+            layoutDirection=LAYOUT_DIRECTION_RTL
+            setPadding(0,dp(2),0,dp(10))
+            addView(searchPill,LinearLayout.LayoutParams(0,dp(44),1f).apply { marginEnd=dp(8) })
+            addView(done,LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT,dp(36)))
+        }
+
+        // Elastic swipe-up (or gentle pull-down) on grabber to dismiss smoothly.
+        var dragStartY=0f
+        var draggingSheet=false
+        val dragSlop=ViewConfiguration.get(context).scaledTouchSlop
+        grabberWrap.setOnTouchListener { _, ev ->
+            when(ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> { dragStartY=ev.rawY; draggingSheet=false; true }
+                MotionEvent.ACTION_MOVE -> {
+                    val dy=ev.rawY-dragStartY
+                    if(!draggingSheet && kotlin.math.abs(dy)>dragSlop) draggingSheet=true
+                    if(draggingSheet) {
+                        val pull=if(dy<0f) dy else dy*0.24f
+                        panel.translationY=pull
+                        val s=(1f-kotlin.math.abs(pull)/dp(900).toFloat()).coerceIn(0.92f,1f)
+                        panel.scaleX=s; panel.scaleY=s
+                        overlay.alpha=(1f-(kotlin.math.abs(pull)/dp(260).toFloat())*0.65f).coerceIn(0.28f,1f)
+                    }
+                    true
                 }
-                (row.getChildAt(0) as ImageView).setImageDrawable(app.iconFor(controller.iconMode).constantState?.newDrawable()?.mutate() ?: app.iconFor(controller.iconMode))
-                (row.getChildAt(1) as TextView).text = app.label
-                row.getChildAt(2).setOnClickListener { controller.addApp(app,pager.currentPage) }
-                row.setOnClickListener { launchApp(app.key); closeSearch() }
-                row.setOnLongClickListener { controller.appInfo(app.key); true }
-                return row
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    val dy=ev.rawY-dragStartY
+                    if(draggingSheet && ev.actionMasked==MotionEvent.ACTION_UP && dy<-dp(68)) {
+                        closeSearch(animated=true)
+                    } else {
+                        panel.animate().cancel()
+                        panel.animate().translationY(0f).scaleX(1f).scaleY(1f)
+                            .setDuration(260L).setInterpolator(OvershootInterpolator(0.7f)).start()
+                        overlay.animate().alpha(1f).setDuration(200L).start()
+                    }
+                    draggingSheet=false
+                    true
+                }
+                else -> false
             }
         }
-        list.adapter = adapter
-        fun results(query: String) {
-            val key=searchKey(query)
-            filtered = if(key.isEmpty()) controller.apps else controller.apps.filter {
-                searchKey(it.label).contains(key) || searchKey(it.component.packageName).contains(key)
+
+        body.addView(grabberWrap)
+        body.addView(header)
+        body.addView(settingsHairline(indented=false))
+
+        val scroll = ScrollView(context).apply {
+            isVerticalScrollBarEnabled=false
+            overScrollMode=OVER_SCROLL_ALWAYS
+            clipToPadding=false
+            setPadding(0,dp(4),0,dp(12))
+        }
+        val scrollInner = LinearLayout(context).apply {
+            orientation=LinearLayout.VERTICAL
+            layoutDirection=LAYOUT_DIRECTION_RTL
+        }
+
+        // Quick suggestions strip (top 4 apps) shown cleanly when query is empty.
+        val suggestionsWrap=LinearLayout(context).apply {
+            orientation=LinearLayout.VERTICAL
+            layoutDirection=LAYOUT_DIRECTION_RTL
+            clipChildren=false
+        }
+        suggestionsWrap.addView(settingsSectionHeader("اقتراحات سريعة"))
+        val suggestionsCard=SettingsGlassSectionCard(context,backdrop,perf,shell,padHdp=8f,padVdp=10f).apply {
+            orientation=LinearLayout.HORIZONTAL
+            gravity=Gravity.CENTER_VERTICAL
+            layoutDirection=LAYOUT_DIRECTION_RTL
+        }
+        suggestionsWrap.addView(suggestionsCard,LinearLayout.LayoutParams(-1,LayoutParams.WRAP_CONTENT))
+        scrollInner.addView(suggestionsWrap,LinearLayout.LayoutParams(-1,LayoutParams.WRAP_CONTENT).apply { bottomMargin=dp(2) })
+
+        fun populateSuggestions() {
+            suggestionsCard.removeAllViews()
+            val top=controller.apps.take(4)
+            if(top.isEmpty()) { suggestionsWrap.visibility=GONE; return }
+            top.forEach { app ->
+                val tile=LinearLayout(context).apply {
+                    orientation=LinearLayout.VERTICAL
+                    gravity=Gravity.CENTER_HORIZONTAL
+                    isClickable=true; isFocusable=true
+                    setPadding(dp(4),dp(4),dp(4),dp(4))
+                    addView(ImageView(context).apply {
+                        setImageDrawable(app.iconFor(controller.iconMode).constantState?.newDrawable()?.mutate() ?: app.iconFor(controller.iconMode))
+                        scaleType=ImageView.ScaleType.FIT_CENTER
+                    },LinearLayout.LayoutParams(dp(44),dp(44)).apply { bottomMargin=dp(6) })
+                    addView(TextView(context).apply {
+                        text=app.label
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP,11f)
+                        typeface=Typeface.create("sans-serif-medium",Typeface.NORMAL)
+                        setTextColor(Color.argb(235,255,255,255))
+                        gravity=Gravity.CENTER
+                        maxLines=1; ellipsize=android.text.TextUtils.TruncateAt.END
+                    },LinearLayout.LayoutParams(-1,LayoutParams.WRAP_CONTENT))
+                    setOnTouchListener { v, ev ->
+                        when(ev.actionMasked) {
+                            MotionEvent.ACTION_DOWN -> v.animate().scaleX(0.90f).scaleY(0.90f).setDuration(75L).start()
+                            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> v.animate().scaleX(1f).scaleY(1f).setDuration(220L).setInterpolator(OvershootInterpolator(1.6f)).start()
+                        }
+                        false
+                    }
+                    setOnClickListener {
+                        performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                        launchApp(app.key); closeSearch(animated=true)
+                    }
+                }
+                suggestionsCard.addView(tile,LinearLayout.LayoutParams(0,LayoutParams.WRAP_CONTENT,1f))
             }
-            adapter.notifyDataSetChanged()
+        }
+        populateSuggestions()
+
+        // Dynamic section header showing live result count with smooth cross-fade.
+        val countHeader=settingsSectionHeader("جميع التطبيقات").apply { tag="searchCountHeader" }
+        scrollInner.addView(countHeader)
+
+        val resultsCard=SettingsGlassSectionCard(context,backdrop,perf,shell,padHdp=8f,padVdp=6f).apply {
+            orientation=LinearLayout.VERTICAL
+            layoutDirection=LAYOUT_DIRECTION_RTL
+            clipChildren=false
+            tag="searchResultsContainer"
+        }
+        scrollInner.addView(resultsCard,LinearLayout.LayoutParams(-1,LayoutParams.WRAP_CONTENT))
+
+        // Animated empty-state glass card when no app matches.
+        val emptyText=TextView(context).apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP,13.5f)
+            typeface=Typeface.create(Typeface.SANS_SERIF,Typeface.BOLD)
+            setTextColor(Color.argb(195,255,255,255))
+            gravity=Gravity.CENTER
+        }
+        val emptyCard=SettingsGlassSectionCard(context,backdrop,perf,shell,padHdp=16f,padVdp=26f).apply {
+            gravity=Gravity.CENTER
+            visibility=GONE
+            alpha=0f
+            tag="searchEmptyState"
+            addView(MenuIconTile(context,MenuGlyph.SEARCH).apply {
+                setGlyphTint(Color.argb(115,255,255,255))
+            },LinearLayout.LayoutParams(dp(34),dp(34)).apply { bottomMargin=dp(10) })
+            addView(emptyText,LinearLayout.LayoutParams(-1,LayoutParams.WRAP_CONTENT).apply { bottomMargin=dp(12) })
+            addView(
+                SettingsGlassPill(context,backdrop,perf,shell,"مسح البحث",isAccent=false,minWidthDp=96f) {
+                    input.setText("")
+                },
+                LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT,dp(34))
+            )
+        }
+        scrollInner.addView(emptyCard,LinearLayout.LayoutParams(-1,LayoutParams.WRAP_CONTENT))
+        scroll.addView(scrollInner,LayoutParams(-1,LayoutParams.WRAP_CONTENT))
+        body.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
+        panel.addView(body,LayoutParams(-1,-1))
+
+        overlay.addView(panel,LayoutParams(-1,-1).apply {
+            setMargins(dp(10),topSafe+dp(12),dp(10),bottomSafe+dp(12))
+        })
+
+        // Pooled app rows keyed by app.key for zero-jank FLIP live search animations.
+        val rowPool=HashMap<String,LinearLayout>()
+        var lastShownKeys=emptyList<String>()
+        var firstRender=true
+        var clearShown=false
+
+        fun obtainRow(app: LaunchableApp, query: String, showDivider: Boolean): LinearLayout {
+            val row=rowPool.getOrPut(app.key) {
+                val pressBg=android.graphics.drawable.GradientDrawable().apply {
+                    cornerRadius=14f*d; setColor(Color.TRANSPARENT)
+                }
+                val itemCol=LinearLayout(context).apply {
+                    orientation=LinearLayout.VERTICAL
+                    layoutDirection=LAYOUT_DIRECTION_RTL
+                    tag="searchRow:${app.key}"
+                }
+                val line=LinearLayout(context).apply {
+                    orientation=LinearLayout.HORIZONTAL
+                    gravity=Gravity.CENTER_VERTICAL
+                    layoutDirection=LAYOUT_DIRECTION_RTL
+                    background=pressBg
+                    isClickable=true; isFocusable=true
+                    setPadding(dp(8),dp(7),dp(8),dp(7))
+                    addView(ImageView(context).apply {
+                        scaleType=ImageView.ScaleType.FIT_CENTER
+                    },LinearLayout.LayoutParams(dp(40),dp(40)).apply { marginEnd=dp(12) })
+                    val labels=LinearLayout(context).apply { orientation=LinearLayout.VERTICAL }
+                    labels.addView(TextView(context).apply {
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP,14f)
+                        typeface=Typeface.create(Typeface.SANS_SERIF,Typeface.BOLD)
+                        setTextColor(Color.WHITE)
+                        maxLines=1; ellipsize=android.text.TextUtils.TruncateAt.END
+                        gravity=Gravity.START
+                    },LinearLayout.LayoutParams(-1,LayoutParams.WRAP_CONTENT))
+                    labels.addView(TextView(context).apply {
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP,10.5f)
+                        setTextColor(Color.argb(128,255,255,255))
+                        maxLines=1; ellipsize=android.text.TextUtils.TruncateAt.END
+                        gravity=Gravity.START
+                        visibility=GONE
+                    },LinearLayout.LayoutParams(-1,LayoutParams.WRAP_CONTENT))
+                    addView(labels,LinearLayout.LayoutParams(0,LayoutParams.WRAP_CONTENT,1f).apply { marginEnd=dp(8) })
+                    val addBtn=TextView(context).apply {
+                        text="＋"
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP,15f)
+                        typeface=Typeface.create(Typeface.SANS_SERIF,Typeface.BOLD)
+                        gravity=Gravity.CENTER
+                        setTextColor(0xFFE0F2FE.toInt())
+                        isClickable=true; isFocusable=true
+                        contentDescription="إضافة ${app.label}"
+                        background=android.graphics.drawable.GradientDrawable().apply {
+                            shape=android.graphics.drawable.GradientDrawable.OVAL
+                            setColor(Color.argb(132,26,86,146))
+                            setStroke(maxOf(1,(0.8f*d).roundToInt()),Color.argb(110,125,211,252))
+                        }
+                    }
+                    addView(addBtn,LinearLayout.LayoutParams(dp(30),dp(30)))
+                    setOnTouchListener { v, ev ->
+                        when(ev.actionMasked) {
+                            MotionEvent.ACTION_DOWN -> {
+                                pressBg.setColor(Color.argb(26,255,255,255))
+                                v.animate().cancel()
+                                v.animate().scaleX(0.975f).scaleY(0.975f).setDuration(75L).start()
+                            }
+                            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                                pressBg.setColor(Color.TRANSPARENT)
+                                v.animate().cancel()
+                                v.animate().scaleX(1f).scaleY(1f).setDuration(200L)
+                                    .setInterpolator(OvershootInterpolator(1.25f)).start()
+                            }
+                        }
+                        false
+                    }
+                }
+                val div=View(context).apply {
+                    setBackgroundColor(Color.argb(22,255,255,255))
+                    layoutParams=LinearLayout.LayoutParams(-1,maxOf(1,(0.6f*d).roundToInt())).apply {
+                        marginStart=dp(58); marginEnd=dp(8)
+                    }
+                }
+                itemCol.addView(line,LinearLayout.LayoutParams(-1,LayoutParams.WRAP_CONTENT))
+                itemCol.addView(div)
+                itemCol
+            }
+            val line=row.getChildAt(0) as LinearLayout
+            val iconView=line.getChildAt(0) as ImageView
+            val labels=line.getChildAt(1) as LinearLayout
+            val titleView=labels.getChildAt(0) as TextView
+            val subView=labels.getChildAt(1) as TextView
+            val addBtn=line.getChildAt(2) as TextView
+            val div=row.getChildAt(1)
+
+            val icon=app.iconFor(controller.iconMode)
+            if(iconView.tag!==icon) {
+                iconView.setImageDrawable(icon.constantState?.newDrawable()?.mutate() ?: icon)
+                iconView.tag=icon
+            }
+            titleView.text=highlightSearchMatch(app.label,query)
+            val pkg=app.component.packageName
+            if(query.isNotBlank() && pkg.contains(query.trim(),ignoreCase=true)) {
+                subView.text=pkg; subView.visibility=VISIBLE
+            } else {
+                subView.visibility=GONE
+            }
+            addBtn.setOnClickListener {
+                performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                controller.addApp(app,pager.currentPage)
+                addBtn.text="✓"
+                addBtn.animate().cancel()
+                addBtn.scaleX=0.72f; addBtn.scaleY=0.72f
+                addBtn.animate().scaleX(1f).scaleY(1f).setDuration(260L)
+                    .setInterpolator(OvershootInterpolator(2.0f)).start()
+                addBtn.postDelayed({ if(addBtn.isAttachedToWindow) addBtn.text="＋" },950L)
+            }
+            line.setOnClickListener {
+                performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                launchApp(app.key); closeSearch(animated=true)
+            }
+            line.setOnLongClickListener { controller.appInfo(app.key); true }
+            div.visibility=if(showDivider) VISIBLE else GONE
+            return row
+        }
+
+        fun results(query: String, animateTransition: Boolean = true) {
+            val key=searchKey(query)
+            val hasQuery=key.isNotEmpty()
+            // Spring-animate clear (×) button visibility.
+            if(hasQuery!=clearShown) {
+                clearShown=hasQuery
+                clearBtn.animate().cancel()
+                if(hasQuery) {
+                    clearBtn.visibility=VISIBLE
+                    clearBtn.animate().alpha(1f).scaleX(1f).scaleY(1f)
+                        .setDuration(200L).setInterpolator(OvershootInterpolator(1.8f)).start()
+                } else {
+                    clearBtn.animate().alpha(0f).scaleX(0.4f).scaleY(0.4f)
+                        .setDuration(140L).withEndAction { if(!clearShown) clearBtn.visibility=GONE }.start()
+                }
+            }
+            // Gentle magnifying-glass pulse while searching.
+            if(!firstRender && animateTransition) {
+                searchIcon.animate().cancel()
+                searchIcon.scaleX=1.14f; searchIcon.scaleY=1.14f
+                searchIcon.animate().scaleX(1f).scaleY(1f).setDuration(180L)
+                    .setInterpolator(OvershootInterpolator(1.6f)).start()
+            }
+            // Smoothly collapse/expand the quick suggestions strip.
+            val wantSuggestions=!hasQuery && controller.apps.isNotEmpty()
+            if(wantSuggestions && suggestionsWrap.visibility!=VISIBLE) {
+                populateSuggestions()
+                suggestionsWrap.visibility=VISIBLE
+                suggestionsWrap.alpha=0f; suggestionsWrap.translationY=-dp(10).toFloat()
+                suggestionsWrap.animate().alpha(1f).translationY(0f).setDuration(220L)
+                    .setInterpolator(android.view.animation.DecelerateInterpolator(1.6f)).start()
+            } else if(!wantSuggestions && suggestionsWrap.visibility==VISIBLE) {
+                suggestionsWrap.animate().cancel()
+                if(animateTransition && !firstRender) {
+                    suggestionsWrap.animate().alpha(0f).translationY(-dp(8).toFloat()).setDuration(140L)
+                        .withEndAction { if(searchKey(input.text?.toString().orEmpty()).isNotEmpty()) suggestionsWrap.visibility=GONE }
+                        .start()
+                } else {
+                    suggestionsWrap.visibility=GONE
+                }
+            }
+
+            // Rank prefix matches above substring matches so the best hit rises right to the top.
+            val filtered=if(!hasQuery) controller.apps else controller.apps
+                .filter { searchKey(it.label).contains(key) || searchKey(it.component.packageName).contains(key) }
+                .sortedBy { if(searchKey(it.label).startsWith(key)) 0 else 1 }
+
+            val nextHeaderText=if(!hasQuery) "جميع التطبيقات • ${filtered.size}" else "نتائج البحث • ${filtered.size}"
+            if(countHeader.text.toString()!=nextHeaderText) {
+                countHeader.text=nextHeaderText
+                if(!firstRender && animateTransition) {
+                    countHeader.alpha=0.55f
+                    countHeader.animate().alpha(1f).setDuration(160L).start()
+                }
+            }
+
+            // Record previous top positions for smooth FLIP layout glide of staying rows.
+            val prevTops=HashMap<String,Int>(resultsCard.childCount)
+            for(i in 0 until resultsCard.childCount) {
+                val c=resultsCard.getChildAt(i)
+                val k=(c.tag as? String)?.removePrefix("searchRow:") ?: continue
+                prevTops[k]=c.top
+            }
+            val prevSet=lastShownKeys.toHashSet()
+            val nextKeys=filtered.map { it.key }
+            lastShownKeys=nextKeys
+
+            resultsCard.removeAllViews()
+            if(filtered.isEmpty()) {
+                resultsCard.visibility=GONE
+                emptyText.text=if(hasQuery) "لا توجد نتائج لـ «${query.trim()}»" else "لا توجد تطبيقات متاحة حاليًا"
+                if(emptyCard.visibility!=VISIBLE) {
+                    emptyCard.visibility=VISIBLE
+                    emptyCard.alpha=0f; emptyCard.scaleX=0.92f; emptyCard.scaleY=0.92f; emptyCard.translationY=dp(12).toFloat()
+                    emptyCard.animate().alpha(1f).scaleX(1f).scaleY(1f).translationY(0f)
+                        .setDuration(260L).setInterpolator(OvershootInterpolator(0.9f)).start()
+                }
+                firstRender=false
+                return
+            }
+            resultsCard.visibility=VISIBLE
+            if(emptyCard.visibility==VISIBLE) {
+                emptyCard.animate().cancel()
+                emptyCard.visibility=GONE
+                emptyCard.alpha=0f
+            }
+
+            val entering=mutableListOf<Pair<View,Int>>()
+            filtered.forEachIndexed { idx, app ->
+                val row=obtainRow(app,query,showDivider=idx<filtered.lastIndex)
+                (row.parent as? ViewGroup)?.removeView(row)
+                row.animate().cancel()
+                resultsCard.addView(row,LinearLayout.LayoutParams(-1,LayoutParams.WRAP_CONTENT))
+                val isNew=firstRender || app.key !in prevSet
+                if(animateTransition && isNew && idx<10) {
+                    entering.add(row to idx)
+                } else {
+                    row.alpha=1f; row.scaleX=1f; row.scaleY=1f; row.translationY=0f
+                }
+            }
+
+            val wasFirst=firstRender
+            firstRender=false
+            if(animateTransition) {
+                val enterBaseDelay=if(wasFirst) (if(fromPull) 45L else 30L) else 0L
+                val enterStep=if(wasFirst) 18L else 14L
+                entering.forEachIndexed { order, (row, _) ->
+                    row.alpha=0f
+                    row.translationY=dp(if(wasFirst) 16 else 12).toFloat()
+                    row.scaleX=0.965f; row.scaleY=0.965f
+                    row.animate()
+                        .alpha(1f).translationY(0f).scaleX(1f).scaleY(1f)
+                        .setStartDelay(enterBaseDelay+order*enterStep)
+                        .setDuration(245L)
+                        .setInterpolator(android.view.animation.DecelerateInterpolator(1.8f))
+                        .start()
+                }
+                // FLIP glide: rows that stay on screen slide smoothly to their updated Y slot.
+                if(!wasFirst && prevTops.isNotEmpty()) {
+                    val vto=resultsCard.viewTreeObserver
+                    if(vto.isAlive) {
+                        vto.addOnPreDrawListener(object: ViewTreeObserver.OnPreDrawListener {
+                            override fun onPreDraw(): Boolean {
+                                if(resultsCard.viewTreeObserver.isAlive) {
+                                    resultsCard.viewTreeObserver.removeOnPreDrawListener(this)
+                                }
+                                var movedCount=0
+                                for(i in 0 until resultsCard.childCount) {
+                                    if(movedCount>=12) break
+                                    val c=resultsCard.getChildAt(i)
+                                    val k=(c.tag as? String)?.removePrefix("searchRow:") ?: continue
+                                    val oldTop=prevTops[k] ?: continue
+                                    val dy=(oldTop-c.top).toFloat()
+                                    if(kotlin.math.abs(dy)>1f) {
+                                        movedCount++
+                                        c.animate().cancel()
+                                        c.translationY=dy
+                                        c.animate().translationY(0f)
+                                            .setDuration(235L)
+                                            .setInterpolator(android.view.animation.DecelerateInterpolator(2.0f))
+                                            .start()
+                                    }
+                                }
+                                return true
+                            }
+                        })
+                    }
+                }
+            }
+            if(hasQuery) scroll.smoothScrollTo(0,0)
+        }
+
+        input.setOnEditorActionListener { _, _, _ ->
+            val key=searchKey(input.text?.toString().orEmpty())
+            val firstMatch=if(key.isEmpty()) null else controller.apps
+                .firstOrNull { searchKey(it.label).startsWith(key) || searchKey(it.label).contains(key) }
+            if(firstMatch!=null) {
+                launchApp(firstMatch.key); closeSearch(animated=true)
+                true
+            } else false
         }
         input.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?,start: Int,count: Int,after: Int) {}
             override fun onTextChanged(s: CharSequence?,start: Int,before: Int,count: Int) { results(s?.toString() ?: "") }
             override fun afterTextChanged(s: Editable?) {}
         })
-        refreshSearch = { results(input.text.toString()) }
+        // Respect soft keyboard height so scrolled search results stay reachable above the IME.
+        overlay.setOnApplyWindowInsetsListener { _, insets ->
+            val ime=if(android.os.Build.VERSION.SDK_INT>=30) {
+                insets.getInsets(android.view.WindowInsets.Type.ime()).bottom
+            } else {
+                @Suppress("DEPRECATION")
+                insets.systemWindowInsetBottom
+            }
+            val lp=panel.layoutParams as? LayoutParams
+            val targetBottom=maxOf(bottomSafe+dp(12),ime+dp(8))
+            if(lp!=null && lp.bottomMargin!=targetBottom) {
+                lp.bottomMargin=targetBottom
+                panel.layoutParams=lp
+            }
+            insets
+        }
+
+        refreshSearch = { populateSuggestions(); results(input.text.toString(), animateTransition=false) }
         searchOverlay = overlay
         addView(overlay,LayoutParams(-1,-1))
+
+        // Elastic Spotlight morph straight from the top-center pull capsule (real SpringAnimation!).
+        setSearchPullDepth(1f, animated=true)
         overlay.alpha = 0f
-        panel.translationY = dp(36).toFloat()
-        panel.scaleX = .96f
-        panel.scaleY = .96f
-        overlay.animate().alpha(1f).setDuration(210L).start()
-        panel.animate().translationY(0f).scaleX(1f).scaleY(1f).setDuration(420L).setInterpolator(OvershootInterpolator(.5f)).start()
-        results("")
-        input.requestFocus()
-    }
-    private fun closeSearch() {
-        searchOverlay?.let { view ->
-            (context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(view.windowToken,0)
-            removeView(view)
+        overlay.animate().alpha(1f).setDuration(220L)
+            .setInterpolator(android.view.animation.DecelerateInterpolator(1.5f)).start()
+
+        val wRef=(width-dp(20)).coerceAtLeast(dp(200)).toFloat()
+        panel.pivotX = wRef * 0.5f
+        panel.pivotY = 0f
+        panel.alpha = 0f
+        panel.scaleX = if(fromPull) 0.54f else 0.90f
+        panel.scaleY = if(fromPull) 0.20f else 0.88f
+        panel.translationY = if(fromPull) -dp(18).toFloat() else -dp(28).toFloat()
+
+        val sx=springFor(panel,DynamicAnimation.SCALE_X,330f,0.80f)
+        val sy=springFor(panel,DynamicAnimation.SCALE_Y,310f,0.79f)
+        val ty=springFor(panel,DynamicAnimation.TRANSLATION_Y,330f,0.82f)
+        val al=springFor(panel,DynamicAnimation.ALPHA,720f,1.0f)
+        listOf(sx,sy,ty,al).forEach { sp ->
+            activeSearchSprings.add(sp)
+            sp.addEndListener { _, _, _, _ -> activeSearchSprings.remove(sp) }
         }
+        sx.animateToFinalPosition(1f)
+        sy.animateToFinalPosition(1f)
+        ty.animateToFinalPosition(0f)
+        al.animateToFinalPosition(1f)
+
+        results("", animateTransition=true)
+        input.requestFocus()
+        input.postDelayed({
+            if(searchOverlay===overlay && input.isAttachedToWindow) {
+                (context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager)
+                    ?.showSoftInput(input,InputMethodManager.SHOW_IMPLICIT)
+            }
+        },115L)
+    }
+    private fun closeSearch(animated: Boolean = false) {
+        val view=searchOverlay ?: return
         searchOverlay=null; refreshSearch=null
+        cancelSearchSprings()
+        (context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager)
+            ?.hideSoftInputFromWindow(view.windowToken,0)
+        setSearchPullDepth(0f, animated=animated)
+        if(!animated || !view.isAttachedToWindow) {
+            view.animate().cancel()
+            removeView(view)
+            return
+        }
+        view.isClickable=false
+        val panel=(0 until view.childCount).map { view.getChildAt(it) }.firstOrNull { it is HomeGlassFrame }
+        if(panel!=null) {
+            panel.pivotX=panel.width.coerceAtLeast(1)*0.5f
+            panel.pivotY=0f
+            panel.animate().cancel()
+            panel.animate()
+                .scaleX(0.68f).scaleY(0.32f).translationY(-dp(24).toFloat()).alpha(0f)
+                .setDuration(195L)
+                .setInterpolator(android.view.animation.AccelerateInterpolator(1.35f))
+                .start()
+        }
+        view.animate().cancel()
+        view.animate().alpha(0f).setDuration(200L)
+            .withEndAction { removeView(view) }
+            .start()
     }
     private fun pullSearchEligible() =
         active && !editing && dragId==null && resizeSession==null && glassOverlay==null &&
             searchOverlay==null && !pager.isMoving && !pullOwnsTouch
-    /** Top-center pull-to-search: elastic lens first, then the full glass search. */
+    /** Top-center pull-to-search: elastic lens + live workspace depth, morphing into Spotlight glass search. */
     private fun handlePullSearch(event: MotionEvent): Boolean {
         when(event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 if(pullSearchEligible()) {
-                    pullGesture.down(event.x,event.y,width,(topSafe+dp(126)).toFloat(),true)
+                    val topLane=maxOf((topSafe+dp(126)).toFloat(),minOf((topSafe+dp(220)).toFloat(),height*0.42f))
+                    pullGesture.down(event.x,event.y,width,topLane,true)
                     if(pullGesture.state==HomePullSearchGesture.State.TRACKING) {
                         pullTouchId=event.getPointerId(event.actionIndex)
                         return false
@@ -3186,6 +3840,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                     val open=pullGesture.progress>=.72f
                     pullSearch.setPull(pullGesture.progress,open)
                     pullSearch.show()
+                    setSearchPullDepth((pullGesture.progress*0.42f).coerceIn(0f,0.45f), animated=false)
                     return true
                 }
             }
@@ -3204,15 +3859,21 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
     }
     private fun openSearchFromPull() {
         performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-        pullSearch.hide()
+        pullSearch.handoffIntoSheet()
         pullGesture.cancel()
-        showSearch()
+        pullTouchId=MotionEvent.INVALID_POINTER_ID
+        pullOwnsTouch=false
+        openSearchSheet(fromPull=true)
     }
     private fun cancelPullSearch() {
+        val hadPull=pullSearch.visibility==VISIBLE || pullGesture.state!=HomePullSearchGesture.State.IDLE
         pullGesture.cancel()
         pullTouchId=MotionEvent.INVALID_POINTER_ID
         pullOwnsTouch=false
         pullSearch.hide()
+        if(hadPull && searchOverlay==null && folderWindow==null) {
+            setSearchPullDepth(0f, animated=true)
+        }
         parent?.requestDisallowInterceptTouchEvent(false)
     }
     private fun setFolderDropTarget(targetId:String?) {
@@ -3787,7 +4448,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         tools.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.AT_MOST), MeasureSpec.makeMeasureSpec(dp(34), MeasureSpec.EXACTLY))
         dots.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(dp(22), MeasureSpec.EXACTLY))
         searchButton.measure(MeasureSpec.makeMeasureSpec(dp(112), MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(dp(32), MeasureSpec.EXACTLY))
-        pullSearch.measure(MeasureSpec.makeMeasureSpec(dp(150), MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(dp(58), MeasureSpec.EXACTLY))
+        pullSearch.measure(MeasureSpec.makeMeasureSpec(dp(168), MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(dp(54), MeasureSpec.EXACTLY))
         glassOverlay?.measure(MeasureSpec.makeMeasureSpec(width,MeasureSpec.EXACTLY),MeasureSpec.makeMeasureSpec(height,MeasureSpec.EXACTLY))
         searchOverlay?.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY))
     }
@@ -3797,7 +4458,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         searchButton.layout((width - dp(112))/2, dock.top - dp(42), (width + dp(112))/2, dock.top - dp(10))
         dots.layout(0, searchButton.top - dp(23), width, searchButton.top - dp(1))
         tools.layout(width - tools.measuredWidth - dp(12), topSafe + dp(14), width - dp(12), topSafe + dp(48))
-        pullSearch.layout((width-dp(150))/2, topSafe+dp(10)-dp(76), (width+dp(150))/2, topSafe+dp(10)-dp(18))
+        pullSearch.layout((width-dp(168))/2, topSafe+dp(10)-dp(74), (width+dp(168))/2, topSafe+dp(10)-dp(20))
         for (i in 0 until dock.childCount) {
             val v = dock.getChildAt(i); val item = controller.layout.items.find { it.id == v.tag } ?: continue
             val cw = dock.width / 4; val size = minOf(dp(64), cw - dp(10))

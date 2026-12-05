@@ -424,6 +424,25 @@ It is replaced by a single sampled scene.
   ordering, symmetry, preview always below the settle). Node source contracts:
   38/38. Kotlin unit tests, lint and APK build remain CI-verified.
 
+## 1.7.1 — anchor-origin #1D1E20 Liquid Glass popup menu, centered white folder editor with live tile color preview & fluid animated Spotlight pull-down search
+
+Follow-up polish built directly on `v1.7.0` based on on-device feedback:
+
+- **Popup menu emerges directly from the pressed app/folder (`HomeMenuViews.kt`, `LauncherHomeView.kt`).**
+  - Added `MenuDragPanel.setAnchorTravel(restX, restY, anchorCx, anchorCy, panelW, panelH)` so at `morphProgress = 0` the metaball bud sits centered inside the exact tapped app icon or folder tile, travels and stretches smoothly out into its resting `(restX, restY)` coordinates on the same `UnlockSpring` (tracking live screen-space refraction across every pixel of travel), and collapses straight back into the tapped tile on close.
+  - Added a subtle tactile press-birth spring pulse on the pressed anchor tile (`1.0 → 0.91 → 1.0` with `OvershootInterpolator(2.0f)`).
+- **Exact `#1D1E20` smoked Liquid Glass menu tone (`HomeMenuViews.kt`, `LauncherHomeView.kt`).**
+  - Standardized `MenuDragPanel` (`MENU_SURFACE_COLOR = 0xFF1D1E20`) across API 33+ `MENU_GLASS_AGSL` (`rgb(29, 30, 32)` blended cleanly with curved-edge Snell bevel refraction, delicate prism, and thin directional `76°` white inner rim) and API 26–32 Bézier fallback (`0xd91d1e20`), keeping crisp `#F5F6FA` white ink and hairline dividers legible on any wallpaper.
+- **Inline folder editor: pure centered white text & live preview on the actual folder tile (`LauncherHomeView.kt`).**
+  - Balanced symmetric header (with mirror spacer opposite the back tile), `Gravity.CENTER` + `TEXT_ALIGNMENT_CENTER` title, subtitle, `EditText`, caption, and swatch grid — all editor window text stays pure crisp `Color.WHITE` (`#FFFFFF`) regardless of selected swatch.
+  - Picking any color swatch or editing the name calls `applyLiveFolderPreview(...)` to update the **actual folder tile on the home screen in real time** (with a subtle scale pulse on the label). Dismissing via `رجوع`, `إلغاء`, tapping outside, or `closeGlassSheet` without pressing `حفظ` automatically restores the original title and color via `menuDismissRevert`.
+- **Fluid animated top-center pull-down search & live FLIP search results (`HomeSearchPullView.kt`, `LauncherHomeView.kt`).**
+  - Upgraded `HomeSearchPullView` to a dark `#1D1E20` frosted Liquid Glass capsule with a crisp `MenuGlyph.SEARCH` vector glyph, subtle sky-blue accent state, threshold haptic tick + spring pop, widened upper-center pull zone (`topSafe + 220dp`, capped at `42%` height), live workspace depth scaling (`setSearchPullDepth`), and smooth `handoffIntoSheet()` expansion.
+  - Replaced the primitive static `ListView` search popup with a cohesive `#1D1E20` Spotlight Liquid Glass sheet anchored at `pivotY = 0f` over a cached full-screen bokeh backdrop, driven by real `SpringAnimation`s on open and reverse top-collapse on animated close (`closeSearch(animated = true)`), plus swipe-up-to-dismiss on the top grabber.
+  - Pooled app rows keyed by `app.key` deliver live **FLIP `OnPreDrawListener` slot glide** for staying rows, staggered slide/fade entrance for entering rows, prefix-first ranking, sky-blue (`#7DD3FC`) matched-substring highlighting, spring-animated clear `×` button, quick 4-app horizontal suggestions strip that collapses cleanly when typing, instant `＋ → ✓` pin feedback, and an animated empty-state glass card.
+- **Version & tests (`android/app/build.gradle`, `HomePolishContractTest.kt`, `scripts/app.test.mjs`).**
+  - Bumped `versionName` to `'1.7.1'`, expanded Robolectric menu and live folder-editor revert assertions, added `pullDownSearchExpandsFromTopAndFiltersLiveWithEmptyState`, and updated `v1.7.1` Node source contracts (`40/40` passing).
+
 ## 1.7.0 — lock-screen-matched Home settings bottom sheet & iOS 26.2 Beta 3 Liquid Glass morphing popup menu
 
 Complete visual, icon, and motion redesign for two core unlocked home surfaces:

@@ -1446,12 +1446,13 @@ test('Arabic launcher polish keeps shared optics, elastic resize and stable page
   assert.ok(home.includes('تطبيق نظام محمي'));
 });
 
-test('v1.7.0 lock-screen-matched Home settings sheet and iOS 26.2 Liquid Glass popup menu contracts', () => {
+test('v1.7.1 lock-screen-matched Home settings sheet, #1D1E20 anchor-emerging menu & animated pull search contracts', () => {
   const root = 'android/app/src/main/java/com/oclock/liquidglass/';
   const menu = readFileSync(root + 'HomeMenuViews.kt', 'utf8');
+  const pull = readFileSync(root + 'HomeSearchPullView.kt', 'utf8');
   const home = readFileSync(root + 'LauncherHomeView.kt', 'utf8');
   const gradle = readFileSync('android/app/build.gradle', 'utf8');
-  assert.ok(gradle.includes("versionName '1.7.0'"), 'versionName must be bumped to 1.7.0');
+  assert.ok(gradle.includes("versionName '1.7.1'"), 'versionName must be bumped to 1.7.1');
   // Lock-screen EditorSheetView identity reused across Home settings sheets.
   assert.ok(menu.includes('class SettingsGlassSheetCard'));
   assert.ok(menu.includes('class SettingsGlassSectionCard'));
@@ -1466,21 +1467,37 @@ test('v1.7.0 lock-screen-matched Home settings sheet and iOS 26.2 Liquid Glass p
   assert.ok(home.includes('settingsSectionHeader("إضافة وتنظيم")'));
   assert.ok(home.includes('settingsSectionHeader("النظام والأمان")'));
   assert.ok(!home.includes('"◐  مظهر الأيقونات"'), 'legacy unicode symbol menu rows must stay removed');
-  // iOS 26.2 Beta 3 Liquid Glass teardrop + barrel-lens morphing popup menu.
+  // iOS 26.2 Beta 3 Liquid Glass #1D1E20 teardrop + barrel-lens menu emerging from exact icon/folder center.
   assert.ok(menu.includes('MENU_GLASS_AGSL'));
   assert.ok(menu.includes('MENU_CONTENT_AGSL'));
   assert.ok(menu.includes('sdTeardropMorph'));
   assert.ok(menu.includes('createRuntimeShaderEffect'));
   assert.ok(menu.includes('target.setRenderEffect(null)'), 'RenderEffect must clear at rest for sharp native text');
+  assert.ok(menu.includes('MENU_SURFACE_COLOR: Int = 0xFF1D1E20.toInt()'));
+  assert.ok(menu.includes('float3(29.0 / 255.0, 30.0 / 255.0, 32.0 / 255.0)'));
+  assert.ok(menu.includes('fun setAnchorTravel('));
   assert.ok(menu.includes('fun animateLiquidOpen()'));
   assert.ok(menu.includes('fun animateLiquidClose('));
   assert.ok(menu.includes('fun pulseContentMorph()'));
   assert.ok(!menu.includes('pow(1.0 - p,'), 'AGSL must guard against pow(0.0, y) NaN when p == 1.0');
+  assert.ok(home.includes('panel.setAnchorTravel('));
   assert.ok(home.includes('sampleMenuRegionLuminance'));
   assert.ok(home.includes('menuHairline('));
   assert.ok(home.includes('dragStartedOutsideEdit'));
   assert.ok(home.includes('panel.animateLiquidOpen()'));
   assert.ok(home.includes('dragPanel.animateLiquidClose'));
+  // Inline folder editor: centered white dialog text + live preview & revert on actual folder tile.
+  assert.ok(home.includes('fun applyLiveFolderPreview('));
+  assert.ok(home.includes('menuDismissRevert'));
+  // Animated top-center pull-down Spotlight search & FLIP live filtering.
+  assert.ok(pull.includes('fun handoffIntoSheet()'));
+  assert.ok(pull.includes('MenuGlyph.SEARCH'));
+  assert.ok(home.includes('fun openSearchSheet(fromPull: Boolean)'));
+  assert.ok(home.includes('setSearchPullDepth'));
+  assert.ok(home.includes('highlightSearchMatch'));
+  assert.ok(home.includes('addOnPreDrawListener'));
+  assert.ok(home.includes('tag="searchResultsContainer"'));
+  assert.ok(home.includes('tag="searchEmptyState"'));
 });
 
 test('PR validation cannot cache or publish its disposable signer over the stable update key', () => {

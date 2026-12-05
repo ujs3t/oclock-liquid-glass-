@@ -558,8 +558,10 @@ internal class SettingsGlassPill(
 internal class MenuDragPanel(context: Context) : FrameLayout(context) {
     var onDismiss: () -> Unit = {}
     var allowDrag: Boolean = true
-    var isLightGlass: Boolean = true; private set
-    /** Current spring progress: 0 = collapsed bud at icon edge, 1 = settled Liquid Glass menu. */
+    var isLightGlass: Boolean = false; private set
+    /** Exact base surface color requested for the anchored Liquid Glass popup menu (#1D1E20). */
+    val baseSurfaceColor: Int = MENU_SURFACE_COLOR
+    /** Current spring progress: 0 = collapsed bud inside tapped icon/folder, 1 = settled Liquid Glass menu. */
     var morphProgress: Float = 1f; private set
 
     private val d = resources.displayMetrics.density
@@ -588,6 +590,15 @@ internal class MenuDragPanel(context: Context) : FrameLayout(context) {
     private var anchorSide = 1f
     private var anchorU = 0f
     private var contentTarget: View? = null
+    // Physical icon/folder origin so the droplet emerges straight from the tapped tile (not midair).
+    private var hasAnchorTravel = false
+    private var travelActive = false
+    var restTranslationX: Float = 0f; private set
+    var restTranslationY: Float = 0f; private set
+    var anchorCenterX: Float = 0f; private set
+    var anchorCenterY: Float = 0f; private set
+    private var travelPanelW = 0
+    private var travelPanelH = 0
 
     // API 33+ AGSL shaders (safely lazy-initialized with null fallback).
     private val glassShader: RuntimeShader? by lazy {
@@ -665,30 +676,62 @@ internal class MenuDragPanel(context: Context) : FrameLayout(context) {
         invalidate()
     }
 
+    /**
+     * Binds the physical center of the tapped app icon or folder tile so the popup
+     * literally emerges from (and collapses back into) that exact tile instead of thin air.
+     */
+    fun setAnchorTravel(
+        restX: Float,
+        restY: Float,
+        anchorCx: Float,
+        anchorCy: Float,
+        panelW: Int,
+        panelH: Int
+    ) {
+        restTranslationX = restX
+        restTranslationY = restY
+        anchorCenterX = anchorCx
+        anchorCenterY = anchorCy
+        travelPanelW = panelW
+        travelPanelH = panelH
+        hasAnchorTravel = true
+    }
+
+    fun updateRestPosition(restX: Float, restY: Float) {
+        restTranslationX = restX
+        restTranslationY = restY
+    }
+
     fun setMorphContentTarget(view: View) {
         contentTarget = view
         syncContentRenderEffect()
     }
 
-    /** Launch the elastic iOS 26.2 metaball -> teardrop -> barrel-lens opening spring. */
+    /** Launch the elastic iOS 26.2 metaball -> teardrop -> barrel-lens spring straight out of the icon/folder. */
     fun animateLiquidOpen() {
         closing = false
         closeDone = null
+        travelActive = hasAnchorTravel
         activeSpring = openSpring
-        activeSpring.adopt(0.02f, 2.2f)
+        activeSpring.adopt(0.02f, 2.35f)
         activeSpring.retarget(1f)
         applyMorphProgress(0.02f)
         startMorphSpring()
     }
 
-    /** Interruptible reverse liquid spring collapsing back into a teardrop at the tapped icon. */
+    /** Interruptible reverse liquid spring collapsing back into the tapped icon/folder center. */
     fun animateLiquidClose(onDone: () -> Unit) {
         if (closing) return
         closing = true
         closeDone = onDone
+        if (hasAnchorTravel && abs(1f - morphProgress) < 0.08f) {
+            restTranslationX = translationX
+            restTranslationY = translationY
+        }
+        travelActive = hasAnchorTravel
         activeSpring = closeSpring
         val current = morphProgress.coerceIn(0.05f, 1.06f)
-        activeSpring.adopt(current, -1.8f)
+        activeSpring.adopt(current, -2.1f)
         activeSpring.retarget(0f)
         startMorphSpring()
     }
@@ -696,6 +739,8 @@ internal class MenuDragPanel(context: Context) : FrameLayout(context) {
     /** Gentle transient barrel-lens ripple when morphing inline between menu & folder editor. */
     fun pulseContentMorph() {
         if (closing) return
+        // Keep the card anchored cleanly at its live ySpring position during in-place height morph.
+        travelActive = false
         activeSpring = openSpring
         activeSpring.adopt(0.84f, 0.9f)
         activeSpring.retarget(1f)
@@ -719,6 +764,21 @@ internal class MenuDragPanel(context: Context) : FrameLayout(context) {
     fun applyMorphProgress(raw: Float) {
         morphProgress = raw.coerceIn(0f, 1.09f)
         val settled = abs(1f - morphProgress) < 0.008f
+        if (travelActive && hasAnchorTravel && !dragging) {
+            val pw = (if (width > 0) width else travelPanelW).coerceAtLeast(1).toFloat()
+            val ph = (if (height > 0) height else travelPanelH).coerceAtLeast(1).toFloat()
+            val budX = pw * (0.5f + anchorU * 0.40f)
+            val minH = min(36f * d, ph * 0.20f)
+            val budY = if (anchorSide > 0f) ph - minH * 0.5f else minH * 0.5f
+            val startX = anchorCenterX - budX
+            val startY = anchorCenterY - budY
+            val p = morphProgress.coerceIn(0f, 1f)
+            val over = max(0f, morphProgress - 1f)
+            val travel = if (settled) 1f else (1f - (1f - p).pow(2.25f) + over * 0.06f)
+            super.setTranslationX(startX + (restTranslationX - startX) * travel)
+            super.setTranslationY(startY + (restTranslationY - startY) * travel)
+            if (settled) travelActive = false
+        }
         elevation = if (settled) 24f * d else max(4f * d, 24f * d * smoothstep(0.45f, 1f, morphProgress))
         if (settled != clipToOutline) {
             clipToOutline = settled
@@ -850,7 +910,7 @@ internal class MenuDragPanel(context: Context) : FrameLayout(context) {
         tintPaint.shader = LinearGradient(
             0f, 0f, 0f, hf,
             if (isLightGlass) intArrayOf(0x9cfdfdff.toInt(), 0x8af6f7fb.toInt(), 0x94eef0f6.toInt())
-            else intArrayOf(0x9e2a2e39.toInt(), 0x8e1c1f28.toInt(), 0x99232732.toInt()),
+            else intArrayOf(0xe2222326.toInt(), 0xd91d1e20.toInt(), 0xdf1a1b1d.toInt()),
             floatArrayOf(0f, 0.5f, 1f),
             Shader.TileMode.CLAMP
         )
@@ -859,11 +919,11 @@ internal class MenuDragPanel(context: Context) : FrameLayout(context) {
         canvas.restoreToCount(save)
 
         // Thin sharp directional white specular inner rim.
-        rimPaint.strokeWidth = 1.25f * d
+        rimPaint.strokeWidth = 1.15f * d
         rimPaint.shader = LinearGradient(
             wf * 0.32f, 0f, wf * 0.68f, hf,
             if (isLightGlass) intArrayOf(0xf2ffffff.toInt(), 0x26ffffff, 0x22ffffff, 0xd8ffffff.toInt())
-            else intArrayOf(0xd6ffffff.toInt(), 0x0affffff, 0x0affffff, 0xb2ffffff.toInt()),
+            else intArrayOf(0x9effffff.toInt(), 0x10ffffff, 0x10ffffff, 0x7affffff),
             floatArrayOf(0f, 0.24f, 0.76f, 1f),
             Shader.TileMode.CLAMP
         )
@@ -1007,6 +1067,7 @@ internal class MenuDragPanel(context: Context) : FrameLayout(context) {
     }
 
     companion object {
+        const val MENU_SURFACE_COLOR: Int = 0xFF1D1E20.toInt()
         private fun lerp(a: Float, b: Float, t: Float): Float = a + (b - a) * t
         private fun smoothstep(edge0: Float, edge1: Float, x: Float): Float {
             val t = ((x - edge0) / (edge1 - edge0)).coerceIn(0f, 1f)
@@ -1183,18 +1244,21 @@ internal class MenuDragPanel(context: Context) : FrameLayout(context) {
                 float uvY = clamp(fragCoord.y / max(1.0, uSize.y), 0.0, 1.0);
                 float topSheen = pow(max(0.0001, 1.0 - clamp(uvY * 1.25, 0.0, 1.0)), 1.65) * 0.11;
                 if (uLightMode > 0.5) {
-                    // iOS 26.2 light milky-crystal Liquid Glass (exact reference tone).
+                    // Light milky-crystal Liquid Glass tone.
                     col = mix(col, float3(0.985, 0.988, 0.996), 0.46 + topSheen * 0.55);
                 } else {
-                    // Adaptive dark translucent crystal glass for dark wallpapers.
-                    col = mix(col, float3(0.08, 0.095, 0.13), 0.38);
-                    col = mix(col, float3(1.0), 0.055 + topSheen * 0.55);
+                    // Rich #1D1E20 (rgb 29, 30, 32) smoked Liquid Glass preserving live edge refraction.
+                    float3 base1D = float3(29.0 / 255.0, 30.0 / 255.0, 32.0 / 255.0);
+                    float edgeRefract = smoothstep(uBezel * 1.15, 0.0, depthPx);
+                    float tintMix = mix(0.80, 0.66, edgeRefract * 0.65);
+                    col = mix(col, base1D, tintMix);
+                    col = mix(col, float3(1.0), topSheen * 0.26);
                 }
 
                 // Thin sharp directional white specular inner rim matching lock-screen shortcuts.
-                float fallLimit = max(0.85 * dens, mix(3.4, 2.0, p) * dens);
+                float fallLimit = max(0.85 * dens, mix(3.2, 1.85, p) * dens);
                 if (depthPx < fallLimit + 0.8) {
-                    float expDec = mix(2.35, 1.75, uLightMode * 0.4);
+                    float expDec = mix(2.45, 1.75, uLightMode * 0.4);
                     float decay;
                     if (nearEdge) {
                         float dec0 = pow(max(0.0001, 1.0 - clamp(max(0.0, -d0) / fallLimit, 0.0, 1.0)), expDec) * m0;
@@ -1207,7 +1271,8 @@ internal class MenuDragPanel(context: Context) : FrameLayout(context) {
                     }
                     float k = abs(dot(n, uLightDir));
                     float lit = mix(pow(max(0.0001, clamp((k - 0.16) / 0.84, 0.0, 1.0)), 1.55), 0.78 + 0.22 * k, 1.0 - p);
-                    float rimA = clamp(lit * decay * mix(0.88, 0.96, uLightMode), 0.0, 0.94);
+                    float darkRimGain = mix(0.82, 0.56, p);
+                    float rimA = clamp(lit * decay * mix(darkRimGain, 0.96, uLightMode), 0.0, 0.94);
                     col = mix(col, float3(1.0), rimA);
                 }
 
