@@ -104,24 +104,42 @@ class HomePolishContractTest {
             assertTrue(controller.layout.items.none { it.id=="a" })
         }
     }
-    @Test fun folderContentsRenderFourColumnGridWithDerivedTitleAndCount() {
+    @Test fun folderContentsRenderThreeByThreeIosPagesWithBigNameAndNoDotsForOnePage() {
         fixture { home,controller,apps,traverse ->
             val keys=listOf(apps[0].key,apps[1].key)
             val folder=HomeItem("f","folder",keys.joinToString("\n"))
             method("showFolderContents",HomeItem::class.java).invoke(home,folder)
             traverse()
             val overlay=field("glassOverlay").get(home) as FrameLayout
-            val grid=descendants(overlay).filterIsInstance<GridLayout>().single()
-            assertEquals(4,grid.columnCount)
-            assertEquals(2,grid.childCount)
             val texts=descendants(overlay).filterIsInstance<TextView>().map { it.text.toString() }
-            assertTrue("derived folder title missing from $texts",texts.any { it=="A وB" })
-            assertTrue("folder count missing from $texts",texts.contains("2 تطبيقات"))
-            val addRemove=descendants(overlay).filterIsInstance<TextView>().first { it.text=="إضافة / إزالة تطبيقات" }
-            assertNotNull(addRemove)
+            assertTrue("large folder name must sit above the panel",texts.contains("A وB"))
+            val grid=descendants(overlay).filterIsInstance<GridLayout>().single()
+            assertEquals(3,grid.columnCount)
+            assertEquals(2,grid.childCount)
+            val dots=descendants(overlay).first { it.tag=="folderDots" }
+            assertEquals(View.GONE,dots.visibility)
+            val pager=descendants(overlay).filterIsInstance<HomeWorkspacePager>().single()
+            assertEquals(1,pager.childCount)
             val title=method("folderTitle",HomeItem::class.java,List::class.java).invoke(home,folder,keys) as String
             assertEquals("A وB",title)
         }
+    }
+    @Test fun folderWithMoreThanNineAppsPagesIntoIosStyleDots() {
+        fixture({ home,controller,apps,traverse ->
+            val folder=HomeItem("f","folder",apps.joinToString("\n") { it.key })
+            method("showFolderContents",HomeItem::class.java).invoke(home,folder)
+            traverse()
+            val overlay=field("glassOverlay").get(home) as FrameLayout
+            val pager=descendants(overlay).filterIsInstance<HomeWorkspacePager>().single()
+            assertEquals(2,pager.childCount)
+            val grids=descendants(overlay).filterIsInstance<GridLayout>()
+            assertEquals(2,grids.size)
+            assertEquals(9,grids[0].childCount)
+            assertEquals(2,grids[1].childCount)
+            val dots=descendants(overlay).first { it.tag=="folderDots" }
+            assertEquals(View.VISIBLE,dots.visibility)
+            assertEquals(2,dots.childCount)
+        }, appNames=(1..11).map { "A$it" })
     }
     @Test fun folderWindowSpringsOutOfIconAndSettlesAsElevatedCenteredGlass() {
         fixture { home,controller,apps,traverse ->
@@ -150,7 +168,7 @@ class HomePolishContractTest {
             assertEquals(t.pivotX,panel.pivotX,1e-3f)
             assertEquals(t.pivotY,panel.pivotY,1e-3f)
             val grid=descendants(overlay).filterIsInstance<GridLayout>().single()
-            assertEquals(4,grid.columnCount)
+            assertEquals(3,grid.columnCount)
         }
     }
     @Test fun folderOpenTransformSpringsFromAnchorToCenterGeometry() {
@@ -180,12 +198,12 @@ class HomePolishContractTest {
     private fun descendants(v:View):List<View> = listOf(v)+(if(v is ViewGroup) (0 until v.childCount).flatMap { descendants(v.getChildAt(it)) } else emptyList())
     private fun field(name:String)=LauncherHomeView::class.java.getDeclaredField(name).apply { isAccessible=true }
     private fun method(name:String,vararg args:Class<*>)=LauncherHomeView::class.java.getDeclaredMethod(name,*args).apply { isAccessible=true }
-    private fun fixture(test:(LauncherHomeView,LauncherController,List<LaunchableApp>,()->Unit)->Unit) {
+    private fun fixture(test:(LauncherHomeView,LauncherController,List<LaunchableApp>,()->Unit)->Unit, appNames:List<String> = listOf("A","B")) {
         val ac=Robolectric.buildActivity(Activity::class.java).setup(); val activity=ac.get()
         val prefs=activity.getSharedPreferences("glass_home_v1",0)
         prefs.edit().clear().putBoolean("seeded",true).putBoolean("apps_seeded",true).commit()
         val controller=LauncherController(activity) {}; val perf=PerfMonitor(activity)
-        val apps=listOf(LaunchableApp(ComponentName("pkg","A"),"A",ColorDrawable(Color.WHITE)),LaunchableApp(ComponentName("pkg","B"),"B",ColorDrawable(Color.BLUE)))
+        val apps=appNames.mapIndexed { i,name -> LaunchableApp(ComponentName("pkg.$name","Main"),name,ColorDrawable(if(i%2==0) Color.WHITE else Color.BLUE)) }
         LauncherController::class.java.getDeclaredField("apps").apply { isAccessible=true }.set(controller,apps)
         controller.layout.items.clear(); controller.layout.items.addAll(listOf(HomeItem("a","app",apps[0].key),HomeItem("b","app",apps[1].key,cell=1)))
         val root=FrameLayout(activity); activity.setContentView(root)

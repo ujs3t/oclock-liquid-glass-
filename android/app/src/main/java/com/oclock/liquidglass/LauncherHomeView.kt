@@ -707,8 +707,9 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         appearanceRefresh=null
         val overlay=glassOverlay ?: return
         glassOverlay=null; overlay.animate().cancel()
-        if(!animated) { removeView(overlay); return }
         val tag=overlay.tag as? String
+        if(tag?.startsWith("folder:")==true) setWorkspaceBlurred(false)
+        if(!animated) { removeView(overlay); return }
         val panel=overlay.getChildAt(0)
         if(panel!=null && tag=="menuSpring") {
             // Menus collapse back toward their anchor side, never a plain slide.
@@ -741,6 +742,14 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             return
         }
         overlay.animate().alpha(0f).translationY(dp(28).toFloat()).setDuration(180L).withEndAction { removeView(overlay) }.start()
+    }
+    /** iOS blurs the home layer behind an open folder window (real blur on API 31+). */
+    private fun setWorkspaceBlurred(blurred:Boolean) {
+        if(android.os.Build.VERSION.SDK_INT<31) return
+        try {
+            val effect=if(blurred) android.graphics.RenderEffect.createBlurEffect(16f*d,16f*d,android.graphics.Shader.TileMode.CLAMP) else null
+            listOf<View>(pager,dock,tools,searchButton).forEach { it.setRenderEffect(effect) }
+        } catch(_:Throwable) { /* blur is decorative; never block the folder window */ }
     }
     private fun openGlassSheet(title:String): LinearLayout {
         closeGlassSheet(); closeSearch()
@@ -866,80 +875,68 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
     }
     private fun showFolderContents(item:HomeItem) {
         val keys=item.target.split('\n').filter { it.isNotBlank() }
-        // iPhone-style folder window: a rounded-square, elevated liquid-glass
-        // panel with real drop elevation that springs out of the tapped folder
-        // icon and settles in the middle of the screen. The dimmed, frosted
-        // workspace sits behind the lens, so the panel reads as physically above it.
+        // iOS 18/26-style folder window: the folder's NAME sits large above a big,
+        // frosted, rounded-square panel that springs out of the tapped icon and
+        // settles centered; the workspace behind blurs and dims like iOS. Inside is
+        // a 3x3 paged grid (9 apps per page) with iOS page dots — no scroll list.
         closeGlassSheet(); closeSearch()
         val overlay=FrameLayout(context).apply {
-            isClickable=true; setBackgroundColor(0x59000000)
+            isClickable=true; setBackgroundColor(0x73000000)
             setOnClickListener { closeGlassSheet(true) }
             tag="folder:${item.id}"; alpha=0f
         }
-        val panelWidth=minOf(width-dp(30),dp(396))
-        val panel=HomeGlassFrame(context,backdrop,perf,shell,32f,1.28f).apply {
-            isClickable=true; elevation=dp(34).toFloat()*d
+        val panelWidth=minOf(width-dp(64),dp(336))
+        val panel=HomeGlassFrame(context,backdrop,perf,shell,30f,1.18f).apply {
+            isClickable=true; elevation=dp(30).toFloat()*d
         }
-        val body=LinearLayout(context).apply { orientation=LinearLayout.VERTICAL; setPadding(dp(14),dp(12),dp(14),dp(14)); setBackgroundColor(0x26000000) }
-        body.addView(glassText(folderTitle(item,keys),20f,true).apply { gravity=Gravity.CENTER; setPadding(0,dp(2),0,dp(2)) },LinearLayout.LayoutParams(-1,dp(40)))
-        body.addView(glassText(if(keys.size==1) "تطبيق واحد" else "${keys.size} تطبيقات",11.5f).apply { gravity=Gravity.CENTER; alpha=.72f },LinearLayout.LayoutParams(-1,dp(22)))
-        val scroll=ScrollView(context).apply { isFillViewport=true }
-        val grid=GridLayout(context).apply {
-            columnCount=4
-            setPadding(dp(2),dp(8),dp(2),dp(8))
+        // Folder NAME above the panel, large and light like iOS's folder title.
+        val nameView=TextView(context).apply {
+            text=folderTitle(item,keys); textSize=23f; gravity=Gravity.CENTER_HORIZONTAL or Gravity.BOTTOM
+            setTextColor(0xfff2f2f7.toInt()); typeface=Typeface.create(Typeface.SANS_SERIF,Typeface.NORMAL)
+            setShadowLayer(3f*d,0f,d,0xcc000000.toInt()); maxLines=1
+            ellipsize=android.text.TextUtils.TruncateAt.END
         }
-        keys.forEach { key ->
-            val app=controller.apps.find { it.key==key }
-            val cell=LinearLayout(context).apply { orientation=LinearLayout.VERTICAL; gravity=Gravity.CENTER; setPadding(dp(4),dp(7),dp(4),dp(7)) }
-            val tile=HomeSurfaceFrame(context,18f,matte=controller.iconMode==HomeIconMode.DARK)
-            tile.addView(ImageView(context).apply {
-                setImageDrawable(app?.iconFor(controller.iconMode)?.constantState?.newDrawable()?.mutate())
-                scaleType=ImageView.ScaleType.FIT_CENTER
-                val pad=if(controller.iconMode==HomeIconMode.DARK) dp(6) else 0; setPadding(pad,pad,pad,pad)
-            },LayoutParams(-1,-1))
-            cell.addView(tile,LinearLayout.LayoutParams(dp(60),dp(60)))
-            cell.addView(glassText(app?.label ?: "تطبيق غير متاح",11f).apply {
-                gravity=Gravity.CENTER; maxLines=1; ellipsize=android.text.TextUtils.TruncateAt.END
-            },LinearLayout.LayoutParams(-1,dp(24)).apply { topMargin=dp(4) })
-            cell.setOnClickListener {
-                it.animate().scaleX(.90f).scaleY(.90f).setDuration(85L).withEndAction {
-                    it.animate().scaleX(1f).scaleY(1f).setDuration(240L).setInterpolator(OvershootInterpolator(.7f)).start()
-                    launchApp(key); closeGlassSheet()
-                }.start()
+        overlay.addView(nameView,FrameLayout.LayoutParams(-1,dp(40),Gravity.TOP).apply { topMargin=dp(28) })
+        val body=LinearLayout(context).apply { orientation=LinearLayout.VERTICAL; setPadding(dp(8),dp(10),dp(8),dp(6)); setBackgroundColor(0x2e000000) }
+        // 3x3 paged grid using the same LTR pager the home workspace uses.
+        val pages=keys.chunked(9)
+        val maxRows=pages.maxOf { (it.size+2)/3 }
+        val pagerHeight=dp(104*maxRows)+dp(20)
+        val folderPager=HomeWorkspacePager(context) { _ -> }
+        val dots=LinearLayout(context).apply {
+            orientation=LinearLayout.HORIZONTAL; gravity=Gravity.CENTER
+            tag="folderDots"; visibility=if(pages.size>1) VISIBLE else GONE
+        }
+        fun pageIndex()=(folderPager.scrollX.toFloat()/folderPager.width.coerceAtLeast(1).toFloat()).roundToInt().coerceIn(0,pages.size-1)
+        val dotsState=FolderDotsState(dots,-1,pages.size)
+        renderFolderDots(dotsState,0)
+        folderPager.onScrolled={ renderFolderDots(dotsState,pageIndex()) }
+        pages.forEach { pageKeys ->
+            val pageView=FrameLayout(context)
+            val grid=GridLayout(context).apply {
+                columnCount=3
+                setPadding(dp(4),dp(10),dp(4),dp(10))
             }
-            cell.setOnLongClickListener { controller.appInfo(key); true }
-            grid.addView(cell,GridLayout.LayoutParams(GridLayout.spec(GridLayout.UNDEFINED),GridLayout.spec(GridLayout.UNDEFINED,1f)).apply { width=0; height=dp(104); setMargins(dp(3),dp(3),dp(3),dp(3)) })
+            pageKeys.forEach { key ->
+                val cell=folderGridCell(key)
+                grid.addView(cell,GridLayout.LayoutParams(GridLayout.spec(GridLayout.UNDEFINED),GridLayout.spec(GridLayout.UNDEFINED,1f)).apply { width=0; height=dp(108); setMargins(dp(2),0,dp(2),0) })
+            }
+            pageView.addView(grid,LayoutParams(-1,-1))
+            folderPager.addView(pageView,FrameLayout.LayoutParams(-1,-1))
         }
-        scroll.addView(grid)
-        // Cap the scroll area for very large folders; small grids size themselves.
-        val gridRows=(keys.size+3)/4
-        val scrollHeight=minOf(dp(430),gridRows*dp(104)+dp(16))
-        body.addView(scroll,LinearLayout.LayoutParams(-1,scrollHeight))
-        // Footer action: same icon-badge language as the context menu.
-        val actionRow=LinearLayout(context).apply {
-            gravity=Gravity.CENTER_VERTICAL; isClickable=true; isFocusable=true
-            background=android.graphics.drawable.GradientDrawable().apply { cornerRadius=dp(15).toFloat(); setColor(0x1fffffff) }
-            setOnClickListener { performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP); showFolderPicker(item) }
-            contentDescription="إضافة / إزالة تطبيقات"
-        }
-        actionRow.addView(TextView(context).apply {
-            text="➕"; textSize=14f; gravity=Gravity.CENTER
-            background=android.graphics.drawable.GradientDrawable().apply { shape=android.graphics.drawable.GradientDrawable.OVAL; setColor(0x2effffff) }
-        },LinearLayout.LayoutParams(dp(30),dp(30)).apply { marginStart=dp(12) })
-        actionRow.addView(TextView(context).apply {
-            text="إضافة / إزالة تطبيقات"; textSize=13.5f; setTextColor(Color.WHITE)
-            typeface=Typeface.create(Typeface.SANS_SERIF,Typeface.BOLD); setPadding(dp(12),0,0,0)
-        },LinearLayout.LayoutParams(0,-1,1f))
-        body.addView(actionRow,LinearLayout.LayoutParams(-1,dp(48)).apply { topMargin=dp(8) })
+        body.addView(folderPager,LinearLayout.LayoutParams(-1,pagerHeight))
+        body.addView(dots,LinearLayout.LayoutParams(-1,dp(18)).apply { topMargin=dp(2) })
         panel.addView(body,LayoutParams(-1,-1))
         overlay.addView(panel,LayoutParams(panelWidth,LayoutParams.WRAP_CONTENT,Gravity.CENTER))
         glassOverlay=overlay
         addView(overlay,LayoutParams(-1,-1))
+        setWorkspaceBlurred(true)
         // Geometry of the emerge transform: the panel starts as a small box over
         // the folder icon, then springs into its centered rest position.
         panel.measure(View.MeasureSpec.makeMeasureSpec(panelWidth,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(0,View.MeasureSpec.UNSPECIFIED))
         val pw=panel.measuredWidth; val ph=panel.measuredHeight
         val restX=(width-pw)/2f; val restY=(height-ph)/2f
+        (nameView.layoutParams as FrameLayout.LayoutParams).topMargin=maxOf((restY-dp(46)).toInt(),topSafe+dp(8))
         val anchor=workspaceItems().firstOrNull { it.tag==item.id }
         if(anchor!=null) {
             val a=IntArray(2); val h=IntArray(2); anchor.getLocationInWindow(a); getLocationInWindow(h)
@@ -960,6 +957,43 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         springFor(panel,DynamicAnimation.TRANSLATION_Y,320f,.58f).animateToFinalPosition(0f)
         springFor(panel,DynamicAnimation.ALPHA,900f,1f).animateToFinalPosition(1f)
         overlay.animate().alpha(1f).setDuration(200L).start()
+    }
+    private fun renderFolderDots(state:FolderDotsState,active:Int) {
+        if(state.last==active) return
+        state.last=active
+        state.row.removeAllViews()
+        repeat(state.count) { i ->
+            state.row.addView(View(context).apply {
+                background=android.graphics.drawable.GradientDrawable().apply {
+                    shape=android.graphics.drawable.GradientDrawable.OVAL
+                    setColor(if(i==active) 0xffffffff.toInt() else 0x59ffffff)
+                }
+            },LinearLayout.LayoutParams(dp(7),dp(7)).apply { leftMargin=dp(4); rightMargin=dp(4) })
+        }
+    }
+    private data class FolderDotsState(val row:LinearLayout, var last:Int, val count:Int)
+    /** One 3x3 grid cell: big app icon with its label beneath, iOS-style. */
+    private fun folderGridCell(key:String):View {
+        val app=controller.apps.find { it.key==key }
+        val cell=LinearLayout(context).apply { orientation=LinearLayout.VERTICAL; gravity=Gravity.CENTER; setPadding(dp(2),dp(6),dp(2),dp(6)) }
+        val tile=HomeSurfaceFrame(context,18f,matte=controller.iconMode==HomeIconMode.DARK)
+        tile.addView(ImageView(context).apply {
+            setImageDrawable(app?.iconFor(controller.iconMode)?.constantState?.newDrawable()?.mutate())
+            scaleType=ImageView.ScaleType.FIT_CENTER
+            val pad=if(controller.iconMode==HomeIconMode.DARK) dp(6) else 0; setPadding(pad,pad,pad,pad)
+        },LayoutParams(-1,-1))
+        cell.addView(tile,LinearLayout.LayoutParams(dp(62),dp(62)))
+        cell.addView(glassText(app?.label ?: "تطبيق غير متاح",11f).apply {
+            gravity=Gravity.CENTER; maxLines=1; ellipsize=android.text.TextUtils.TruncateAt.END
+        },LinearLayout.LayoutParams(-1,dp(24)).apply { topMargin=dp(4) })
+        cell.setOnClickListener {
+            it.animate().scaleX(.90f).scaleY(.90f).setDuration(85L).withEndAction {
+                it.animate().scaleX(1f).scaleY(1f).setDuration(240L).setInterpolator(OvershootInterpolator(.7f)).start()
+                launchApp(key); closeGlassSheet()
+            }.start()
+        }
+        cell.setOnLongClickListener { controller.appInfo(key); true }
+        return cell
     }
     private fun folderTitle(item:HomeItem,keys:List<String>):String {
         if(keys.size<2) return "مجلد زجاجي"
