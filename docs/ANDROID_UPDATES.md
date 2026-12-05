@@ -424,6 +424,39 @@ It is replaced by a single sampled scene.
   ordering, symmetry, preview always below the settle). Node source contracts:
   38/38. Kotlin unit tests, lint and APK build remain CI-verified.
 
+## 1.6.2 — icons stop disappearing, folders get the lock-screen crystal
+
+- **Icons disappearing / page transitions hitching.** Three separate causes:
+  `populateVisiblePages` called `removeAllViews()` on every page further than one
+  away, so paging tore down and rebuilt whole grids (a visible blink, and the
+  hitch right at the start of a swipe because the rebuild ran inside
+  `changed(page)` before the spring); `rebuild()` cleared *every* page on any
+  layout change; and `layoutCells()` deleted an icon whenever an item was
+  momentarily missing from the layout. Pages now keep their children, missing
+  items are filled in on an idle frame (`schedulePrebuild`), dock rows diff by
+  tag, and a missing item never deletes its view. The pager also stopped
+  allocating and tearing down a full-screen hardware layer per page at touch-down
+  and settle — that allocation was the jolt felt at both ends of a swipe.
+- **Folder glass = the lock screen camera/torch buttons.** `HomeShortcutGlassFrame`
+  renders the panel with the exact `ShortcutCircleButton` recipe: bezel 11.5dp,
+  thickness 17.5dp, ior 1.52, crystal mode, the ShortcutInnerLight profile
+  (0.96 / 0.3 / 76° / fade 1) and crystalBlur 0.22 — only the outline is rounded
+  instead of a disc. The lens is drawn at its unscaled size so the ancestor
+  scale cannot stretch the wallpaper sample.
+- **Folder open/close is one Control Center spring.** Tap, finger drag and close
+  now share `FolderProgressSpring` (ω 15.2 / ζ 0.78 opening, ω 17.6 / ζ 0.92
+  closing) driving scale, travel, scrim and title together, instead of five
+  separate `SpringAnimation` properties racing each other.
+- **Resize and neighbour reflow use the Control Center numbers.** The widget
+  spring follows the finger at ω 20 / ζ 0.88 and settles at ω 15.2 / ζ 0.78;
+  `HomeReflowMotion` replaced its fixed 220 ms `PathInterpolator` animator with
+  the same ω 15.2 / ζ 0.78 spring, so icons moving out of a growing widget keep
+  moving and settle instead of sliding on a timer.
+
+Coverage: 39/39 node contracts, including "no `removeAllViews` on a page change",
+"no per-page hardware layers", the crystal recipe constants and the shared
+folder progress spring.
+
 ## 1.6.1 — homemade optics bugs: stale glass, vanishing widget, finger-driven folder
 
 Four device-visible defects, all rooted in "the frame was recorded once":

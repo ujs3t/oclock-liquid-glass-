@@ -483,31 +483,65 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         resizeSpring?.cancel(); resizeSpring=null
         reflowMotion.finish(); cancelReveal()
         ensurePages(controller.layout.pageCount)
-        for (i in 0 until pager.childCount) (pager.getChildAt(i) as FrameLayout).removeAllViews()
+        // Keep the existing children and diff them in place: clearing every page
+        // made the whole grid blink on any add/remove/rename.
         populateVisiblePages(); rebuildDock(); updateDots(); requestLayout()
         pager.showPage(pager.currentPage, false)
     }
+    private var prebuildPosted=false
+    /**
+     * Pages are never torn down any more: destroying a neighbour's children on
+     * every page change was both the "icons disappear" flash and the hitch at
+     * the start of a swipe. Distant pages are simply filled in during the next
+     * idle frame.
+     */
     private fun populateVisiblePages() {
         if (pager.childCount == 0) return
         for (i in 0 until pager.childCount) {
             val page = pager.getChildAt(i) as FrameLayout
-            if (kotlin.math.abs(i - pager.currentPage) > 1) { page.removeAllViews(); continue }
             val expected=controller.layout.items.filter { it.page==i }.map { it.id }.toSet()
             // Remove stale children left behind by page moves/folder previews;
             // otherwise an invisible orphan can overlap the real grid child.
             for(child in (0 until page.childCount).map { page.getChildAt(it) }) {
                 if(child.tag !in expected) page.removeView(child)
             }
+            if(kotlin.math.abs(i - pager.currentPage) > 1) continue
             val present=(0 until page.childCount).map { page.getChildAt(it).tag }.toSet()
             controller.layout.items.filter { it.page==i && it.id !in present }.forEach { item ->
                 page.addView(makeItem(item).apply { if(item.id==dragId) alpha=0f },FrameLayout.LayoutParams(1,1))
             }
         }
         layoutCells()
+        schedulePrebuild()
+    }
+    /** Warm the neighbouring pages while the finger is idle, never during a swipe. */
+    private fun schedulePrebuild() {
+        if(prebuildPosted) return
+        prebuildPosted=true
+        postDelayed({
+            prebuildPosted=false
+            if(!active || pager.isMoving || editing || resizeSession!=null || dragId!=null) return@postDelayed
+            var added=false
+            for (i in 0 until pager.childCount) {
+                val page=pager.getChildAt(i) as FrameLayout
+                val present=(0 until page.childCount).map { page.getChildAt(it).tag }.toSet()
+                controller.layout.items.filter { it.page==i && it.id !in present }.forEach { item ->
+                    page.addView(makeItem(item),FrameLayout.LayoutParams(1,1)); added=true
+                }
+            }
+            if(added) layoutCells()
+        },260L)
     }
     private fun rebuildDock() {
-        dock.removeAllViews()
-        controller.layout.items.filter { it.inDock }.forEach { dock.addView(makeItem(it), FrameLayout.LayoutParams(1, 1)) }
+        val items=controller.layout.items.filter { it.inDock }
+        for(i in dock.childCount-1 downTo 0) {
+            val child=dock.getChildAt(i)
+            if(items.none { it.id==child.tag }) dock.removeView(child)
+        }
+        items.forEach { item ->
+            if((0 until dock.childCount).none { dock.getChildAt(it).tag==item.id })
+                dock.addView(makeItem(item),FrameLayout.LayoutParams(1,1))
+        }
     }
     private fun updateDots() {
         dots.text = if (pager.childCount > 9) "${pager.currentPage + 1} / ${pager.childCount}" else (0 until pager.childCount).joinToString(" ") { if (it == pager.currentPage) "●" else "·" }
@@ -854,7 +888,10 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         val overlay=glassOverlay ?: return
         glassOverlay=null; overlay.animate().cancel()
         val tag=overlay.tag as? String
-        if(tag?.startsWith("folder:")==true) setWorkspaceBlurred(false)
+        if(tag?.startsWith("folder:")==true) {
+            setWorkspaceBlurred(false)
+            if(folderWindow?.overlay===overlay) { folderWindow?.spring?.cancel(); folderWindow=null }
+        }
         if(!animated) { removeView(overlay); return }
         // The folder overlay carries the name view above the panel, so pick the glass child.
         val panel=(0 until overlay.childCount).map { overlay.getChildAt(it) }.firstOrNull { it is HomeGlassFrame } ?: overlay.getChildAt(0)
@@ -865,27 +902,11 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             overlay.animate().alpha(0f).setDuration(150L).withEndAction { removeView(overlay) }.start()
             return
         }
-        if(panel!=null && tag!=null && tag.startsWith("folder:")) {
-            // The folder window springs back into the icon it came from.
-            val folderId=tag.substringAfter("folder:")
-            val anchor=workspaceItems().firstOrNull { it.tag==folderId }
-            val pw=(panel.measuredWidth.takeIf { it>0 } ?: panel.width).toFloat()
-            val ph=(panel.measuredHeight.takeIf { it>0 } ?: panel.height).toFloat()
-            if(anchor!=null && pw>0f && ph>0f) {
-                val restX=(width-pw)/2f; val restY=(height-ph)/2f
-                val a=IntArray(2); val h=IntArray(2); anchor.getLocationInWindow(a); getLocationInWindow(h)
-                val t=folderOpenTransform((a[0]-h[0]).toFloat(),(a[1]-h[1]).toFloat(),anchor.width.toFloat(),anchor.height.toFloat(),restX,restY,pw,ph)
-                panel.pivotX=t.pivotX; panel.pivotY=t.pivotY
-                springFor(panel,DynamicAnimation.SCALE_X,420f,.78f).animateToFinalPosition(t.startScale)
-                springFor(panel,DynamicAnimation.SCALE_Y,420f,.78f).animateToFinalPosition(t.startScale)
-                springFor(panel,DynamicAnimation.TRANSLATION_X,420f,.78f).animateToFinalPosition(t.startDx)
-                springFor(panel,DynamicAnimation.TRANSLATION_Y,420f,.78f).animateToFinalPosition(t.startDy)
-                panel.animate().alpha(0f).setDuration(150L).start()
-                overlay.animate().alpha(0f).setDuration(180L).withEndAction { removeView(overlay) }.start()
-                return
-            }
-            panel.animate().scaleX(.82f).scaleY(.82f).alpha(0f).setDuration(150L).start()
-            overlay.animate().alpha(0f).setDuration(150L).withEndAction { removeView(overlay) }.start()
+        if(tag!=null && tag.startsWith("folder:")) {
+            // The window rewinds along the same progress curve it opened with.
+            val window=folderWindow?.takeIf { it.overlay===overlay }
+            if(window!=null) { closeFolderWindow(window); return }
+            removeView(overlay); setWorkspaceBlurred(false)
             return
         }
         overlay.animate().alpha(0f).translationY(dp(28).toFloat()).setDuration(180L).withEndAction { removeView(overlay) }.start()
@@ -1023,15 +1044,57 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
     private fun showFolderContents(item:HomeItem) {
         val window=buildFolderWindow(item) ?: return
         applyFolderProgress(window,0f)
-        springFolderTo(window,true)
-        window.overlay.animate().alpha(1f).setDuration(200L).start()
+        window.spring.animate(1f,0f)
     }
     /** One open folder window plus the transform it is dragged/springs out of. */
     private class FolderWindow(val item:HomeItem,val overlay:FrameLayout,val panel:HomeGlassFrame,
-        val startScale:Float,val startDx:Float,val startDy:Float)
+        val startScale:Float,val startDx:Float,val startDy:Float) {
+        val spring=FolderProgressSpring()
+    }
     /** Live press-and-drag state while a finger pulls a folder open. */
     private class FolderDrag(val window:FolderWindow,val reach:Float)
     private var folderDrag:FolderDrag?=null
+    private var folderWindow:FolderWindow?=null
+    /**
+     * Control Center physics for the folder window: one 0..1 progress spring
+     * drives scale, travel, the scrim and the name together, so the tap open,
+     * the finger drag and the close all read as the same material.
+     */
+    internal class FolderProgressSpring : Choreographer.FrameCallback {
+        var onProgress:(Float)->Unit = {}
+        private var value=0f; private var vel=0f; private var target=0f
+        private var lastNs=0L; private var running=false
+        var onSettled:(()->Unit)?=null
+        fun animate(to:Float,from:Float?=null) {
+            if(from!=null) { value=from; vel=0f }
+            target=to
+            if(!running) { running=true; lastNs=0L; Choreographer.getInstance().postFrameCallback(this) }
+        }
+        fun cancel() {
+            if(running) Choreographer.getInstance().removeFrameCallback(this)
+            running=false; lastNs=0L
+        }
+        private fun present(v:Float) { onProgress(v.coerceIn(0f,1.06f)) }
+        override fun doFrame(frameTimeNanos:Long) {
+            if(!running) return
+            val dt=if(lastNs==0L) 1f/60f else ((frameTimeNanos-lastNs)/1_000_000_000f).coerceIn(.004f,.032f)
+            lastNs=frameTimeNanos
+            val opening=target>=value
+            val omega=if(opening) 15.2f else 17.6f
+            val zeta=if(opening) .78f else .92f
+            repeat(3) {
+                val step=dt/3f
+                val force=(target-value)*(omega*omega)-vel*(2f*zeta*omega)
+                vel+=force*step; value+=vel*step
+            }
+            present(value)
+            if(abs(target-value)<.0025f && abs(vel)<.015f) {
+                value=target; vel=0f; present(target)
+                running=false; lastNs=0L
+                onSettled?.invoke()
+            } else Choreographer.getInstance().postFrameCallback(this)
+        }
+    }
     /**
      * Single 0..1 presentation shared by the tap spring and the finger drag:
      * the window is the folder icon at 0 and its own resting rectangle at 1.
@@ -1046,28 +1109,29 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         panel.alpha=(eased*1.8f).coerceIn(0f,1f)
         window.overlay.alpha=(eased*2f).coerceIn(0f,1f)
     }
-    private fun springFolderTo(window:FolderWindow,open:Boolean) {
-        val panel=window.panel
-        val scale=if(open) 1f else window.startScale
-        springFor(panel,DynamicAnimation.SCALE_X,320f,.58f).animateToFinalPosition(scale)
-        springFor(panel,DynamicAnimation.SCALE_Y,320f,.58f).animateToFinalPosition(scale)
-        springFor(panel,DynamicAnimation.TRANSLATION_X,320f,.58f).animateToFinalPosition(if(open) 0f else window.startDx)
-        springFor(panel,DynamicAnimation.TRANSLATION_Y,320f,.58f).animateToFinalPosition(if(open) 0f else window.startDy)
-        springFor(panel,DynamicAnimation.ALPHA,900f,1f).animateToFinalPosition(if(open) 1f else 0f)
-    }
+    private var folderDragProgress=0f
     private fun settleFolderDrag(commit:Boolean) {
         val drag=folderDrag ?: return
         folderDrag=null
         val window=drag.window
-        val threshold=window.startScale+(1f-window.startScale)*.34f
-        val open=commit && window.panel.scaleX>threshold
-        springFolderTo(window,open)
-        if(!open) {
-            window.overlay.postDelayed({
-                if(glassOverlay===window.overlay) { glassOverlay=null; setWorkspaceBlurred(false) }
-                (window.overlay.parent as? ViewGroup)?.removeView(window.overlay)
-            },280L)
+        val open=commit && folderDragProgress>.34f
+        if(open) {
+            window.spring.onSettled=null
+            window.spring.animate(1f,folderDragProgress)
+        } else {
+            closeFolderWindow(window)
         }
+        folderDragProgress=0f
+    }
+    /** Spring the window back into its icon and take it out once it has arrived. */
+    private fun closeFolderWindow(window:FolderWindow) {
+        window.spring.onSettled={
+            val overlay=window.overlay
+            if(glassOverlay===overlay) { glassOverlay=null; setWorkspaceBlurred(false) }
+            if(folderWindow===window) folderWindow=null
+            (overlay.parent as? ViewGroup)?.removeView(overlay)
+        }
+        window.spring.animate(0f)
     }
     /** Press-and-drag opening for a folder that holds more than one app. */
     private fun folderDragCallbacks(item:HomeItem):FolderDragCallbacks? {
@@ -1077,6 +1141,8 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                 if(folderDrag!=null) return true
                 val window=buildFolderWindow(item) ?: return false
                 folderDrag=FolderDrag(window,height*.34f)
+                window.spring.cancel()
+                folderDragProgress=0f
                 applyFolderProgress(window,0f)
                 return true
             }
@@ -1086,6 +1152,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                 // rubber band once it has reached its own place.
                 val raw=(-dy)/drag.reach
                 val p=if(raw>1f) 1f+(raw-1f)*.24f/(1f+(raw-1f)*.7f) else raw.coerceAtLeast(0f)
+                folderDragProgress=p.coerceIn(0f,1f)
                 applyFolderProgress(drag.window,p)
             }
             override fun onEnd(commit:Boolean) { settleFolderDrag(commit) }
@@ -1104,7 +1171,8 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             tag="folder:${item.id}"; alpha=0f
         }
         val panelWidth=minOf(width-dp(64),dp(336))
-        val panel=HomeGlassFrame(context,backdrop,perf,shell,30f,1.18f).apply {
+        // Same crystal recipe as the lock screen camera / torch buttons.
+        val panel=HomeShortcutGlassFrame(context,backdrop,perf,shell,30f).apply {
             isClickable=true; elevation=dp(30).toFloat()*d
         }
         // Folder NAME above the panel, large and light like iOS's folder title.
@@ -1169,7 +1237,10 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         panel.scaleX=startScale; panel.scaleY=startScale
         panel.translationX=startDx; panel.translationY=startDy
         panel.alpha=0f
-        return FolderWindow(item,overlay,panel,startScale,startDx,startDy)
+        val window=FolderWindow(item,overlay,panel,startScale,startDx,startDy)
+        window.spring.onProgress={ v -> applyFolderProgress(window,v) }
+        folderWindow=window
+        return window
     }
     private fun renderFolderDots(state:FolderDotsState,active:Int) {
         if(state.last==active) return
@@ -1649,8 +1720,9 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             val page = pager.getChildAt(pageIndex) as FrameLayout
             for (i in 0 until page.childCount) {
                 val v = page.getChildAt(i)
-                val item = controller.layout.items.find { it.id == v.tag && it.page == pageIndex }
-                if(item==null) { page.removeView(v); continue }
+                // A transiently missing item must never delete its icon; the
+                // populate pass owns removal, and a real removal rebuilds anyway.
+                val item = controller.layout.items.find { it.id == v.tag && it.page == pageIndex } ?: continue
                 val cw = pageWidth / 4f; val ch = pageHeight / 6f; val gap = dp(6)
                 val lp = v.layoutParams as FrameLayout.LayoutParams
                 val nw = (cw * item.spanX).toInt() - gap * 2; val nh = (ch * item.spanY).toInt() - gap * 2

@@ -96,11 +96,12 @@ internal class HomeResizeSpring(private val view:View) : Choreographer.FrameCall
         repeat(4) {
             val step=dt/4
             if(released) {
-                vx+=((tw-w)*300f-vx*25f)*step; vy+=((th-h)*300f-vy*25f)*step
+                // Release settle = the Control Center open spring (ω 15.2, ζ 0.78).
+                vx+=((tw-w)*231f-vx*24f)*step; vy+=((th-h)*231f-vy*24f)*step
             } else {
-                // A slightly under-damped follow: the frame keeps a little
-                // momentum from the finger instead of feeling glued and capped.
-                vx+=((tw-w)*520f-vx*28f)*step; vy+=((th-h)*520f-vy*28f)*step
+                // Control Center numbers (ω 20, ζ 0.88): the frame follows the
+                // finger with the same weight as a Control Center tile.
+                vx+=((tw-w)*400f-vx*35f)*step; vy+=((th-h)*400f-vy*35f)*step
             }
             w+=vx*step; h+=vy*step
         }

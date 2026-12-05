@@ -63,18 +63,14 @@ internal class HomeWorkspacePager(context: Context, private val changed: (Int) -
     private fun beginMotion() {
         if (isMoving) return
         isMoving = true
-        for (i in 0 until childCount) {
-            val page = getChildAt(i)
-            val cache = shouldCachePage(i)
-            if (cache && isHardwareAccelerated && abs(i * width - scrollX) <= width * 2) page.setLayerType(View.LAYER_TYPE_HARDWARE, null)
-            else page.setLayerType(View.LAYER_TYPE_NONE, null)
-        }
+        // No per-page hardware layers: allocating a full-screen texture at the
+        // first touch and tearing it down at settle was the visible hitch at
+        // both ends of a page transition. The pages hold plain views.
     }
 
     private fun finishMotion() {
         val wasMoving = isMoving
         isMoving = false
-        for (i in 0 until childCount) getChildAt(i).setLayerType(View.LAYER_TYPE_NONE, null)
         if (wasMoving) onSettled()
     }
 

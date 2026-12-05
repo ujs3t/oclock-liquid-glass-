@@ -18,7 +18,7 @@ import kotlin.math.*
  * prepared soft backdrop keeps scrolling and resizing on the RenderThread.
  */
 internal open class HomeGlassFrame(context: Context, private val backdrop: LiquidGlassShaders.BackdropState,
-    @Suppress("UNUSED_PARAMETER") perf: PerfMonitor, private val shell: View, private val radiusDp: Float = 26f,
+    @Suppress("UNUSED_PARAMETER") perf: PerfMonitor, protected val shell: View, private val radiusDp: Float = 26f,
     private val opticalPower: Float = 1f) : FrameLayout(context) {
     private val shader by lazy { if(Build.VERSION.SDK_INT>=33) RuntimeShader(HOME_GLASS) else null }
     private val loc=IntArray(2); private val root=IntArray(2)
@@ -30,7 +30,7 @@ internal open class HomeGlassFrame(context: Context, private val backdrop: Liqui
     // The wallpaper sample is baked into this view's display list, so the lens
     // must know the exact window rectangle and accumulated scale it is part of.
     private val gm=Matrix(); private val stepM=Matrix(); private val gv=FloatArray(9)
-    private var gx=0f; private var gy=0f; private var gsx=1f; private var gsy=1f
+    protected var gx=0f; protected var gy=0f; protected var gsx=1f; protected var gsy=1f
     private var observer: android.view.ViewTreeObserver?=null
     private val transformWatch=android.view.ViewTreeObserver.OnPreDrawListener {
         // Dragging a folder, paging, the folder spring and the widget resize all
@@ -39,7 +39,7 @@ internal open class HomeGlassFrame(context: Context, private val backdrop: Liqui
         if(width>0 && height>0 && transformChanged()) invalidate()
         true
     }
-    private fun readTransform() {
+    protected fun readTransform() {
         getLocationInWindow(loc); shell.getLocationInWindow(root)
         gx=(loc[0]-root[0]).toFloat(); gy=(loc[1]-root[1]).toFloat()
         // Accumulated scale from every ancestor (springs, pager, folder window).
@@ -106,10 +106,12 @@ internal open class HomeGlassFrame(context: Context, private val backdrop: Liqui
             paint.shader=material; canvas.drawRect(rect,paint); paint.shader=null
         } else lens.draw(canvas,x,y,sx,sy)
     }
+    /** The crystal variant owns its own inner rim inside the shader. */
+    protected open val drawsInnerLightSheet: Boolean get()=true
     override fun dispatchDraw(canvas: Canvas) {
         super.dispatchDraw(canvas)
         // Soft, directional INSIDE light with transparent outermost edge. No closed outline.
-        innerLight?.let { canvas.drawBitmap(it,null,rect,paint) }
+        if(drawsInnerLightSheet) innerLight?.let { canvas.drawBitmap(it,null,rect,paint) }
     }
     companion object {
         private const val HOME_GLASS="""
@@ -178,6 +180,58 @@ internal open class HomeGlassFrame(context: Context, private val backdrop: Liqui
                 return half4(color*aa,aa);
             }
         """
+    }
+}
+
+/**
+ * Folder (and sheet) crystal that is byte-for-byte the lock-screen shortcut
+ * recipe: the same [LiquidGlassCardHelper] configuration used by
+ * `ShortcutCircleButton` for the camera and torch buttons — bezel 11.5dp,
+ * thickness 17.5dp, ior 1.52, crystal mode, the ShortcutInnerLight profile
+ * (0.96 / 0.3 / 76° / fade 1) and crystalBlur 0.22 — only the outline is a
+ * rounded rectangle instead of a disc.
+ *
+ * The lens is drawn at its unscaled size and the ancestor scale expands it back
+ * to the on-screen rectangle, so a springing or dragging window still refracts
+ * the wallpaper that is physically behind it.
+ */
+internal class HomeShortcutGlassFrame(context: Context, backdrop: LiquidGlassShaders.BackdropState,
+    perf: PerfMonitor, shell: View, radiusDp: Float = 30f) :
+    HomeGlassFrame(context, backdrop, perf, shell, radiusDp) {
+    private val dens=resources.displayMetrics.density
+    private val crystalRadius=radiusDp*dens
+    private val helper=LiquidGlassCardHelper(
+        backdrop = backdrop,
+        perf = perf,
+        radiusDp = radiusDp,
+        bezelDp = 11.5f,
+        thickDp = 17.5f,
+        ior = 1.52f,
+        shadowInt = 0f,
+        innerShadow = 0f,
+        useBlurredBackdrop = false,
+        crystalGlassMode = true,
+        clockInnerOp = ShortcutInnerLight.OPACITY,
+        clockInnerThick = ShortcutInnerLight.THICKNESS,
+        clockInnerAngleDeg = ShortcutInnerLight.ANGLE,
+        clockInnerFade = ShortcutInnerLight.FADE,
+        clockInnerColor = Color.WHITE,
+        crystalBlur = .22f
+    )
+    private val rootLoc=IntArray(2)
+    override val drawsInnerLightSheet: Boolean get()=false
+    override fun onDraw(canvas: Canvas) {
+        if(width<=1 || height<=1) return
+        shell.getLocationInWindow(rootLoc)
+        readTransform()
+        val sx=if(gsx>.02f) gsx else 1f
+        val sy=if(gsy>.02f) gsy else 1f
+        helper.drawRect(this,canvas,
+            glassBgColor=0x0affffff,
+            localLeft=0f,localTop=0f,
+            localW=width/sx,localH=height/sy,
+            radiusPx=crystalRadius/min(sx,sy),
+            originX=gx-rootLoc[0],originY=gy-rootLoc[1])
     }
 }
 

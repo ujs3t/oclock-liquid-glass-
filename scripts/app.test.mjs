@@ -1074,7 +1074,10 @@ test('home optics use a single sharp sample and soft directional inner light wit
   const repository = readFileSync(root+'LauncherRepository.kt','utf8');
   const main = readFileSync(root+'MainActivity.kt','utf8');
   assert.ok(glass.includes('float2 basePos=origin+p*scl-n*disp*edge+(p-h)*0.045*(1.0-edge)'));
-  assert.ok(!glass.includes('LiquidGlassCardHelper'));
+  // The launcher lens stays a direct one-sample shader; only the crystal folder
+  // surface (the lock-screen camera/torch recipe) goes through the card helper.
+  assert.equal((glass.match(/LiquidGlassCardHelper\(/g) || []).length, 1);
+  assert.ok(glass.includes('class HomeShortcutGlassFrame'));
   assert.ok(glass.includes('HomeInnerLight'));
   assert.ok(!glass.includes('Paint.Style.STROKE'));
   const pager=readFileSync(root+'HomeWorkspacePager.kt','utf8');
@@ -1082,7 +1085,9 @@ test('home optics use a single sharp sample and soft directional inner light wit
   assert.ok(pager.includes('override fun onScrollChanged'));
   assert.ok(pager.includes('onScrolled()'));
   assert.ok(pager.includes('shouldCachePage'));
-  assert.ok(pager.includes('LAYER_TYPE_HARDWARE') && pager.includes('onSettled()'));
+  // Page transitions must not allocate/tear down full-screen hardware layers.
+  assert.ok(!pager.includes('LAYER_TYPE_HARDWARE'));
+  assert.ok(pager.includes('onSettled()'));
   assert.ok(home.includes('HomeEditSession') && home.includes('HomeEditItemView'));
   assert.ok(!home.includes('setUpdateListener { refreshMaterial'));
   assert.ok(!home.includes('حجم ٢ × ٢'));
@@ -1190,7 +1195,7 @@ test('spring resizing reserves space without page overflow and exposes glass fol
   const lock=readFileSync(root+'LiquidGlassViews.kt','utf8');
   const controller=readFileSync(root+'LauncherController.kt','utf8');
   assert.match(spring,/Choreographer.FrameCallback/);
-  assert.match(spring,/vx\+=\(\(tw-w\)\*520f-vx\*28f\)/);
+  assert.match(spring,/vx\+=\(\(tw-w\)\*400f-vx\*35f\)/);
   assert.match(home,/resizeSpring\?\.target\(w,h\)/);
   assert.match(edit,/reserve\(anchor.spanX/);
   assert.doesNotMatch(edit,/out.add\(item/);
@@ -1274,13 +1279,32 @@ test('Arabic launcher polish keeps shared optics, elastic resize and stable page
   assert.ok(glass.includes('cornerGain=.55f+.45f*corner'));
   assert.ok(glass.includes('exponential decay'));
   // Resize remains continuous: finger-following spring, elastic release, reserved grid cells.
-  assert.ok(spring.includes('vx+=((tw-w)*520f-vx*28f)*step'));
-  assert.ok(spring.includes('vx+=((tw-w)*300f-vx*25f)*step'));
+  assert.ok(spring.includes('vx+=((tw-w)*400f-vx*35f)*step'));
+  assert.ok(spring.includes('vx+=((tw-w)*231f-vx*24f)*step'));
   assert.ok(spring.includes('presentedW'));
   assert.ok(!spring.includes('coerceIn(.05f,1f)'));
   assert.ok(home.includes('fun rubber(raw:Float'));
   assert.ok(home.includes('applyEditLayout(result)'));
   // Page jumps/overlaps are guarded by stable page ownership and deferred drops.
+  // Pages are never torn down on a page change: no blink, no hitch at the start of a swipe.
+  assert.ok(!home.includes('page.removeAllViews()'));
+  assert.ok(home.includes('schedulePrebuild'));
+  assert.ok(home.includes('never delete its icon'));
+  // Folder window: the lock screen's crystal recipe plus one Control Center progress spring.
+  assert.ok(glass.includes('class HomeShortcutGlassFrame'));
+  assert.ok(glass.includes('clockInnerOp = ShortcutInnerLight.OPACITY'));
+  assert.ok(glass.includes('crystalGlassMode = true'));
+  assert.ok(glass.includes('bezelDp = 11.5f'));
+  assert.ok(glass.includes('thickDp = 17.5f'));
+  assert.ok(glass.includes('ior = 1.52f'));
+  assert.ok(home.includes('HomeShortcutGlassFrame(context,backdrop,perf,shell,30f)'));
+  assert.ok(home.includes('class FolderProgressSpring'));
+  assert.ok(home.includes('omega=if(opening) 15.2f else 17.6f'));
+  assert.ok(!home.includes('springFolderTo'));
+  // Neighbour icons settle on the Control Center spring, not a fixed-duration slide.
+  const reflow=readFileSync(root+'HomeReflowMotion.kt','utf8');
+  assert.ok(reflow.includes('val omega=15.2f'));
+  assert.ok(!reflow.includes('ValueAnimator'));
   // The lens re-records at the live screen rectangle instead of stretching a stale frame.
   assert.ok(glass.includes('uniform float2 scl'));
   assert.ok(glass.includes('float2 basePos=origin+p*scl'));
