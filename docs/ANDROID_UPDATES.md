@@ -380,3 +380,46 @@ use the requested layout dimensions even when UP precedes the next layout frame.
 - Coverage: monotonic dwell timing/reset, transactional creation/add-to-folder/rollback, target placement, preview tile reconciliation, commit opening folder contents, in-place persisted appearance selection, area-sampled edge pixels and initial catalog folder membership. Local Node contracts: 33/33. Android tests/lint/build remain CI-verified before delivery; no physical-device FPS or pixel-perfect comparison is claimed.
 
 - PR CI uses a clearly labelled disposable test signer because pull-request cache scopes cannot restore the branch-scoped official signing key. PR jobs neither restore nor save the stable signer cache, never read its backup secret in a running step, and never publish update assets. Official push/dispatch builds retain the original stable certificate and strict signer checks. PR validation runs in its own concurrency group so it cannot supersede or block release builds.
+
+## 1.6.0 — the unlock scene is now one physical gesture
+
+The lock → home path used to be a 540ms one-shot `ValueAnimator` that faded a
+pre-scaled launcher in while every icon restarted its own `ViewPropertyAnimator`
+cascade from `alpha = 0`. It could not follow a finger, it could not be reversed
+mid-flight, and its timing had nothing in common with the lock screen springs.
+It is replaced by a single sampled scene.
+
+- `UnlockPhysics.kt` owns the whole mapping: `UnlockSpring` (semi-implicit,
+  two sub-steps, velocity bounded, `atRest` with position *and* velocity epsilons),
+  `UnlockFrame` (13 channels) and `UnlockMotion.sample(progress, reduceMotion)`.
+  0 = the untouched lock screen, 1 = the home at rest. Every channel is monotonic,
+  so no drag position can produce a pop.
+- The gesture is live: with no PIN the lock chrome, wallpaper and home follow the
+  finger through `UnlockTransitionDriver.preview`, and `release` hands the
+  platform velocity to the spring (`kick`) after deciding commit through
+  progress, flick speed (`520dp/s`) or distance (`120dp`). A reversed swipe
+  rewinds the same scene because it is the same curve read backwards.
+- Geometry now reads like an iOS card: the home emerges at 90.2% inside a 46dp
+  rounded outline (`ViewOutlineProvider` + `clipToOutline`, disabled at rest),
+  30dp low, and expands to full bleed while the wallpaper pushes in 3.5%
+  (never below 1.0 — it is a `CENTER_CROP` surface), the clock lifts 30dp and
+  dissolves to 91% scale, and the topline/music card/notification deck/bottom
+  chrome leave on their own faster curve. A 18%-max optical dim inside the card
+  keeps the wallpaper from flashing through the icons.
+- The home cascade is no longer per-view `ViewPropertyAnimator` timing.
+  `HomeEntrance` exposes one under-damped step response (≈2% overshoot), distance
+  weights from the actual finger position, and a deliberate `PREVIEW_LIMIT` of
+  0.94 so the drag only pre-reveals while the settle spring owns the last stretch.
+  `LauncherHomeView.setUnlockReveal` applies the preview every frame during the
+  gesture, `playEntrance` continues from those exact transforms, and an item is
+  never reset to full opacity in between (that reset was the one-frame flash).
+- Paging shares the same integrator: `HomeWorkspacePager` snaps with momentum,
+  can be caught mid-snap, rubber-bands at both edges, and adds a small parallax
+  depth to neighbouring pages while scrolling.
+- `ANIMATOR_DURATION_SCALE == 0` keeps the cross-dissolve but drops the geometric
+  expansion, so reduced motion never becomes a hard cut.
+- Coverage: `UnlockPhysicsTest` (endpoints, monotonic channels, reduced motion,
+  commit rules, spring settling/handoff/frame-rate independence/finite bounds)
+  and `HomeEntranceTest` (curve shape and bounded overshoot, radial delay
+  ordering, symmetry, preview always below the settle). Node source contracts:
+  38/38. Kotlin unit tests, lint and APK build remain CI-verified.

@@ -117,7 +117,6 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
     private val tools = LinearLayout(context)
     private val searchButton: TextView
     private var lastLayout: List<HomeItem>? = null
-    private var revealPending = false
     private var searchOverlay: FrameLayout? = null
     private var refreshSearch: (() -> Unit)? = null
     private val pullSearch = HomeSearchPullView(context,backdrop,perf,shell)
@@ -267,28 +266,172 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             }
         }
     }
-    private val reveal=Runnable {
-        if(active) {
-            val page=pager.getChildAt(pager.currentPage) as? ViewGroup
-            if(page!=null) for(i in 0 until page.childCount) {
-                val v=page.getChildAt(i); val item=controller.layout.items.find { it.id==v.tag }
-                val row=(item?.cell ?: 0)/4; val col=(item?.cell ?: 0)%4
-                v.animate().cancel(); v.alpha=0f; v.translationY=dp(38+row*3).toFloat(); v.scaleX=.88f; v.scaleY=.88f
-                v.animate().alpha(1f).translationY(0f).scaleX(1f).scaleY(1f)
-                    .withLayer().withEndAction { refreshMaterial(v) }.setStartDelay((35+row*22+col*13).toLong()).setDuration(520L).setInterpolator(OvershootInterpolator(.48f)).start()
-            }
-            dock.alpha=0f; dock.translationY=dp(100).toFloat(); dock.scaleX=.88f; dock.scaleY=.88f
-            dock.animate().alpha(1f).translationY(0f).scaleX(1f).scaleY(1f).withLayer().withEndAction { refreshMaterial(dock) }.setStartDelay(0L).setDuration(640L).setInterpolator(OvershootInterpolator(.55f)).start()
-            dots.alpha=0f; dots.animate().alpha(1f).setStartDelay(230L).setDuration(280L).start()
-            searchButton.alpha=0f; searchButton.animate().alpha(1f).setStartDelay(180L).setDuration(300L).start()
+    // ---- Unlock cascade -----------------------------------------------------
+    // One shared curve (HomeEntrance) drives both the live drag preview and the
+    // settle, so releasing the finger continues the gesture instead of restarting
+    // it. Delays radiate from where the unlock gesture actually happened.
+    private var revealRadiusPx = 0f
+    private var revealCascade = -1f
+    private var revealDockCascade = -1f
+    /** True while the reveal owns item transforms; only then may it restore them. */
+    private var revealApplied = false
+    /** Optical dim of the wallpaper while the home card expands over the lock screen. */
+    private var sceneDim = 0f
+    private var entranceRunning = false
+    private var entranceStartNs = 0L
+    private var entranceItems: List<HomeEntranceItem> = emptyList()
+    private val entranceLoc = IntArray(2)
+    private val revealOutline = object : ViewOutlineProvider() {
+        override fun getOutline(view: View, outline: Outline) {
+            outline.setRoundRect(0, 0, view.width, view.height, revealRadiusPx)
         }
     }
+    /** Wallpaper dimming owned by the unlock scene; fades out as the card settles. */
+    fun setSceneDim(value: Float) {
+        val alpha = value.coerceIn(0f, 0.35f)
+        if (kotlin.math.abs(alpha - sceneDim) < 0.002f) return
+        sceneDim = alpha
+        invalidate()
+    }
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        if (sceneDim > 0.002f) {
+            canvas.drawColor(Color.argb((sceneDim * 255f).roundToInt().coerceIn(0, 255), 0, 0, 0))
+        }
+    }
+    /** The home stage is a rounded card that expands into the full display. */
+    fun setRevealRadius(px: Float) {
+        val radius = px.coerceAtLeast(0f)
+        if (kotlin.math.abs(radius - revealRadiusPx) < 0.25f) return
+        revealRadiusPx = radius
+        if (radius <= 0.5f) {
+            if (clipToOutline) { clipToOutline = false; outlineProvider = ViewOutlineProvider.BACKGROUND }
+        } else {
+            outlineProvider = revealOutline
+            if (!clipToOutline) clipToOutline = true
+            invalidateOutline()
+        }
+    }
+    private fun cascadeSpanX(): Float = width.coerceAtLeast(1).toFloat()
+    private fun cascadeSpanY(): Float = height.coerceAtLeast(1).toFloat()
+    private fun cascadeWeight(v: View, originX: Float, originY: Float): Float {
+        v.getLocationOnScreen(entranceLoc)
+        val cx = entranceLoc[0] + v.width * 0.5f
+        val cy = entranceLoc[1] + v.height * 0.5f
+        // Screen origin goes into the same space as the view centres.
+        val originInSpace = if (originX < 0f || originY < 0f) Pair(-1f, -1f) else Pair(originX, originY)
+        return HomeEntrance.weight(cx, cy, originInSpace.first, originInSpace.second, cascadeSpanX(), cascadeSpanY())
+    }
+    /**
+     * Live reveal while the lock screen is still moving. Deliberately stops at
+     * HomeEntrance.PREVIEW_LIMIT so the settle spring owns the final stretch.
+     */
+    fun setUnlockReveal(iconCascade: Float, dockCascade: Float, originScreenX: Float, originScreenY: Float) {
+        if (entranceRunning) return
+        if (kotlin.math.abs(iconCascade - revealCascade) < 0.0015f &&
+            kotlin.math.abs(dockCascade - revealDockCascade) < 0.0015f) return
+        revealCascade = iconCascade
+        revealDockCascade = dockCascade
+        if (iconCascade >= 0.999f && dockCascade >= 0.999f) {
+            // Never fight a drag, a resize or the edit session for item ownership.
+            if (revealApplied && dragId == null && resizeSession == null && !editing) restoreHomeRestState()
+            revealApplied = false
+            return
+        }
+        revealApplied = true
+        for (v in workspaceItems()) {
+            val local = HomeEntrance.previewLocal(iconCascade, cascadeWeight(v, originScreenX, originScreenY))
+            v.alpha = HomeEntrance.previewAlpha(local)
+            val scale = HomeEntrance.previewScale(local)
+            v.scaleX = scale; v.scaleY = scale
+            v.translationY = HomeEntrance.previewLiftDp(local) * d
+        }
+        val dockLocal = HomeEntrance.previewLocal(dockCascade, 1f)
+        dock.alpha = HomeEntrance.previewAlpha(dockLocal)
+        dock.translationY = HomeEntrance.previewLiftDp(dockLocal) * d
+        dock.scaleX = HomeEntrance.previewScale(dockLocal); dock.scaleY = dock.scaleX
+        dots.alpha = HomeEntrance.previewAlpha(HomeEntrance.previewLocal(dockCascade, 0.85f))
+        searchButton.alpha = HomeEntrance.previewAlpha(HomeEntrance.previewLocal(dockCascade, 0.7f))
+    }
+    /** The settle: continues from whatever the drag preview left on screen. */
+    fun playEntrance(originScreenX: Float, originScreenY: Float) {
+        stopEntranceLoop()
+        if (!active) return
+        val items = ArrayList<HomeEntranceItem>(workspaceItems().size + 3)
+        for (v in workspaceItems()) {
+            items.add(HomeEntranceItem(v, cascadeWeight(v, originScreenX, originScreenY), v.alpha, v.scaleX, v.translationY))
+        }
+        items.add(HomeEntranceItem(dock, 1f, dock.alpha, dock.scaleX, dock.translationY))
+        items.add(HomeEntranceItem(dots, 0.85f, dots.alpha, dots.scaleX, 0f))
+        items.add(HomeEntranceItem(searchButton, 0.7f, searchButton.alpha, searchButton.scaleX, 0f))
+        entranceItems = items
+        entranceStartNs = 0L
+        entranceRunning = true
+        revealCascade = 1f; revealDockCascade = 1f
+        Choreographer.getInstance().postFrameCallback(entranceCallback)
+    }
+    fun cancelEntrance() {
+        stopEntranceLoop()
+        restoreHomeRestState()
+    }
+    private fun stopEntranceLoop() {
+        entranceRunning = false
+        entranceStartNs = 0L
+        entranceItems = emptyList()
+        Choreographer.getInstance().removeFrameCallback(entranceCallback)
+    }
+    private fun restoreHomeRestState() {
+        revealCascade = 1f; revealDockCascade = 1f
+        revealApplied = false
+        for (v in workspaceItems() + listOf(dock, dots, searchButton)) {
+            v.animate().cancel()
+            v.alpha = 1f
+            v.translationX = 0f; v.translationY = 0f
+            v.scaleX = 1f; v.scaleY = 1f
+        }
+    }
+    private val entranceCallback = object : Choreographer.FrameCallback {
+        override fun doFrame(frameTimeNanos: Long) {
+            if (!entranceRunning) return
+            if (entranceStartNs == 0L) entranceStartNs = frameTimeNanos
+            val elapsedMs = (frameTimeNanos - entranceStartNs) / 1_000_000f
+            var finished = true
+            for (item in entranceItems) {
+                val t = HomeEntrance.progress(elapsedMs, item.weight)
+                if (t < 1f) finished = false
+                applyEntranceStep(item, t)
+            }
+            if (finished) {
+                revealCascade = 1f; revealDockCascade = 1f
+                entranceItems.forEach { refreshMaterial(it.view) }
+                stopEntranceLoop()
+                refreshMaterial(pager); refreshMaterial(dock)
+                return
+            }
+            Choreographer.getInstance().postFrameCallback(this)
+        }
+    }
+    private fun applyEntranceStep(item: HomeEntranceItem, t: Float) {
+        val eased = HomeEntrance.ease(t)
+        val fade = HomeEntrance.alpha(t)
+        item.view.alpha = (item.startAlpha + (1f - item.startAlpha) * fade).coerceIn(0f, 1f)
+        val scale = item.startScale + (1f - item.startScale) * eased
+        item.view.scaleX = scale; item.view.scaleY = scale
+        item.view.translationY = item.startLift * (1f - eased)
+    }
     fun revealFromUnlock() {
-        cancelReveal()
-        if(width>0 && pager.width>0) post(reveal) else revealPending=true
+        // The state change arms the cascade; MainActivity plays it when the unlock
+        // spring lands, so the drag, the release and the cascade are one gesture.
+        // Item transforms are NOT reset here: the lock scene still owns them and any
+        // reset would flash every icon opaque for one frame.
+        stopEntranceLoop()
+        revealCascade = -1f
+        revealDockCascade = -1f
     }
     private fun cancelReveal() {
-        revealPending=false; removeCallbacks(reveal)
+        stopEntranceLoop()
+        revealCascade = -1f; revealDockCascade = -1f
+        revealApplied = false
         for(v in workspaceItems()+listOf(dock,dots,searchButton)) {
             v.animate().cancel(); v.animate().setStartDelay(0L).setUpdateListener(null); v.setLayerType(View.LAYER_TYPE_NONE,null); v.alpha=1f; v.translationX=0f; v.translationY=0f; v.scaleX=1f; v.scaleY=1f
         }
@@ -1493,7 +1636,6 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         layoutCells(); searchOverlay?.layout(0,0,width,height)
         reflowMotion.afterLayout(); resizeSpring?.apply()
         glassOverlay?.layout(0,0,width,height)
-        if(revealPending) { revealPending=false; post(reveal) }
         if(prewarmed) prewarmTree(this)
     }
     override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
@@ -1564,3 +1706,12 @@ internal fun folderOpenTransform(
         (anchorCx-restX).coerceIn(0f,panelWidth), (anchorCy-restY).coerceIn(0f,panelHeight)
     )
 }
+
+/** Immutable per-view start state captured when the settle begins. */
+internal data class HomeEntranceItem(
+    val view: View,
+    val weight: Float,
+    val startAlpha: Float,
+    val startScale: Float,
+    val startLift: Float
+)

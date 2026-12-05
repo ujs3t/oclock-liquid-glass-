@@ -1088,7 +1088,8 @@ test('home optics use a single sharp sample and soft directional inner light wit
   assert.ok(!home.includes('حجم ٢ × ٢'));
   assert.ok(!glass.includes('blurredBitmap') && !glass.includes('BlurMaskFilter'));
   assert.ok(home.includes('fun revealFromUnlock()'));
-  assert.ok(home.includes('dock.translationY=dp(100)'));
+  assert.ok(home.includes('fun playEntrance('));
+  assert.ok(home.includes('fun setUnlockReveal('));
   assert.ok(home.includes('if (lastLayout==snapshot'));
   assert.ok(!home.includes('HomeAppLaunchView'));
   assert.ok(repository.includes('home_glyphs_v7') && repository.includes('cachedCatalog()'));
@@ -1098,6 +1099,48 @@ test('home optics use a single sharp sample and soft directional inner light wit
   assert.ok(controller.includes('activity.startActivity(intent)'));
   assert.ok(main.includes('homeView.revealFromUnlock()'));
   assert.ok(main.includes('homeController.showIntroduction()'));
+});
+
+test('unlock to home is one interruptible spring shared by drag, release and settle', () => {
+  const root = 'android/app/src/main/java/com/oclock/liquidglass/';
+  const main = readFileSync(root+'MainActivity.kt','utf8');
+  const home = readFileSync(root+'LauncherHomeView.kt','utf8');
+  const pager = readFileSync(root+'HomeWorkspacePager.kt','utf8');
+  const physics = readFileSync(root+'UnlockPhysics.kt','utf8');
+  const driver = readFileSync(root+'UnlockTransitionDriver.kt','utf8');
+
+  // The old one-shot ValueAnimator unlock is gone; one spring owns the whole scene.
+  assert.ok(!main.includes('unlockAnim'));
+  assert.ok(main.includes('private val unlockDriver = UnlockTransitionDriver('));
+  assert.ok(main.includes('unlockDriver.preview(progress)'));
+  assert.ok(main.includes('unlockDriver.release(velocity, distance, resources.displayMetrics.density)'));
+  assert.ok(main.includes('unlockDriver.animateTo(if (unlocked) 1f else 0f)'));
+  assert.ok(main.includes('homeView.playEntrance(unlockOriginX, unlockOriginY)'));
+  assert.ok(main.includes('homeView.setRevealRadius(frame.homeRadiusDp * dens)'));
+  assert.ok(main.includes('homeView.setSceneDim(frame.dim)'));
+  assert.ok(main.includes('homeView.setUnlockReveal(frame.iconCascade, frame.dockCascade, unlockOriginX, unlockOriginY)'));
+
+  // Physics is pure and unit-tested, not tuned on a device.
+  assert.ok(physics.includes('internal class UnlockSpring'));
+  assert.ok(physics.includes('internal object UnlockMotion'));
+  assert.ok(physics.includes('internal object HomeEntrance'));
+  assert.ok(physics.includes('COMMIT_PROGRESS'));
+  assert.ok(driver.includes('Choreographer.FrameCallback'));
+  assert.ok(driver.includes('spring.kick(') && driver.includes('spring.adopt('));
+  assert.ok(!main.includes('PathInterpolator(0.18f, 0.92f, 0.26f, 1f)'));
+
+  // The home settles from the drag, not from a fresh zero state.
+  assert.ok(home.includes('HomeEntrance.previewLocal('));
+  assert.ok(home.includes('HomeEntrance.progress(elapsedMs, item.weight)'));
+  assert.ok(!home.includes('.withLayer().withEndAction { refreshMaterial(v) }'));
+  assert.ok(home.includes('ViewOutlineProvider.BACKGROUND'));
+  assert.ok(home.includes('override fun onDraw(canvas: Canvas)'));
+
+  // Paging uses the same spring and gains iOS-style edge resistance + depth.
+  assert.ok(pager.includes('UnlockSpring('));
+  assert.ok(pager.includes('rubberBand('));
+  assert.ok(pager.includes('applyParallax()'));
+  assert.ok(pager.includes('override fun onScrollChanged'));
 });
 
 test('home materials keep app and widget tiles matte while dock, folders and sheets use glass', () => {
