@@ -1,0 +1,3534 @@
+package com.oclock.liquidglass
+
+import android.annotation.SuppressLint
+import android.app.AlertDialog
+import android.appwidget.AppWidgetHostView
+import android.content.ClipData
+import android.content.Context
+import android.graphics.*
+import android.os.Bundle
+import android.text.Editable
+import android.text.TextWatcher
+import android.view.*
+import android.view.animation.OvershootInterpolator
+import android.view.inputmethod.InputMethodManager
+import android.widget.*
+import androidx.dynamicanimation.animation.DynamicAnimation
+import androidx.dynamicanimation.animation.FloatPropertyCompat
+import androidx.dynamicanimation.animation.SpringAnimation
+import androidx.dynamicanimation.animation.SpringForce
+import java.util.Locale
+import kotlin.math.roundToInt
+
+/** Native home workspace, not a mock grid: real apps, persistent drops and real AppWidgetHost children. */
+internal class LauncherHomeView(context: Context, private val controller: LauncherController,
+    private val backdrop: LiquidGlassShaders.BackdropState, private val perf: PerfMonitor, private val shell: View,
+    private val customize: () -> Unit, private val lock: () -> Unit, private val music: () -> Pair<String, Boolean>,
+    private val toggleMusic: () -> Unit, private val notify: (String) -> Unit) : FrameLayout(context) {
+    private val d = resources.displayMetrics.density
+    private fun dp(n: Int) = (n * d).roundToInt()
+    private var topSafe = 0; private var bottomSafe = 0; private var ink = Color.WHITE
+    private var editing = false; private var active = false; private var dragId: String? = null
+    private var resizeSession: HomeEditSession? = null
+    private val reflowMotion=HomeReflowMotion()
+    /** Dedicated rubbery spring with velocity-coupled jelly stretch for the drag target-slot ghost. */
+    private val dragGhostMotion=HomeReflowMotion(omega=12.6f,zeta=.60f,jellyStretch=.14f,maxOvershoot=1.14f) {
+        refreshMaterial(it)
+        (it.parent as? View)?.invalidate()
+    }
+    private var resizeSpring: HomeResizeSpring?=null
+    private var resizeDelta=0f to 0f
+    private var resizeBlocked=false
+    private var resizeBlockedSeq=0
+    private var resizeEngaged=false
+    private var lastBlurFraction=0f
+    private var pendingResizeCommit: List<HomeItem>?=null
+    private var glassOverlay: FrameLayout?=null
+    private var appearanceRefresh: (() -> Unit)?=null
+    private var dragSession: HomeDragSession?=null
+    private var dragCommitted=false
+    private var dragMovedFromOrigin=false
+    private var dragOriginSlot: Pair<Int,Int>?=null
+    private var dragGrabOffset: Pair<Float,Float>?=null
+    private var hoveredFolderTargetId: String?=null
+    /** Holds (folderId, appKey) hidden until its flying drop icon arrives in the 2x2 grid. */
+    private var pendingAbsorbSlot: Pair<String,String>?=null
+    private val activeDropSprings=mutableListOf<SpringAnimation>()
+    private val activeMenuSprings=mutableListOf<SpringAnimation>()
+    /** Guards against phantom folder open/pull gestures immediately after moving a folder. */
+    private var lastDraggedItemId: String?=null
+    private var lastDragEndedAtMs: Long=0L
+    private fun wasJustDragged(id: String): Boolean =
+        lastDraggedItemId==id && (android.os.SystemClock.uptimeMillis()-lastDragEndedAtMs) in 0L..180L
+    private fun cancelMenuSprings() {
+        if(activeMenuSprings.isEmpty()) return
+        val copy=activeMenuSprings.toList()
+        activeMenuSprings.clear()
+        copy.forEach { it.cancel() }
+    }
+    private fun hideSoftKeyboard(target: View? = null) {
+        val imm=context.getSystemService(Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager ?: return
+        val token=(target ?: glassOverlay ?: this).windowToken ?: return
+        imm.hideSoftInputFromWindow(token,0)
+    }
+    private val folderDwell=HomeFolderDwell()
+    private var hoverCell:Pair<Int,Int>?=null
+    private fun liveItem(fallback: HomeItem): HomeItem =
+        controller.layout.items.firstOrNull { it.id==fallback.id } ?: fallback
+    private fun titleShadowColor(color: Int): Int {
+        val lum=0.2126f*Color.red(color)+0.7152f*Color.green(color)+0.0722f*Color.blue(color)
+        return if(lum<72f) 0x88ffffff.toInt() else 0xb8000000.toInt()
+    }
+    private fun cancelDropSprings() {
+        if(activeDropSprings.isEmpty()) return
+        val copy=activeDropSprings.toList()
+        activeDropSprings.clear()
+        copy.forEach { it.cancel() }
+    }
+    private val folderHover=Runnable {
+        val session=dragSession
+        val point=lastDragPoint
+        if(session!=null && point!=null && active && !pager.isMoving && folderDwell.ready(android.os.SystemClock.uptimeMillis())) {
+            val target=dropTarget(session.draggedItem,point.first,point.second)
+            val candidate=session.folderCandidate(target.first,target.second)
+            if(candidate!=null && candidate.id==folderDwell.targetId && inFolderCenter(target,point.first,point.second,candidate.kind=="folder")) {
+                setFolderDropTarget(null)
+                val addedKey=session.draggedItem.target
+                val wasExisting=candidate.kind=="folder"
+                if(wasExisting) pendingAbsorbSlot=candidate.id to addedKey
+                session.previewFolder(candidate.id,"folder:${java.util.UUID.randomUUID()}")?.let { result ->
+                    applyEditLayout(result)
+                    pendingAbsorbSlot=null
+                    workspaceItems().firstOrNull { it.tag==session.groupedFolderId }?.let { view ->
+                        val itemView=view as? HomeEditItemView
+                        if(itemView!=null) itemView.playFolderAbsorbBounce()
+                        else {
+                            view.scaleX=.84f; view.scaleY=.84f; view.alpha=.75f
+                            view.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(320L).setInterpolator(OvershootInterpolator(1.85f)).start()
+                        }
+                        if(wasExisting && view is ViewGroup) {
+                            val folder=controller.layout.items.firstOrNull { it.id==session.groupedFolderId }
+                            val slot=folder?.target?.split('\n')?.filter { it.isNotBlank() }?.indexOf(addedKey) ?: -1
+                            if(slot in 0..3) animateFolderMiniSlotIn(view,slot,40L)
+                        }
+                    }
+                    performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                } ?: run { pendingAbsorbSlot=null }
+            }
+        }
+    }
+    private val reorderHover=Runnable {
+        val session=dragSession; val point=lastDragPoint
+        if(session!=null && point!=null && !pager.isMoving && session.groupedFolderId==null && folderDwell.targetId==null) {
+            val target=dropTarget(session.draggedItem,point.first,point.second)
+            if(target==hoverCell) session.preview(target.first,target.second)?.let { applyEditLayout(it) }
+        }
+    }
+    private var lastDragPoint: Pair<Float,Float>?=null
+    private var queuedDrop: Pair<Float,Float>?=null
+    private var queuedDragEnd: Boolean?=null
+    private var edgeDirection = 0
+    private val settled = Runnable {
+        if(!pager.isMoving && resizeSession==null) {
+            // A drop during an edge-scroll page transition belongs to the page the
+            // user actually saw, not to a half-finished pager target.
+            queuedDrop?.let { queuedDrop=null; previewDrag(it.first,it.second,true) }
+            populateVisiblePages()
+            lastDragPoint?.let { if(dragSession!=null && queuedDragEnd==null) previewDrag(it.first,it.second) }
+            refreshGlass()
+            refreshLiveGlass()
+            queuedDragEnd?.let { queuedDragEnd=null; finishDrag(it) }
+        }
+    }
+    private val pager = HomeWorkspacePager(context) { updateDots(); populateVisiblePages() }
+    private var prewarmed=false
+    private var prewarmPending=false
+    /** Build cached lens geometry and shader programs before the unlock reveal. */
+    fun prepareUnlockReveal() {
+        if(prewarmed) return
+        if(width<=0 || pager.width<=0) {
+            if(!prewarmPending) {
+                prewarmPending=true
+                post { prewarmPending=false; prepareUnlockReveal() }
+            }
+            return
+        }
+        prewarmed=true
+        prewarmTree(this)
+        refreshMaterial(pager)
+        refreshMaterial(dock)
+    }
+    private fun prewarmTree(view: View) {
+        if(view is HomeGlassFrame) view.prewarm()
+        if(view is HomeSurfaceFrame) view.prewarm()
+        if(view is ViewGroup) for(i in 0 until view.childCount) prewarmTree(view.getChildAt(i))
+    }
+    /** Refresh glass against the wallpaper at the current scroll offset. */
+    private fun refreshLiveGlass() {
+        if(!active) return
+        refreshMaterial(pager)
+        refreshMaterial(dock)
+    }
+    // Thicker capsule optics: the dock bends and chromatically splits the
+    // wallpaper behind it instead of reading as a plain translucent strip.
+    private val dock = HomeGlassFrame(context, backdrop, perf, shell, 34f, 1.55f)
+    private val dots = TextView(context)
+    private val tools = LinearLayout(context)
+    private val searchButton: TextView
+    private var lastLayout: List<HomeItem>? = null
+    private var searchOverlay: FrameLayout? = null
+    private var refreshSearch: (() -> Unit)? = null
+    private val pullSearch = HomeSearchPullView(context,backdrop,perf,shell)
+    private val pullGesture = HomePullSearchGesture(ViewConfiguration.get(context).scaledTouchSlop.toFloat(),dp(132).toFloat())
+    private var pullTouchId = MotionEvent.INVALID_POINTER_ID
+    private var pullOwnsTouch = false
+    private val searchMarks=Regex("\\p{Mn}+")
+    private fun searchKey(value:String):String {
+        // Arabic search ignores diacritics/tatweel and unifies alef/ya forms.
+        val normalized=java.text.Normalizer.normalize(value,java.text.Normalizer.Form.NFD)
+            .replace(searchMarks,"").replace("\u0640","")
+            .replace('أ','ا').replace('إ','ا').replace('آ','ا').replace('ٱ','ا')
+            .replace('ى','ي').replace('ؤ','و').replace('ئ','ي')
+        return normalized.trim().lowercase(Locale.ROOT)
+    }
+    private var lastMusic: Pair<String, Boolean>? = null
+    private val edgeScroll = object : Runnable {
+        override fun run() {
+            if (dragId == null || edgeDirection == 0 || !active) return
+            val next = pager.currentPage + edgeDirection
+            if (next in 0 until LauncherLayout.MAX_PAGES) {
+                clearFolderHover(true)
+                ensurePages(maxOf(controller.layout.pageCount, next + 1)); pager.showPage(next)
+            }
+            if(controller.layout.items.find { it.id==dragId }?.kind in listOf("app","folder")) postDelayed(this,850L)
+        }
+    }
+    private val tick = object : Runnable {
+        override fun run() { if (active) { refreshGlass(); postDelayed(this, 30000L) } }
+    }
+    init {
+        isClickable = true; isFocusable = true; clipChildren = false; clipToPadding = false; layoutDirection = LAYOUT_DIRECTION_LTR
+        setWillNotDraw(false)
+        addView(pager)
+        dots.gravity = Gravity.CENTER; dots.textSize = 12f; dots.contentDescription = "صفحات الشاشة الرئيسية"
+        addView(dots)
+        tools.gravity = Gravity.CENTER; tools.orientation = LinearLayout.HORIZONTAL
+        tools.addView(chip("＋") { showAddMenu() })
+        tools.addView(chip("تعديل") { setEditing(!editing) })
+        tools.addView(chip("OClock Home  ⌄") { showHomeMenu() })
+        tools.getChildAt(0).visibility=GONE
+        addView(tools)
+        searchButton = chip("⌕  بحث") { showSearch() }
+        addView(searchButton)
+        dock.clipChildren = false; dock.clipToPadding = false; dock.clipToOutline = false
+        addView(dock)
+        // Top-center pull-down lens; invisible until the deliberate gesture.
+        addView(pullSearch, LayoutParams(dp(150),dp(58)))
+        setOnLongClickListener { showHomeMenu(); true }
+        setOnDragListener { _, event -> handleDrag(event) }
+        pager.onSettled = { removeCallbacks(settled); post(settled) }
+        pager.onScrolled = { refreshLiveGlass(); updateDotsOverscroll(pager.overscrollFraction) }
+        pager.shouldCachePage = { page ->
+            val p=pager.getChildAt(page) as? ViewGroup
+            p==null || (0 until p.childCount).none { i ->
+                val item=controller.layout.items.find { it.id==p.getChildAt(i).tag }
+                item!=null && item.kind in listOf("folder","calendar","clock","battery","year","music","widget")
+            }
+        }
+        controller.onChanged = { if(resizeSession==null) rebuild(); refreshSearch?.invoke(); appearanceRefresh?.invoke() }
+        controller.onChooseWidget={ showProviderGallery() }
+        controller.onIconsChanged = { refreshAppIcons(); refreshSearch?.invoke(); appearanceRefresh?.invoke() }
+        controller.onAppearanceChanged = {
+            finishWidgetResize(false); cancelReveal(); lastLayout=null; rebuild(); refreshSearch?.invoke(); appearanceRefresh?.invoke()
+        }
+        // Prepare persisted page views while the PIN is visible, without showing home.
+        visibility = GONE
+    }
+    private fun chip(value: String, click: () -> Unit): TextView = TextView(context).apply {
+        text = value; textSize = 12f; gravity = Gravity.CENTER; setTextColor(ink)
+        minimumHeight = dp(36); minimumWidth = dp(44); setPadding(dp(13), 0, dp(13), 0)
+        background = android.graphics.drawable.GradientDrawable().apply {
+            cornerRadius = dp(24).toFloat(); orientation=android.graphics.drawable.GradientDrawable.Orientation.TL_BR
+            colors=intArrayOf(0x26ffffff,0x08ffffff,0x16ffffff)
+        }
+        setOnClickListener { click() }
+    }
+    fun applyInsets(top: Int, bottom: Int) { topSafe = top; bottomSafe = bottom; requestLayout() }
+    fun applyInk(color: Int) {
+        if (ink == color) return
+        ink = color; dots.setTextColor(color); searchButton.setTextColor(color)
+        for (i in 0 until tools.childCount) (tools.getChildAt(i) as? TextView)?.setTextColor(color)
+        lastLayout=null; rebuild()
+    }
+    fun setActive(value: Boolean) {
+        if (value == active) return
+        active = value; controller.setVisible(value); removeCallbacks(tick)
+        if (value) { rebuild(); post(tick) }
+        else { closeGlassSheet(); cancelMenuSprings(); cancelPullSearch(); finishDrag(false); finishWidgetResize(false); cancelDropSprings(); pendingAbsorbSlot=null; resizeSpring?.cancel(); resizeSpring=null; reflowMotion.finish(); dragGhostMotion.finish(); cancelReveal(); closeSearch(); removeCallbacks(edgeScroll); edgeDirection = 0; dragId = null; dragMovedFromOrigin = false; dragOriginSlot = null; dragGrabOffset = null; setFolderDropTarget(null); pager.stop() }
+    }
+    fun resetHome() {
+        closeGlassSheet(); cancelPullSearch(); closeSearch(); if (editing) setEditing(false); pager.showPage(0)
+    }
+    fun goHome(): Boolean {
+        val overlay=glassOverlay
+        if(overlay!=null) {
+            val isFolder=(overlay.tag as? String)?.startsWith("folder:")==true
+            closeGlassSheet(animated=isFolder)
+            return true
+        }
+        if (searchOverlay != null) { closeSearch(); return true }
+        if (editing) { setEditing(false); return true }
+        if (pager.currentPage != 0) { pager.showPage(0); return true }
+        return false
+    }
+    /** Mirror the pager's edge overscroll on the page dots so the last page feels alive. */
+    private fun updateDotsOverscroll(fraction: Float) {
+        val f=fraction.coerceIn(-1f,1f)
+        val mag=kotlin.math.abs(f)
+        if(mag<=0.002f) {
+            dots.translationX=0f; dots.scaleX=1f; dots.scaleY=1f; dots.alpha=1f
+        } else {
+            dots.translationX=-dp(14)*f
+            dots.scaleX=1f+0.22f*mag
+            dots.scaleY=1f-0.10f*mag
+            dots.alpha=1f-0.14f*mag
+        }
+    }
+    private fun workspaceItems(): List<View> {
+        val result=mutableListOf<View>()
+        for(p in 0 until pager.childCount) {
+            val page=pager.getChildAt(p) as ViewGroup
+            for(i in 0 until page.childCount) result.add(page.getChildAt(i))
+        }
+        for(i in 0 until dock.childCount) result.add(dock.getChildAt(i))
+        return result
+    }
+    private fun refreshAppIcons() {
+        val apps=controller.apps.associateBy { it.key }
+        val items=controller.layout.items.associateBy { it.id }
+        for(view in workspaceItems()) {
+            val item=items[view.tag] ?: continue
+            val wrapper=view as? ViewGroup ?: continue
+            if(item.kind=="app") {
+                val app=apps[item.target] ?: continue
+                val tile=wrapper.getChildAt(0) as? ViewGroup ?: continue
+                val image=tile.getChildAt(0) as? ImageView ?: continue
+                val glyph=app.iconFor(controller.iconMode)
+                if(image.tag!==glyph) { image.setImageDrawable(glyph.constantState?.newDrawable()?.mutate()); image.tag=glyph }
+                (wrapper.getChildAt(1) as? TextView)?.text=app.label
+                view.contentDescription=app.label+"؛ اضغط مطولًا للنقل"
+            } else if(item.kind=="folder") {
+                updateFolderTileInPlace(wrapper,item,apps)
+            }
+        }
+    }
+    /** Pop-bloom one newly added mini-icon slot inside a folder tile instead of snapping it in. */
+    private fun animateFolderMiniSlotIn(wrapper: ViewGroup, slotIndex: Int, delayMs: Long = 0L) {
+        val tile=wrapper.getChildAt(0) as? ViewGroup ?: return
+        val grid=tile.getChildAt(0) as? GridLayout ?: return
+        val child=grid.getChildAt(slotIndex) ?: return
+        child.animate().cancel()
+        child.alpha=0f; child.scaleX=0.16f; child.scaleY=0.16f
+        child.animate()
+            .alpha(1f).scaleX(1f).scaleY(1f)
+            .setStartDelay(delayMs)
+            .setDuration(290L)
+            .setInterpolator(OvershootInterpolator(2.35f))
+            .withEndAction {
+                child.alpha=1f; child.scaleX=1f; child.scaleY=1f
+                grid.invalidate(); tile.invalidate()
+            }.start()
+    }
+    /** Update a folder tile's 2x2 shadowed mini-icons, tag, and custom label/color in place. */
+    private fun updateFolderTileInPlace(wrapper: ViewGroup, item: HomeItem, appsMap: Map<String, LaunchableApp>? = null) {
+        val tile=wrapper.getChildAt(0) as? ViewGroup ?: return
+        val grid=tile.getChildAt(0) as? GridLayout ?: return
+        tile.tag=item.target
+        val allKeys=item.target.split('\n').filter { it.isNotBlank() }
+        val previewKeys=allKeys.take(4)
+        val shadowStrength=if(controller.iconMode==HomeIconMode.DARK) 0.56f else 0.36f
+        val hideKey=pendingAbsorbSlot?.takeIf { it.first==item.id }?.second
+        if(grid.childCount!=previewKeys.size) {
+            grid.removeAllViews()
+            previewKeys.forEach { _ ->
+                grid.addView(FolderMiniIconView(context,shadowStrength).apply {
+                    scaleType=ImageView.ScaleType.FIT_CENTER
+                    setPadding(dp(2),dp(2),dp(2),dp(2))
+                },GridLayout.LayoutParams().apply { width=dp(24); height=dp(24) })
+            }
+        }
+        for(i in previewKeys.indices) {
+            val image=grid.getChildAt(i) as? ImageView ?: continue
+            (image as? FolderMiniIconView)?.setShadowStrength(shadowStrength)
+            val key=previewKeys[i]
+            val icon=if(appsMap!=null) appsMap[key]?.iconFor(controller.iconMode)
+                else controller.apps.find { it.key==key }?.iconFor(controller.iconMode)
+            if(image.tag!==icon) {
+                image.setImageDrawable(icon?.constantState?.newDrawable()?.mutate())
+                image.tag=icon
+            }
+            if(hideKey!=null && key==hideKey) {
+                image.animate().cancel()
+                image.alpha=0f; image.scaleX=0.16f; image.scaleY=0.16f
+            } else if(image.alpha<0.99f && hideKey==null) {
+                // Keep settled icons crisp if no absorb animation is running.
+                image.alpha=1f; image.scaleX=1f; image.scaleY=1f
+            }
+        }
+        val folderName=if(item.customTitle.isNotBlank()) item.customTitle.trim() else {
+            val firstName=if(appsMap!=null) appsMap[allKeys.firstOrNull()]?.label
+                else controller.apps.find { it.key==allKeys.firstOrNull() }?.label
+            val secondName=if(appsMap!=null) appsMap[allKeys.getOrNull(1)]?.label
+                else controller.apps.find { it.key==allKeys.getOrNull(1) }?.label
+            when {
+                allKeys.size<2 -> "مجلد زجاجي"
+                firstName==null -> "مجلد زجاجي"
+                allKeys.size==2 -> "$firstName و${secondName ?: "تطبيق"}"
+                else -> "$firstName +${allKeys.size-1}"
+            }
+        }
+        val labelColor=if(item.titleColor!=0) item.titleColor else ink
+        (wrapper.getChildAt(1) as? TextView)?.apply {
+            text=folderName
+            setTextColor(labelColor)
+            tag="${item.customTitle}\u0000${item.titleColor}"
+            visibility=if(item.inDock) GONE else VISIBLE
+            setShadowLayer(3*d,0f,d,titleShadowColor(labelColor))
+        }
+        wrapper.contentDescription="$folderName؛ اضغط للفتح أو مطولًا للنقل"
+    }
+    // ---- Unlock cascade -----------------------------------------------------
+    // One shared curve (HomeEntrance) drives both the live drag preview and the
+    // settle, so releasing the finger continues the gesture instead of restarting
+    // it. Delays radiate from where the unlock gesture actually happened.
+    private var revealRadiusPx = 0f
+    private var revealCascade = -1f
+    private var revealDockCascade = -1f
+    /** True while the reveal owns item transforms; only then may it restore them. */
+    private var revealApplied = false
+    /** Optical dim of the wallpaper while the home card expands over the lock screen. */
+    private var sceneDim = 0f
+    private var entranceRunning = false
+    private var entranceStartNs = 0L
+    private var entranceItems: List<HomeEntranceItem> = emptyList()
+    private val entranceLoc = IntArray(2)
+    private val revealOutline = object : ViewOutlineProvider() {
+        override fun getOutline(view: View, outline: Outline) {
+            outline.setRoundRect(0, 0, view.width, view.height, revealRadiusPx)
+        }
+    }
+    /** Wallpaper dimming owned by the unlock scene; fades out as the card settles. */
+    fun setSceneDim(value: Float) {
+        val alpha = value.coerceIn(0f, 0.35f)
+        if (kotlin.math.abs(alpha - sceneDim) < 0.002f) return
+        sceneDim = alpha
+        invalidate()
+    }
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        if (sceneDim > 0.002f) {
+            canvas.drawColor(Color.argb((sceneDim * 255f).roundToInt().coerceIn(0, 255), 0, 0, 0))
+        }
+    }
+    /** The home stage is a rounded card that expands into the full display. */
+    fun setRevealRadius(px: Float) {
+        val radius = px.coerceAtLeast(0f)
+        if (kotlin.math.abs(radius - revealRadiusPx) < 0.25f) return
+        revealRadiusPx = radius
+        if (radius <= 0.5f) {
+            if (clipToOutline) { clipToOutline = false; outlineProvider = ViewOutlineProvider.BACKGROUND }
+        } else {
+            outlineProvider = revealOutline
+            if (!clipToOutline) clipToOutline = true
+            invalidateOutline()
+        }
+    }
+    private fun cascadeSpanX(): Float = width.coerceAtLeast(1).toFloat()
+    private fun cascadeSpanY(): Float = height.coerceAtLeast(1).toFloat()
+    private fun cascadeWeight(v: View, originX: Float, originY: Float): Float {
+        v.getLocationOnScreen(entranceLoc)
+        val cx = entranceLoc[0] + v.width * 0.5f
+        val cy = entranceLoc[1] + v.height * 0.5f
+        // Screen origin goes into the same space as the view centres.
+        val originInSpace = if (originX < 0f || originY < 0f) Pair(-1f, -1f) else Pair(originX, originY)
+        return HomeEntrance.weight(cx, cy, originInSpace.first, originInSpace.second, cascadeSpanX(), cascadeSpanY())
+    }
+    /**
+     * Live reveal while the lock screen is still moving. Deliberately stops at
+     * HomeEntrance.PREVIEW_LIMIT so the settle spring owns the final stretch.
+     */
+    fun setUnlockReveal(iconCascade: Float, dockCascade: Float, originScreenX: Float, originScreenY: Float) {
+        if (entranceRunning) return
+        if (kotlin.math.abs(iconCascade - revealCascade) < 0.0015f &&
+            kotlin.math.abs(dockCascade - revealDockCascade) < 0.0015f) return
+        revealCascade = iconCascade
+        revealDockCascade = dockCascade
+        if (iconCascade >= 0.999f && dockCascade >= 0.999f) {
+            // Never fight a drag, a resize or the edit session for item ownership.
+            if (revealApplied && dragId == null && resizeSession == null && !editing) restoreHomeRestState()
+            revealApplied = false
+            return
+        }
+        revealApplied = true
+        for (v in workspaceItems()) {
+            val local = HomeEntrance.previewLocal(iconCascade, cascadeWeight(v, originScreenX, originScreenY))
+            v.alpha = HomeEntrance.previewAlpha(local)
+            val scale = HomeEntrance.previewScale(local)
+            v.scaleX = scale; v.scaleY = scale
+            v.translationY = HomeEntrance.previewLiftDp(local) * d
+        }
+        val dockLocal = HomeEntrance.previewLocal(dockCascade, 1f)
+        dock.alpha = HomeEntrance.previewAlpha(dockLocal)
+        dock.translationY = HomeEntrance.previewLiftDp(dockLocal) * d
+        dock.scaleX = HomeEntrance.previewScale(dockLocal); dock.scaleY = dock.scaleX
+        dots.alpha = HomeEntrance.previewAlpha(HomeEntrance.previewLocal(dockCascade, 0.85f))
+        searchButton.alpha = HomeEntrance.previewAlpha(HomeEntrance.previewLocal(dockCascade, 0.7f))
+    }
+    /** The settle: continues from whatever the drag preview left on screen. */
+    fun playEntrance(originScreenX: Float, originScreenY: Float) {
+        stopEntranceLoop()
+        if (!active) return
+        val items = ArrayList<HomeEntranceItem>(workspaceItems().size + 3)
+        for (v in workspaceItems()) {
+            items.add(HomeEntranceItem(v, cascadeWeight(v, originScreenX, originScreenY), v.alpha, v.scaleX, v.translationY))
+        }
+        items.add(HomeEntranceItem(dock, 1f, dock.alpha, dock.scaleX, dock.translationY))
+        items.add(HomeEntranceItem(dots, 0.85f, dots.alpha, dots.scaleX, 0f))
+        items.add(HomeEntranceItem(searchButton, 0.7f, searchButton.alpha, searchButton.scaleX, 0f))
+        entranceItems = items
+        entranceStartNs = 0L
+        entranceRunning = true
+        revealCascade = 1f; revealDockCascade = 1f
+        Choreographer.getInstance().postFrameCallback(entranceCallback)
+    }
+    fun cancelEntrance() {
+        stopEntranceLoop()
+        restoreHomeRestState()
+    }
+    private fun stopEntranceLoop() {
+        entranceRunning = false
+        entranceStartNs = 0L
+        entranceItems = emptyList()
+        Choreographer.getInstance().removeFrameCallback(entranceCallback)
+    }
+    private fun restoreHomeRestState() {
+        revealCascade = 1f; revealDockCascade = 1f
+        revealApplied = false
+        for (v in workspaceItems() + listOf(dock, dots, searchButton)) {
+            v.animate().cancel()
+            v.alpha = 1f
+            v.translationX = 0f; v.translationY = 0f
+            v.scaleX = 1f; v.scaleY = 1f
+        }
+    }
+    private val entranceCallback = object : Choreographer.FrameCallback {
+        override fun doFrame(frameTimeNanos: Long) {
+            if (!entranceRunning) return
+            if (entranceStartNs == 0L) entranceStartNs = frameTimeNanos
+            val elapsedMs = (frameTimeNanos - entranceStartNs) / 1_000_000f
+            var finished = true
+            for (item in entranceItems) {
+                val t = HomeEntrance.progress(elapsedMs, item.weight)
+                if (t < 1f) finished = false
+                applyEntranceStep(item, t)
+            }
+            if (finished) {
+                revealCascade = 1f; revealDockCascade = 1f
+                entranceItems.forEach { refreshMaterial(it.view) }
+                stopEntranceLoop()
+                refreshMaterial(pager); refreshMaterial(dock)
+                return
+            }
+            Choreographer.getInstance().postFrameCallback(this)
+        }
+    }
+    private fun applyEntranceStep(item: HomeEntranceItem, t: Float) {
+        val eased = HomeEntrance.ease(t)
+        val fade = HomeEntrance.alpha(t)
+        item.view.alpha = (item.startAlpha + (1f - item.startAlpha) * fade).coerceIn(0f, 1f)
+        val scale = item.startScale + (1f - item.startScale) * eased
+        item.view.scaleX = scale; item.view.scaleY = scale
+        item.view.translationY = item.startLift * (1f - eased)
+    }
+    fun revealFromUnlock() {
+        // The state change arms the cascade; MainActivity plays it when the unlock
+        // spring lands, so the drag, the release and the cascade are one gesture.
+        // Item transforms are NOT reset here: the lock scene still owns them and any
+        // reset would flash every icon opaque for one frame.
+        stopEntranceLoop()
+        revealCascade = -1f
+        revealDockCascade = -1f
+    }
+    private fun cancelReveal() {
+        stopEntranceLoop()
+        revealCascade = -1f; revealDockCascade = -1f
+        revealApplied = false
+        for(v in workspaceItems()+listOf(dock,dots,searchButton)) {
+            v.animate().cancel(); v.animate().setStartDelay(0L).setUpdateListener(null); v.setLayerType(View.LAYER_TYPE_NONE,null); v.alpha=1f; v.translationX=0f; v.translationY=0f; v.scaleX=1f; v.scaleY=1f
+        }
+    }
+    private fun launchApp(key: String) {
+        if(active) controller.launch(key) // Only the phone's own activity transition.
+    }
+    fun refreshMedia() {
+        if (!active) return
+        val state = music()
+        if (state == lastMusic) return
+        lastMusic = state
+        val ids = controller.layout.items.filter { it.kind == "music" }.map { it.id }.toSet()
+        fun refresh(view: View) {
+            if (view is HomeBuiltinView) view.invalidate()
+            if (view is ViewGroup) for (i in 0 until view.childCount) refresh(view.getChildAt(i))
+        }
+        for (p in 0 until pager.childCount) {
+            val page = pager.getChildAt(p) as ViewGroup
+            for (i in 0 until page.childCount) if (page.getChildAt(i).tag in ids) refresh(page.getChildAt(i))
+        }
+    }
+    private fun refreshMaterial(v: View) {
+        if(v is HomeGlassFrame || v is HomeBuiltinView) v.invalidate()
+        if(v is ViewGroup) for(i in 0 until v.childCount) refreshMaterial(v.getChildAt(i))
+    }
+    fun refreshGlass() { if(active && !pager.isMoving && resizeSession==null) { refreshMaterial(pager); refreshMaterial(dock) } }
+    /** Cancel any stale fade/squish animation and guarantee the item stays visible at rest. */
+    private fun restoreItemVisibility(view: View) {
+        view.animate().cancel()
+        view.alpha=1f; view.scaleX=1f; view.scaleY=1f
+        view.translationX=0f; view.translationY=0f; view.translationZ=0f
+        (view as? HomeEditItemView)?.resetBodyMotion()
+    }
+    private fun activeDragSourceAlpha(): Float = if(dragMovedFromOrigin) 0.34f else 0.90f
+    private fun setEditing(value: Boolean) {
+        if(value) {
+            if(folderDrag!=null || folderWindow!=null) closeGlassSheet(false)
+            workspaceItems().forEach { (it as? HomeEditItemView)?.cancelPullOpen() }
+        } else {
+            finishWidgetResize(false)
+            if(dragId==null) {
+                val hiddenFolderId=folderWindow?.item?.id
+                workspaceItems().forEach { if(it.tag!=hiddenFolderId) restoreItemVisibility(it) }
+            }
+        }
+        editing=value; workspaceItems().forEach { it.invalidate() }; tools.getChildAt(0).visibility=if(value) VISIBLE else GONE
+        (tools.getChildAt(1) as TextView).text=if(value) "تم" else "تعديل"
+        requestLayout()
+    }
+    private fun ensurePages(count: Int) {
+        // During a drag/resize the logical layout may temporarily lose its last
+        // page (for example while the only icon is being moved to page 0). Never
+        // remove the page currently under the finger; rebuild() trims it on commit.
+        val interactiveFloor=if(dragId!=null || resizeSession!=null) pager.currentPage+1 else 1
+        val target = maxOf(count.coerceIn(1, LauncherLayout.MAX_PAGES),interactiveFloor)
+            .coerceIn(1, LauncherLayout.MAX_PAGES)
+        while (pager.childCount < target) pager.addView(FrameLayout(context).apply {
+            clipChildren = false; clipToPadding = false
+        })
+        while (pager.childCount > target) pager.removeViewAt(pager.childCount - 1)
+    }
+    private fun rebuild() {
+        if (dragId != null) return
+        val snapshot=controller.layout.items.map { it.copy() }
+        if (lastLayout==snapshot && pager.childCount>0) { refreshAppIcons(); return }
+        lastLayout=snapshot
+        cancelDropSprings(); pendingAbsorbSlot=null
+        resizeSpring?.cancel(); resizeSpring=null
+        reflowMotion.finish(); dragGhostMotion.finish(); cancelReveal()
+        ensurePages(controller.layout.pageCount)
+        // Keep the existing children and diff them in place: clearing every page
+        // made the whole grid blink on any add/remove/rename.
+        populateVisiblePages(); rebuildDock(); updateDots(); requestLayout()
+        pager.showPage(pager.currentPage, false)
+    }
+    private var prebuildPosted=false
+    /**
+     * Pages are never torn down any more: destroying a neighbour's children on
+     * every page change was both the "icons disappear" flash and the hitch at
+     * the start of a swipe. Distant pages are simply filled in during the next
+     * idle frame.
+     */
+    private fun populateVisiblePages() {
+        if (pager.childCount == 0) return
+        for (i in 0 until pager.childCount) {
+            val page = pager.getChildAt(i) as FrameLayout
+            val pageItems=controller.layout.items.filter { it.page==i }.associateBy { it.id }
+            val expected=pageItems.keys
+            // Remove stale children left behind by page moves/folder previews or folder target edits;
+            // otherwise an invisible orphan or outdated mini-icon grid can linger on screen.
+            for(child in (0 until page.childCount).map { page.getChildAt(it) }) {
+                if(child.tag !in expected) {
+                    page.removeView(child)
+                } else {
+                    val item=pageItems[child.tag]
+                    if(item!=null && shouldRebuildFolderTile(child,item) && child is ViewGroup) {
+                        updateFolderTileInPlace(child,item)
+                    }
+                }
+            }
+            if(kotlin.math.abs(i - pager.currentPage) > 1) continue
+            val present=(0 until page.childCount).map { page.getChildAt(it).tag }.toSet()
+            controller.layout.items.filter { it.page==i && it.id !in present }.forEach { item ->
+                page.addView(makeItem(item).apply { if(item.id==dragId) alpha=activeDragSourceAlpha() },FrameLayout.LayoutParams(1,1))
+            }
+            if(dragId==null && !revealApplied && !entranceRunning && activeDropSprings.isEmpty()) {
+                val hiddenFolderId=folderWindow?.item?.id
+                for(c in 0 until page.childCount) {
+                    val child=page.getChildAt(c)
+                    if(child.tag!=hiddenFolderId && child.alpha<0.99f) {
+                        child.animate().cancel(); child.alpha=1f
+                    }
+                }
+            }
+        }
+        layoutCells()
+        schedulePrebuild()
+    }
+    /** Warm the neighbouring pages while the finger is idle, never during a swipe. */
+    private fun schedulePrebuild() {
+        if(prebuildPosted) return
+        prebuildPosted=true
+        postDelayed({
+            prebuildPosted=false
+            if(!active || pager.isMoving || editing || resizeSession!=null || dragId!=null) return@postDelayed
+            var added=false
+            for (i in 0 until pager.childCount) {
+                val page=pager.getChildAt(i) as FrameLayout
+                val present=(0 until page.childCount).map { page.getChildAt(it).tag }.toSet()
+                controller.layout.items.filter { it.page==i && it.id !in present }.forEach { item ->
+                    page.addView(makeItem(item),FrameLayout.LayoutParams(1,1)); added=true
+                }
+            }
+            if(added) layoutCells()
+        },260L)
+    }
+    private fun rebuildDock() {
+        val items=controller.layout.items.filter { it.inDock }
+        for(i in dock.childCount-1 downTo 0) {
+            val child=dock.getChildAt(i)
+            if(items.none { it.id==child.tag }) dock.removeView(child)
+        }
+        items.forEach { item ->
+            val existing=(0 until dock.childCount).map { dock.getChildAt(it) }.firstOrNull { it.tag==item.id }
+            if(existing==null) dock.addView(makeItem(item),FrameLayout.LayoutParams(1,1))
+            else if(shouldRebuildFolderTile(existing,item) && existing is ViewGroup) updateFolderTileInPlace(existing,item)
+        }
+    }
+    private fun updateDots() {
+        dots.text = if (pager.childCount > 9) "${pager.currentPage + 1} / ${pager.childCount}" else (0 until pager.childCount).joinToString(" ") { if (it == pager.currentPage) "●" else "·" }
+        dots.contentDescription = "صفحة ${pager.currentPage + 1} من ${pager.childCount}"
+    }
+    private fun makeItem(item: HomeItem): View {
+        val wrapper = HomeEditItemView(context, { editing }, item.kind !in listOf("app","folder"),
+            beginResize={ beginWidgetResize(item.id) }, resize={ dx,dy -> previewWidgetResize(dx,dy) },
+            endResize={ commit -> finishWidgetResize(commit) }, remove={
+                val latest=liveItem(item)
+                if(latest.kind=="app") showItemMenu(latest) else controller.remove(latest)
+            },
+            dragOpen=folderDragCallbacks(item))
+        wrapper.tag = item.id; wrapper.clipChildren = false; wrapper.clipToPadding = false; wrapper.isClickable = true
+        val app = controller.apps.find { it.key == item.target }
+        if (item.kind == "app") {
+            val icon = HomeSurfaceFrame(context,18f,matte=controller.iconMode==HomeIconMode.DARK)
+            val image = ImageView(context).apply {
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                val pad=if(controller.iconMode==HomeIconMode.DARK) dp(7) else 0
+                setPadding(pad,pad,pad,pad)
+                val glyph=app?.iconFor(controller.iconMode)
+                setImageDrawable(glyph?.constantState?.newDrawable()?.mutate())
+                tag=glyph
+                setLayerType(View.LAYER_TYPE_NONE, null)
+                importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+            }
+            icon.addView(image, LayoutParams(-1, -1)); wrapper.addView(icon, LayoutParams(dp(64), dp(64), Gravity.TOP or Gravity.CENTER_HORIZONTAL))
+            val label = TextView(context).apply {
+                text = app?.label ?: item.target.substringBefore('/').substringAfterLast('.')
+                setTextColor(ink); textSize = 11f; maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
+                gravity = Gravity.CENTER; setShadowLayer(3*d, 0f, d, if (ink == Color.BLACK) 0x66ffffff else 0xaa000000.toInt())
+                visibility = if (item.inDock) GONE else VISIBLE
+            }
+            wrapper.addView(label, LayoutParams(-1, dp(19), Gravity.BOTTOM))
+            wrapper.contentDescription = "${app?.label ?: "تطبيق غير متاح"}؛ اضغط مطولًا للنقل"
+        } else if (item.kind == "folder") {
+            val tile = HomeGlassFrame(context,backdrop,perf,shell,18f).apply {
+                tag = item.target
+                // HOME_GLASS SDF & HomeLensFallback draw smooth anti-aliased rounded corners;
+                // disable hard outline clipping so hover/absorb scale bounces never show a cut mask.
+                clipChildren = false; clipToPadding = false; clipToOutline = false
+            }
+            val grid = GridLayout(context).apply {
+                columnCount = 2; setPadding(dp(6),dp(6),dp(6),dp(6))
+                clipChildren = false; clipToPadding = false
+            }
+            tile.addView(grid, LayoutParams(-1,-1))
+            wrapper.addView(tile, LayoutParams(dp(60),dp(60),Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply { topMargin = dp(2) })
+            wrapper.addView(TextView(context).apply {
+                textSize=10f; gravity=Gravity.CENTER; setTextColor(ink); maxLines=1
+                ellipsize=android.text.TextUtils.TruncateAt.END
+                setShadowLayer(3*d, 0f, d, if (ink == Color.BLACK) 0x66ffffff else 0xb3000000.toInt())
+                if(item.inDock) visibility=GONE
+            }, LayoutParams(-1,dp(19),Gravity.BOTTOM))
+            updateFolderTileInPlace(wrapper, item)
+        } else {
+            val card = HomeSurfaceFrame(context,27f)
+            val content = if (item.kind == "widget") controller.widgetView(item) ?: TextView(context).apply {
+                text = "الويدجت غير متاح\nاضغط للتعديل أو الإزالة"; setTextColor(Color.WHITE); gravity = Gravity.CENTER
+            } else HomeBuiltinView(context, item.kind, music).apply { this.ink = Color.WHITE }
+            card.addView(content, LayoutParams(-1, -1)); wrapper.addView(card, LayoutParams(-1, -1))
+            wrapper.contentDescription = "ويدجت ${item.kind}؛ فعّل التعديل لنقله"
+            card.isClickable = false
+        }
+        wrapper.setOnClickListener {
+            if (!active) return@setOnClickListener
+            if (dragId != null || dragSession != null || folderDrag != null || wrapper.isPullingFolder) return@setOnClickListener
+            val latest=liveItem(item)
+            if (!editing && latest.kind=="folder" && wasJustDragged(latest.id)) return@setOnClickListener
+            if (editing) { if(latest.kind in listOf("app","folder")) showItemMenu(latest) } else when (latest.kind) {
+                "app" -> launchApp(latest.target)
+                "folder" -> showFolder(latest)
+                "music" -> toggleMusic()
+                "calendar" -> try { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse("content://com.android.calendar/time/${System.currentTimeMillis()}"))) } catch (_: Exception) { notify("التاريخ الحالي معروض؛ لا يوجد تطبيق تقويم متاح") }
+                "clock" -> try { context.startActivity(android.content.Intent(android.provider.AlarmClock.ACTION_SHOW_ALARMS)) } catch (_: Exception) { notify("لا يوجد تطبيق منبه متاح") }
+                else -> showItemMenu(latest)
+            }
+        }
+        wrapper.setOnLongClickListener {
+            // Never hijack an active folder pull-to-open or open folder window into a move drag.
+            if(wrapper.isPullingFolder || folderDrag!=null || (folderWindow!=null && !folderWindow!!.closing)) {
+                return@setOnLongClickListener false
+            }
+            if(folderWindow!=null || glassOverlay!=null) closeGlassSheet(false)
+            wrapper.cancelPullOpen()
+            if(dragId!=null) finishDrag(false)
+            val wasEditing=editing
+            setEditing(true)
+            val latest=liveItem(item)
+            restoreItemVisibility(wrapper)
+            if(!wasEditing && latest.kind !in listOf("app","folder")) return@setOnLongClickListener true
+            cancelDropSprings(); reflowMotion.finish(); dragGhostMotion.finish(); cancelReveal()
+            restoreItemVisibility(wrapper)
+            controller.beginWorkspaceEdit()
+            dragId=latest.id; dragSession=HomeDragSession(controller.layout,latest.id); dragCommitted=false
+            dragMovedFromOrigin=false
+            dragOriginSlot=(if(latest.inDock) -1 else latest.page) to latest.cell
+            val grabX=if(!wrapper.lastDownX.isNaN()) wrapper.lastDownX.coerceIn(0f,wrapper.width.toFloat().coerceAtLeast(1f)) else wrapper.width*0.5f
+            val grabY=if(!wrapper.lastDownY.isNaN()) wrapper.lastDownY.coerceIn(0f,wrapper.height.toFloat().coerceAtLeast(1f)) else wrapper.height*0.5f
+            dragGrabOffset=grabX to grabY
+            val shadow=SafeDragShadowBuilder(wrapper,grabX,grabY)
+            if(wrapper.startDragAndDrop(ClipData.newPlainText("home-item",latest.id),shadow,latest.id,View.DRAG_FLAG_OPAQUE)) {
+                // Keep the selected tile visible (never fire a lingering alpha(0f)
+                // animator that can outlive a quick release and hide the item);
+                // dim gently into a slot ghost only once the finger moves to a new cell.
+                wrapper.animate().cancel()
+                wrapper.alpha=activeDragSourceAlpha()
+            } else {
+                dragId=null; dragSession=null; dragMovedFromOrigin=false; dragOriginSlot=null; dragGrabOffset=null
+                controller.endWorkspaceEdit()
+                restoreItemVisibility(wrapper)
+            }
+            true
+        }
+        wrapper.setOnTouchListener { v, ev ->
+            if(ev.actionMasked==MotionEvent.ACTION_DOWN && dragId!=null) finishDrag(false)
+            if (item.kind == "app" && !editing && dragId == null) when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> v.animate().scaleX(0.94f).scaleY(0.94f).setStartDelay(0L).setDuration(90L).start()
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    v.animate().scaleX(1f).scaleY(1f).setStartDelay(0L).setDuration(240L).setInterpolator(OvershootInterpolator(0.5f)).start()
+                    if(dragId==null && folderWindow?.item?.id!=item.id && !revealApplied && !entranceRunning) v.alpha=1f
+                }
+            }
+            false
+        }
+        return wrapper
+    }
+    private fun showFolder(item: HomeItem) {
+        if(dragId!=null || dragSession!=null) return
+        showFolderContents(liveItem(item))
+    }
+    private fun showItemMenu(item: HomeItem) {
+        openAnchoredItemMenu(item,startInFolderEditor=false)
+    }
+    /** Opens the dark floating anchored menu (tag="menuSpring"); folder edits morph IN PLACE inside this same card. */
+    private fun openAnchoredItemMenu(item: HomeItem, startInFolderEditor: Boolean) {
+        val latest=liveItem(item)
+        val anchor=workspaceItems().firstOrNull { it.tag==latest.id } ?: return
+        closeGlassSheet(); closeSearch()
+        val system=latest.kind=="app" && controller.isSystemApp(latest.target)
+        val actions=when {
+            latest.kind=="folder" -> listOf("فتح المجلد","تعديل المجلد","إزالة المجلد من الرئيسية")
+            latest.kind=="app" -> listOf(
+                "إزالة الاختصار من الرئيسية",
+                if(system) "تعطيل التطبيق أو إزالة تحديثاته" else "معلومات التطبيق",
+                "إنشاء مجلد زجاجي مع عدة تطبيقات",
+                if(system) "تطبيق نظام محمي • لا يمكن حذفه كالمعتاد" else "إلغاء تثبيت التطبيق")
+            else -> listOf("تعديل الحجم والمكان","إزالة الويدجت")
+        }
+        val title=when {
+            latest.kind=="app" -> controller.apps.find { it.key==latest.target }?.label ?: "تطبيق"
+            latest.kind=="folder" -> folderTitle(latest,latest.target.split('\n').filter { it.isNotBlank() })
+            else -> "الويدجت"
+        }
+        val appIcon=if(latest.kind=="app") controller.apps.find { it.key==latest.target }?.iconFor(controller.iconMode) else null
+        var imeBottom=0
+        // Fully dark, elevated context menu: opaque near-black rounded panel, a real
+        // drop shadow, an iPhone-like elastic spring opening from the tapped icon,
+        // and a scrim behind. Folder editing morphs smoothly inside this exact same card.
+        val overlay=FrameLayout(context).apply {
+            isClickable=true; setBackgroundColor(0x3d000000)
+            setOnClickListener { hideSoftKeyboard(this); closeGlassSheet(true) }
+            tag="menuSpring"; alpha=0f
+        }
+        val panel=MenuDragPanel(context).apply {
+            isClickable=true
+            background=android.graphics.drawable.GradientDrawable().apply {
+                cornerRadius=dp(24).toFloat()
+                orientation=android.graphics.drawable.GradientDrawable.Orientation.TL_BR
+                colors=intArrayOf(0xff2d2d33.toInt(),0xff1a1a1f.toInt(),0xff232329.toInt())
+            }
+            setOutlineProvider(android.view.ViewOutlineProvider.BACKGROUND)
+            clipToOutline=true
+            elevation=dp(30).toFloat()*d
+            contentDescription=title
+            // Drag the panel with the finger: it resists, springs back, or leaves.
+            onDismiss={ hideSoftKeyboard(this); closeGlassSheet(true) }
+        }
+        val stage=FrameLayout(context).apply { clipChildren=true; clipToPadding=false }
+        var currentBody: View? = null
+
+        fun morphTo(nextBody: View, forward: Boolean, dragEnabled: Boolean) {
+            val prev=currentBody ?: run {
+                stage.removeAllViews()
+                stage.addView(nextBody,LayoutParams(-1,LayoutParams.WRAP_CONTENT))
+                currentBody=nextBody
+                panel.allowDrag=dragEnabled
+                return
+            }
+            if(prev===nextBody) return
+            cancelMenuSprings()
+            val menuW=dp(252)
+            val startH=panel.height.takeIf { it>0 } ?: run {
+                prev.measure(View.MeasureSpec.makeMeasureSpec(menuW,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(0,View.MeasureSpec.UNSPECIFIED))
+                prev.measuredHeight
+            }
+            nextBody.measure(
+                View.MeasureSpec.makeMeasureSpec(menuW,View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0,View.MeasureSpec.UNSPECIFIED)
+            )
+            val endH=nextBody.measuredHeight.coerceAtLeast(dp(120))
+            val (_, targetY, targetPivotY)=computeMenuPos(menuW,endH,anchor,imeBottom)
+            panel.allowDrag=false
+            // Drop any previously fading third body when toggling rapidly back and forth.
+            for(i in stage.childCount-1 downTo 0) {
+                val c=stage.getChildAt(i)
+                if(c!==prev) { c.animate().cancel(); stage.removeViewAt(i) }
+            }
+            val slideDist=dp(20).toFloat()*(if(forward) 1f else -1f)
+            (nextBody.parent as? ViewGroup)?.removeView(nextBody)
+            nextBody.animate().cancel()
+            nextBody.alpha=0f; nextBody.scaleX=0.95f; nextBody.scaleY=0.95f; nextBody.translationX=slideDist
+            stage.addView(nextBody,LayoutParams(-1,LayoutParams.WRAP_CONTENT))
+            currentBody=nextBody
+
+            prev.animate().cancel()
+            prev.animate()
+                .alpha(0f).scaleX(0.94f).scaleY(0.94f).translationX(-slideDist*0.85f)
+                .setDuration(125L)
+                .setInterpolator(android.view.animation.AccelerateInterpolator(1.35f))
+                .withEndAction {
+                    if(currentBody!==prev) stage.removeView(prev)
+                    prev.alpha=1f; prev.scaleX=1f; prev.scaleY=1f; prev.translationX=0f
+                }.start()
+
+            nextBody.animate()
+                .alpha(1f).scaleX(1f).scaleY(1f).translationX(0f)
+                .setStartDelay(55L)
+                .setDuration(235L)
+                .setInterpolator(android.view.animation.DecelerateInterpolator(1.75f))
+                .start()
+
+            if(panel.width>0 && startH!=endH) {
+                val plp=panel.layoutParams
+                plp.height=startH; panel.layoutParams=plp
+                val heightProp=object: FloatPropertyCompat<View>("menuHeight") {
+                    override fun getValue(v: View): Float = v.layoutParams.height.takeIf { it>0 }?.toFloat() ?: v.height.toFloat()
+                    override fun setValue(v: View, value: Float) {
+                        val lp=v.layoutParams ?: return
+                        val next=value.roundToInt().coerceAtLeast(dp(80))
+                        if(lp.height!=next) { lp.height=next; v.layoutParams=lp }
+                    }
+                }
+                val hSpring=springFor(panel,heightProp,360f,0.74f)
+                activeMenuSprings.add(hSpring)
+                hSpring.addEndListener { _, canceled, _, _ ->
+                    activeMenuSprings.remove(hSpring)
+                    if(!canceled && panel.isAttachedToWindow) {
+                        panel.layoutParams.height=LayoutParams.WRAP_CONTENT
+                        panel.requestLayout()
+                        panel.allowDrag=dragEnabled
+                    }
+                }
+                hSpring.animateToFinalPosition(endH.toFloat())
+            } else {
+                panel.layoutParams.height=LayoutParams.WRAP_CONTENT
+                panel.requestLayout()
+                panel.allowDrag=dragEnabled
+            }
+            panel.pivotX=menuW/2f; panel.pivotY=targetPivotY
+            val ySpring=springFor(panel,DynamicAnimation.TRANSLATION_Y,360f,0.78f)
+            activeMenuSprings.add(ySpring)
+            ySpring.addEndListener { _, _, _, _ -> activeMenuSprings.remove(ySpring) }
+            ySpring.animateToFinalPosition(targetY)
+
+            // Signature subtle liquid-glass breath while the card reshapes in place.
+            panel.scaleX=0.965f; panel.scaleY=0.975f
+            val sxSpring=springFor(panel,DynamicAnimation.SCALE_X,460f,0.62f)
+            val sySpring=springFor(panel,DynamicAnimation.SCALE_Y,430f,0.60f)
+            activeMenuSprings.add(sxSpring); activeMenuSprings.add(sySpring)
+            sxSpring.addEndListener { _, _, _, _ -> activeMenuSprings.remove(sxSpring) }
+            sySpring.addEndListener { _, _, _, _ -> activeMenuSprings.remove(sySpring) }
+            sxSpring.animateToFinalPosition(1f)
+            sySpring.animateToFinalPosition(1f)
+        }
+
+        lateinit var menuBody: LinearLayout
+        fun createEditorBody(folder: HomeItem): LinearLayout =
+            buildInlineFolderEditorBody(
+                folder=folder,
+                showBack=!startInFolderEditor,
+                onBack={
+                    hideSoftKeyboard(panel)
+                    morphTo(menuBody,forward=false,dragEnabled=true)
+                },
+                onSaved={
+                    hideSoftKeyboard(panel)
+                    closeGlassSheet(true)
+                    notify("تم حفظ اسم ولون المجلد")
+                }
+            )
+
+        menuBody=LinearLayout(context).apply { orientation=LinearLayout.VERTICAL; setPadding(dp(10),dp(12),dp(10),dp(12)) }
+        // Header: the app's own icon in a rounded tile next to its name, iOS-style.
+        val header=LinearLayout(context).apply { gravity=Gravity.CENTER_VERTICAL; setPadding(dp(4),0,dp(4),dp(4)) }
+        val iconTile:View = if(appIcon!=null) {
+            FrameLayout(context).apply {
+                background=android.graphics.drawable.GradientDrawable().apply { cornerRadius=dp(13).toFloat(); setColor(0x1fffffff) }
+                addView(ImageView(context).apply {
+                    setImageDrawable(appIcon.constantState?.newDrawable()?.mutate())
+                    scaleType=ImageView.ScaleType.FIT_CENTER; setPadding(dp(5),dp(5),dp(5),dp(5))
+                },LayoutParams(-1,-1))
+            }
+        } else {
+            // Same drawn glyph family as the rows, so the header never falls back
+            // to an emoji tile while the list below it is drawn by hand.
+            MenuIconTile(context,if(latest.kind=="folder") MenuGlyph.FOLDER else MenuGlyph.RESIZE)
+        }
+        header.addView(iconTile,LinearLayout.LayoutParams(dp(42),dp(42)))
+        val headerText=LinearLayout(context).apply { orientation=LinearLayout.VERTICAL; setPadding(dp(12),0,0,0) }
+        val headerTitleColor=if(latest.kind=="folder" && latest.titleColor!=0) {
+            val c=latest.titleColor
+            val lum=0.2126f*Color.red(c)+0.7152f*Color.green(c)+0.0722f*Color.blue(c)
+            if(lum>=72f) c else 0xfff2f2f7.toInt()
+        } else 0xfff2f2f7.toInt()
+        headerText.addView(TextView(context).apply {
+            text=title; textSize=15.5f; setTextColor(headerTitleColor); maxLines=1
+            ellipsize=android.text.TextUtils.TruncateAt.END
+            typeface=Typeface.create(Typeface.SANS_SERIF,Typeface.BOLD)
+        },LinearLayout.LayoutParams(-1,dp(22)))
+        headerText.addView(TextView(context).apply {
+            text=if(system) "تطبيق نظام محمي" else if(latest.kind=="folder") "مجلد زجاجي" else if(latest.kind=="widget") "ويدجت" else "خيارات"
+            textSize=11f; setTextColor(0xff9a9aa3.toInt())
+        },LinearLayout.LayoutParams(-1,dp(17)))
+        header.addView(headerText,LinearLayout.LayoutParams(0,dp(42),1f))
+        menuBody.addView(header)
+        actions.forEach { label ->
+            menuBody.addView(menuRow(label) {
+                if(label=="تعديل المجلد") {
+                    morphTo(createEditorBody(liveItem(latest)),forward=true,dragEnabled=false)
+                    return@menuRow
+                }
+                closeGlassSheet()
+                when(label) {
+                    "فتح المجلد" -> showFolder(latest)
+                    "إزالة المجلد من الرئيسية" -> controller.remove(latest)
+                    "إزالة الاختصار من الرئيسية" -> controller.remove(latest)
+                    "تعطيل التطبيق أو إزالة تحديثاته" -> { controller.appInfo(latest.target); notify("من معلومات التطبيق يمكنك اختيار تعطيل أو إزالة تحديثات تطبيق النظام، حسب جهازك") }
+                    "إنشاء مجلد زجاجي مع عدة تطبيقات" -> showFolderPicker(null,latest.target)
+                    "إلغاء تثبيت التطبيق" -> controller.uninstall(latest.target)
+                    "تعديل الحجم والمكان" -> { setEditing(true); notify("اسحب المقبض المنحني لتغيير الحجم، أو اسحب جسم الويدجت لنقله") }
+                    "إزالة الويدجت" -> controller.remove(latest)
+                    else -> controller.appInfo(latest.target)
+                }
+            },LinearLayout.LayoutParams(-1,dp(46)).apply { topMargin=dp(6) })
+        }
+        menuBody.addView(menuRow("إغلاق") { closeGlassSheet(true) },LinearLayout.LayoutParams(-1,dp(42)).apply { topMargin=dp(8) })
+
+        val initialBody: View = if(startInFolderEditor && latest.kind=="folder") {
+            panel.allowDrag=false
+            createEditorBody(latest)
+        } else {
+            panel.allowDrag=true
+            menuBody
+        }
+        stage.addView(initialBody,LayoutParams(-1,LayoutParams.WRAP_CONTENT))
+        currentBody=initialBody
+        panel.addView(stage,LayoutParams(-1,LayoutParams.WRAP_CONTENT))
+        overlay.addView(panel,LayoutParams(dp(252),LayoutParams.WRAP_CONTENT))
+        // Lift the anchored card smoothly above the soft keyboard when typing a folder name.
+        overlay.setOnApplyWindowInsetsListener { _, insets ->
+            val newIme=if(android.os.Build.VERSION.SDK_INT>=30) {
+                insets.getInsets(android.view.WindowInsets.Type.ime()).bottom
+            } else {
+                @Suppress("DEPRECATION")
+                insets.systemWindowInsetBottom
+            }
+            if(newIme!=imeBottom && glassOverlay===overlay) {
+                imeBottom=newIme
+                val menuW=dp(252)
+                val h=panel.height.takeIf { it>0 } ?: panel.measuredHeight
+                if(h>0) {
+                    val (_, targetY, _)=computeMenuPos(menuW,h,anchor,imeBottom)
+                    springFor(panel,DynamicAnimation.TRANSLATION_Y,340f,0.82f).animateToFinalPosition(targetY)
+                }
+            }
+            insets
+        }
+        glassOverlay=overlay
+        addView(overlay,LayoutParams(-1,-1))
+        positionMenu(panel,anchor)
+        // Elastic spring open from the anchor side, like an iPhone context menu.
+        panel.scaleX=.30f; panel.scaleY=.30f; panel.alpha=0f
+        springFor(panel,DynamicAnimation.SCALE_X,430f,.58f).animateToFinalPosition(1f)
+        springFor(panel,DynamicAnimation.SCALE_Y,430f,.58f).animateToFinalPosition(1f)
+        springFor(panel,DynamicAnimation.ALPHA,900f,1f).animateToFinalPosition(1f)
+        overlay.animate().alpha(1f).setDuration(160L).start()
+    }
+    /** Compact inline folder name + text-color editor rendered inside the same dark anchored menu card. */
+    private fun buildInlineFolderEditorBody(
+        folder: HomeItem,
+        showBack: Boolean,
+        onBack: () -> Unit,
+        onSaved: () -> Unit
+    ): LinearLayout {
+        val latest=liveItem(folder)
+        val keys=latest.target.split('\n').filter { it.isNotBlank() }
+        val defaultTitle=folderTitle(latest.copy(customTitle=""),keys)
+        var selectedColor=latest.titleColor
+        val box=LinearLayout(context).apply {
+            orientation=LinearLayout.VERTICAL
+            setPadding(dp(11),dp(12),dp(11),dp(12))
+            clipChildren=false; clipToPadding=false
+            tag="folderInlineEditor"
+        }
+        val header=LinearLayout(context).apply {
+            gravity=Gravity.CENTER_VERTICAL
+            setPadding(dp(2),0,dp(2),dp(6))
+        }
+        if(showBack) {
+            val backTile=MenuIconTile(context,MenuGlyph.BACK).apply {
+                isClickable=true; isFocusable=true
+                contentDescription="رجوع"
+                tag="folderEditorBack"
+                setOnClickListener {
+                    performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    onBack()
+                }
+            }
+            header.addView(backTile,LinearLayout.LayoutParams(dp(34),dp(34)))
+        } else {
+            header.addView(MenuIconTile(context,MenuGlyph.PENCIL),LinearLayout.LayoutParams(dp(34),dp(34)))
+        }
+        val previewBadge=FrameLayout(context).apply {
+            background=android.graphics.drawable.GradientDrawable().apply {
+                cornerRadius=dp(10).toFloat()
+                setColor(0x00000000)
+            }
+            setPadding(dp(8),dp(2),dp(8),dp(2))
+        }
+        val previewCol=LinearLayout(context).apply { orientation=LinearLayout.VERTICAL }
+        val previewLabel=TextView(context).apply {
+            textSize=15f; maxLines=1
+            ellipsize=android.text.TextUtils.TruncateAt.END
+            typeface=Typeface.create(Typeface.SANS_SERIF,Typeface.BOLD)
+        }
+        val subtitle=TextView(context).apply {
+            text="تعديل الاسم ولون النص"; textSize=10.5f; setTextColor(0xff9a9aa3.toInt())
+            maxLines=1
+        }
+        previewCol.addView(previewLabel,LinearLayout.LayoutParams(-1,LayoutParams.WRAP_CONTENT))
+        previewCol.addView(subtitle,LinearLayout.LayoutParams(-1,LayoutParams.WRAP_CONTENT))
+        previewBadge.addView(previewCol,LayoutParams(-1,LayoutParams.WRAP_CONTENT))
+        header.addView(previewBadge,LinearLayout.LayoutParams(0,LayoutParams.WRAP_CONTENT,1f).apply {
+            leftMargin=dp(6); rightMargin=dp(4)
+        })
+        box.addView(header)
+
+        val input=EditText(context).apply {
+            setText(latest.customTitle)
+            setSelection(text.length)
+            hint=defaultTitle
+            textSize=14f; setSingleLine()
+            setHintTextColor(0xff7d7d86.toInt())
+            setPadding(dp(12),0,dp(12),0)
+            tag="folderNameInput"
+            background=android.graphics.drawable.GradientDrawable().apply {
+                cornerRadius=dp(14).toFloat()
+                setColor(0x1affffff)
+                setStroke(dp(1),0x2effffff)
+            }
+        }
+        box.addView(input,LinearLayout.LayoutParams(-1,dp(42)).apply { topMargin=dp(4); bottomMargin=dp(10) })
+
+        box.addView(TextView(context).apply {
+            text="لون نص اسم المجلد"; textSize=11f; setTextColor(0xffaeaeb6.toInt())
+            setPadding(dp(4),0,dp(4),0)
+        },LinearLayout.LayoutParams(-1,LayoutParams.WRAP_CONTENT).apply { bottomMargin=dp(6) })
+
+        // First swatch (0) restores default adaptive white/ink; next 11 are curated text colors.
+        val swatches=listOf(
+            0 to Color.WHITE,
+            0xffd8dee9.toInt() to 0xffd8dee9.toInt(),
+            0xffffd166.toInt() to 0xffffd166.toInt(),
+            0xffff9f43.toInt() to 0xffff9f43.toInt(),
+            0xffff6b6b.toInt() to 0xffff6b6b.toInt(),
+            0xffff85b3.toInt() to 0xffff85b3.toInt(),
+            0xffb794f4.toInt() to 0xffb794f4.toInt(),
+            0xff63b3ed.toInt() to 0xff63b3ed.toInt(),
+            0xff4fd1c5.toInt() to 0xff4fd1c5.toInt(),
+            0xff68d391.toInt() to 0xff68d391.toInt(),
+            0xffd9f99d.toInt() to 0xffd9f99d.toInt(),
+            0xff181c24.toInt() to 0xff181c24.toInt()
+        )
+        val swatchViews=mutableListOf<Pair<Int,View>>()
+
+        fun refreshPreview(animated: Boolean) {
+            val activeColor=if(selectedColor!=0) selectedColor else Color.WHITE
+            val textNow=input.text?.toString()?.trim().orEmpty().ifEmpty { defaultTitle }
+            val lum=0.2126f*Color.red(activeColor)+0.7152f*Color.green(activeColor)+0.0722f*Color.blue(activeColor)
+            val isDarkText=lum<72f
+            previewLabel.text=textNow
+            previewLabel.setTextColor(activeColor)
+            previewLabel.setShadowLayer(if(isDarkText) 0f else 2.5f*d,0f,d*0.6f,titleShadowColor(activeColor))
+            (previewBadge.background as? android.graphics.drawable.GradientDrawable)?.setColor(
+                if(isDarkText) 0xd9e5e7eb.toInt() else 0x00000000
+            )
+            subtitle.setTextColor(if(isDarkText) 0xff475569.toInt() else 0xff9a9aa3.toInt())
+            input.setTextColor(activeColor)
+            (input.background as? android.graphics.drawable.GradientDrawable)?.apply {
+                setColor(if(isDarkText) 0xe6e5e7eb.toInt() else 0x1affffff)
+                setStroke(dp(1),if(selectedColor!=0) (selectedColor and 0x00ffffff) or 0x66000000 else 0x2effffff)
+            }
+            swatchViews.forEach { (stored, view) ->
+                val chosen=stored==selectedColor
+                val display=swatches.first { it.first==stored }.second
+                (view.background as? android.graphics.drawable.GradientDrawable)?.apply {
+                    setColor(display)
+                    val ringColor=if(display==Color.WHITE || display==0xffd9f99d.toInt()) 0xff38bdf8.toInt() else Color.WHITE
+                    setStroke(if(chosen) dp(2) else dp(1), if(chosen) ringColor else 0x44ffffff)
+                }
+                view.isSelected=chosen
+                val targetScale=if(chosen) 1.18f else 1f
+                if(animated) {
+                    view.animate().scaleX(targetScale).scaleY(targetScale).setDuration(200L)
+                        .setInterpolator(OvershootInterpolator(2.15f)).start()
+                } else {
+                    view.scaleX=targetScale; view.scaleY=targetScale
+                }
+            }
+        }
+
+        val palette=LinearLayout(context).apply {
+            orientation=LinearLayout.VERTICAL
+            clipChildren=false; clipToPadding=false
+            background=android.graphics.drawable.GradientDrawable().apply {
+                cornerRadius=dp(14).toFloat()
+                setColor(0x10ffffff)
+            }
+            setPadding(dp(4),dp(7),dp(4),dp(7))
+        }
+        swatches.chunked(6).forEachIndexed { rowIdx, rowItems ->
+            val row=LinearLayout(context).apply {
+                orientation=LinearLayout.HORIZONTAL; gravity=Gravity.CENTER
+                clipChildren=false; clipToPadding=false
+            }
+            rowItems.forEach { (stored, display) ->
+                val dot=View(context).apply {
+                    tag="colorSwatch:$stored"
+                    isClickable=true; isFocusable=true
+                    background=android.graphics.drawable.GradientDrawable().apply {
+                        shape=android.graphics.drawable.GradientDrawable.OVAL
+                        setColor(display)
+                        setStroke(dp(1),0x44ffffff)
+                    }
+                    setOnClickListener {
+                        selectedColor=stored
+                        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        refreshPreview(animated=true)
+                    }
+                }
+                swatchViews.add(stored to dot)
+                row.addView(dot,LinearLayout.LayoutParams(dp(27),dp(27)).apply {
+                    leftMargin=dp(4); rightMargin=dp(4); topMargin=dp(3); bottomMargin=dp(3)
+                })
+            }
+            palette.addView(row,LinearLayout.LayoutParams(-1,LayoutParams.WRAP_CONTENT).apply {
+                if(rowIdx>0) topMargin=dp(4)
+            })
+        }
+        box.addView(palette,LinearLayout.LayoutParams(-1,LayoutParams.WRAP_CONTENT).apply { bottomMargin=dp(10) })
+
+        input.addTextChangedListener(object: TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) { refreshPreview(animated=false) }
+            override fun afterTextChanged(s: Editable?) {}
+        })
+        refreshPreview(animated=false)
+
+        val btnRow=LinearLayout(context).apply { orientation=LinearLayout.HORIZONTAL; gravity=Gravity.CENTER_VERTICAL }
+        val savePill=TextView(context).apply {
+            text="حفظ"; textSize=13f; gravity=Gravity.CENTER; setTextColor(0xffffffff.toInt())
+            typeface=Typeface.create(Typeface.SANS_SERIF,Typeface.BOLD)
+            isClickable=true; isFocusable=true
+            background=android.graphics.drawable.GradientDrawable().apply {
+                cornerRadius=dp(14).toFloat()
+                setColor(0x2effffff)
+                setStroke(dp(1),0x3dffffff)
+            }
+            setOnClickListener {
+                performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                val current=liveItem(latest)
+                val idx=controller.layout.items.indexOfFirst { it.id==current.id }
+                if(idx>=0) {
+                    val updated=current.copy(
+                        customTitle=input.text?.toString()?.trim().orEmpty(),
+                        titleColor=selectedColor
+                    )
+                    controller.layout.items[idx]=updated
+                    workspaceItems().firstOrNull { it.tag==updated.id }?.let { v ->
+                        if(v is ViewGroup) updateFolderTileInPlace(v,updated)
+                    }
+                    lastLayout=controller.layout.items.map { it.copy() }
+                    controller.persist()
+                }
+                onSaved()
+            }
+        }
+        val cancelPill=TextView(context).apply {
+            text="إلغاء"; textSize=13f; gravity=Gravity.CENTER; setTextColor(0xffd1d1d6.toInt())
+            typeface=Typeface.create(Typeface.SANS_SERIF,Typeface.NORMAL)
+            isClickable=true; isFocusable=true
+            background=android.graphics.drawable.GradientDrawable().apply {
+                cornerRadius=dp(14).toFloat()
+                setColor(0x14ffffff)
+            }
+            setOnClickListener {
+                performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                if(showBack) onBack() else { hideSoftKeyboard(box); closeGlassSheet(true) }
+            }
+        }
+        btnRow.addView(savePill,LinearLayout.LayoutParams(0,dp(40),1.15f).apply { rightMargin=dp(6) })
+        btnRow.addView(cancelPill,LinearLayout.LayoutParams(0,dp(40),0.85f))
+        box.addView(btnRow,LinearLayout.LayoutParams(-1,dp(40)))
+        return box
+    }
+    /** One menu row: the same dark glyph tile for every action plus a clear label. */
+    private fun menuRow(label:String, action:()->Unit): View {
+        val tone=menuTone(label)
+        val tint=when(tone) {
+            1 -> 0xffff7d73.toInt()
+            2 -> 0xfff0c96c.toInt()
+            else -> 0xfff2f2f7.toInt()
+        }
+        val row=LinearLayout(context).apply {
+            gravity=Gravity.CENTER_VERTICAL
+            isClickable=true; isFocusable=true
+            background=android.graphics.drawable.GradientDrawable().apply { cornerRadius=dp(14).toFloat(); setColor(0x14ffffff) }
+            setPadding(dp(7),0,dp(10),0)
+            contentDescription=label
+            setOnClickListener { performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP); action() }
+        }
+        row.addView(MenuIconTile(context,menuGlyphKind(label)),LinearLayout.LayoutParams(dp(30),dp(30)))
+        row.addView(TextView(context).apply {
+            text=label; textSize=13f; setTextColor(tint)
+            typeface=Typeface.create(Typeface.SANS_SERIF,Typeface.NORMAL)
+            maxLines=1; ellipsize=android.text.TextUtils.TruncateAt.END; setPadding(dp(11),0,0,0)
+        },LinearLayout.LayoutParams(0,-1,1f))
+        return row
+    }
+    /** Drawn glyph per action — one visual family, no emoji. */
+    private fun menuGlyphKind(label:String):MenuGlyph = when(label) {
+        "فتح المجلد" -> MenuGlyph.FOLDER
+        "تعديل المجلد" -> MenuGlyph.PENCIL
+        "إزالة المجلد من الرئيسية" -> MenuGlyph.TRASH
+        "إزالة الاختصار من الرئيسية" -> MenuGlyph.TRASH
+        "تعطيل التطبيق أو إزالة تحديثاته" -> MenuGlyph.PAUSE
+        "معلومات التطبيق" -> MenuGlyph.INFO
+        "إنشاء مجلد زجاجي مع عدة تطبيقات" -> MenuGlyph.PLUS
+        "إلغاء تثبيت التطبيق" -> MenuGlyph.TRASH
+        "تطبيق نظام محمي • لا يمكن حذفه كالمعتاد" -> MenuGlyph.SHIELD
+        "تعديل الحجم والمكان" -> MenuGlyph.RESIZE
+        "إزالة الويدجت" -> MenuGlyph.TRASH
+        "إغلاق" -> MenuGlyph.CLOSE
+        else -> MenuGlyph.INFO
+    }
+    private fun menuTone(label:String):Int = when(label) {
+        "إزالة المجلد من الرئيسية","إزالة الاختصار من الرئيسية","إلغاء تثبيت التطبيق","إزالة الويدجت" -> 1
+        "تطبيق نظام محمي • لا يمكن حذفه كالمعتاد" -> 2
+        else -> 0
+    }
+    private fun springFor(view:View, property:FloatPropertyCompat<View>, stiffness:Float, damping:Float):SpringAnimation =
+        SpringAnimation(view,property).setSpring(SpringForce().apply { this.stiffness=stiffness; this.dampingRatio=damping })
+    private fun computeMenuPos(pw:Int, ph:Int, anchor:View, imeBottom:Int=0): Triple<Float,Float,Float> {
+        val anchorLoc=IntArray(2); val homeLoc=IntArray(2)
+        anchor.getLocationInWindow(anchorLoc); getLocationInWindow(homeLoc)
+        val ax=anchorLoc[0]-homeLoc[0]+anchor.width/2f
+        val ay=anchorLoc[1]-homeLoc[1]
+        val margin=dp(10).toFloat()
+        val safeBottom=maxOf(bottomSafe,imeBottom)
+        val desiredX=(ax-pw/2f).coerceIn(margin,(width-pw-margin).coerceAtLeast(margin))
+        val below=(ay+anchor.height+dp(8)).toFloat()
+        val above=(ay-ph-dp(8)).toFloat()
+        val y=when {
+            below+ph<=height-safeBottom-margin -> below
+            above>=topSafe+margin -> above
+            else -> (height-safeBottom-ph-margin).coerceAtLeast(topSafe+margin)
+        }
+        val pivotY=if(y>ay) 0f else ph.toFloat()
+        return Triple(desiredX,y,pivotY)
+    }
+    private fun positionMenu(panel:View,anchor:View) {
+        panel.measure(
+            View.MeasureSpec.makeMeasureSpec(dp(252),View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(0,View.MeasureSpec.UNSPECIFIED)
+        )
+        val parent=panel.parent as? ViewGroup ?: return
+        val pw=panel.measuredWidth
+        val ph=panel.measuredHeight
+        val (desiredX,y,pivotY)=computeMenuPos(pw,ph,anchor,0)
+        panel.translationX=desiredX
+        panel.translationY=y
+        panel.pivotX=pw/2f; panel.pivotY=pivotY
+        parent.invalidate()
+    }
+    private fun showHomeMenu() {
+        val body=openGlassSheet("إعدادات الشاشة الرئيسية")
+        val scroll=ScrollView(context); val list=LinearLayout(context).apply { orientation=LinearLayout.VERTICAL }
+        val options=listOf<Pair<String,()->Unit>>(
+            "◐  مظهر الأيقونات" to { showAppearanceMenu() },
+            "▦  إضافة ويدجت" to { showWidgetGallery() },
+            "▧  إنشاء مجلد زجاجي" to { showFolderPicker() },
+            "↔  ترتيب الأيقونات" to { closeGlassSheet(); setEditing(true) },
+            "⌕  تطبيقات الجهاز والبحث" to { closeGlassSheet(); showSearch() },
+            "⌂  تعيين كشاشة رئيسية" to { closeGlassSheet(); controller.requestDefaultHome() },
+            "◈  تخصيص الخلفية والقفل" to { closeGlassSheet(); customize() },
+            "▣  قفل واجهة OClock" to { closeGlassSheet(); lock() })
+        options.forEach { (label,action) ->
+            list.addView(sheetButton(label,action),LinearLayout.LayoutParams(-1,dp(58)).apply { bottomMargin=dp(10) })
+        }
+        scroll.addView(list); body.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
+    }
+    private fun showAppearanceMenu() {
+        val body=openGlassSheet("مظهر الأيقونات")
+        body.addView(TextView(context).apply {
+            text="معاينة مباشرة • يُحفظ اختيارك تلقائيًا\nالأيقونات ثابتة، والدّوك والمجلدات زجاجية"
+            textSize=14f; setTextColor(Color.WHITE); setShadowLayer(3*d,0f,d,Color.BLACK)
+        },LinearLayout.LayoutParams(-1,dp(64)))
+        val scroll=ScrollView(context); val list=LinearLayout(context).apply { orientation=LinearLayout.VERTICAL }
+        val indicators=mutableMapOf<HomeIconMode,TextView>()
+        val cards=mutableMapOf<HomeIconMode,View>()
+        val images=mutableMapOf<HomeIconMode,List<ImageView>>()
+        HomeIconMode.entries.forEach { mode ->
+            val card=HomeGlassFrame(context,backdrop,perf,shell,24f)
+            val column=LinearLayout(context).apply { orientation=LinearLayout.VERTICAL; setPadding(dp(16),dp(12),dp(16),dp(12)); setBackgroundColor(0x33000000) }
+            val title=TextView(context).apply { textSize=17f; setTextColor(Color.WHITE); setShadowLayer(3*d,0f,d,Color.BLACK) }
+            indicators[mode]=title; cards[mode]=card
+            column.addView(title,LinearLayout.LayoutParams(-1,dp(40)))
+            val row=LinearLayout(context).apply { gravity=Gravity.CENTER; importantForAccessibility=IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS }
+            images[mode]=(0..2).map {
+                val tile=HomeSurfaceFrame(context,18f,mode==HomeIconMode.DARK)
+                val image=ImageView(context).apply { scaleType=ImageView.ScaleType.FIT_CENTER; val pad=if(mode==HomeIconMode.DARK) dp(7) else 0; setPadding(pad,pad,pad,pad) }
+                tile.addView(image,LayoutParams(-1,-1))
+                row.addView(tile,LinearLayout.LayoutParams(dp(64),dp(64)).apply { setMargins(dp(7),dp(5),dp(7),dp(5)) })
+                image
+            }
+            column.addView(row,LinearLayout.LayoutParams(-1,dp(80)))
+            card.addView(column,LayoutParams(-1,-1)); card.isFocusable=true
+            card.setOnClickListener { controller.setIconMode(mode) }
+            list.addView(card,LinearLayout.LayoutParams(-1,dp(150)).apply { bottomMargin=dp(16) })
+        }
+        scroll.addView(list); body.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
+        var shown:HomeIconMode?=null
+        appearanceRefresh={
+            val changed=shown!=null && shown!=controller.iconMode
+            HomeIconMode.entries.forEach { mode ->
+                val selected=controller.iconMode==mode
+                val label=if(mode==HomeIconMode.DARK) "داكن • شعار أبيض" else "ألوان أصلية • بدون خلفية إضافية"
+                indicators.getValue(mode).text=if(selected) "✓  $label" else "○  $label"
+                cards.getValue(mode).apply {
+                    isSelected=selected; contentDescription="$label؛ ${if(selected) "محدد" else "غير محدد"}"
+                    if(changed) {
+                        animate().cancel(); alpha=.70f; scaleX=.96f; scaleY=.96f
+                        animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(320L).setInterpolator(OvershootInterpolator(.5f)).start()
+                    }
+                }
+                images.getValue(mode).forEachIndexed { index,image ->
+                    val icon=controller.apps.getOrNull(index)?.iconFor(mode)
+                    if(image.tag!==icon) { image.setImageDrawable(icon?.constantState?.newDrawable()); image.tag=icon }
+                }
+            }
+            shown=controller.iconMode
+        }
+        appearanceRefresh?.invoke()
+    }
+    private fun showAddMenu() { showWidgetGallery() }
+    private fun restoreFolderAnchor(window:FolderWindow, bounce:Boolean=false) {
+        val anchor=window.anchor ?: return
+        anchor.animate().cancel()
+        anchor.alpha=1f
+        val itemView=anchor as? HomeEditItemView
+        if(bounce) itemView?.playFolderLandBounce() else itemView?.resetBodyMotion()
+    }
+    private fun disposeFolderWindow(window:FolderWindow, bounceAnchor:Boolean=false) {
+        window.spring.cancel()
+        window.closing=false
+        restoreFolderAnchor(window,bounceAnchor)
+        (window.panel as? HomeShortcutGlassFrame)?.setBackdropSnapshot(null,0,0)
+        val overlay=window.overlay
+        if(glassOverlay===overlay) glassOverlay=null
+        if(folderWindow===window) {
+            folderWindow=null
+            setWorkspaceBlurAmount(0f)
+        }
+        (overlay.parent as? ViewGroup)?.removeView(overlay)
+        overlay.releaseBlurSnapshot()
+    }
+    private fun closeGlassSheet(animated:Boolean=false) {
+        appearanceRefresh=null
+        val overlay=glassOverlay
+        if(overlay==null) {
+            // If a folder is still playing its reverse close animation and an
+            // immediate teardown is requested (lock, new sheet, detach), finish cleanly.
+            if(!animated) {
+                folderDrag=null
+                folderWindow?.let { disposeFolderWindow(it) }
+            }
+            return
+        }
+        cancelMenuSprings()
+        glassOverlay=null; overlay.animate().cancel()
+        val tag=overlay.tag as? String
+        if(tag=="menuSpring") hideSoftKeyboard(overlay)
+        if(tag?.startsWith("folder:")==true && folderWindow?.overlay!==overlay) setWorkspaceBlurred(false)
+        if(!animated) {
+            folderDrag=null
+            val window=folderWindow?.takeIf { it.overlay===overlay }
+            if(window!=null) { disposeFolderWindow(window); return }
+            folderWindow?.let { disposeFolderWindow(it) }
+            removeView(overlay); return
+        }
+        // The folder overlay carries the name view above the panel, so pick the glass child.
+        val panel=(0 until overlay.childCount).map { overlay.getChildAt(it) }.firstOrNull { it is HomeGlassFrame } ?: overlay.getChildAt(0)
+        if(panel!=null && tag=="menuSpring") {
+            // Menus collapse back toward their anchor side, never a plain slide.
+            panel.animate().scaleX(.72f).scaleY(.72f).alpha(0f).setDuration(140L)
+                .setInterpolator(android.view.animation.AccelerateInterpolator()).start()
+            overlay.animate().alpha(0f).setDuration(150L).withEndAction { removeView(overlay) }.start()
+            return
+        }
+        if(tag!=null && tag.startsWith("folder:")) {
+            // The window rewinds smoothly along the reverse spring curve into its icon.
+            val window=folderWindow?.takeIf { it.overlay===overlay }
+            if(window!=null) { closeFolderWindow(window); return }
+            removeView(overlay); setWorkspaceBlurred(false)
+            return
+        }
+        overlay.animate().alpha(0f).translationY(dp(28).toFloat()).setDuration(180L).withEndAction { removeView(overlay) }.start()
+    }
+    /** Smoothly scale workspace depth with folder progress; blur itself is a single cached downscaled bokeh snapshot. */
+    private fun setWorkspaceBlurred(blurred:Boolean) = setWorkspaceBlurAmount(if(blurred) 1f else 0f)
+    /**
+     * Lightweight, jank-free workspace depth for folder open/close: updates the
+     * tracked 0..1 progress fraction and GPU scale matrices only — no per-frame
+     * RenderEffect allocations across workspace layers.
+     */
+    private fun setWorkspaceBlurAmount(fraction:Float) {
+        val f=fraction.coerceIn(0f,1f)
+        lastBlurFraction=f
+        val wsScale=1f-0.028f*f
+        pager.scaleX=wsScale; pager.scaleY=wsScale
+        val dockScale=1f-0.018f*f
+        dock.scaleX=dockScale; dock.scaleY=dockScale
+    }
+    /**
+     * Capture one downscaled workspace snapshot (wallpaper + active page +
+     * dock + dots + tools + search, excluding the opening folder's own tile),
+     * apply a 3-pass sliding-window box blur (smooth iOS 26 Gaussian bokeh)
+     * and gentle color vibrancy lift. Rendered once on open (~0.8ms) and shared
+     * between the opaque bokeh backdrop and the folder card's real Liquid Glass
+     * refraction shader — zero per-frame RenderEffect lag and zero sharp ghosts.
+     */
+    private fun captureFolderBlurBackdrop(hiddenAnchor: View? = null): Bitmap? {
+        val w=width; val h=height
+        if(w<=0 || h<=0) return null
+        val maxDim=272f
+        val scale=minOf(1f,maxDim/maxOf(w,h))
+        val bw=maxOf(24,(w*scale).roundToInt())
+        val bh=maxOf(24,(h*scale).roundToInt())
+        val prevAnchorVis=hiddenAnchor?.visibility
+        if(hiddenAnchor!=null && prevAnchorVis==VISIBLE) hiddenAnchor.visibility=INVISIBLE
+        return try {
+            runCatching {
+                val bmp=Bitmap.createBitmap(bw,bh,Bitmap.Config.ARGB_8888)
+                val c=Canvas(bmp)
+                c.drawColor(0xff0b0e14.toInt())
+                // Prefer the crisp wallBitmap so wallpaper and home icons share the exact same
+                // medium frosted blur (~22px screen sigma) instead of double-blurring the wallpaper.
+                val rawWall=backdrop.wallBitmap?.takeIf { !it.isRecycled } ?: backdrop.blurredBitmap?.takeIf { !it.isRecycled }
+                if(rawWall!=null && rawWall.width>0 && rawWall.height>0) {
+                    runCatching {
+                        val isHw=android.os.Build.VERSION.SDK_INT>=26 && rawWall.config==Bitmap.Config.HARDWARE
+                        val drawWall=if(isHw) rawWall.copy(Bitmap.Config.ARGB_8888,false) else rawWall
+                        if(drawWall!=null) {
+                            try {
+                                val sc=maxOf(bw.toFloat()/drawWall.width,bh.toFloat()/drawWall.height)
+                                val m=Matrix().apply {
+                                    setScale(sc,sc)
+                                    postTranslate((bw-drawWall.width*sc)*0.5f,(bh-drawWall.height*sc)*0.5f)
+                                }
+                                c.drawBitmap(drawWall,m,Paint(Paint.FILTER_BITMAP_FLAG))
+                            } finally {
+                                if(isHw && drawWall!==rawWall && !drawWall.isRecycled) drawWall.recycle()
+                            }
+                        }
+                    }
+                }
+                val sx=bw.toFloat()/w; val sy=bh.toFloat()/h
+                c.save()
+                c.scale(sx,sy)
+                if(pager.visibility==VISIBLE && pager.width>0 && pager.height>0) {
+                    runCatching {
+                        c.save()
+                        c.clipRect(pager.left.toFloat(),pager.top.toFloat(),pager.right.toFloat(),pager.bottom.toFloat())
+                        c.translate(pager.left-pager.scrollX.toFloat(),pager.top.toFloat())
+                        pager.draw(c)
+                        c.restore()
+                    }
+                }
+                listOf(dock,dots,tools,searchButton).forEach { child ->
+                    if(child.visibility==VISIBLE && child.width>0 && child.height>0 && child.alpha>0.01f) {
+                        runCatching {
+                            c.save()
+                            c.translate(child.left.toFloat(),child.top.toFloat())
+                            child.draw(c)
+                            c.restore()
+                        }
+                    }
+                }
+                c.restore()
+                val pixels=IntArray(bw*bh)
+                val scratch=IntArray(bw*bh)
+                bmp.getPixels(pixels,0,bw,0,0,bw,bh)
+                // 3-pass separable box blur at medium frosted radius so wallpaper art and
+                // app icon shapes gently peek through while keeping small text completely soft.
+                val rad=minOf(3,maxOf(2,(minOf(bw,bh)*0.018f).roundToInt()))
+                repeat(3) { boxBlurPass(pixels,scratch,bw,bh,rad) }
+                boostSaturationInPlace(pixels,1.18f)
+                bmp.setPixels(pixels,0,bw,0,0,bw,bh)
+                bmp
+            }.getOrNull()
+        } finally {
+            if(hiddenAnchor!=null && prevAnchorVis!=null) hiddenAnchor.visibility=prevAnchorVis
+        }
+    }
+    private fun openGlassSheet(title:String): LinearLayout {
+        closeGlassSheet(); closeSearch()
+        val overlay=FrameLayout(context).apply { isClickable=true; setBackgroundColor(0x55000000); setOnClickListener { closeGlassSheet(true) } }
+        val panel=HomeGlassFrame(context,backdrop,perf,shell,30f).apply { isClickable=true }
+        val body=LinearLayout(context).apply { orientation=LinearLayout.VERTICAL; setPadding(dp(16),dp(16),dp(16),dp(16)); setBackgroundColor(0x33000000) }
+        val header=LinearLayout(context).apply { gravity=Gravity.CENTER_VERTICAL }
+        header.addView(TextView(context).apply { text=title; textSize=21f; setTextColor(Color.WHITE); setShadowLayer(3*d,0f,d,Color.BLACK) },LinearLayout.LayoutParams(0,dp(52),1f))
+        header.addView(chip("تم") { closeGlassSheet(true) }.apply { setTextColor(Color.WHITE) })
+        body.addView(header); panel.addView(body,LayoutParams(-1,-1))
+        overlay.addView(panel,LayoutParams(-1,-1).apply { setMargins(dp(12),topSafe+dp(58),dp(12),bottomSafe+dp(14)) })
+        glassOverlay=overlay; addView(overlay,LayoutParams(-1,-1))
+        panel.translationY=dp(65).toFloat(); panel.scaleX=.94f; panel.scaleY=.94f; panel.alpha=0f
+        panel.animate().translationY(0f).scaleX(1f).scaleY(1f).alpha(1f).setDuration(380).setInterpolator(OvershootInterpolator(.55f)).start()
+        requestLayout(); return body
+    }
+    private fun sheetButton(label:String,action:()->Unit):TextView = chip(label,action).apply {
+        setTextColor(Color.WHITE); textSize=15f; minimumHeight=dp(50); setShadowLayer(3*d,0f,d,Color.BLACK)
+    }
+    private fun glassText(value:String,size:Float=14f,bold:Boolean=false):TextView = TextView(context).apply {
+        text=value; textSize=size; setTextColor(Color.WHITE)
+        typeface=Typeface.create(Typeface.SANS_SERIF,if(bold) Typeface.BOLD else Typeface.NORMAL)
+        setShadowLayer(3*d,0f,d,0x99000000.toInt())
+    }
+    private fun glassAction(label:String,action:()->Unit):TextView = TextView(context).apply {
+        text=label; textSize=15f; gravity=Gravity.CENTER; setTextColor(Color.WHITE)
+        typeface=Typeface.create(Typeface.SANS_SERIF,Typeface.BOLD)
+        minimumHeight=dp(52); setPadding(dp(18),0,dp(18),0)
+        background=android.graphics.drawable.GradientDrawable().apply {
+            cornerRadius=dp(26).toFloat()
+            colors=intArrayOf(0x42ffffff,0x18ffffff,0x2affffff)
+            orientation=android.graphics.drawable.GradientDrawable.Orientation.TL_BR
+            setStroke(dp(1),0x46ffffff)
+        }
+        setOnClickListener { performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP); action() }
+    }
+    private fun glassAppRow(app:LaunchableApp,selected:Boolean,onClick:()->Unit):View {
+        val row=LinearLayout(context).apply {
+            gravity=Gravity.CENTER_VERTICAL; setPadding(dp(12),dp(8),dp(12),dp(8))
+        }
+        val card=HomeGlassFrame(context,backdrop,perf,shell,20f)
+        val inner=LinearLayout(context).apply { gravity=Gravity.CENTER_VERTICAL; setPadding(dp(8),dp(4),dp(12),dp(4)) }
+        val icon=ImageView(context).apply {
+            setImageDrawable(app.iconFor(controller.iconMode).constantState?.newDrawable()?.mutate())
+            scaleType=ImageView.ScaleType.FIT_CENTER
+        }
+        inner.addView(icon,LinearLayout.LayoutParams(dp(50),dp(50)))
+        inner.addView(glassText(app.label,16f,true).apply { setPadding(dp(12),0,dp(6),0); maxLines=1; ellipsize=android.text.TextUtils.TruncateAt.END },LinearLayout.LayoutParams(0,dp(56),1f))
+        val mark=TextView(context).apply {
+            text=if(selected) "✓" else "＋"; textSize=18f; gravity=Gravity.CENTER; setTextColor(Color.WHITE)
+            typeface=Typeface.create(Typeface.SANS_SERIF,Typeface.BOLD)
+            background=android.graphics.drawable.GradientDrawable().apply {
+                shape=android.graphics.drawable.GradientDrawable.OVAL
+                setColor(if(selected) 0x8cffffff.toInt() else 0x24ffffff)
+                setStroke(dp(1),0x66ffffff)
+            }
+        }
+        inner.addView(mark,LinearLayout.LayoutParams(dp(32),dp(32)))
+        card.addView(inner,LayoutParams(-1,-1)); row.addView(card,LinearLayout.LayoutParams(-1,dp(68)))
+        row.setOnClickListener { onClick() }
+        return row
+    }
+    /** Edit ONLY the folder's display name and text color inside the same anchored menu panel. */
+    private fun showFolderNameEditor(folder: HomeItem) {
+        openAnchoredItemMenu(folder,startInFolderEditor=true)
+    }
+    private fun showFolderPicker(folder:HomeItem?=null,initial:String?=null) {
+        val apps=controller.apps
+        if(apps.isEmpty()) { notify("انتظر تحميل قائمة التطبيقات ثم حاول مجددًا"); return }
+        val selected=(folder?.target?.split('\n') ?: listOfNotNull(initial)).toMutableSet()
+        val body=openGlassSheet(if(folder==null) "مجلد زجاجي جديد" else "تطبيقات المجلد")
+        val status=glassText("",14f)
+        val chosen=LinearLayout(context).apply { gravity=Gravity.CENTER_VERTICAL }
+        fun refreshChosen() {
+            status.text="${selected.size} تطبيق • اختر تطبيقين أو أكثر"
+            chosen.removeAllViews()
+            selected.take(6).forEach { key ->
+                val icon=controller.apps.find { it.key==key }?.iconFor(controller.iconMode) ?: return@forEach
+                chosen.addView(ImageView(context).apply {
+                    setImageDrawable(icon.constantState?.newDrawable()?.mutate()); scaleType=ImageView.ScaleType.FIT_CENTER
+                },LinearLayout.LayoutParams(dp(38),dp(38)).apply { marginEnd=-dp(8) })
+            }
+            chosen.visibility=if(selected.isEmpty()) GONE else VISIBLE
+        }
+        refreshChosen()
+        val search=EditText(context).apply {
+            hint="ابحث عن تطبيق لإضافته"; textSize=15f; setSingleLine(); setTextColor(Color.WHITE)
+            setHintTextColor(0xffb8c4d4.toInt()); setPadding(dp(16),0,dp(16),0)
+            background=android.graphics.drawable.GradientDrawable().apply { cornerRadius=dp(24).toFloat(); setColor(0x24ffffff); setStroke(dp(1),0x36ffffff) }
+        }
+        body.addView(search,LinearLayout.LayoutParams(-1,dp(50)).apply { bottomMargin=dp(10) })
+        body.addView(chosen,LinearLayout.LayoutParams(-1,dp(44)))
+        body.addView(status,LinearLayout.LayoutParams(-1,dp(30)))
+        val list=ListView(context).apply { divider=null; cacheColorHint=Color.TRANSPARENT; selector=android.graphics.drawable.ColorDrawable(Color.TRANSPARENT) }
+        var filtered=apps
+        val adapter=object:BaseAdapter() {
+            override fun getCount()=filtered.size
+            override fun getItem(p:Int)=filtered[p]
+            override fun getItemId(p:Int)=p.toLong()
+            override fun getView(p:Int,reuse:View?,parent:ViewGroup?):View {
+                val app=filtered[p]
+                return glassAppRow(app,app.key in selected) {
+                    if(!selected.add(app.key)) selected.remove(app.key)
+                    notifyDataSetChanged(); refreshChosen()
+                }
+            }
+        }
+        fun applyFilter(query:String) {
+            filtered=if(query.isBlank()) apps else apps.filter { it.label.contains(query,true) || it.component.packageName.contains(query,true) }
+            adapter.notifyDataSetChanged()
+        }
+        search.addTextChangedListener(object:TextWatcher {
+            override fun beforeTextChanged(s:CharSequence?,start:Int,count:Int,after:Int) {}
+            override fun onTextChanged(s:CharSequence?,start:Int,before:Int,count:Int) { applyFilter(s?.toString().orEmpty()) }
+            override fun afterTextChanged(s:Editable?) {}
+        })
+        list.adapter=adapter
+        body.addView(list,LinearLayout.LayoutParams(-1,0,1f))
+        val save=glassAction(if(folder==null) "إنشاء المجلد الزجاجي" else "حفظ المجلد") {
+            if(selected.size<2) notify("اختر تطبيقين على الأقل")
+            else if(controller.layout.folder(selected.toList(),folder?.id ?: "folder:${java.util.UUID.randomUUID()}",pager.currentPage)) {
+                closeGlassSheet(); controller.persist()
+                notify("تم إنشاء المجلد الزجاجي")
+            } else notify("لا توجد مساحة للمجلد في الشاشة الرئيسية")
+        }
+        body.addView(save,LinearLayout.LayoutParams(-1,dp(56)).apply { topMargin=dp(10) })
+    }
+    private fun showFolderContents(item:HomeItem) {
+        val latest=liveItem(item)
+        // Interruptible: tapping the same folder while it is mid-close catches it
+        // smoothly in flight and reverses it back to the center of the screen.
+        val existing=folderWindow
+        if(existing!=null && existing.item.id==latest.id && existing.overlay.parent===this) {
+            if(existing.item.target==latest.target && existing.item.customTitle==latest.customTitle && existing.item.titleColor==latest.titleColor) {
+                existing.closing=false
+                existing.spring.onSettled=null
+                glassOverlay=existing.overlay
+                existing.spring.animate(1f)
+                return
+            }
+        }
+        val window=buildFolderWindow(latest) ?: return
+        applyFolderProgress(window,0f)
+        window.spring.animate(1f,0f)
+    }
+    /**
+     * Folder backdrop container: cross-fades a single cached downscaled blurred
+     * workspace snapshot (plus a light scrim) instead of running per-frame
+     * RenderEffect blurs, and lets the user drag vertically to rewind the folder.
+     */
+    private inner class FolderBackdropView(context:Context) : FrameLayout(context) {
+        private var dimFraction=0f
+        private var blurSnapshot: Bitmap?=null
+        private val blurPaint=Paint(Paint.FILTER_BITMAP_FLAG)
+        private val scrimPaint=Paint().apply { style=Paint.Style.FILL }
+        private val dstRect=RectF()
+        private val wallMatrix=Matrix()
+        private val touchSlop=ViewConfiguration.get(context).scaledTouchSlop
+        private var downX=0f; private var downY=0f
+        private var dismissing=false
+        private var dragProgress=1f
+        private var vt: VelocityTracker?=null
+        var owner: FolderWindow?=null
+
+        init {
+            isClickable=true
+            setWillNotDraw(false)
+        }
+
+        fun setBlurSnapshot(bmp:Bitmap?) {
+            if(blurSnapshot===bmp) return
+            blurSnapshot?.takeIf { !it.isRecycled }?.recycle()
+            blurSnapshot=bmp
+            invalidate()
+        }
+
+        fun releaseBlurSnapshot() {
+            blurSnapshot?.takeIf { !it.isRecycled }?.recycle()
+            blurSnapshot=null
+        }
+
+        fun setDimFraction(fraction:Float) {
+            val f=fraction.coerceIn(0f,1f)
+            if(kotlin.math.abs(f-dimFraction)<0.002f && (f==0f)==(dimFraction==0f)) return
+            dimFraction=f
+            invalidate()
+        }
+
+        override fun onDraw(canvas:Canvas) {
+            if(dimFraction<=0.002f || width<=0 || height<=0) return
+            // Reach full 255 opacity slightly before progress=1 so ZERO sharp unblurred
+            // workspace text or icon ghosts bleed through the creamy Gaussian bokeh.
+            val opaqueAlpha=((dimFraction/0.86f).coerceIn(0f,1f)*255f).roundToInt().coerceIn(0,255)
+            val snap=blurSnapshot?.takeIf { !it.isRecycled }
+            if(snap!=null) {
+                dstRect.set(0f,0f,width.toFloat(),height.toFloat())
+                blurPaint.alpha=opaqueAlpha
+                canvas.drawBitmap(snap,null,dstRect,blurPaint)
+                blurPaint.alpha=255
+            } else {
+                backdrop.blurredBitmap?.takeIf { !it.isRecycled }?.let { bmp ->
+                    val bw=maxOf(1f,bmp.width.toFloat())
+                    val bh=maxOf(1f,bmp.height.toFloat())
+                    val sc=maxOf(width/bw,height/bh)
+                    wallMatrix.reset()
+                    wallMatrix.setScale(sc,sc)
+                    wallMatrix.postTranslate((width-bw*sc)*0.5f,(height-bh*sc)*0.5f)
+                    blurPaint.alpha=opaqueAlpha
+                    canvas.drawBitmap(bmp,wallMatrix,blurPaint)
+                    blurPaint.alpha=255
+                }
+            }
+            scrimPaint.color=Color.argb((dimFraction*72f).roundToInt().coerceIn(0,80),0,0,0)
+            canvas.drawRect(0f,0f,width.toFloat(),height.toFloat(),scrimPaint)
+        }
+
+        private fun pullDirectionSign(window:FolderWindow): Float =
+            // Natural dismiss: pull down, or pull up toward a folder that lives at the top.
+            if(window.startDy < -dp(84)) -1f else 1f
+
+        private fun progressForDy(window:FolderWindow, dy:Float): Float {
+            val reach=(height*0.42f).coerceAtLeast(dp(220).toFloat())
+            val away=dy*pullDirectionSign(window)
+            val altDown=if(away<0f && dy>0f) dy else away
+            return if(altDown>=0f) {
+                (1f - altDown/reach).coerceIn(0f,1f)
+            } else {
+                // Rubber-band slightly past 1.0 when pulled past the open rest pose.
+                val over=(-altDown)/reach
+                1f + over*0.18f/(1f+over*1.2f)
+            }
+        }
+
+        override fun onInterceptTouchEvent(ev:MotionEvent): Boolean {
+            val window=owner ?: return false
+            if(window.closing) return true
+            when(ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX=ev.rawX; downY=ev.rawY; dismissing=false
+                    vt?.recycle(); vt=VelocityTracker.obtain()
+                    addRaw(ev)
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    addRaw(ev)
+                    val dx=ev.rawX-downX; val dy=ev.rawY-downY
+                    val wantsClose=dy>touchSlop || (window.startDy < -dp(84) && dy < -touchSlop)
+                    if(wantsClose && kotlin.math.abs(dy)>kotlin.math.abs(dx)*1.25f) {
+                        dismissing=true
+                        window.spring.cancel()
+                        dragProgress=window.spring.current.coerceIn(0f,1f)
+                        return true
+                    }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    vt?.recycle(); vt=null; dismissing=false
+                }
+            }
+            return false
+        }
+
+        override fun onTouchEvent(ev:MotionEvent): Boolean {
+            val window=owner ?: return super.onTouchEvent(ev)
+            if(window.closing) return true
+            if(!dismissing) {
+                when(ev.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        downX=ev.rawX; downY=ev.rawY
+                        vt?.recycle(); vt=VelocityTracker.obtain()
+                        addRaw(ev)
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        addRaw(ev)
+                        val dx=ev.rawX-downX; val dy=ev.rawY-downY
+                        val wantsClose=dy>touchSlop || (window.startDy < -dp(84) && dy < -touchSlop)
+                        if(wantsClose && kotlin.math.abs(dy)>kotlin.math.abs(dx)*1.2f) {
+                            dismissing=true
+                            window.spring.cancel()
+                            dragProgress=progressForDy(window,dy)
+                            applyFolderProgress(window,dragProgress)
+                            return true
+                        }
+                    }
+                }
+                return super.onTouchEvent(ev)
+            }
+            addRaw(ev)
+            when(ev.actionMasked) {
+                MotionEvent.ACTION_MOVE -> {
+                    val dx=ev.rawX-downX
+                    val dy=ev.rawY-downY
+                    dragProgress=progressForDy(window,dy)
+                    val maxDrift=dp(26).toFloat()
+                    window.dragOffsetX=(dx*0.18f/(1f+kotlin.math.abs(dx)/(dp(220).toFloat()))).coerceIn(-maxDrift,maxDrift)
+                    applyFolderProgress(window,dragProgress)
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    vt?.computeCurrentVelocity(1000)
+                    val vy=vt?.yVelocity ?: 0f
+                    vt?.recycle(); vt=null
+                    dismissing=false
+                    window.dragOffsetX=0f
+                    val reach=(height*0.42f).coerceAtLeast(dp(220).toFloat())
+                    val awayVel=maxOf(vy*pullDirectionSign(window), vy)
+                    val progressVel=(-awayVel/reach).coerceIn(-6f,6f)
+                    val shouldClose=ev.actionMasked==MotionEvent.ACTION_UP &&
+                        (dragProgress<0.74f || progressVel<-1.15f)
+                    if(shouldClose) {
+                        if(glassOverlay===this) glassOverlay=null
+                        closeFolderWindow(window,from=dragProgress.coerceIn(0f,1.08f),initialVelocity=progressVel)
+                    } else {
+                        window.spring.onSettled=null
+                        window.spring.animate(1f,dragProgress,progressVel)
+                    }
+                }
+            }
+            return true
+        }
+
+        private fun addRaw(ev:MotionEvent) {
+            val tracker=vt ?: return
+            val copy=MotionEvent.obtain(ev)
+            copy.offsetLocation(ev.rawX-ev.x,ev.rawY-ev.y)
+            tracker.addMovement(copy)
+            copy.recycle()
+        }
+
+        override fun performClick(): Boolean { super.performClick(); return true }
+
+        override fun onDetachedFromWindow() {
+            vt?.recycle(); vt=null
+            (owner?.panel as? HomeShortcutGlassFrame)?.setBackdropSnapshot(null,0,0)
+            releaseBlurSnapshot()
+            super.onDetachedFromWindow()
+        }
+    }
+    /** One open folder window plus the exact icon transform it emerges from and rewinds to. */
+    private class FolderWindow(val item:HomeItem,val overlay:FolderBackdropView,val panel:HomeGlassFrame,
+        val nameView:TextView,val anchor:View?,val rowCells:List<List<View>>,
+        val startScale:Float,val startDx:Float,val startDy:Float) {
+        val spring=FolderProgressSpring()
+        var closing=false
+        var dragOffsetX=0f
+    }
+    /** Live press-and-drag state while a finger pulls a folder open toward screen center. */
+    private class FolderDrag(val window:FolderWindow,val reach:Float,val openSign:Float)
+    private var folderDrag:FolderDrag?=null
+    private var folderWindow:FolderWindow?=null
+    /**
+     * Rubbery lock-screen-style elastic progress spring for the folder window:
+     * one continuous 0..1 spring (with juicy underdamped liquid bloom past 1.0
+     * and live velocity driving anisotropic squash/stretch) drives refraction,
+     * flight to center, row-staggered icon ripple, title bloom and bokeh together.
+     */
+    internal class FolderProgressSpring : Choreographer.FrameCallback {
+        var onProgress:(Float)->Unit = {}
+        private var value=0f; private var vel=0f; private var target=0f
+        private var lastNs=0L; private var running=false
+        val current get()=value
+        val velocity get()=vel
+        val isRunning get()=running
+        var onSettled:(()->Unit)?=null
+        fun animate(to:Float,from:Float?=null,initialVelocity:Float?=null) {
+            if(from!=null) value=from
+            if(initialVelocity!=null) vel=initialVelocity.coerceIn(-8f,8f)
+            else if(from!=null) vel=0f
+            target=to
+            if(!running) { running=true; lastNs=0L; Choreographer.getInstance().postFrameCallback(this) }
+        }
+        fun cancel() {
+            if(running) Choreographer.getInstance().removeFrameCallback(this)
+            running=false; lastNs=0L; vel=0f
+        }
+        private fun present(v:Float) { onProgress(v.coerceIn(-0.45f,1.16f)) }
+        private fun integrate(dt:Float): Boolean {
+            val opening=target>=value
+            // Lock-screen liquid-jelly feel: underdamped elastic opening (ω 9.8, ζ 0.58)
+            // delivers a rich ~10% rubbery bloom; velvety reverse close (ω 11.8, ζ 0.82)
+            // glides seamlessly back into the folder icon with zero post-close bounce replay.
+            val omega=if(opening) 9.8f else 11.8f
+            val zeta=if(opening) .58f else .82f
+            repeat(3) {
+                val step=dt/3f
+                val force=(target-value)*(omega*omega)-vel*(2f*zeta*omega)
+                vel+=force*step; value+=vel*step
+            }
+            if(!opening && target==0f && value<0f) { value=0f; vel=0f }
+            present(value)
+            if(kotlin.math.abs(target-value)<.0025f && kotlin.math.abs(vel)<.015f) {
+                value=target; vel=0f; present(target)
+                running=false; lastNs=0L
+                onSettled?.invoke()
+                return true
+            }
+            return false
+        }
+        /** Deterministic clock for JVM/Robolectric unit tests; production uses Choreographer. */
+        internal fun advanceForTest(seconds:Float) {
+            if(!running) return
+            var remaining=seconds.coerceAtLeast(0f)
+            while(remaining>0f && running) {
+                val step=minOf(remaining,1f/60f)
+                remaining-=step
+                if(integrate(step)) return
+            }
+        }
+        override fun doFrame(frameTimeNanos:Long) {
+            if(!running) return
+            val dt=if(lastNs==0L) 1f/60f else ((frameTimeNanos-lastNs)/1_000_000_000f).coerceIn(.004f,.032f)
+            lastNs=frameTimeNanos
+            if(!integrate(dt)) Choreographer.getInstance().postFrameCallback(this)
+        }
+    }
+    /**
+     * Single continuous presentation shared by tap-open, finger pull-open,
+     * interactive drag-close and reverse spring-close: 0 is the exact folder icon,
+     * 1 is the centered open window, >1 is the rubbery bloom overshoot, and <0
+     * squishes the folder tile right under the finger.
+     */
+    private fun applyFolderProgress(window:FolderWindow,p:Float) {
+        val anchorTile=(window.anchor as? ViewGroup)?.getChildAt(0)
+        val glassPanel=window.panel as? HomeShortcutGlassFrame
+        if(p<0f) {
+            // Negative pull: lock-screen volume-preserving rubber squish right under the finger.
+            val squish=(1f+p*.18f).coerceIn(.82f,1f)
+            val widen=(1f-p*.08f).coerceIn(1f,1.06f)
+            window.anchor?.alpha=1f
+            anchorTile?.let { it.scaleX=widen; it.scaleY=squish }
+            window.panel.scaleX=window.startScale*widen
+            window.panel.scaleY=window.startScale*squish
+            window.panel.translationX=window.startDx
+            window.panel.translationY=window.startDy
+            window.panel.rotationY=0f
+            window.panel.alpha=0f
+            window.nameView.alpha=0f
+            window.overlay.setDimFraction(0f)
+            glassPanel?.setBackdropBlend(0f)
+            setWorkspaceBlurAmount(0f)
+            return
+        }
+        val clamped=p.coerceIn(0f,1f)
+        val overshoot=(p-1f).coerceAtLeast(0f)
+        val eased=clamped*clamped*(3f-2f*clamped)
+        val panel=window.panel
+        // Direct spring travel + juicy underdamped bloom + velocity-coupled volume-preserving
+        // jelly squash/stretch along the flight axis (matching Control Center / lock screen physics).
+        val baseScale=window.startScale+(1f-window.startScale)*clamped+overshoot*0.68f
+        val vel=window.spring.velocity
+        val speedEnv=kotlin.math.sin(clamped*Math.PI).toFloat().coerceIn(0f,1f)
+        val rawStretch=(kotlin.math.abs(vel)*0.014f*speedEnv).coerceIn(0f,0.068f)
+        val travelLen=kotlin.math.hypot(window.startDx.toDouble(),window.startDy.toDouble()).toFloat()
+        val ay=if(travelLen>1f) kotlin.math.abs(window.startDy)/travelLen else 1f
+        val ax=if(travelLen>1f) kotlin.math.abs(window.startDx)/travelLen else 0f
+        // On overshoot past 1.0, plump softly sideways like a settling liquid glass drop.
+        val plumpX=overshoot*0.18f
+        val plumpY=-overshoot*0.09f
+        val jellyX=1f+rawStretch*(ax-ay*0.44f)+plumpX
+        val jellyY=1f+rawStretch*(ay-ax*0.44f)+plumpY
+        val pos=clamped+overshoot*0.14f
+        panel.scaleX=baseScale*jellyX
+        panel.scaleY=baseScale*jellyY
+        val driftX=window.dragOffsetX*clamped
+        panel.translationX=window.startDx*(1f-pos)+driftX
+        panel.translationY=window.startDy*(1f-pos)
+        panel.rotationY=(driftX/(dp(26).toFloat().coerceAtLeast(1f))*3.2f).coerceIn(-3.5f,3.5f)
+        // Cross-fade seamlessly with the real folder icon so the tile itself reads
+        // as morphing into the Liquid Glass window and landing right back at 1.0.
+        panel.alpha=(clamped/0.20f).coerceIn(0f,1f)
+        window.anchor?.alpha=(1f-clamped/0.22f).coerceIn(0f,1f)
+        anchorTile?.let {
+            val launchScale=1f+clamped.coerceAtMost(0.22f)*0.30f
+            it.scaleX=launchScale; it.scaleY=launchScale
+        }
+        // Row-staggered icon bloom inside the first page (1:1 reversible with finger drag).
+        window.rowCells.forEachIndexed { rowIdx, cells ->
+            val delay=0.14f+rowIdx*0.08f
+            val rp=((clamped-delay)/(1f-delay)).coerceIn(0f,1f)
+            val re=rp*rp*(3f-2f*rp)
+            val cellScale=0.84f+0.16f*re+overshoot*(0.055f-rowIdx*0.012f)
+            val cellDy=dp(12+rowIdx*4)*(1f-re)
+            for(cell in cells) {
+                cell.alpha=re
+                cell.scaleX=cellScale
+                cell.scaleY=cellScale
+                cell.translationY=cellDy
+            }
+        }
+        val titleP=((clamped-0.24f)/0.76f).coerceIn(0f,1f)
+        val titleEase=titleP*titleP*(3f-2f*titleP)
+        val titleScale=0.88f+0.12f*titleEase+overshoot*0.045f
+        window.nameView.alpha=titleEase
+        window.nameView.scaleX=titleScale
+        window.nameView.scaleY=titleScale
+        window.nameView.translationY=dp(22)*(1f-titleEase)
+        window.overlay.setDimFraction(eased)
+        glassPanel?.setBackdropBlend(eased)
+        // Re-record screen-space Liquid Glass bevel refraction while morphing/dragging.
+        if(panel.alpha>0.01f) panel.invalidate()
+        setWorkspaceBlurAmount(eased)
+    }
+    private var folderDragProgress=0f
+    private fun settleFolderDrag(commit:Boolean, velocityY:Float=0f) {
+        val drag=folderDrag ?: return
+        folderDrag=null
+        val window=drag.window
+        val progressVel=if(drag.openSign==0f) (kotlin.math.abs(velocityY)/drag.reach) else ((velocityY*drag.openSign)/drag.reach)
+        val clampedVel=progressVel.coerceIn(-6f,6f)
+        val open=commit && (folderDragProgress>.28f || (folderDragProgress>.06f && clampedVel>1.25f))
+        if(open) {
+            window.closing=false
+            window.spring.onSettled=null
+            window.spring.animate(1f,folderDragProgress.coerceAtLeast(0f),clampedVel)
+        } else {
+            closeFolderWindow(window,from=folderDragProgress.coerceAtLeast(0f),initialVelocity=clampedVel.coerceAtMost(0f))
+        }
+        folderDragProgress=0f
+    }
+    /** Spring the window smoothly back into its folder icon without replaying a button-press squish. */
+    private fun closeFolderWindow(window:FolderWindow, from:Float?=null, initialVelocity:Float?=null) {
+        window.closing=true
+        window.dragOffsetX=0f
+        val startVal=from ?: window.spring.current
+        if(startVal<=0.004f) {
+            disposeFolderWindow(window,bounceAnchor=false)
+            return
+        }
+        window.spring.onSettled={ disposeFolderWindow(window,bounceAnchor=false) }
+        window.spring.animate(0f,from,initialVelocity)
+    }
+    /** Press-and-drag opening toward screen center (up from bottom/dock, down from top). */
+    private fun folderDragCallbacks(item:HomeItem):FolderDragCallbacks? {
+        if(item.kind!="folder") return null
+        return object:FolderDragCallbacks {
+            override fun onStart():Boolean {
+                // Strictly separate opening a folder from moving/editing it or active overlays.
+                if(!active || editing || dragId!=null || dragSession!=null || resizeSession!=null || glassOverlay!=null || pager.isMoving) return false
+                if(wasJustDragged(item.id)) return false
+                if(folderDrag!=null) return true
+                val window=buildFolderWindow(liveItem(item)) ?: return false
+                // Half a screen of travel opens the window: slow and tactile under the finger.
+                val sign=when {
+                    window.startDy < -dp(56) -> 1f   // Folder above center: pull down toward center.
+                    window.startDy > dp(56) -> -1f   // Folder below center/dock: pull up toward center.
+                    else -> 0f                        // Middle row: pull either way to bloom open.
+                }
+                folderDrag=FolderDrag(window,height*.5f,sign)
+                window.spring.cancel()
+                folderDragProgress=0f
+                applyFolderProgress(window,0f)
+                return true
+            }
+            override fun onProgress(dy:Float) {
+                val drag=folderDrag ?: return
+                // Pull toward center grows the window 1:1 with rubber resistance past 1.0;
+                // pulling away produces a negative-progress elastic squish on the icon itself.
+                val signed=if(drag.openSign==0f) kotlin.math.abs(dy) else dy*drag.openSign
+                val raw=signed/drag.reach
+                val p=when {
+                    raw>1f -> 1f+(raw-1f)*.22f/(1f+(raw-1f)*.9f)
+                    raw<0f -> raw*.45f/(1f+(-raw)*.8f)
+                    else -> raw
+                }
+                folderDragProgress=p.coerceIn(-0.45f,1.12f)
+                applyFolderProgress(drag.window,p)
+            }
+            override fun onEnd(commit:Boolean, velocityY:Float) { settleFolderDrag(commit,velocityY) }
+        }
+    }
+    private fun buildFolderWindow(rawItem:HomeItem):FolderWindow? {
+        val item=liveItem(rawItem)
+        val keys=item.target.split('\n').filter { it.isNotBlank() }
+        // Fixed iOS 26-style 3x3 Liquid Glass folder window: always keeps full
+        // 3x3 proportions regardless of app count, shares one cached creamy
+        // Gaussian bokeh snapshot between the 100%-opaque backdrop and the panel's
+        // real Snell's-law Liquid Glass edge-refraction lens.
+        closeGlassSheet(); closeSearch()
+        val anchor=workspaceItems().firstOrNull { it.tag==item.id }
+        val blurBmp=captureFolderBlurBackdrop(anchor)
+        val overlay=FolderBackdropView(context).apply {
+            setBlurSnapshot(blurBmp)
+            setOnClickListener { closeGlassSheet(true) }
+            tag="folder:${item.id}"
+        }
+        val baseW=if(width>0) width else dp(400)
+        val baseH=if(height>0) height else dp(860)
+        val panelWidth=minOf((baseW*0.76f).roundToInt(),dp(328))
+            .coerceAtLeast(minOf((baseW-dp(40)).coerceAtLeast(dp(220)),dp(260)))
+        val padH=dp(18); val padTop=dp(20); val padBottom=dp(12)
+        val gridW=(panelWidth-padH*2).coerceAtLeast(dp(168))
+        val cellW=gridW/3
+        val iconSize=minOf(dp(64),cellW-dp(16)).coerceAtLeast(dp(42))
+        val cellH=iconSize+dp(34)
+        val pagerHeight=cellH*3
+        val dotsSlotHeight=dp(22); val dotsTopMargin=dp(4)
+        val panelHeight=padTop+pagerHeight+dotsTopMargin+dotsSlotHeight+padBottom
+        val panel=HomeShortcutGlassFrame(context,backdrop,perf,shell,40f,translucentOverlay=true).apply {
+            setBackdropSnapshot(blurBmp,baseW,baseH)
+            isClickable=true
+            cameraDistance=10000f*d
+            elevation=dp(18).toFloat()
+            if(android.os.Build.VERSION.SDK_INT>=28) {
+                outlineAmbientShadowColor=0x28000000
+                outlineSpotShadowColor=0x40000000
+            }
+        }
+        // Airy, light floating title above the 3x3 Liquid Glass panel (respects custom name & color).
+        val titleColor=if(item.titleColor!=0) item.titleColor else Color.WHITE
+        val nameView=TextView(context).apply {
+            text=folderTitle(item,keys); textSize=31f; gravity=Gravity.CENTER_HORIZONTAL or Gravity.BOTTOM
+            setTextColor(titleColor); typeface=Typeface.create("sans-serif-light",Typeface.NORMAL)
+            setShadowLayer(4f*d,0f,d,titleShadowColor(titleColor)); maxLines=1
+            ellipsize=android.text.TextUtils.TruncateAt.END
+            alpha=0f
+        }
+        overlay.addView(nameView,FrameLayout.LayoutParams(-1,dp(48),Gravity.TOP).apply {
+            topMargin=dp(28); leftMargin=dp(24); rightMargin=dp(24)
+        })
+        val body=LinearLayout(context).apply {
+            orientation=LinearLayout.VERTICAL
+            setPadding(padH,padTop,padH,padBottom)
+            setBackgroundColor(Color.TRANSPARENT)
+        }
+        // Fixed 3x3 paged grid with elastic horizontal swiping (chunked 9 per page, zero dummy children).
+        val pages=keys.chunked(9).ifEmpty { listOf(emptyList()) }
+        val folderPager=HomeWorkspacePager(context,elasticFolderMode=true) { _ -> }.apply {
+            clipChildren=true
+            clipToPadding=false
+        }
+        val dots=LinearLayout(context).apply {
+            orientation=LinearLayout.HORIZONTAL; gravity=Gravity.CENTER
+            tag="folderDots"; visibility=if(pages.size>1) VISIBLE else GONE
+        }
+        fun pageIndex()=(folderPager.scrollX.toFloat()/folderPager.width.coerceAtLeast(1).toFloat()).roundToInt().coerceIn(0,pages.size-1)
+        val dotsState=FolderDotsState(dots,-1,pages.size)
+        renderFolderDots(dotsState,0) { target -> folderPager.showPage(target,true) }
+        folderPager.onScrolled={
+            renderFolderDots(dotsState,pageIndex()) { target -> folderPager.showPage(target,true) }
+            dots.translationX=-folderPager.overscrollFraction*dp(12)
+        }
+        val firstPageRows=List(3) { mutableListOf<View>() }
+        pages.forEachIndexed { pageIdx, pageKeys ->
+            val pageView=FrameLayout(context).apply { clipChildren=false; clipToPadding=false }
+            val grid=GridLayout(context).apply {
+                columnCount=3
+                rowCount=3
+                clipChildren=false; clipToPadding=false
+            }
+            pageKeys.forEachIndexed { idx, key ->
+                val cell=folderGridCell(key,iconSize)
+                val row=idx/3
+                if(pageIdx==0 && row in 0..2) firstPageRows[row].add(cell)
+                val lp=GridLayout.LayoutParams(GridLayout.spec(row),GridLayout.spec(idx%3)).apply {
+                    width=cellW; height=cellH
+                }
+                grid.addView(cell,lp)
+            }
+            pageView.addView(grid,LayoutParams(cellW*3,pagerHeight,Gravity.TOP or Gravity.CENTER_HORIZONTAL))
+            folderPager.addView(pageView,FrameLayout.LayoutParams(-1,-1))
+        }
+        body.addView(folderPager,LinearLayout.LayoutParams(-1,pagerHeight))
+        val dotsSlot=FrameLayout(context)
+        dotsSlot.addView(dots,FrameLayout.LayoutParams(-1,LayoutParams.WRAP_CONTENT,Gravity.CENTER))
+        body.addView(dotsSlot,LinearLayout.LayoutParams(-1,dotsSlotHeight).apply { topMargin=dotsTopMargin })
+        panel.addView(body,LayoutParams(-1,-1))
+        overlay.addView(panel,LayoutParams(panelWidth,panelHeight,Gravity.CENTER))
+        glassOverlay=overlay
+        addView(overlay,LayoutParams(-1,-1))
+        setWorkspaceBlurAmount(0f)
+        // Geometry of the emerge transform: centered pivot so the scaled panel
+        // starts squarely on top of the folder icon and blooms symmetrically to center.
+        panel.measure(
+            View.MeasureSpec.makeMeasureSpec(panelWidth,View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(panelHeight,View.MeasureSpec.EXACTLY)
+        )
+        val pw=panel.measuredWidth; val ph=panel.measuredHeight
+        val restX=(width-pw)/2f; val restY=(height-ph)/2f
+        (nameView.layoutParams as FrameLayout.LayoutParams).topMargin=maxOf((restY-dp(104)).toInt(),topSafe+dp(24))
+        (anchor as? ViewGroup)?.getChildAt(0)?.let { tile ->
+            tile.animate().cancel()
+            tile.scaleX=1f; tile.scaleY=1f
+            tile.translationX=0f; tile.translationY=0f
+        }
+        var startScale=.72f; var startDx=0f; var startDy=0f
+        if(anchor!=null) {
+            val a=IntArray(2); val h=IntArray(2); anchor.getLocationInWindow(a); getLocationInWindow(h)
+            val t=folderOpenTransform((a[0]-h[0]).toFloat(),(a[1]-h[1]).toFloat(),anchor.width.toFloat(),anchor.height.toFloat(),restX,restY,pw.toFloat(),ph.toFloat())
+            panel.pivotX=t.pivotX; panel.pivotY=t.pivotY
+            startScale=t.startScale; startDx=t.startDx; startDy=t.startDy
+        } else {
+            panel.pivotX=pw/2f; panel.pivotY=ph/2f
+            startDy=dp(36).toFloat()
+        }
+        panel.scaleX=startScale; panel.scaleY=startScale
+        panel.translationX=startDx; panel.translationY=startDy
+        panel.alpha=0f
+        val window=FolderWindow(item,overlay,panel,nameView,anchor,firstPageRows,startScale,startDx,startDy)
+        overlay.owner=window
+        window.spring.onProgress={ v -> applyFolderProgress(window,v) }
+        folderWindow=window
+        return window
+    }
+    private fun renderFolderDots(state:FolderDotsState,active:Int,onSelect:((Int)->Unit)?=null) {
+        if(state.last==active && state.row.childCount==state.count) return
+        val firstBuild=state.row.childCount!=state.count
+        state.last=active
+        if(firstBuild) {
+            state.row.removeAllViews()
+            repeat(state.count) { i ->
+                val dot=View(context).apply {
+                    isClickable=onSelect!=null
+                    setOnClickListener { onSelect?.invoke(i) }
+                    background=android.graphics.drawable.GradientDrawable().apply {
+                        shape=android.graphics.drawable.GradientDrawable.RECTANGLE
+                        cornerRadius=dp(4).toFloat()
+                    }
+                }
+                state.row.addView(dot,LinearLayout.LayoutParams(dp(7),dp(7)).apply { leftMargin=dp(4); rightMargin=dp(4) })
+            }
+        }
+        for(i in 0 until state.row.childCount) {
+            val dot=state.row.getChildAt(i)
+            val isActive=i==active
+            (dot.background as? android.graphics.drawable.GradientDrawable)?.setColor(
+                if(isActive) 0xffffffff.toInt() else 0x66ffffff
+            )
+            val targetW=if(isActive) dp(16) else dp(7)
+            val lp=dot.layoutParams as? LinearLayout.LayoutParams
+            if(lp!=null && lp.width!=targetW) {
+                lp.width=targetW; dot.layoutParams=lp
+            }
+            if(!firstBuild) {
+                val targetScale=if(isActive) 1.12f else 1f
+                dot.animate().cancel()
+                dot.scaleX=if(isActive) 0.78f else 1.08f
+                dot.scaleY=if(isActive) 0.85f else 1.04f
+                dot.animate().scaleX(targetScale).scaleY(1f).setDuration(240L)
+                    .setInterpolator(OvershootInterpolator(2.1f)).start()
+            }
+        }
+    }
+    private data class FolderDotsState(val row:LinearLayout, var last:Int, val count:Int)
+    /** One fixed 3x3 grid cell: crisp iOS-proportioned app icon with legible label beneath. */
+    private fun folderGridCell(key:String, iconSize:Int=dp(62)):View {
+        val app=controller.apps.find { it.key==key }
+        val isDark=controller.iconMode==HomeIconMode.DARK
+        val cell=LinearLayout(context).apply {
+            orientation=LinearLayout.VERTICAL; gravity=Gravity.CENTER_HORIZONTAL or Gravity.TOP
+            setPadding(dp(2),dp(4),dp(2),dp(2))
+            clipChildren=false; clipToPadding=false
+        }
+        val tile=HomeSurfaceFrame(context,18f,matte=isDark).apply {
+            // Subtle soft black shadow keeps open-folder icons readable over bright white wallpaper.
+            elevation=dp(5).toFloat()
+            if(android.os.Build.VERSION.SDK_INT>=28) {
+                outlineAmbientShadowColor=0x48000000
+                outlineSpotShadowColor=0x68000000
+            }
+        }
+        val iconView: ImageView = if(isDark) ImageView(context) else FolderMiniIconView(context,0.34f)
+        tile.addView(iconView.apply {
+            setImageDrawable(app?.iconFor(controller.iconMode)?.constantState?.newDrawable()?.mutate())
+            scaleType=ImageView.ScaleType.FIT_CENTER
+            val pad=if(isDark) dp(6) else 0; setPadding(pad,pad,pad,pad)
+        },LayoutParams(-1,-1))
+        cell.addView(tile,LinearLayout.LayoutParams(iconSize,iconSize))
+        cell.addView(glassText(app?.label ?: "تطبيق غير متاح",11.5f).apply {
+            gravity=Gravity.CENTER; maxLines=1; ellipsize=android.text.TextUtils.TruncateAt.END
+            setShadowLayer(3.5f*d,0f,d,0xb8000000.toInt())
+        },LinearLayout.LayoutParams(-1,dp(22)).apply { topMargin=dp(5) })
+        cell.setOnClickListener {
+            it.animate().scaleX(.90f).scaleY(.90f).setDuration(85L).withEndAction {
+                it.animate().scaleX(1f).scaleY(1f).setDuration(240L).setInterpolator(OvershootInterpolator(.7f)).start()
+                launchApp(key); closeGlassSheet()
+            }.start()
+        }
+        cell.setOnLongClickListener { controller.appInfo(key); true }
+        return cell
+    }
+    private fun folderTitle(item:HomeItem,keys:List<String>):String {
+        if(item.customTitle.isNotBlank()) return item.customTitle.trim()
+        if(keys.size<2) return "مجلد زجاجي"
+        val first=controller.apps.find { it.key==keys.first() }?.label ?: return "مجلد زجاجي"
+        return if(keys.size==2) "$first و${controller.apps.find { it.key==keys[1] }?.label ?: "تطبيق"}" else "$first +${keys.size-1}"
+    }
+    private fun showWidgetGallery() {
+        val body=openGlassSheet("ويدجت بسائل زجاجي")
+        body.addView(glassText("أضف عنصرًا حيًّا إلى الشاشة • اضغط للإضافة",14f),LinearLayout.LayoutParams(-1,dp(34)))
+        val scroll=ScrollView(context); val list=LinearLayout(context).apply { orientation=LinearLayout.VERTICAL }
+        val kinds=listOf("calendar" to "التقويم", "clock" to "الساعة", "battery" to "بطارية الهاتف", "year" to "تقدم السنة", "music" to "الموسيقى")
+        kinds.forEachIndexed { index,(kind,label) ->
+            val card=HomeGlassFrame(context,backdrop,perf,shell,25f)
+            val row=LinearLayout(context).apply { gravity=Gravity.CENTER_VERTICAL; setPadding(dp(12),dp(10),dp(12),dp(10)) }
+            val preview=HomeGlassFrame(context,backdrop,perf,shell,20f)
+            preview.addView(HomeBuiltinView(context,kind,music).apply { ink=Color.WHITE; importantForAccessibility=IMPORTANT_FOR_ACCESSIBILITY_NO },LayoutParams(-1,-1))
+            row.addView(preview,LinearLayout.LayoutParams(dp(148),dp(108)))
+            val info=LinearLayout(context).apply { orientation=LinearLayout.VERTICAL; gravity=Gravity.CENTER; setPadding(dp(12),0,dp(4),0) }
+            info.addView(glassText(label,18f,true),LinearLayout.LayoutParams(-1,dp(36)))
+            info.addView(glassAction("＋  إضافة") { closeGlassSheet(); controller.addBuiltin(kind,pager.currentPage) },LinearLayout.LayoutParams(-1,dp(46)))
+            row.addView(info,LinearLayout.LayoutParams(0,dp(108),1f))
+            card.addView(row,LayoutParams(-1,-1))
+            card.setOnClickListener { closeGlassSheet(); controller.addBuiltin(kind,pager.currentPage) }
+            list.addView(card,LinearLayout.LayoutParams(-1,dp(136)).apply { bottomMargin=dp(12) })
+            card.alpha=0f; card.translationY=dp(24).toFloat(); card.scaleX=.96f; card.scaleY=.96f
+            card.animate().alpha(1f).translationY(0f).scaleX(1f).scaleY(1f)
+                .setStartDelay(45L+index*42L).setDuration(400L).setInterpolator(OvershootInterpolator(.5f)).start()
+        }
+        list.addView(glassAction("ويدجت التطبيقات المثبّتة  ›") { controller.chooseWidget() },LinearLayout.LayoutParams(-1,dp(58)).apply { topMargin=dp(4) })
+        list.addView(glassAction("إضافة تطبيق من المكتبة  ›") { closeGlassSheet(); showSearch() },LinearLayout.LayoutParams(-1,dp(58)).apply { topMargin=dp(10) })
+        scroll.addView(list); body.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
+    }
+    private fun showProviderGallery() {
+        val body=openGlassSheet("ويدجت التطبيقات")
+        val owner=glassOverlay
+        val status=glassText("جارٍ تحميل الويدجت…",14f).apply { gravity=Gravity.CENTER }
+        body.addView(status,LinearLayout.LayoutParams(-1,dp(44)))
+        controller.loadWidgetProviders { providers ->
+            if(glassOverlay!==owner) return@loadWidgetProviders
+            status.text=if(providers.isEmpty()) "لا توجد ويدجت متاحة لهذا المستخدم" else "اختر ويدجت لإضافته إلى الشاشة"
+            val list=ListView(context).apply {
+                divider=null; cacheColorHint=Color.TRANSPARENT
+                selector=android.graphics.drawable.ColorDrawable(Color.TRANSPARENT)
+            }
+            list.adapter=object:BaseAdapter() {
+                override fun getCount()=providers.size
+                override fun getItem(p:Int)=providers[p]
+                override fun getItemId(p:Int)=p.toLong()
+                override fun getView(p:Int,reuse:View?,parent:ViewGroup?):View {
+                    val info=providers[p]
+                    val row=LinearLayout(context).apply { setPadding(0,dp(5),0,dp(5)) }
+                    val card=HomeGlassFrame(context,backdrop,perf,shell,20f)
+                    val inner=LinearLayout(context).apply { gravity=Gravity.CENTER_VERTICAL; setPadding(dp(12),dp(10),dp(12),dp(10)) }
+                    val icon=ImageView(context).apply {
+                        setImageDrawable(runCatching { info.loadIcon(context,resources.displayMetrics.densityDpi) }.getOrNull())
+                        scaleType=ImageView.ScaleType.FIT_CENTER
+                    }
+                    inner.addView(icon,LinearLayout.LayoutParams(dp(52),dp(52)))
+                    val label=info.loadLabel(context.packageManager).toString()
+                    inner.addView(glassText("$label\n${info.minWidth} × ${info.minHeight}",15f,true).apply {
+                        setPadding(dp(14),0,dp(8),0); maxLines=2
+                    },LinearLayout.LayoutParams(0,dp(68),1f))
+                    val add=glassAction("＋") { closeGlassSheet(); controller.beginWidget(info) }
+                    inner.addView(add,LinearLayout.LayoutParams(dp(64),dp(46)))
+                    card.addView(inner,LayoutParams(-1,-1))
+                    val open={ closeGlassSheet(); controller.beginWidget(info) }
+                    card.setOnClickListener { open() }; add.setOnClickListener { open() }
+                    row.addView(card,LinearLayout.LayoutParams(-1,dp(82)))
+                    row.alpha=0f; row.translationY=dp(16).toFloat()
+                    row.animate().alpha(1f).translationY(0f).setStartDelay(p*35L).setDuration(320L)
+                        .setInterpolator(OvershootInterpolator(.45f)).start()
+                    return row
+                }
+            }
+            body.addView(list,LinearLayout.LayoutParams(-1,0,1f)); requestLayout()
+        }
+    }
+    private fun showSearch() {
+        if (searchOverlay != null) return
+        cancelPullSearch()
+        controller.refreshApps()
+        // Same glass material and optical language as the lock screen: the
+        // prepared soft backdrop, a curved refracting lens, no opaque sheet.
+        val overlay = FrameLayout(context).apply {
+            setBackgroundColor(0x66000000)
+            isClickable = true
+        }
+        val panel = HomeGlassFrame(context,backdrop,perf,shell,30f,1.08f).apply { isClickable=true }
+        val body = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18),topSafe+dp(18),dp(18),bottomSafe+dp(18))
+            setBackgroundColor(0x24000000)
+        }
+        val input = EditText(context).apply {
+            hint = "ابحث في تطبيقات الجهاز"
+            textSize = 17f
+            setSingleLine()
+            setTextColor(Color.WHITE)
+            setHintTextColor(0xffc2cbd8.toInt())
+            setPadding(dp(18),0,dp(18),0)
+            inputType = android.text.InputType.TYPE_CLASS_TEXT
+            background = android.graphics.drawable.GradientDrawable().apply {
+                cornerRadius = dp(26).toFloat()
+                setColor(0x2affffff)
+                setStroke(dp(1),0x44ffffff)
+            }
+        }
+        val done = glassAction("تم") { closeSearch() }
+        val header = LinearLayout(context).apply { gravity=Gravity.CENTER_VERTICAL }
+        header.addView(input,LinearLayout.LayoutParams(0,dp(54),1f))
+        header.addView(done,LinearLayout.LayoutParams(dp(74),dp(48)).apply { marginStart=dp(10) })
+        body.addView(header)
+        val list = ListView(context).apply { divider=null; setBackgroundColor(Color.TRANSPARENT); selector=android.graphics.drawable.ColorDrawable(Color.TRANSPARENT) }
+        body.addView(list,LinearLayout.LayoutParams(-1,0,1f).apply { topMargin=dp(12) })
+        panel.addView(body,LayoutParams(-1,-1))
+        overlay.addView(panel,LayoutParams(-1,-1).apply { setMargins(dp(14),topSafe+dp(54),dp(14),bottomSafe+dp(18)) })
+        var filtered = controller.apps
+        val adapter = object : BaseAdapter() {
+            override fun getCount() = filtered.size
+            override fun getItem(position: Int) = filtered[position]
+            override fun getItemId(position: Int) = position.toLong()
+            override fun getView(position: Int, convert: View?, parent: ViewGroup): View {
+                val app = getItem(position)
+                val row = (convert as? LinearLayout) ?: LinearLayout(context).apply {
+                    gravity = Gravity.CENTER_VERTICAL
+                    minimumHeight = dp(64)
+                    setPadding(dp(8),dp(6),dp(8),dp(6))
+                    addView(ImageView(context).apply { scaleType = ImageView.ScaleType.FIT_CENTER },LinearLayout.LayoutParams(dp(44),dp(44)))
+                    addView(TextView(context).apply {
+                        textSize = 15f
+                        setTextColor(Color.WHITE)
+                        setPadding(dp(14),0,dp(6),0)
+                        maxLines = 2
+                        setShadowLayer(3*d,0f,d,0x99000000.toInt())
+                    },LinearLayout.LayoutParams(0,-2,1f))
+                    addView(chip("＋") {}.apply { setTextColor(Color.WHITE) })
+                }
+                (row.getChildAt(0) as ImageView).setImageDrawable(app.iconFor(controller.iconMode).constantState?.newDrawable()?.mutate() ?: app.iconFor(controller.iconMode))
+                (row.getChildAt(1) as TextView).text = app.label
+                row.getChildAt(2).setOnClickListener { controller.addApp(app,pager.currentPage) }
+                row.setOnClickListener { launchApp(app.key); closeSearch() }
+                row.setOnLongClickListener { controller.appInfo(app.key); true }
+                return row
+            }
+        }
+        list.adapter = adapter
+        fun results(query: String) {
+            val key=searchKey(query)
+            filtered = if(key.isEmpty()) controller.apps else controller.apps.filter {
+                searchKey(it.label).contains(key) || searchKey(it.component.packageName).contains(key)
+            }
+            adapter.notifyDataSetChanged()
+        }
+        input.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?,start: Int,count: Int,after: Int) {}
+            override fun onTextChanged(s: CharSequence?,start: Int,before: Int,count: Int) { results(s?.toString() ?: "") }
+            override fun afterTextChanged(s: Editable?) {}
+        })
+        refreshSearch = { results(input.text.toString()) }
+        searchOverlay = overlay
+        addView(overlay,LayoutParams(-1,-1))
+        overlay.alpha = 0f
+        panel.translationY = dp(36).toFloat()
+        panel.scaleX = .96f
+        panel.scaleY = .96f
+        overlay.animate().alpha(1f).setDuration(210L).start()
+        panel.animate().translationY(0f).scaleX(1f).scaleY(1f).setDuration(420L).setInterpolator(OvershootInterpolator(.5f)).start()
+        results("")
+        input.requestFocus()
+    }
+    private fun closeSearch() {
+        searchOverlay?.let { view ->
+            (context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(view.windowToken,0)
+            removeView(view)
+        }
+        searchOverlay=null; refreshSearch=null
+    }
+    private fun pullSearchEligible() =
+        active && !editing && dragId==null && resizeSession==null && glassOverlay==null &&
+            searchOverlay==null && !pager.isMoving && !pullOwnsTouch
+    /** Top-center pull-to-search: elastic lens first, then the full glass search. */
+    private fun handlePullSearch(event: MotionEvent): Boolean {
+        when(event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                if(pullSearchEligible()) {
+                    pullGesture.down(event.x,event.y,width,(topSafe+dp(126)).toFloat(),true)
+                    if(pullGesture.state==HomePullSearchGesture.State.TRACKING) {
+                        pullTouchId=event.getPointerId(event.actionIndex)
+                        return false
+                    }
+                }
+                pullTouchId=MotionEvent.INVALID_POINTER_ID
+            }
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                if(pullGesture.state!=HomePullSearchGesture.State.IDLE) {
+                    pullGesture.cancel(); cancelPullSearch(); pullTouchId=MotionEvent.INVALID_POINTER_ID
+                }
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if(pullTouchId==MotionEvent.INVALID_POINTER_ID) return false
+                val index=event.findPointerIndex(pullTouchId)
+                if(index<0) { cancelPullSearch(); return false }
+                if(pullGesture.state==HomePullSearchGesture.State.TRACKING) {
+                    if(!pullGesture.move(event.getX(index),event.getY(index))) {
+                        pullGesture.cancel(); pullTouchId=MotionEvent.INVALID_POINTER_ID; return false
+                    }
+                }
+                if(pullGesture.state==HomePullSearchGesture.State.PULLING) {
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                    val open=pullGesture.progress>=.72f
+                    pullSearch.setPull(pullGesture.progress,open)
+                    pullSearch.show()
+                    return true
+                }
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                if(pullTouchId==MotionEvent.INVALID_POINTER_ID) return false
+                val pulling=pullGesture.state==HomePullSearchGesture.State.PULLING
+                val open=event.actionMasked==MotionEvent.ACTION_UP && pulling && pullGesture.release()
+                pullTouchId=MotionEvent.INVALID_POINTER_ID
+                parent?.requestDisallowInterceptTouchEvent(false)
+                if(open) openSearchFromPull() else cancelPullSearch()
+                // A tap in the gesture lane is still a normal tap, not a search.
+                return pulling && event.actionMasked==MotionEvent.ACTION_UP
+            }
+        }
+        return false
+    }
+    private fun openSearchFromPull() {
+        performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+        pullSearch.hide()
+        pullGesture.cancel()
+        showSearch()
+    }
+    private fun cancelPullSearch() {
+        pullGesture.cancel()
+        pullTouchId=MotionEvent.INVALID_POINTER_ID
+        pullOwnsTouch=false
+        pullSearch.hide()
+        parent?.requestDisallowInterceptTouchEvent(false)
+    }
+    private fun setFolderDropTarget(targetId:String?) {
+        if(hoveredFolderTargetId==targetId) return
+        val prev=hoveredFolderTargetId
+        hoveredFolderTargetId=targetId
+        if(prev!=null) workspaceItems().firstOrNull { it.tag==prev }?.let { v ->
+            v.translationZ=0f
+            (v as? HomeEditItemView)?.setDropTargetExpanded(false)
+            (v.parent as? View)?.invalidate()
+        }
+        if(targetId!=null) workspaceItems().firstOrNull { it.tag==targetId }?.let { v ->
+            v.translationZ=dp(4).toFloat()
+            (v as? HomeEditItemView)?.setDropTargetExpanded(true)
+            (v.parent as? View)?.invalidate()
+            performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        }
+    }
+    /** Lock-screen-style flying icon zoom into the exact 2x2 mini-slot + mini-icon bloom + jelly gulp. */
+    private fun playFolderAbsorbAnimation(folderId:String, appKey:String?, dropPoint:Pair<Float,Float>?) {
+        val wasPending=appKey!=null && pendingAbsorbSlot?.first==folderId && pendingAbsorbSlot?.second==appKey
+        pendingAbsorbSlot=null
+        val targetView=workspaceItems().firstOrNull { it.tag==folderId } as? HomeEditItemView ?: return
+        val folderItem=controller.layout.items.firstOrNull { it.id==folderId }
+        val allKeys=folderItem?.target?.split('\n')?.filter { it.isNotBlank() }.orEmpty()
+        val slotIdx=if(appKey!=null) allKeys.indexOf(appKey) else -1
+        val slotView=if(slotIdx in 0..3) ((targetView.getChildAt(0) as? ViewGroup)?.getChildAt(0) as? GridLayout)?.getChildAt(slotIdx) else null
+        targetView.playFolderAbsorbBounce()
+        performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+        val key=appKey
+        val drawable=if(key!=null) controller.apps.find { it.key==key }?.iconFor(controller.iconMode)?.constantState?.newDrawable()?.mutate() else null
+        if(drawable==null) {
+            // Never leave a pending mini-icon stuck invisible when there is no drawable to fly.
+            if(slotIdx in 0..3) animateFolderMiniSlotIn(targetView,slotIdx,0L)
+            return
+        }
+        val iconSize=dp(58)
+        val tLoc=IntArray(2); val hLoc=IntArray(2)
+        getLocationInWindow(hLoc)
+        val endCx: Float
+        val endCy: Float
+        if(slotView!=null && slotView.width>0 && slotView.height>0) {
+            slotView.getLocationInWindow(tLoc)
+            endCx=(tLoc[0]-hLoc[0])+slotView.width*0.5f
+            endCy=(tLoc[1]-hLoc[1])+slotView.height*0.5f
+        } else {
+            targetView.getLocationInWindow(tLoc)
+            val tileW=minOf(targetView.width.toFloat().coerceAtLeast(dp(60).toFloat()),dp(60).toFloat())
+            val tileLeft=(tLoc[0]-hLoc[0])+(targetView.width-tileW)*0.5f
+            val tileTop=(tLoc[1]-hLoc[1])+dp(2).toFloat()
+            if(slotIdx in 0..3) {
+                val col=slotIdx%2; val row=slotIdx/2
+                endCx=tileLeft+dp(6)+(col+0.5f)*dp(24)
+                endCy=tileTop+dp(6)+(row+0.5f)*dp(24)
+            } else {
+                endCx=(tLoc[0]-hLoc[0])+targetView.width*0.5f
+                endCy=tileTop+tileW*0.5f
+            }
+        }
+        val startCx=dropPoint?.first ?: endCx
+        val startCy=dropPoint?.second ?: (endCy-dp(18))
+        val targetScale=if(slotIdx in 0..3) (dp(20).toFloat()/iconSize.toFloat()).coerceIn(0.28f,0.44f) else 0.22f
+        val ghost=HomeSurfaceFrame(context,16f,matte=controller.iconMode==HomeIconMode.DARK).apply {
+            isClickable=false; isFocusable=false
+            elevation=dp(16).toFloat()
+            addView(ImageView(context).apply {
+                setImageDrawable(drawable)
+                scaleType=ImageView.ScaleType.FIT_CENTER
+                val pad=if(controller.iconMode==HomeIconMode.DARK) dp(6) else 0
+                setPadding(pad,pad,pad,pad)
+            },LayoutParams(-1,-1))
+        }
+        addView(ghost,LayoutParams(iconSize,iconSize))
+        ghost.translationX=startCx-iconSize*0.5f
+        ghost.translationY=startCy-iconSize*0.5f
+        ghost.scaleX=1.06f; ghost.scaleY=1.06f; ghost.alpha=0.98f
+        ghost.animate()
+            .translationX(endCx-iconSize*0.5f)
+            .translationY(endCy-iconSize*0.5f)
+            .scaleX(targetScale).scaleY(targetScale)
+            .alpha(0f)
+            .setDuration(240L)
+            .setInterpolator(android.view.animation.AccelerateDecelerateInterpolator())
+            .withEndAction { (ghost.parent as? ViewGroup)?.removeView(ghost) }
+            .start()
+        if(slotIdx in 0..3) {
+            if(wasPending) animateFolderMiniSlotIn(targetView,slotIdx,125L)
+            else if(slotView!=null) {
+                slotView.animate().cancel()
+                slotView.alpha=1f; slotView.scaleX=0.76f; slotView.scaleY=0.76f
+                slotView.animate().scaleX(1f).scaleY(1f).setStartDelay(110L).setDuration(250L)
+                    .setInterpolator(OvershootInterpolator(2.2f)).start()
+            }
+        }
+    }
+    /**
+     * Liquid-glass drop settle matching the app's lock-screen / folder / reflow motion language:
+     * zero 1-frame flash and zero rewind teleport — fades seamlessly from the ghost's exact live
+     * opacity right inside its target cell with a soft, damped anisotropic spring breath and a
+     * subtle clamped directional inertia nudge.
+     */
+    private fun animateDroppedItemLanding(
+        view: View,
+        itemId: String,
+        fromAlpha: Float,
+        moved: Boolean,
+        residualTx: Float,
+        residualTy: Float,
+        dropPoint: Pair<Float,Float>?,
+        grabOffset: Pair<Float,Float>?
+    ) {
+        if(!active) { restoreItemVisibility(view); return }
+        if(view.width<=0 || view.height<=0) { restoreItemVisibility(view); return }
+        val isWidget=controller.layout.items.firstOrNull { it.id==itemId }?.kind !in listOf("app","folder")
+        cancelDropSprings()
+        view.animate().cancel()
+        view.translationX=0f; view.translationY=0f
+        view.scaleX=1f; view.scaleY=1f
+        // Combine any tiny live drag-ghost glide with a soft directional bias toward release,
+        // tightly capped so the item settles organically INSIDE its cell instead of snapping back.
+        val maxNudge=if(isWidget) dp(7).toFloat() else dp(11).toFloat()
+        var nudgeX=residualTx.coerceIn(-maxNudge,maxNudge)
+        var nudgeY=residualTy.coerceIn(-maxNudge,maxNudge)
+        if(moved && dropPoint!=null && kotlin.math.abs(nudgeX)<0.5f && kotlin.math.abs(nudgeY)<0.5f) {
+            val vLoc=IntArray(2); val hLoc=IntArray(2)
+            view.getLocationInWindow(vLoc); getLocationInWindow(hLoc)
+            val restCx=(vLoc[0]-hLoc[0])+view.width*0.5f
+            val restCy=(vLoc[1]-hLoc[1])+view.height*0.5f
+            val gx=grabOffset?.first ?: (view.width*0.5f)
+            val gy=grabOffset?.second ?: (view.height*0.5f)
+            val releaseCx=dropPoint.first+(view.width*0.5f-gx)
+            val releaseCy=dropPoint.second+(view.height*0.5f-gy)
+            nudgeX=((releaseCx-restCx)*0.16f).coerceIn(-maxNudge,maxNudge)
+            nudgeY=((releaseCy-restCy)*0.16f).coerceIn(-maxNudge,maxNudge)
+        }
+        val baseScale=when {
+            !moved -> if(isWidget) 0.965f else 0.94f
+            isWidget -> 0.935f
+            else -> 0.875f
+        }
+        // Subtle anisotropic squash along movement axis (same vocabulary as HomeReflowMotion).
+        val mag=kotlin.math.hypot(nudgeX.toDouble(),nudgeY.toDouble()).toFloat()
+        val bias=if(mag>1f && moved) ((mag/maxNudge).coerceIn(0f,1f)*(if(isWidget) 0.018f else 0.036f)) else 0f
+        val ax=if(mag>1f) kotlin.math.abs(nudgeX)/mag else 0f
+        val ay=if(mag>1f) kotlin.math.abs(nudgeY)/mag else 0f
+        val startSx=(baseScale+bias*(ax-ay)).coerceIn(0.82f,1.03f)
+        val startSy=(baseScale+bias*(ay-ax)).coerceIn(0.82f,1.03f)
+
+        val editView=view as? HomeEditItemView
+        val target: View = editView?.prepareDropSettleBody(startSx,startSy,nudgeX,nudgeY) ?: view.apply {
+            scaleX=startSx; scaleY=startSy; translationX=nudgeX; translationY=nudgeY
+        }
+        // Seamless opacity blend directly from the live drag ghost's alpha (no 1-frame snap to 1.0).
+        val startAlpha=fromAlpha.coerceIn(0.32f,1f)
+        view.alpha=startAlpha
+        view.translationZ=if(moved) dp(4).toFloat() else 0f
+        if(startAlpha<0.99f) {
+            view.animate().alpha(1f).setDuration(if(moved) 175L else 120L)
+                .setInterpolator(android.view.animation.DecelerateInterpolator(1.65f))
+                .withEndAction { view.alpha=1f }.start()
+        }
+        fun track(spring:SpringAnimation, goal:Float, clearZ:Boolean=false) {
+            activeDropSprings.add(spring)
+            spring.addUpdateListener { _, _, _ -> editView?.notifyBodyOverflow() }
+            spring.addEndListener { _, _, _, _ ->
+                activeDropSprings.remove(spring)
+                editView?.notifyBodyOverflow()
+                if(clearZ && activeDropSprings.isEmpty()) view.translationZ=0f
+            }
+            spring.animateToFinalPosition(goal)
+        }
+        val moveStiff=if(isWidget) 320f else 350f
+        val moveDamp=if(isWidget) 0.78f else 0.72f
+        val sxStiff=if(isWidget) 350f else 380f
+        val syStiff=if(isWidget) 330f else 355f
+        val scaleDamp=if(isWidget) 0.68f else 0.60f
+        if(kotlin.math.abs(nudgeX)>0.4f) track(springFor(target,DynamicAnimation.TRANSLATION_X,moveStiff,moveDamp),0f)
+        else target.translationX=0f
+        if(kotlin.math.abs(nudgeY)>0.4f) track(springFor(target,DynamicAnimation.TRANSLATION_Y,moveStiff,moveDamp),0f)
+        else target.translationY=0f
+        track(springFor(target,DynamicAnimation.SCALE_X,sxStiff,scaleDamp),1f,clearZ=true)
+        track(springFor(target,DynamicAnimation.SCALE_Y,syStiff,scaleDamp),1f,clearZ=true)
+        if(moved) performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+    }
+    private fun clearFolderHover(restore:Boolean) {
+        removeCallbacks(folderHover); removeCallbacks(reorderHover); folderDwell.clear(); hoverCell=null
+        setFolderDropTarget(null)
+        if(restore) {
+            pendingAbsorbSlot=null
+            dragSession?.clearFolderPreview()?.let { restored ->
+                val wasMissing=dragId!=null && workspaceItems().none { it.tag==dragId }
+                applyEditLayout(restored)
+                if(wasMissing) {
+                    workspaceItems().firstOrNull { it.tag==dragId }?.let { ghost ->
+                        ghost.animate().cancel()
+                        ghost.alpha=0.14f
+                        ghost.animate().alpha(activeDragSourceAlpha()).setDuration(220L)
+                            .setInterpolator(android.view.animation.DecelerateInterpolator(1.4f)).start()
+                        (ghost as? HomeEditItemView)?.playGhostAppearBounce(0.78f)
+                    }
+                }
+            }
+        }
+    }
+    private fun inFolderCenter(target:Pair<Int,Int>,x:Float,y:Float,existingFolder:Boolean=false):Boolean {
+        val cw=if(target.first==-1) dock.width/4f else pager.width/4f
+        val ch=if(target.first==-1) dock.height.toFloat() else pager.height/6f
+        val left=if(target.first==-1) dock.left+target.second*cw else pager.left+target.second%4*cw
+        val top=if(target.first==-1) dock.top.toFloat() else pager.top+target.second/4*ch
+        val rx=if(existingFolder) .43f else .28f
+        val ry=if(existingFolder) .45f else .30f
+        return kotlin.math.abs(x-(left+cw/2))<cw*rx && kotlin.math.abs(y-(top+ch/2))<ch*ry
+    }
+    private fun previewDrag(x:Float,y:Float,dropping:Boolean=false) {
+        val session=dragSession ?: return
+        val item=session.draggedItem
+        val target=dropTarget(item,x,y)
+        val grouped=controller.layout.items.firstOrNull { it.id==session.groupedFolderId }
+        if(grouped!=null) {
+            if(target==(grouped.page to grouped.cell) && inFolderCenter(target,x,y,true)) return
+            clearFolderHover(true)
+        }
+        val candidate=session.folderCandidate(target.first,target.second)
+        val isExistingFolder=candidate?.kind=="folder"
+        if(dropping && isExistingFolder && candidate!=null && inFolderCenter(target,x,y,true)) {
+            // Direct drop onto an existing folder immediately absorbs the app inside
+            // while holding the newly added 2x2 mini-slot hidden until the ghost arrives.
+            clearFolderHover(false)
+            pendingAbsorbSlot=candidate.id to item.target
+            val merged=session.previewFolder(candidate.id,candidate.id)
+            if(merged!=null) applyEditLayout(merged) else pendingAbsorbSlot=null
+            invalidate()
+            return
+        }
+        if(!dropping && candidate!=null) {
+            if(inFolderCenter(target,x,y,isExistingFolder)) {
+                removeCallbacks(reorderHover)
+                setFolderDropTarget(candidate.id)
+                val old=folderDwell.targetId
+                val remaining=folderDwell.enter(candidate.id,android.os.SystemClock.uptimeMillis())
+                if(old!=candidate.id) { removeCallbacks(folderHover); postDelayed(folderHover,remaining) }
+                hoverCell=target
+            } else {
+                setFolderDropTarget(null)
+                val wasCenter=folderDwell.targetId!=null
+                removeCallbacks(folderHover); folderDwell.clear()
+                if(hoverCell!=target || wasCenter) { removeCallbacks(reorderHover); postDelayed(reorderHover,140L) }
+                hoverCell=target
+            }
+        } else {
+            clearFolderHover(false)
+            session.preview(target.first,target.second)?.let { applyEditLayout(it) }
+        }
+        if(!dragMovedFromOrigin && dragOriginSlot!=null && target!=dragOriginSlot) {
+            dragMovedFromOrigin=true
+            workspaceItems().firstOrNull { it.tag==dragId }?.let { ghost ->
+                ghost.animate().cancel()
+                ghost.alpha=0.64f
+                ghost.animate().alpha(activeDragSourceAlpha()).setDuration(230L)
+                    .setInterpolator(android.view.animation.DecelerateInterpolator(1.5f)).start()
+                (ghost as? HomeEditItemView)?.playGhostAppearBounce(0.88f)
+            }
+        }
+        invalidate()
+    }
+    private fun finishDrag(commit:Boolean) {
+        val session=dragSession ?: return
+        val endedId=dragId
+        val droppedId=if(commit) dragId else null
+        val moved=commit && dragMovedFromOrigin
+        val folderId=if(commit) session.groupedFolderId else null
+        val intoExisting=commit && session.groupedExisting
+        val absorbedKey=if(commit) session.groupedAppKey else null
+        val dropPt=lastDragPoint
+        val grab=dragGrabOffset
+        val shouldSettleDrop=commit && active && folderId==null && droppedId!=null
+        val liveDropped=if(shouldSettleDrop) workspaceItems().firstOrNull { it.tag==droppedId } else null
+        val fromAlpha=liveDropped?.alpha ?: activeDragSourceAlpha()
+        val residualTx=liveDropped?.translationX ?: 0f
+        val residualTy=liveDropped?.translationY ?: 0f
+        cancelDropSprings()
+        dragGhostMotion.finish()
+        clearFolderHover(false)
+        if(!commit || !intoExisting) pendingAbsorbSlot=null
+        if(!commit) applyEditLayout(session.baseline)
+        dragGhostMotion.finish()
+        workspaceItems().forEach { v ->
+            (v as? HomeEditItemView)?.cancelPullOpen()
+            if(!shouldSettleDrop || v.tag!=droppedId) restoreItemVisibility(v)
+        }
+        if(endedId!=null) {
+            lastDraggedItemId=endedId
+            lastDragEndedAtMs=android.os.SystemClock.uptimeMillis()
+        }
+        dragId=null; dragSession=null; lastDragPoint=null; dragCommitted=false
+        dragMovedFromOrigin=false; dragOriginSlot=null; dragGrabOffset=null
+        queuedDrop=null; queuedDragEnd=null
+        edgeDirection=0; removeCallbacks(edgeScroll)
+        lastLayout=controller.layout.items.map { it.copy() }
+        controller.endWorkspaceEdit()
+        if(commit) controller.persist()
+        populateVisiblePages(); requestLayout(); invalidate()
+        if(folderId!=null) {
+            if(intoExisting) {
+                if(active) post { playFolderAbsorbAnimation(folderId,absorbedKey,dropPt) }
+                else {
+                    pendingAbsorbSlot=null
+                    val updated=controller.layout.items.firstOrNull { it.id==folderId }
+                    val v=workspaceItems().firstOrNull { it.tag==folderId } as? ViewGroup
+                    if(updated!=null && v!=null) updateFolderTileInPlace(v,updated)
+                }
+            } else {
+                setEditing(false)
+                controller.layout.items.firstOrNull { it.id==folderId }?.let { folder -> if(active) showFolder(folder) }
+            }
+        } else if(shouldSettleDrop && droppedId!=null) {
+            // Start drop settle synchronously (frame 0) so the ghost NEVER flashes to alpha=1.0
+            // or teleports backward on the frame after release.
+            val targetView=workspaceItems().firstOrNull { it.tag==droppedId }
+            if(targetView!=null) {
+                animateDroppedItemLanding(targetView,droppedId,fromAlpha,moved,residualTx,residualTy,dropPt,grab)
+            }
+        }
+    }
+    private fun handleDrag(event: DragEvent): Boolean {
+        if(!active) return false
+        when(event.action) {
+            DragEvent.ACTION_DRAG_STARTED -> return dragSession!=null && event.localState==dragId
+            DragEvent.ACTION_DRAG_LOCATION -> {
+                lastDragPoint=event.x to event.y
+                val direction=if(event.x<dp(30)) -1 else if(event.x>width-dp(30)) 1 else 0
+                if(direction!=edgeDirection) { removeCallbacks(edgeScroll); edgeDirection=direction; if(direction!=0) postDelayed(edgeScroll,if(controller.layout.items.find { it.id==dragId }?.kind in listOf("app","folder")) 500L else 1200L) }
+                if(!pager.isMoving) previewDrag(event.x,event.y)
+            }
+            DragEvent.ACTION_DROP -> {
+                if(dragSession==null) return false
+                lastDragPoint=event.x to event.y
+                dragCommitted=true
+                if(pager.isMoving) {
+                    // Resolve on the settled page. The drag shadow may be released
+                    // during the edge-scroll animation.
+                    queuedDrop=event.x to event.y
+                    invalidate()
+                } else previewDrag(event.x,event.y,true)
+                return true
+            }
+            DragEvent.ACTION_DRAG_EXITED -> {
+                clearFolderHover(true); lastDragPoint=null; queuedDrop=null
+                edgeDirection=0; removeCallbacks(edgeScroll); invalidate()
+            }
+            DragEvent.ACTION_DRAG_ENDED -> {
+                val commit=dragCommitted && event.result
+                if(pager.isMoving || queuedDrop!=null) queuedDragEnd=commit
+                else finishDrag(commit)
+            }
+        }
+        return true
+    }
+    private fun beginWidgetResize(id: String) {
+        pendingResizeCommit?.let { completeWidgetResize(it,true) }
+        resizeSpring?.cancel(); reflowMotion.finish(); dragGhostMotion.finish(); cancelReveal(); resizeDelta=0f to 0f
+        controller.beginWorkspaceEdit(); resizeSession=HomeEditSession(controller.layout,id)
+        resizeBlocked=false; resizeBlockedSeq=0; resizeEngaged=false
+        workspaceItems().find { it.tag==id }?.apply {
+            animate().cancel()
+            translationX=0f; translationY=0f
+            scaleX=1f; scaleY=1f
+            pivotX=0f; pivotY=0f
+            elevation=dp(12).toFloat()
+            // The card itself is what follows the finger: no counter-scaled
+            // content (which made the widget shrink into its own corner and
+            // vanish) and no hardware layer (which blanked for a frame whenever
+            // the layer was reallocated). The glass re-records at the live size.
+            val resizing=this
+            resizeSpring=HomeResizeSpring(resizing).apply { onPresentation={ _, _ ->
+                refreshMaterial(resizing)
+            } }
+            (this as? HomeEditItemView)?.apply {
+                resetBodyMotion()
+                setResizeBlocked(false)
+                setResizeCaption("${resizeSession?.anchor?.spanX ?: 1} × ${resizeSession?.anchor?.spanY ?: 1}")
+            }
+        }
+    }
+    private fun previewWidgetResize(dx: Float,dy: Float) {
+        val session=resizeSession ?: return
+        if(!resizeEngaged) {
+            if(kotlin.math.abs(dx)<4f*d && kotlin.math.abs(dy)<4f*d) return
+            resizeEngaged=true
+        }
+        resizeDelta=dx to dy
+        session.preview(dx,dy,pager.width/4f,pager.height/6f)?.let { applyEditLayout(it) }
+        // No larger cell fits: bounce the frame along the blocked pull direction
+        // whenever entering a blocked state or crossing into a deeper blocked step.
+        val blockedNow=session.blocked
+        val blockedSeqNow=session.blockedSeq
+        val targetView=workspaceItems().firstOrNull { it.tag==session.id } as? HomeEditItemView
+        if(blockedNow && (!resizeBlocked || blockedSeqNow!=resizeBlockedSeq)) {
+            targetView?.bounceBlocked(session.blockedDirX.toFloat(),session.blockedDirY.toFloat())
+        }
+        resizeBlocked=blockedNow
+        resizeBlockedSeq=blockedSeqNow
+        targetView?.setResizeBlocked(blockedNow)
+        val item=controller.layout.items.first { it.id==session.id }
+        val cw=pager.width/4f; val ch=pager.height/6f; val gap=dp(12)
+        val minW=cw-gap; val minH=ch-gap
+        val maxW=item.spanX*cw-gap; val maxH=item.spanY*ch-gap
+        val shiftCols=(session.anchor.cell%4)-(item.cell%4)
+        val shiftRows=(session.anchor.cell/4)-(item.cell/4)
+        val resist=if(blockedNow) .20f else .28f
+        val reachX=cw*(if(blockedNow) .40f else .55f)
+        val reachY=ch*(if(blockedNow) .40f else .55f)
+        // Resistance at the reserved edge: the widget stretches with the finger
+        // and elastically rebounds back to the last valid cell on release.
+        fun rubber(raw:Float,min:Float,max:Float,reach:Float):Float = when {
+            raw<min -> min-(min-raw)*resist/(1f+(min-raw)/reach)
+            raw>max -> max+(raw-max)*resist/(1f+(raw-max)/reach)
+            else -> raw
+        }
+        val w=rubber((session.anchor.spanX+shiftCols)*cw-gap+dx,minW,maxW,reachX)
+        val h=rubber((session.anchor.spanY+shiftRows)*ch-gap+dy,minH,maxH,reachY)
+        resizeSpring?.target(w,h)
+        val caption=if(blockedNow) "${item.spanX} × ${item.spanY} • لا مساحة" else "${item.spanX} × ${item.spanY}"
+        targetView?.setResizeCaption(caption)
+    }
+    private fun shouldRebuildFolderTile(existing: View?, item: HomeItem): Boolean {
+        if(existing==null || item.kind!="folder") return false
+        val group=existing as? ViewGroup ?: return false
+        if(group.getChildAt(0)?.tag != item.target) return true
+        return group.getChildAt(1)?.tag != "${item.customTitle}\u0000${item.titleColor}"
+    }
+    private fun applyEditLayout(result: List<HomeItem>) {
+        val views=workspaceItems().associateBy { it.tag }
+        reflowMotion.capture(views.values.filter { it.tag!=resizeSession?.id && it.tag!=dragId })
+        val activeGhost=if(dragId!=null) views[dragId] else null
+        if(activeGhost!=null && result.any { it.id==dragId }) dragGhostMotion.capture(listOf(activeGhost))
+        else dragGhostMotion.finish()
+        val retained=result.map { it.id }.toSet()
+        views.filterKeys { it !in retained }.values.forEach { it.animate().cancel(); (it.parent as? ViewGroup)?.removeView(it) }
+        controller.layout.items.clear(); controller.layout.items.addAll(result.map { it.copy() })
+        ensurePages(controller.layout.pageCount)
+        for(item in controller.layout.items) {
+            val existing=views[item.id]
+            val folderChanged=shouldRebuildFolderTile(existing,item)
+            if(folderChanged && existing is ViewGroup) {
+                // Refresh mini-icons & label in place so active hover/absorb scale bounces stay unclipped and smooth.
+                updateFolderTileInPlace(existing,item)
+            }
+            val view=if(existing!=null) existing
+                else if(item.inDock || kotlin.math.abs(item.page-pager.currentPage)<=1)
+                    makeItem(item).apply { if(item.id==dragId) alpha=activeDragSourceAlpha() }
+                else continue
+            val parent=if(item.inDock) dock else pager.getChildAt(item.page) as? FrameLayout
+            if(parent==null) continue
+            if(view.parent!==parent) { (view.parent as? ViewGroup)?.removeView(view); parent.addView(view,LayoutParams(1,1)) }
+        }
+        layoutCells(); requestLayout()
+    }
+    private fun finishWidgetResize(commit: Boolean) {
+        val session=resizeSession ?: return
+        pendingResizeCommit?.let { completeWidgetResize(it,true); return }
+        if(!commit || !resizeEngaged) { completeWidgetResize(session.baseline,false); return }
+        val result=session.settled(resizeDelta.first,resizeDelta.second,pager.width/4f,pager.height/6f)
+            ?: controller.layout.items.map { it.copy() }
+        val final=result.first { it.id==session.id }
+        // Reserve the final cells now, then let the spring carry the already
+        // presented size elastically into that exact rectangle. This also covers
+        // a release that rounds up to a larger span than the last MOVE reserved.
+        pendingResizeCommit=result
+        applyEditLayout(result)
+        val spring=resizeSpring
+        val wasBlocked=resizeBlocked
+        val blockedDirX=session.blockedDirX; val blockedDirY=session.blockedDirY
+        if(spring==null) completeWidgetResize(result,true)
+        else {
+            spring.onSettled={ pendingResizeCommit?.let { completeWidgetResize(it,true) } }
+            val (rawVx,rawVy)=spring.releaseVelocity()
+            // Releasing from a blocked stretch snaps back with a crisp elastic recoil.
+            val releaseVx=if(wasBlocked && blockedDirX>0) minOf(rawVx,-340f*d) else rawVx
+            val releaseVy=if(wasBlocked && blockedDirY>0) minOf(rawVy,-340f*d) else rawVy
+            post { spring.target(final.spanX*pager.width/4f-dp(12),final.spanY*pager.height/6f-dp(12),true,releaseVx,releaseVy) }
+        }
+    }
+    private fun completeWidgetResize(result:List<HomeItem>,commit:Boolean) {
+        val resizedId=resizeSession?.id
+        resizeSpring?.cancel(); resizeSpring=null
+        resizeBlocked=false; resizeBlockedSeq=0; resizeEngaged=false
+        applyEditLayout(result); resizeSession=null; pendingResizeCommit=null
+        workspaceItems().forEach { it.elevation=0f }
+        if(resizedId!=null) workspaceItems().firstOrNull { it.tag==resizedId }?.let { view ->
+            (view as? HomeEditItemView)?.apply { setResizeBlocked(false); resetBodyMotion() }
+            val card=(view as? ViewGroup)?.getChildAt(0) as? ViewGroup
+            card?.getChildAt(0)?.apply { scaleX=1f; scaleY=1f }
+        }
+        lastLayout=controller.layout.items.map { it.copy() }
+        controller.endWorkspaceEdit()
+        if(commit) {
+            workspaceItems().forEach { v -> findWidget(v)?.updateAppWidgetSize(Bundle(),(v.layoutParams.width/d).toInt(),(v.layoutParams.height/d).toInt(),(v.layoutParams.width/d).toInt(),(v.layoutParams.height/d).toInt()) }
+            controller.persist()
+        }
+        populateVisiblePages(); requestLayout(); refreshGlass()
+    }
+    private fun dropTarget(item: HomeItem, x: Float, y: Float): Pair<Int, Int> {
+        if (y >= dock.top && item.kind in listOf("app", "folder")) return -1 to ((x - dock.left) / (dock.width / 4f).coerceAtLeast(1f)).toInt().coerceIn(0,3)
+        val cw = (pager.width / 4f).coerceAtLeast(1f)
+        val ch = (pager.height / 6f).coerceAtLeast(1f)
+        // Preserve the user's exact fingertip grab offset on multi-cell widgets so
+        // touching the lower-right side of a widget never teleports its anchor cell toward the finger.
+        if (item.spanX > 1 || item.spanY > 1) {
+            val grab = if (item.id == dragId) dragGrabOffset else null
+            val topLeftX = if (grab != null) x - grab.first else x - (item.spanX * cw) * 0.5f
+            val topLeftY = if (grab != null) y - grab.second else y - (item.spanY * ch) * 0.5f
+            val col = ((topLeftX - pager.left) / cw).roundToInt().coerceIn(0, 4 - item.spanX)
+            val row = ((topLeftY - pager.top) / ch).roundToInt().coerceIn(0, 6 - item.spanY)
+            return pager.currentPage to row * 4 + col
+        }
+        val col = ((x - pager.left) / cw).toInt().coerceIn(0, 4 - item.spanX)
+        val row = ((y - pager.top) / ch).toInt().coerceIn(0, 6 - item.spanY)
+        return pager.currentPage to row * 4 + col
+    }
+    private fun layoutCells(pageWidth: Int = pager.width, pageHeight: Int = pager.height) {
+        if (pageWidth <= 0 || pageHeight <= 0) return
+        for (pageIndex in 0 until pager.childCount) {
+            val page = pager.getChildAt(pageIndex) as FrameLayout
+            for (i in 0 until page.childCount) {
+                val v = page.getChildAt(i)
+                // A transiently missing item must never delete its icon; the
+                // populate pass owns removal, and a real removal rebuilds anyway.
+                val item = controller.layout.items.find { it.id == v.tag && it.page == pageIndex } ?: continue
+                val cw = pageWidth / 4f; val ch = pageHeight / 6f; val gap = dp(6)
+                val lp = v.layoutParams as FrameLayout.LayoutParams
+                val nw = (cw * item.spanX).toInt() - gap * 2; val nh = (ch * item.spanY).toInt() - gap * 2
+                val left = (item.cell % 4 * cw).toInt() + gap; val top = (item.cell / 4 * ch).toInt() + gap
+                if (lp.width != nw || lp.height != nh || lp.leftMargin != left || lp.topMargin != top) {
+                    lp.width = nw; lp.height = nh; lp.leftMargin = left; lp.topMargin = top; v.layoutParams = lp
+                    if (item.kind == "widget" && resizeSession==null) findWidget(v)?.updateAppWidgetSize(Bundle(), (nw/d).toInt(), (nh/d).toInt(), (nw/d).toInt(), (nh/d).toInt())
+                }
+                if (item.kind in listOf("app", "folder")) {
+                    val icon = (v as ViewGroup).getChildAt(0); val size = minOf(dp(64), nw, nh - dp(20)).coerceAtLeast(dp(24))
+                    val ilp = icon.layoutParams as FrameLayout.LayoutParams
+                    if (ilp.width != size) { ilp.width = size; ilp.height = size; icon.layoutParams = ilp }
+                }
+            }
+        }
+    }
+    private fun findWidget(v: View): AppWidgetHostView? {
+        if (v is AppWidgetHostView) return v
+        if (v is ViewGroup) for (i in 0 until v.childCount) findWidget(v.getChildAt(i))?.let { return it }
+        return null
+    }
+    override fun onMeasure(w: Int, h: Int) {
+        val width = MeasureSpec.getSize(w); val height = MeasureSpec.getSize(h)
+        setMeasuredDimension(width, height)
+        val pageH = (height - topSafe - bottomSafe - dp(236)).coerceAtLeast(dp(120))
+        val pageW = (width - dp(24)).coerceAtLeast(1)
+        // Assign grid geometry BEFORE the page's children are measured. Updating
+        // LayoutParams after FrameLayout.onLayout otherwise leaves 1px first frames.
+        layoutCells(pageW, pageH)
+        pager.measure(MeasureSpec.makeMeasureSpec(pageW, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(pageH, MeasureSpec.EXACTLY))
+        dock.measure(MeasureSpec.makeMeasureSpec((width - dp(32)).coerceAtLeast(1), MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(dp(96), MeasureSpec.EXACTLY))
+        tools.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.AT_MOST), MeasureSpec.makeMeasureSpec(dp(34), MeasureSpec.EXACTLY))
+        dots.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(dp(22), MeasureSpec.EXACTLY))
+        searchButton.measure(MeasureSpec.makeMeasureSpec(dp(112), MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(dp(32), MeasureSpec.EXACTLY))
+        pullSearch.measure(MeasureSpec.makeMeasureSpec(dp(150), MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(dp(58), MeasureSpec.EXACTLY))
+        glassOverlay?.measure(MeasureSpec.makeMeasureSpec(width,MeasureSpec.EXACTLY),MeasureSpec.makeMeasureSpec(height,MeasureSpec.EXACTLY))
+        searchOverlay?.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY))
+    }
+    override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+        pager.layout(dp(12), topSafe + dp(56), width - dp(12), topSafe + dp(56) + pager.measuredHeight)
+        dock.layout(dp(16), height - bottomSafe - dp(104), width - dp(16), height - bottomSafe - dp(8))
+        searchButton.layout((width - dp(112))/2, dock.top - dp(42), (width + dp(112))/2, dock.top - dp(10))
+        dots.layout(0, searchButton.top - dp(23), width, searchButton.top - dp(1))
+        tools.layout(width - tools.measuredWidth - dp(12), topSafe + dp(14), width - dp(12), topSafe + dp(48))
+        pullSearch.layout((width-dp(150))/2, topSafe+dp(10)-dp(76), (width+dp(150))/2, topSafe+dp(10)-dp(18))
+        for (i in 0 until dock.childCount) {
+            val v = dock.getChildAt(i); val item = controller.layout.items.find { it.id == v.tag } ?: continue
+            val cw = dock.width / 4; val size = minOf(dp(64), cw - dp(10))
+            v.measure(MeasureSpec.makeMeasureSpec(size, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(size, MeasureSpec.EXACTLY))
+            v.layout(item.cell * cw + (cw-size)/2, (dock.height-size)/2, item.cell*cw + (cw+size)/2, (dock.height+size)/2)
+        }
+        layoutCells(); searchOverlay?.layout(0,0,width,height)
+        reflowMotion.afterLayout(); dragGhostMotion.afterLayout(); resizeSpring?.apply()
+        glassOverlay?.layout(0,0,width,height)
+        if(prewarmed) prewarmTree(this)
+    }
+    override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
+        // Pull claiming is handled in dispatchTouchEvent so a child (including
+        // a widget host) cannot opt out via requestDisallowInterceptTouchEvent.
+        return super.onInterceptTouchEvent(event)
+    }
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        // The fading home cannot launch an app after the screen has re-locked.
+        if(!active) return false
+        if(pullOwnsTouch) {
+            handlePullSearch(event)
+            if(event.actionMasked==MotionEvent.ACTION_UP || event.actionMasked==MotionEvent.ACTION_CANCEL ||
+                pullGesture.state==HomePullSearchGesture.State.IDLE) {
+                pullOwnsTouch=false
+                parent?.requestDisallowInterceptTouchEvent(false)
+            }
+            return true
+        }
+        val claimed=handlePullSearch(event)
+        if(claimed && pullGesture.state==HomePullSearchGesture.State.PULLING) {
+            // Cancel the child stream exactly once, then own the rest of the
+            // pull at this level. This path works over icons, widgets and pages.
+            pullOwnsTouch=true
+            val cancel=MotionEvent.obtain(event)
+            cancel.action=MotionEvent.ACTION_CANCEL
+            super.dispatchTouchEvent(cancel)
+            cancel.recycle()
+            parent?.requestDisallowInterceptTouchEvent(true)
+            return true
+        }
+        return super.dispatchTouchEvent(event)
+    }
+    fun close() { closeGlassSheet(); cancelPullSearch(); finishWidgetResize(false); resizeSpring?.cancel(); resizeSpring=null; finishDrag(false); reflowMotion.finish(); setActive(false); removeCallbacks(settled); removeCallbacks(tick); removeCallbacks(edgeScroll); pager.stop() }
+    init { rebuild() }
+    override fun onDetachedFromWindow() { closeGlassSheet(); cancelPullSearch(); finishDrag(false); finishWidgetResize(false); resizeSpring?.cancel(); resizeSpring=null; reflowMotion.finish(); removeCallbacks(settled); cancelReveal(); removeCallbacks(tick); removeCallbacks(edgeScroll); pager.stop(); super.onDetachedFromWindow() }
+}
+
+/**
+ * Software-safe, pre-rasterized opaque drag shadow so long-pressed apps, folders
+ * and widgets stay crisp under the finger on OEM shells (including MIUI/HyperOS)
+ * even when the source view uses AGSL glass shaders.
+ */
+private class SafeDragShadowBuilder(
+    view: View,
+    private val touchX: Float = view.width * 0.5f,
+    private val touchY: Float = view.height * 0.5f
+) : View.DragShadowBuilder(view) {
+    private val shadowW=view.width
+    private val shadowH=view.height
+    private val shadowBitmap: Bitmap? = run {
+        if(shadowW<=0 || shadowH<=0) return@run null
+        val scale=minOf(1f,768f/maxOf(shadowW,shadowH))
+        val bw=maxOf(1,(shadowW*scale).roundToInt())
+        val bh=maxOf(1,(shadowH*scale).roundToInt())
+        runCatching {
+            Bitmap.createBitmap(bw,bh,Bitmap.Config.ARGB_8888).also { bmp ->
+                val c=Canvas(bmp)
+                c.scale(bw.toFloat()/shadowW,bh.toFloat()/shadowH)
+                view.draw(c)
+            }
+        }.getOrNull()
+    }
+    private val paint=Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val dst=RectF()
+    override fun onProvideShadowMetrics(outShadowSize: Point, outShadowTouchPoint: Point) {
+        if(shadowBitmap==null || shadowW<=0 || shadowH<=0) {
+            super.onProvideShadowMetrics(outShadowSize,outShadowTouchPoint)
+            return
+        }
+        val lift=1.03f
+        val sw=maxOf(1,(shadowW*lift).roundToInt())
+        val sh=maxOf(1,(shadowH*lift).roundToInt())
+        outShadowSize.set(sw,sh)
+        // Anchor the drag shadow directly under the user's exact touch point so big widgets never jump.
+        val px=(touchX*lift).roundToInt().coerceIn(0,sw)
+        val py=(touchY*lift).roundToInt().coerceIn(0,sh)
+        outShadowTouchPoint.set(px,py)
+    }
+    override fun onDrawShadow(canvas: Canvas) {
+        val bmp=shadowBitmap
+        if(bmp==null || bmp.isRecycled) { super.onDrawShadow(canvas); return }
+        dst.set(0f,0f,canvas.width.toFloat(),canvas.height.toFloat())
+        canvas.drawBitmap(bmp,null,dst,paint)
+    }
+}
+
+/** Fast O(w*h) separable sliding-window alpha-only box blur for soft icon silhouette drop shadows. */
+internal fun alphaBlurPass(src: IntArray, dst: IntArray, w: Int, h: Int, radius: Int) {
+    if(w<=0 || h<=0 || radius<=0 || src.size<w*h || dst.size<w*h) return
+    val span=radius*2+1
+    for(y in 0 until h) {
+        val row=y*w
+        var sum=0
+        for(i in -radius..radius) sum+=src[row+i.coerceIn(0,w-1)]
+        for(x in 0 until w) {
+            dst[row+x]=sum/span
+            sum+=src[row+(x+radius+1).coerceIn(0,w-1)]-src[row+(x-radius).coerceIn(0,w-1)]
+        }
+    }
+    for(x in 0 until w) {
+        var sum=0
+        for(i in -radius..radius) sum+=dst[i.coerceIn(0,h-1)*w+x]
+        for(y in 0 until h) {
+            src[y*w+x]=sum/span
+            sum+=dst[(y+radius+1).coerceIn(0,h-1)*w+x]-dst[(y-radius).coerceIn(0,h-1)*w+x]
+        }
+    }
+}
+
+/**
+ * Hardware-safe ImageView for folder icons that bakes a subtle, soft black
+ * shape-following drop shadow once per size/drawable change so white icons
+ * remain legible over bright white wallpapers without a dark box behind them.
+ */
+private class FolderMiniIconView(context: Context, private var shadowStrength: Float = 0.52f) : androidx.appcompat.widget.AppCompatImageView(context) {
+    private val d=resources.displayMetrics.density
+    private val shadowPaint=Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val shadowDst=RectF()
+    private var shadowBmp: Bitmap?=null
+    private var shadowPad=0
+    private var shadowDirty=true
+
+    fun setShadowStrength(strength: Float) {
+        if(kotlin.math.abs(shadowStrength-strength)>0.01f) {
+            shadowStrength=strength
+            shadowDirty=true
+            invalidate()
+        }
+    }
+    override fun setImageDrawable(drawable: android.graphics.drawable.Drawable?) {
+        super.setImageDrawable(drawable)
+        shadowDirty=true
+        invalidate()
+    }
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        if(w!=oldw || h!=oldh) shadowDirty=true
+    }
+    private fun recycleShadow() {
+        shadowBmp?.let { if(!it.isRecycled) it.recycle() }
+        shadowBmp=null
+    }
+    private fun ensureShadow() {
+        if(!shadowDirty) return
+        shadowDirty=false
+        recycleShadow()
+        val dr=drawable ?: return
+        val cw=width-paddingLeft-paddingRight
+        val ch=height-paddingTop-paddingBottom
+        if(cw<=2 || ch<=2 || shadowStrength<=0.01f) return
+        // Bound internal shadow raster resolution so both tiny 24dp and 64dp folder icons stay <0.1ms.
+        val scale=minOf(1f,72f/maxOf(cw,ch))
+        val sw=maxOf(4,(cw*scale).roundToInt())
+        val sh=maxOf(4,(ch*scale).roundToInt())
+        val blurRad=maxOf(1,minOf(4,(1.8f*d*scale).roundToInt()))
+        val padPx=blurRad*2+2
+        shadowPad=(padPx/scale).roundToInt()
+        val bw=sw+padPx*2; val bh=sh+padPx*2
+        shadowBmp=runCatching {
+            val bmp=Bitmap.createBitmap(bw,bh,Bitmap.Config.ARGB_8888)
+            val c=Canvas(bmp)
+            val saved=Rect(dr.bounds)
+            val iw=dr.intrinsicWidth; val ih=dr.intrinsicHeight
+            val drawW: Int; val drawH: Int
+            if(iw>0 && ih>0) {
+                val fit=minOf(sw.toFloat()/iw,sh.toFloat()/ih)
+                drawW=maxOf(1,(iw*fit).roundToInt()); drawH=maxOf(1,(ih*fit).roundToInt())
+            } else { drawW=sw; drawH=sh }
+            val ox=padPx+(sw-drawW)/2; val oy=padPx+(sh-drawH)/2
+            dr.setBounds(ox,oy,ox+drawW,oy+drawH)
+            dr.draw(c)
+            dr.bounds=saved
+            val pixels=IntArray(bw*bh)
+            bmp.getPixels(pixels,0,bw,0,0,bw,bh)
+            val alpha=IntArray(bw*bh) { (pixels[it] ushr 24) and 0xff }
+            val scratch=IntArray(bw*bh)
+            repeat(2) { alphaBlurPass(alpha,scratch,bw,bh,blurRad) }
+            // Lift thin monochrome outlines (shields, speakers, glyphs) so white icons stay
+            // crisp over pure white wallpaper while capping solid icons to a gentle soft shadow.
+            val gain=(shadowStrength*1.65f*256f).roundToInt()
+            val maxAlpha=(shadowStrength*245f).roundToInt().coerceIn(0,150)
+            for(i in pixels.indices) {
+                val a=((alpha[i]*gain) shr 8).coerceIn(0,maxAlpha)
+                pixels[i]=a shl 24
+            }
+            bmp.setPixels(pixels,0,bw,0,0,bw,bh)
+            bmp
+        }.getOrNull()
+    }
+    override fun onDraw(canvas: Canvas) {
+        ensureShadow()
+        val bmp=shadowBmp?.takeIf { !it.isRecycled }
+        if(bmp!=null) {
+            val dy=1.0f*d
+            shadowDst.set(
+                (paddingLeft-shadowPad).toFloat(),
+                (paddingTop-shadowPad).toFloat()+dy,
+                (width-paddingRight+shadowPad).toFloat(),
+                (height-paddingBottom+shadowPad).toFloat()+dy
+            )
+            canvas.drawBitmap(bmp,null,shadowDst,shadowPaint)
+        }
+        super.onDraw(canvas)
+    }
+    override fun onDetachedFromWindow() {
+        recycleShadow()
+        shadowDirty=true
+        super.onDetachedFromWindow()
+    }
+}
+
+/** Gentle integer vibrancy lift so blurred bokeh clouds glow cleanly like iOS 26. */
+internal fun boostSaturationInPlace(pixels: IntArray, sat: Float) {
+    val scale=(sat*256f).roundToInt()
+    for(i in pixels.indices) {
+        val c=pixels[i]
+        val r=(c ushr 16) and 0xff
+        val g=(c ushr 8) and 0xff
+        val b=c and 0xff
+        val luma=(r*54+g*183+b*19) ushr 8
+        val nr=(luma+(((r-luma)*scale) shr 8)).coerceIn(0,255)
+        val ng=(luma+(((g-luma)*scale) shr 8)).coerceIn(0,255)
+        val nb=(luma+(((b-luma)*scale) shr 8)).coerceIn(0,255)
+        pixels[i]=(0xff shl 24) or (nr shl 16) or (ng shl 8) or nb
+    }
+}
+
+/** Fast O(w*h) separable sliding-window box blur pass (horizontal + vertical, clamped edges). */
+internal fun boxBlurPass(src: IntArray, dst: IntArray, w: Int, h: Int, radius: Int) {
+    if(w<=0 || h<=0 || radius<=0 || src.size<w*h || dst.size<w*h) return
+    val span=radius*2+1
+    for(y in 0 until h) {
+        val row=y*w
+        var rSum=0; var gSum=0; var bSum=0
+        for(i in -radius..radius) {
+            val c=src[row+i.coerceIn(0,w-1)]
+            rSum+=(c ushr 16) and 0xff
+            gSum+=(c ushr 8) and 0xff
+            bSum+=c and 0xff
+        }
+        for(x in 0 until w) {
+            dst[row+x]=(0xff shl 24) or ((rSum/span) shl 16) or ((gSum/span) shl 8) or (bSum/span)
+            val addC=src[row+(x+radius+1).coerceIn(0,w-1)]
+            val subC=src[row+(x-radius).coerceIn(0,w-1)]
+            rSum+=((addC ushr 16) and 0xff)-((subC ushr 16) and 0xff)
+            gSum+=((addC ushr 8) and 0xff)-((subC ushr 8) and 0xff)
+            bSum+=(addC and 0xff)-(subC and 0xff)
+        }
+    }
+    for(x in 0 until w) {
+        var rSum=0; var gSum=0; var bSum=0
+        for(i in -radius..radius) {
+            val c=dst[i.coerceIn(0,h-1)*w+x]
+            rSum+=(c ushr 16) and 0xff
+            gSum+=(c ushr 8) and 0xff
+            bSum+=c and 0xff
+        }
+        for(y in 0 until h) {
+            src[y*w+x]=(0xff shl 24) or ((rSum/span) shl 16) or ((gSum/span) shl 8) or (bSum/span)
+            val addC=dst[(y+radius+1).coerceIn(0,h-1)*w+x]
+            val subC=dst[(y-radius).coerceIn(0,h-1)*w+x]
+            rSum+=((addC ushr 16) and 0xff)-((subC ushr 16) and 0xff)
+            gSum+=((addC ushr 8) and 0xff)-((subC ushr 8) and 0xff)
+            bSum+=(addC and 0xff)-(subC and 0xff)
+        }
+    }
+}
+
+/** Geometry for a folder window that springs out of (or back into) its icon. */
+internal data class FolderOpenTransform(
+    val startScale:Float, val startDx:Float, val startDy:Float, val pivotX:Float, val pivotY:Float
+)
+internal fun folderOpenTransform(
+    anchorX:Float, anchorY:Float, anchorWidth:Float, anchorHeight:Float,
+    restX:Float, restY:Float, panelWidth:Float, panelHeight:Float
+): FolderOpenTransform {
+    val anchorCx=anchorX+anchorWidth/2f; val anchorCy=anchorY+anchorHeight/2f
+    val restCx=restX+panelWidth/2f; val restCy=restY+panelHeight/2f
+    val scale=(anchorWidth/panelWidth).coerceIn(.14f,.62f)
+    // Center pivot avoids double-applying the anchor offset through both scale and
+    // translation, so at progress=0 the panel's visual center sits directly over the
+    // folder icon and overshoot past 1.0 blooms symmetrically from screen center.
+    return FolderOpenTransform(
+        scale, anchorCx-restCx, anchorCy-restCy,
+        panelWidth/2f, panelHeight/2f
+    )
+}
+
+/** Immutable per-view start state captured when the settle begins. */
+internal data class HomeEntranceItem(
+    val view: View,
+    val weight: Float,
+    val startAlpha: Float,
+    val startScale: Float,
+    val startLift: Float
+)

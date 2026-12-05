@@ -1,0 +1,210 @@
+name: Build Android APK
+on:
+  push:
+    branches: ['main', 'arena/**']
+  pull_request:
+  workflow_dispatch:
+concurrency:
+  # PR tests do not publish; they must not block or cancel the serialized update channel.
+  group: ${{ github.event_name == 'pull_request' && format('oclock-android-pr-{0}', github.event.pull_request.number) || 'oclock-android-release' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+permissions:
+  contents: write
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    env:
+      OCLOCK_DEBUG_KEYSTORE: ${{ github.workspace }}/.signing/debug.keystore
+      # Same-repository verification against the legacy signer scope. This
+      # preserves the update channel without moving the development branch.
+      OCLOCK_LEGACY_SIGNER_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (github.head_ref == 'arena/c68b29ae-oclock-liquid-glass' || github.head_ref == 'arena/59275b30-oclock-liquid-glass') && github.event.pull_request.base.ref == 'arena/82e52d0e-oclock-liquid-glass' }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci && npm test
+      - run: npx playwright install --with-deps chromium
+      - name: Mobile browser smoke tests
+        run: |
+          npm run dev &
+          node scripts/browser-check.mjs
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      # Explicit signing location: AGP's platform-dependent default may live under
+      # ~/.config/.android, so caching ~/.android alone does not preserve its key.
+      - uses: actions/cache/restore@v4
+        id: update-signing
+        if: github.event_name != 'pull_request' || env.OCLOCK_LEGACY_SIGNER_PR == 'true'
+        with:
+          path: .signing/debug.keystore
+          key: oclock-update-signer-v2
+      - name: Prepare PR-only disposable test signer
+        if: github.event_name == 'pull_request' && env.OCLOCK_LEGACY_SIGNER_PR != 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p .signing
+          keytool -genkeypair -keystore "$OCLOCK_DEBUG_KEYSTORE" -storepass android -keypass android \
+            -alias AndroidDebugKey -dname "CN=OClock PR Test Only,O=CI,C=US" -keyalg RSA -keysize 2048 -validity 2
+          echo "::notice::PR APK uses a disposable test signer, is not an in-place update and is never published to the update channel."
+      - name: Prepare stable update signer
+        if: github.event_name != 'pull_request' || env.OCLOCK_LEGACY_SIGNER_PR == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SIGNING_BACKUP: ${{ secrets.OCLOCK_UPDATE_KEYSTORE_B64 }}
+        run: |
+          set -euo pipefail
+          if [ -n "$SIGNING_BACKUP" ]; then
+            mkdir -p .signing
+            printf '%s' "$SIGNING_BACKUP" | base64 --decode > "$OCLOCK_DEBUG_KEYSTORE"
+            chmod 600 "$OCLOCK_DEBUG_KEYSTORE"
+          fi
+          if [ ! -f "$OCLOCK_DEBUG_KEYSTORE" ]; then
+            if gh release view v1.4.0-debug >/dev/null 2>&1; then
+              echo "::error::Signing key cache is missing. Restore the original .signing/debug.keystore; never generate a replacement for an existing channel."
+              exit 1
+            fi
+            mkdir -p .signing
+            keytool -genkeypair -keystore "$OCLOCK_DEBUG_KEYSTORE" -storepass android -keypass android \
+              -alias AndroidDebugKey -dname "CN=Android Debug,O=Android,C=US" -keyalg RSA -keysize 2048 -validity 10000
+          fi
+      - uses: actions/cache/save@v4
+        if: github.event_name != 'pull_request' && steps.update-signing.outputs.cache-hit != 'true'
+        with:
+          path: .signing/debug.keystore
+          key: oclock-update-signer-v2
+      - name: Build installable test APK and run Android lint
+        working-directory: android
+        run: |
+          set -o pipefail
+          gradle --no-daemon :app:testDebugUnitTest :app:assembleDebug :app:lintDebug 2>&1 | tee build-log.txt
+      - name: Verify APK signature, alignment and manifest
+        run: |
+          APK="android/app/build/outputs/apk/debug/app-debug.apk"
+          ls -lh "$APK"
+          unzip -tq "$APK"
+          BT_DIR=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
+          echo "Using build-tools: $BT_DIR"
+          "$BT_DIR/zipalign" -c -v 4 "$APK" | tail -n 10
+          "$BT_DIR/apksigner" verify --verbose --print-certs "$APK"
+          "$BT_DIR/aapt2" dump badging "$APK" | head -n 30
+          "$BT_DIR/aapt2" dump xmltree "$APK" --file AndroidManifest.xml
+      - name: Surface build errors
+        if: failure()
+        working-directory: android
+        run: |
+          python3 - <<'PYDIAG'
+          import glob, pathlib, xml.etree.ElementTree as ET
+          def annotate(message):
+              for start in range(0, len(message), 3000):
+                  print('::error::' + message[start:start+3000].replace('%', '%25').replace('\n', '%0A').replace('\r', '%0D'))
+          reports=glob.glob('app/build/test-results/testDebugUnitTest/TEST-*.xml')
+          for report in reports:
+              for case in ET.parse(report).getroot().findall('testcase'):
+                  for failure in case.findall('failure') + case.findall('error'):
+                      text=(case.get('classname', '') + '.' + case.get('name', '') + ': ' + (failure.text or failure.get('message', '')))
+                      annotate(text[:6000])
+          log=pathlib.Path('build-log.txt')
+          if log.exists():
+              lines=log.read_text(errors='replace').splitlines()
+              important=[i for i,line in enumerate(lines) if any(token in line for token in [' FAILED','Caused by:','Error:','Exception:','expected:<','e: file:'])]
+              for i in important: annotate('\n'.join(lines[max(0,i-1):i+5]))
+              annotate('Final build output:\n'+'\n'.join(lines[-35:]))
+          PYDIAG
+          if [ -f app/build/reports/lint-results-debug.xml ]; then
+            python3 - <<'PYLINT'
+          import xml.etree.ElementTree as ET
+          for issue in ET.parse('app/build/reports/lint-results-debug.xml').getroot().findall('issue'):
+              if issue.get('severity') in ('Error', 'Fatal'):
+                  location = issue.find('location')
+                  message = (issue.get('id', '') + ': ' + issue.get('message', '')).replace('%', '%25').replace('\n', '%0A').replace('\r', '%0D')
+                  print('::error::' + (location.get('file', '') + ':' + location.get('line', '') + ': ' if location is not None else '') + message)
+          PYLINT
+          fi
+          if [ -f app/build/reports/lint-results-debug.html ]; then
+            grep -E '(class="error"|id="|\*\*|Error:)' app/build/reports/lint-results-debug.html | head -n 40 | while IFS= read -r line; do echo "::error::$line"; done || true
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ github.event_name == 'pull_request' && 'OClock-PR-Test-APK-not-an-update' || 'OClock-Android-APK' }}
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 30
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Android-lint-report
+          path: android/app/build/reports/lint-results-debug.html
+      - name: Publish direct APK release link
+        # Normal PRs are verification-only. A same-repository verification PR
+        # explicitly tied to the legacy signer branch may publish because it
+        # restores the original update key; fork PRs can never take this path.
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch' || env.OCLOCK_LEGACY_SIGNER_PR == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          trap 'echo "::error::Release publication failed at line $LINENO"' ERR
+          # Never publish an incompatible signer over the in-app update channel.
+          BT_DIR=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
+          export BT_DIR
+          "$BT_DIR/apksigner" verify --print-certs android/app/build/outputs/apk/debug/app-debug.apk > apk-certificates.txt
+          cat apk-certificates.txt
+          export APK_SIGNER=$(python3 -c "import re,pathlib; m=re.search(r'certificate SHA-256 digest:\s*([0-9a-fA-F]{64})',pathlib.Path('apk-certificates.txt').read_text()); assert m, 'Missing APK signing certificate'; print(m.group(1))")
+          test -n "$APK_SIGNER"
+          mkdir -p previous-update
+          if gh release view v1.4.0-debug --json assets --jq '.assets[].name' | grep -qx update.json; then
+            gh release download v1.4.0-debug --pattern update.json --dir previous-update
+          fi
+          python3 - <<'PYUPDATE'
+          import hashlib, json, os, pathlib, re, subprocess
+          apk = pathlib.Path('android/app/build/outputs/apk/debug/app-debug.apk')
+          code = 1000 + int(os.environ['GITHUB_RUN_NUMBER'])
+          signer = os.environ['APK_SIGNER'].lower()
+          # Read the identity from the APK itself: the manifest must describe the
+          # exact binary clients will download, never a hand-typed version string.
+          badging = subprocess.run([os.path.join(os.environ['BT_DIR'], 'aapt2'), 'dump', 'badging', str(apk)],
+              capture_output=True, text=True, check=True).stdout
+          package_line = next(line for line in badging.splitlines() if line.startswith('package: '))
+          apk_code = int(re.search(r"versionCode='(\d+)'", package_line).group(1))
+          version_name = re.search(r"versionName='([^']*)'", package_line).group(1)
+          assert apk_code == code, f'APK versionCode {apk_code} does not match published versionCode {code}'
+          assert re.fullmatch(r'\d+(\.\d+)*', version_name), f'Unexpected versionName {version_name!r}'
+          previous = pathlib.Path('previous-update/update.json')
+          if previous.exists():
+              old = json.loads(previous.read_text())
+              assert old['signerSha256'] == signer, 'Signing key changed. Restore original signing key; do not replace the release.'
+              assert code >= old['versionCode'], 'Do not publish an older build over a newer update.'
+          manifest = dict(versionCode=code, versionName=version_name,
+              apkUrl='https://github.com/ujs3t/oclock-liquid-glass-/releases/download/v1.4.0-debug/OClock-Liquid-Glass-v1.4.0.apk',
+              sha256=hashlib.sha256(apk.read_bytes()).hexdigest(), size=apk.stat().st_size,
+              signerSha256=signer, commit=os.environ['GITHUB_SHA'])
+          pathlib.Path('update.json').write_text(json.dumps(manifest))
+          pathlib.Path('release-notes.txt').write_text(
+              'Native Android build from ' + os.environ['GITHUB_REF_NAME'] + ' (' + os.environ['GITHUB_SHA'] + ').\n\n'
+              + 'Verified update metadata:\n```json\n' + json.dumps(manifest, indent=2) + '\n```\n')
+          pathlib.Path('release-title.txt').write_text('OClock Liquid Glass v' + version_name + ' (Android APK)')
+          PYUPDATE
+          cp android/app/build/outputs/apk/debug/app-debug.apk OClock-Liquid-Glass-v1.4.0.apk
+          zip -j OClock-Liquid-Glass-v1.4.0.zip OClock-Liquid-Glass-v1.4.0.apk
+          if gh release view v1.4.0-debug >/dev/null 2>&1; then
+            gh release upload v1.4.0-debug OClock-Liquid-Glass-v1.4.0.apk OClock-Liquid-Glass-v1.4.0.zip --clobber
+            gh release edit v1.4.0-debug \
+              --prerelease=false \
+              --latest \
+              --title "$(cat release-title.txt)" \
+              --notes-file release-notes.txt
+          else
+            gh release create v1.4.0-debug OClock-Liquid-Glass-v1.4.0.apk OClock-Liquid-Glass-v1.4.0.zip \
+              --target "$GITHUB_SHA" \
+              --latest \
+              --title "$(cat release-title.txt)" \
+              --notes-file release-notes.txt
+          fi
+          # Manifest last: clients never see metadata before the verified APK is live.
+          gh release upload v1.4.0-debug update.json --clobber
