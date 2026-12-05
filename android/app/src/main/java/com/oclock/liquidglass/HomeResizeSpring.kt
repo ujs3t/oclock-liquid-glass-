@@ -64,8 +64,8 @@ internal class HomeResizeSpring(private val view:View) : Choreographer.FrameCall
         // While dragging, the rubber target stays near the reserved cells.
         // On release the target is the exact final grid rectangle, so it must
         // never be clamped to a stale pre-layout view width.
-        val targetMaxW=if(released) Float.MAX_VALUE else reservedW*1.08f
-        val targetMaxH=if(released) Float.MAX_VALUE else reservedH*1.08f
+        val targetMaxW=if(released) Float.MAX_VALUE else reservedW*1.36f
+        val targetMaxH=if(released) Float.MAX_VALUE else reservedH*1.36f
         tw=min(tw,targetMaxW); th=min(th,targetMaxH)
         if(lastViewW>0f && (abs(newViewW-lastViewW)>.5f || abs(newViewH-lastViewH)>.5f)) {
             // Keep on-screen size continuous when the grid reservation changes.
@@ -76,11 +76,11 @@ internal class HomeResizeSpring(private val view:View) : Choreographer.FrameCall
         // Release must begin at the exact presented bounds even when the
         // finger stretched beyond the final grid reservation. Clamping to the
         // new layout size here would be the visible snap we are removing.
-        val maxW=if(released) maxOf(view.width*1.06f,presentedW,tw) else reservedW*1.08f
-        val maxH=if(released) maxOf(view.height*1.06f,presentedH,th) else reservedH*1.08f
+        val maxW=if(released) maxOf(view.width*1.06f,presentedW,tw) else reservedW*1.36f
+        val maxH=if(released) maxOf(view.height*1.06f,presentedH,th) else reservedH*1.36f
         w=w.coerceIn(1f,maxW); h=h.coerceIn(1f,maxH)
         view.pivotX=0f; view.pivotY=0f
-        val scaleCap=if(released) 4f else 1.08f
+        val scaleCap=if(released) 4f else 1.36f
         view.scaleX=(w/view.width).coerceIn(.05f,scaleCap)
         view.scaleY=(h/view.height).coerceIn(.05f,scaleCap)
         previousPresentedW=presentedW; previousPresentedH=presentedH
@@ -96,9 +96,11 @@ internal class HomeResizeSpring(private val view:View) : Choreographer.FrameCall
         repeat(4) {
             val step=dt/4
             if(released) {
-                vx+=((tw-w)*300f-vx*26f)*step; vy+=((th-h)*300f-vy*26f)*step
+                vx+=((tw-w)*300f-vx*25f)*step; vy+=((th-h)*300f-vy*25f)*step
             } else {
-                vx+=((tw-w)*460f-vx*33f)*step; vy+=((th-h)*460f-vy*33f)*step
+                // A slightly under-damped follow: the frame keeps a little
+                // momentum from the finger instead of feeling glued and capped.
+                vx+=((tw-w)*520f-vx*28f)*step; vy+=((th-h)*520f-vy*28f)*step
             }
             w+=vx*step; h+=vy*step
         }

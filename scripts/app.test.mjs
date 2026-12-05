@@ -1073,7 +1073,7 @@ test('home optics use a single sharp sample and soft directional inner light wit
   const controller = readFileSync(root+'LauncherController.kt','utf8');
   const repository = readFileSync(root+'LauncherRepository.kt','utf8');
   const main = readFileSync(root+'MainActivity.kt','utf8');
-  assert.ok(glass.includes('wall.eval(origin+p-n*disp*edge+(p-h)*0.045*(1.0-edge))'));
+  assert.ok(glass.includes('float2 basePos=origin+p*scl-n*disp*edge+(p-h)*0.045*(1.0-edge)'));
   assert.ok(!glass.includes('LiquidGlassCardHelper'));
   assert.ok(glass.includes('HomeInnerLight'));
   assert.ok(!glass.includes('Paint.Style.STROKE'));
@@ -1190,7 +1190,7 @@ test('spring resizing reserves space without page overflow and exposes glass fol
   const lock=readFileSync(root+'LiquidGlassViews.kt','utf8');
   const controller=readFileSync(root+'LauncherController.kt','utf8');
   assert.match(spring,/Choreographer.FrameCallback/);
-  assert.match(spring,/vx\+=\(\(tw-w\)\*460f-vx\*33f\)/);
+  assert.match(spring,/vx\+=\(\(tw-w\)\*520f-vx\*28f\)/);
   assert.match(home,/resizeSpring\?\.target\(w,h\)/);
   assert.match(edit,/reserve\(anchor.spanX/);
   assert.doesNotMatch(edit,/out.add\(item/);
@@ -1274,13 +1274,40 @@ test('Arabic launcher polish keeps shared optics, elastic resize and stable page
   assert.ok(glass.includes('cornerGain=.55f+.45f*corner'));
   assert.ok(glass.includes('exponential decay'));
   // Resize remains continuous: finger-following spring, elastic release, reserved grid cells.
-  assert.ok(spring.includes('vx+=((tw-w)*460f-vx*33f)*step'));
-  assert.ok(spring.includes('vx+=((tw-w)*300f-vx*26f)*step'));
+  assert.ok(spring.includes('vx+=((tw-w)*520f-vx*28f)*step'));
+  assert.ok(spring.includes('vx+=((tw-w)*300f-vx*25f)*step'));
   assert.ok(spring.includes('presentedW'));
   assert.ok(!spring.includes('coerceIn(.05f,1f)'));
   assert.ok(home.includes('fun rubber(raw:Float'));
   assert.ok(home.includes('applyEditLayout(result)'));
   // Page jumps/overlaps are guarded by stable page ownership and deferred drops.
+  // The lens re-records at the live screen rectangle instead of stretching a stale frame.
+  assert.ok(glass.includes('uniform float2 scl'));
+  assert.ok(glass.includes('float2 basePos=origin+p*scl'));
+  assert.ok(glass.includes('OnPreDrawListener'));
+  assert.ok(glass.includes('transformChanged()'));
+  assert.ok(glass.includes('gm.preConcat'));
+  assert.ok(glass.includes('lens.draw(canvas,x,y,sx,sy)'));
+  assert.ok(!home.includes('scaleX=1f/sx'));
+  // Resizing presents the card itself, and the widget no longer hides behind a hardware layer.
+  assert.ok(home.includes('resizeSpring=HomeResizeSpring(resizing)'));
+  assert.ok(!home.includes('setLayerType(View.LAYER_TYPE_HARDWARE,null)'));
+  // A folder can be pulled open by the finger, not only tapped.
+  assert.ok(home.includes('dragOpen=folderDragCallbacks(item)'));
+  assert.ok(home.includes('applyFolderProgress'));
+  assert.ok(home.includes('settleFolderDrag'));
+  const editView=readFileSync(root+'HomeEditItemView.kt','utf8');
+  assert.ok(editView.includes('interface FolderDragCallbacks'));
+  assert.ok(editView.includes('handlePullOpen'));
+  // Context menu: one dark tile family with the shared inner light, dragged by the finger.
+  const menu=readFileSync(root+'HomeMenuViews.kt','utf8');
+  assert.ok(menu.includes('enum class MenuGlyph'));
+  assert.ok(menu.includes('class MenuIconTile'));
+  assert.ok(menu.includes('HomeInnerLight.bitmap'));
+  assert.ok(menu.includes('class MenuDragPanel'));
+  assert.ok(home.includes('MenuIconTile(context,menuGlyphKind(label))'));
+  assert.ok(home.includes('val panel=MenuDragPanel(context)'));
+  assert.ok(!home.includes('📂'));
   assert.ok(home.includes('queuedDrop'));
   assert.ok(home.includes('queuedDragEnd'));
   assert.ok(home.includes('interactiveFloor'));

@@ -27,6 +27,45 @@ internal open class HomeGlassFrame(context: Context, private val backdrop: Liqui
     private val d=resources.displayMetrics.density
     private val lens=HomeLensFallback(backdrop,shell,opticalPower)
     private var innerLight: Bitmap?=null
+    // The wallpaper sample is baked into this view's display list, so the lens
+    // must know the exact window rectangle and accumulated scale it is part of.
+    private val gm=Matrix(); private val stepM=Matrix(); private val gv=FloatArray(9)
+    private var gx=0f; private var gy=0f; private var gsx=1f; private var gsy=1f
+    private var observer: android.view.ViewTreeObserver?=null
+    private val transformWatch=android.view.ViewTreeObserver.OnPreDrawListener {
+        // Dragging a folder, paging, the folder spring and the widget resize all
+        // move an ancestor without re-recording this child. Re-record it so the
+        // glass never keeps showing the screen area it used to occupy.
+        if(width>0 && height>0 && transformChanged()) invalidate()
+        true
+    }
+    private fun readTransform() {
+        getLocationInWindow(loc); shell.getLocationInWindow(root)
+        gx=(loc[0]-root[0]).toFloat(); gy=(loc[1]-root[1]).toFloat()
+        // Accumulated scale from every ancestor (springs, pager, folder window).
+        gm.reset()
+        var v: View?=this
+        while(v!=null) {
+            stepM.set(v.matrix); stepM.preTranslate(v.left.toFloat(),v.top.toFloat())
+            gm.preConcat(stepM); v=v.parent as? View
+        }
+        gm.getValues(gv)
+        gsx=gv[Matrix.MSCALE_X]; gsy=gv[Matrix.MSCALE_Y]
+    }
+    private fun transformChanged(): Boolean {
+        val px=gx; val py=gy; val psx=gsx; val psy=gsy
+        readTransform()
+        return gx!=px || gy!=py || gsx!=psx || gsy!=psy
+    }
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        observer=viewTreeObserver?.also { it.addOnPreDrawListener(transformWatch) }
+    }
+    override fun onDetachedFromWindow() {
+        observer?.let { ob -> runCatching { ob.removeOnPreDrawListener(transformWatch) } }
+        observer=null
+        super.onDetachedFromWindow()
+    }
     init { setWillNotDraw(false); clipChildren=true; clipToOutline=true
         paint.isDither=true
         outlineProvider=object: android.view.ViewOutlineProvider() {
@@ -47,8 +86,10 @@ internal open class HomeGlassFrame(context: Context, private val backdrop: Liqui
     }
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        getLocationInWindow(loc); shell.getLocationInWindow(root)
-        val x=(loc[0]-root[0]).toFloat(); val y=(loc[1]-root[1]).toFloat()
+        shell.getLocationInWindow(root)
+        readTransform()
+        val x=gx-root[0]; val y=gy-root[1]
+        val sx=if(gsx>.02f) gsx else 1f; val sy=if(gsy>.02f) gsy else 1f
         val source=backdrop.compositedShader ?: backdrop.wallShader
         if(Build.VERSION.SDK_INT>=33 && source!=null) {
             val material=shader ?: return
@@ -59,8 +100,11 @@ internal open class HomeGlassFrame(context: Context, private val backdrop: Liqui
             material.setFloatUniform("origin",x,y); material.setFloatUniform("size",width.toFloat(),height.toFloat())
             material.setFloatUniform("radius",radiusDp*d); material.setFloatUniform("density",d)
             material.setFloatUniform("power",opticalPower)
+            // Screen-space sampling: a card that is being scaled by a spring or a
+            // drag still refracts the wallpaper pixel that is physically behind it.
+            material.setFloatUniform("scl",sx,sy)
             paint.shader=material; canvas.drawRect(rect,paint); paint.shader=null
-        } else lens.draw(canvas,x,y)
+        } else lens.draw(canvas,x,y,sx,sy)
     }
     override fun dispatchDraw(canvas: Canvas) {
         super.dispatchDraw(canvas)
@@ -77,6 +121,7 @@ internal open class HomeGlassFrame(context: Context, private val backdrop: Liqui
             uniform float radius;
             uniform float density;
             uniform float power;
+            uniform float2 scl;
             half4 main(float2 p) {
                 float2 h=size*0.5;
                 float r=min(radius,min(h.x,h.y));
@@ -96,8 +141,8 @@ internal open class HomeGlassFrame(context: Context, private val backdrop: Liqui
                 float fac=eta*snz-sqrt(max(0.0,1.0-eta*eta*(1.0-snz*snz)));
                 float disp=(-band*pow(base,0.25)/(-eta+fac*snz))*(-fac*slope*snz)*max(0.65,power);
                 float edge=1.0-smoothstep(band*0.78,band,-dd);
-                float2 basePos=origin+p-n*disp*edge+(p-h)*0.045*(1.0-edge);
-                half3 color=wall.eval(origin+p-n*disp*edge+(p-h)*0.045*(1.0-edge)).rgb;
+                float2 basePos=origin+p*scl-n*disp*edge+(p-h)*0.045*(1.0-edge);
+                half3 color=wall.eval(basePos).rgb;
                 // Chromatic separation is optical, confined to the refracting rim.
                 float ca=(0.55+0.018*abs(disp))*density*edge;
                 half3 sharp=wall.eval(basePos).rgb;
@@ -105,7 +150,7 @@ internal open class HomeGlassFrame(context: Context, private val backdrop: Liqui
                 // The prepared soft backdrop gives small cards an iOS-like body
                 // without paying for a blur kernel per card per frame.
                 if(hasFrost>0.5) {
-                    float2 frostPos=origin+p-n*disp*edge*0.35;
+                    float2 frostPos=origin+p*scl-n*disp*edge*0.35;
                     half3 soft=frost.eval(frostPos).rgb;
                     color=mix(color,soft,0.16*hasFrost);
                 }
@@ -242,7 +287,7 @@ private class HomeLensFallback(private val backdrop: LiquidGlassShaders.Backdrop
             if(inner.width()>0 && inner.height()>0) rings[i].addRoundRect(inner,max(0f,r-b),max(0f,r-b),Path.Direction.CW)
         }
     }
-    fun draw(canvas:Canvas,x:Float,y:Float) {
+    fun draw(canvas:Canvas,x:Float,y:Float,nodeScaleX:Float,nodeScaleY:Float) {
         val wall=backdrop.wallBitmap ?: return
         val source=backdrop.compositedBitmap ?: wall
         if(bitmap!==source) { bitmap=source; shader=BitmapShader(source,Shader.TileMode.CLAMP,Shader.TileMode.CLAMP) }
@@ -251,7 +296,11 @@ private class HomeLensFallback(private val backdrop: LiquidGlassShaders.Backdrop
         val sx:Float; val sy:Float; val left:Float; val top:Float
         if(source!==wall) { sx=shell.width.toFloat()/source.width*zoom; sy=shell.height.toFloat()/source.height*zoom; left=(shell.width-source.width*sx)/2; top=(shell.height-source.height*sy)/2 }
         else { sx=backdrop.wallScaleX; sy=backdrop.wallScaleY; left=backdrop.wallLeft; top=backdrop.wallTop }
-        base.reset(); base.setScale(sx,sy); base.postTranslate(left-x,top-y)
+        // Convert the wallpaper→screen mapping into wallpaper→local coordinates
+        // for the scale the card is currently drawn at (identity when untouched).
+        val nx=if(nodeScaleX>.02f) nodeScaleX else 1f
+        val ny=if(nodeScaleY>.02f) nodeScaleY else 1f
+        base.reset(); base.setScale(sx/nx,sy/ny); base.postTranslate((left-x)/nx,(top-y)/ny)
         val material=shader ?: return
         material.setLocalMatrix(base); paint.shader=material; canvas.drawRoundRect(rect,radius,radius,paint)
         for(i in rings.indices) { refracted.set(base); val mag=1f+(6-i)*.028f*opticalPower; refracted.postScale(mag,mag,w/2,h/2); material.setLocalMatrix(refracted); canvas.drawPath(rings[i],paint) }

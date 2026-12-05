@@ -9,9 +9,17 @@ import android.widget.FrameLayout
 import kotlin.math.abs
 
 /** Same remove badge / curved lower-right grip / direct drag vocabulary as Control Center. */
+/** Finger-driven pull-open for a folder: start(), live progress, then commit. */
+internal interface FolderDragCallbacks {
+    fun onStart(): Boolean
+    fun onProgress(dy: Float)
+    fun onEnd(commit: Boolean)
+}
+
 internal class HomeEditItemView(context: Context, private val editing: () -> Boolean, private val widget: Boolean,
     private val beginResize: () -> Unit, private val resize: (Float, Float) -> Unit,
-    private val endResize: (Boolean) -> Unit, private val remove: () -> Unit) : FrameLayout(context) {
+    private val endResize: (Boolean) -> Unit, private val remove: () -> Unit,
+    private val dragOpen: FolderDragCallbacks? = null) : FrameLayout(context) {
     private val d=resources.displayMetrics.density
     private val paint=Paint(Paint.ANTI_ALIAS_FLAG)
     private val rect=RectF()
@@ -27,8 +35,35 @@ internal class HomeEditItemView(context: Context, private val editing: () -> Boo
     }
     init { clipChildren=false; isClickable=true }
     override fun onInterceptTouchEvent(event: MotionEvent) = editing() || super.onInterceptTouchEvent(event)
+    /** @return true when the pull-open owns this gesture. */
+    private fun handlePullOpen(event: MotionEvent): Boolean {
+        val callback=dragOpen ?: return false
+        when(event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> { x0=event.rawX; y0=event.rawY; pulling=false }
+            MotionEvent.ACTION_MOVE -> {
+                val dy=event.rawY-y0
+                if(!pulling && abs(dy)>slop && abs(dy)>abs(event.rawX-x0)) {
+                    if(callback.onStart()) {
+                        pulling=true
+                        parent?.requestDisallowInterceptTouchEvent(true)
+                        performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    }
+                }
+                if(pulling) { callback.onProgress(dy); return true }
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                if(pulling) {
+                    pulling=false
+                    callback.onEnd(event.actionMasked==MotionEvent.ACTION_UP)
+                    parent?.requestDisallowInterceptTouchEvent(false)
+                    return true
+                }
+            }
+        }
+        return false
+    }
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        if(!editing()) return super.onTouchEvent(event)
+        if(!editing()) return if(handlePullOpen(event)) true else super.onTouchEvent(event)
         when(event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 x0=event.rawX; y0=event.rawY; dragging=false; cancelled=false
@@ -67,6 +102,7 @@ internal class HomeEditItemView(context: Context, private val editing: () -> Boo
         return true
     }
     private var lastSteps=0
+    private var pulling=false
     override fun performClick(): Boolean { super.performClick(); return true }
     override fun dispatchDraw(canvas: Canvas) {
         super.dispatchDraw(canvas)

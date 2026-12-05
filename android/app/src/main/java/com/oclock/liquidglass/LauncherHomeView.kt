@@ -516,7 +516,8 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
     private fun makeItem(item: HomeItem): View {
         val wrapper = HomeEditItemView(context, { editing }, item.kind !in listOf("app","folder"),
             beginResize={ beginWidgetResize(item.id) }, resize={ dx,dy -> previewWidgetResize(dx,dy) },
-            endResize={ commit -> finishWidgetResize(commit) }, remove={ if(item.kind=="app") showItemMenu(item) else controller.remove(item) })
+            endResize={ commit -> finishWidgetResize(commit) }, remove={ if(item.kind=="app") showItemMenu(item) else controller.remove(item) },
+            dragOpen=folderDragCallbacks(item))
         wrapper.tag = item.id; wrapper.clipChildren = false; wrapper.isClickable = true
         val app = controller.apps.find { it.key == item.target }
         if (item.kind == "app") {
@@ -631,7 +632,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             setOnClickListener { closeGlassSheet(true) }
             tag="menuSpring"; alpha=0f
         }
-        val panel=FrameLayout(context).apply {
+        val panel=MenuDragPanel(context).apply {
             isClickable=true
             background=android.graphics.drawable.GradientDrawable().apply {
                 cornerRadius=dp(24).toFloat()
@@ -642,23 +643,24 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             clipToOutline=true
             elevation=dp(30).toFloat()*d
             contentDescription=title
+            // Drag the panel with the finger: it resists, springs back, or leaves.
+            onDismiss={ closeGlassSheet(true) }
         }
         val body=LinearLayout(context).apply { orientation=LinearLayout.VERTICAL; setPadding(dp(10),dp(12),dp(10),dp(12)) }
         // Header: the app's own icon in a rounded tile next to its name, iOS-style.
         val header=LinearLayout(context).apply { gravity=Gravity.CENTER_VERTICAL; setPadding(dp(4),0,dp(4),dp(4)) }
-        val iconTile=FrameLayout(context).apply {
-            background=android.graphics.drawable.GradientDrawable().apply { cornerRadius=dp(13).toFloat(); setColor(0x1fffffff) }
-        }
-        if(appIcon!=null) {
-            iconTile.addView(ImageView(context).apply {
-                setImageDrawable(appIcon.constantState?.newDrawable()?.mutate())
-                scaleType=ImageView.ScaleType.FIT_CENTER; setPadding(dp(5),dp(5),dp(5),dp(5))
-            },LayoutParams(-1,-1))
+        val iconTile:View = if(appIcon!=null) {
+            FrameLayout(context).apply {
+                background=android.graphics.drawable.GradientDrawable().apply { cornerRadius=dp(13).toFloat(); setColor(0x1fffffff) }
+                addView(ImageView(context).apply {
+                    setImageDrawable(appIcon.constantState?.newDrawable()?.mutate())
+                    scaleType=ImageView.ScaleType.FIT_CENTER; setPadding(dp(5),dp(5),dp(5),dp(5))
+                },LayoutParams(-1,-1))
+            }
         } else {
-            iconTile.addView(TextView(context).apply {
-                text=if(item.kind=="folder") "📂" else "▦"
-                textSize=18f; gravity=Gravity.CENTER; setTextColor(Color.WHITE)
-            },LayoutParams(-1,-1))
+            // Same drawn glyph family as the rows, so the header never falls back
+            // to an emoji tile while the list below it is drawn by hand.
+            MenuIconTile(context,if(item.kind=="folder") MenuGlyph.FOLDER else MenuGlyph.RESIZE)
         }
         header.addView(iconTile,LinearLayout.LayoutParams(dp(42),dp(42)))
         val headerText=LinearLayout(context).apply { orientation=LinearLayout.VERTICAL; setPadding(dp(12),0,0,0) }
@@ -703,49 +705,50 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         springFor(panel,DynamicAnimation.ALPHA,900f,1f).animateToFinalPosition(1f)
         overlay.animate().alpha(1f).setDuration(160L).start()
     }
-    /** One menu row: circular icon badge plus a clear label; destructive rows glow red, warnings amber. */
+    /** One menu row: the same dark glyph tile for every action plus a clear label. */
     private fun menuRow(label:String, action:()->Unit): View {
-        val (glyph,kind)=menuGlyph(label)
-        val tint=if(kind==1) 0xffff6f66.toInt() else if(kind==2) 0xffffc94d.toInt() else 0xfff2f2f7.toInt()
-        val badge=FrameLayout(context).apply {
-            background=android.graphics.drawable.GradientDrawable().apply {
-                shape=android.graphics.drawable.GradientDrawable.OVAL
-                setColor(if(kind==1) 0x2eff453a else if(kind==2) 0x2effc94d else 0x1fffffff)
-            }
+        val tone=menuTone(label)
+        val tint=when(tone) {
+            1 -> 0xffff7d73.toInt()
+            2 -> 0xfff0c96c.toInt()
+            else -> 0xfff2f2f7.toInt()
         }
-        badge.addView(TextView(context).apply {
-            text=glyph; textSize=14.5f; gravity=Gravity.CENTER; setTextColor(tint)
-        },LayoutParams(-1,-1))
         val row=LinearLayout(context).apply {
             gravity=Gravity.CENTER_VERTICAL
             isClickable=true; isFocusable=true
             background=android.graphics.drawable.GradientDrawable().apply { cornerRadius=dp(14).toFloat(); setColor(0x14ffffff) }
-            setPadding(dp(8),0,dp(10),0)
+            setPadding(dp(7),0,dp(10),0)
             contentDescription=label
             setOnClickListener { performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP); action() }
         }
-        row.addView(badge,LinearLayout.LayoutParams(dp(30),dp(30)))
+        row.addView(MenuIconTile(context,menuGlyphKind(label)),LinearLayout.LayoutParams(dp(30),dp(30)))
         row.addView(TextView(context).apply {
             text=label; textSize=13f; setTextColor(tint)
             typeface=Typeface.create(Typeface.SANS_SERIF,Typeface.NORMAL)
-            maxLines=1; ellipsize=android.text.TextUtils.TruncateAt.END; setPadding(dp(12),0,0,0)
+            maxLines=1; ellipsize=android.text.TextUtils.TruncateAt.END; setPadding(dp(11),0,0,0)
         },LinearLayout.LayoutParams(0,-1,1f))
         return row
     }
-    private fun menuGlyph(label:String):Pair<String,Int> = when(label) {
-        "فتح المجلد" -> "📂" to 0
-        "تعديل التطبيقات" -> "✏️" to 0
-        "إزالة المجلد من الرئيسية" -> "🗑️" to 1
-        "إزالة الاختصار من الرئيسية" -> "🗑️" to 1
-        "تعطيل التطبيق أو إزالة تحديثاته" -> "⏸️" to 0
-        "معلومات التطبيق" -> "ℹ️" to 0
-        "إنشاء مجلد زجاجي مع عدة تطبيقات" -> "➕" to 0
-        "إلغاء تثبيت التطبيق" -> "🗑️" to 1
-        "تطبيق نظام محمي • لا يمكن حذفه كالمعتاد" -> "🛡️" to 2
-        "تعديل الحجم والمكان" -> "↔️" to 0
-        "إزالة الويدجت" -> "🗑️" to 1
-        "إغلاق" -> "✕" to 0
-        else -> "ℹ️" to 0
+    /** Drawn glyph per action — one visual family, no emoji. */
+    private fun menuGlyphKind(label:String):MenuGlyph = when(label) {
+        "فتح المجلد" -> MenuGlyph.FOLDER
+        "تعديل التطبيقات" -> MenuGlyph.PENCIL
+        "إزالة المجلد من الرئيسية" -> MenuGlyph.TRASH
+        "إزالة الاختصار من الرئيسية" -> MenuGlyph.TRASH
+        "تعطيل التطبيق أو إزالة تحديثاته" -> MenuGlyph.PAUSE
+        "معلومات التطبيق" -> MenuGlyph.INFO
+        "إنشاء مجلد زجاجي مع عدة تطبيقات" -> MenuGlyph.PLUS
+        "إلغاء تثبيت التطبيق" -> MenuGlyph.TRASH
+        "تطبيق نظام محمي • لا يمكن حذفه كالمعتاد" -> MenuGlyph.SHIELD
+        "تعديل الحجم والمكان" -> MenuGlyph.RESIZE
+        "إزالة الويدجت" -> MenuGlyph.TRASH
+        "إغلاق" -> MenuGlyph.CLOSE
+        else -> MenuGlyph.INFO
+    }
+    private fun menuTone(label:String):Int = when(label) {
+        "إزالة المجلد من الرئيسية","إزالة الاختصار من الرئيسية","إلغاء تثبيت التطبيق","إزالة الويدجت" -> 1
+        "تطبيق نظام محمي • لا يمكن حذفه كالمعتاد" -> 2
+        else -> 0
     }
     private fun springFor(view:View, property:FloatPropertyCompat<View>, stiffness:Float, damping:Float):SpringAnimation =
         SpringAnimation(view,property).setSpring(SpringForce().apply { this.stiffness=stiffness; this.dampingRatio=damping })
@@ -1018,6 +1021,77 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         body.addView(save,LinearLayout.LayoutParams(-1,dp(56)).apply { topMargin=dp(10) })
     }
     private fun showFolderContents(item:HomeItem) {
+        val window=buildFolderWindow(item) ?: return
+        applyFolderProgress(window,0f)
+        springFolderTo(window,true)
+        window.overlay.animate().alpha(1f).setDuration(200L).start()
+    }
+    /** One open folder window plus the transform it is dragged/springs out of. */
+    private class FolderWindow(val item:HomeItem,val overlay:FrameLayout,val panel:HomeGlassFrame,
+        val startScale:Float,val startDx:Float,val startDy:Float)
+    /** Live press-and-drag state while a finger pulls a folder open. */
+    private class FolderDrag(val window:FolderWindow,val reach:Float)
+    private var folderDrag:FolderDrag?=null
+    /**
+     * Single 0..1 presentation shared by the tap spring and the finger drag:
+     * the window is the folder icon at 0 and its own resting rectangle at 1.
+     */
+    private fun applyFolderProgress(window:FolderWindow,p:Float) {
+        val e=p.coerceIn(0f,1f)
+        val eased=e*e*(3f-2f*e)
+        val panel=window.panel
+        val scale=window.startScale+(1f-window.startScale)*eased
+        panel.scaleX=scale; panel.scaleY=scale
+        panel.translationX=window.startDx*(1f-eased); panel.translationY=window.startDy*(1f-eased)
+        panel.alpha=(eased*1.8f).coerceIn(0f,1f)
+        window.overlay.alpha=(eased*2f).coerceIn(0f,1f)
+    }
+    private fun springFolderTo(window:FolderWindow,open:Boolean) {
+        val panel=window.panel
+        val scale=if(open) 1f else window.startScale
+        springFor(panel,DynamicAnimation.SCALE_X,320f,.58f).animateToFinalPosition(scale)
+        springFor(panel,DynamicAnimation.SCALE_Y,320f,.58f).animateToFinalPosition(scale)
+        springFor(panel,DynamicAnimation.TRANSLATION_X,320f,.58f).animateToFinalPosition(if(open) 0f else window.startDx)
+        springFor(panel,DynamicAnimation.TRANSLATION_Y,320f,.58f).animateToFinalPosition(if(open) 0f else window.startDy)
+        springFor(panel,DynamicAnimation.ALPHA,900f,1f).animateToFinalPosition(if(open) 1f else 0f)
+    }
+    private fun settleFolderDrag(commit:Boolean) {
+        val drag=folderDrag ?: return
+        folderDrag=null
+        val window=drag.window
+        val threshold=window.startScale+(1f-window.startScale)*.34f
+        val open=commit && window.panel.scaleX>threshold
+        springFolderTo(window,open)
+        if(!open) {
+            window.overlay.postDelayed({
+                if(glassOverlay===window.overlay) { glassOverlay=null; setWorkspaceBlurred(false) }
+                (window.overlay.parent as? ViewGroup)?.removeView(window.overlay)
+            },280L)
+        }
+    }
+    /** Press-and-drag opening for a folder that holds more than one app. */
+    private fun folderDragCallbacks(item:HomeItem):FolderDragCallbacks? {
+        if(item.kind!="folder") return null
+        return object:FolderDragCallbacks {
+            override fun onStart():Boolean {
+                if(folderDrag!=null) return true
+                val window=buildFolderWindow(item) ?: return false
+                folderDrag=FolderDrag(window,height*.34f)
+                applyFolderProgress(window,0f)
+                return true
+            }
+            override fun onProgress(dy:Float) {
+                val drag=folderDrag ?: return
+                // The window follows the finger 1:1 upward, then resists with a
+                // rubber band once it has reached its own place.
+                val raw=(-dy)/drag.reach
+                val p=if(raw>1f) 1f+(raw-1f)*.24f/(1f+(raw-1f)*.7f) else raw.coerceAtLeast(0f)
+                applyFolderProgress(drag.window,p)
+            }
+            override fun onEnd(commit:Boolean) { settleFolderDrag(commit) }
+        }
+    }
+    private fun buildFolderWindow(item:HomeItem):FolderWindow? {
         val keys=item.target.split('\n').filter { it.isNotBlank() }
         // iOS 18/26-style folder window: the folder's NAME sits large above a big,
         // frosted, rounded-square panel that springs out of the tapped icon and
@@ -1082,25 +1156,20 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         val restX=(width-pw)/2f; val restY=(height-ph)/2f
         (nameView.layoutParams as FrameLayout.LayoutParams).topMargin=maxOf((restY-dp(46)).toInt(),topSafe+dp(8))
         val anchor=workspaceItems().firstOrNull { it.tag==item.id }
+        var startScale=.72f; var startDx=0f; var startDy=0f
         if(anchor!=null) {
             val a=IntArray(2); val h=IntArray(2); anchor.getLocationInWindow(a); getLocationInWindow(h)
             val t=folderOpenTransform((a[0]-h[0]).toFloat(),(a[1]-h[1]).toFloat(),anchor.width.toFloat(),anchor.height.toFloat(),restX,restY,pw.toFloat(),ph.toFloat())
             panel.pivotX=t.pivotX; panel.pivotY=t.pivotY
-            panel.scaleX=t.startScale; panel.scaleY=t.startScale
-            panel.translationX=t.startDx; panel.translationY=t.startDy
-            panel.alpha=0f
+            startScale=t.startScale; startDx=t.startDx; startDy=t.startDy
         } else {
             panel.pivotX=pw/2f; panel.pivotY=ph/2f
-            panel.scaleX=.72f; panel.scaleY=.72f
-            panel.translationY=dp(36).toFloat(); panel.alpha=0f
+            startDy=dp(36).toFloat()
         }
-        // Underdamped spring, like iOS: the window overshoots a few percent and settles.
-        springFor(panel,DynamicAnimation.SCALE_X,320f,.58f).animateToFinalPosition(1f)
-        springFor(panel,DynamicAnimation.SCALE_Y,320f,.58f).animateToFinalPosition(1f)
-        springFor(panel,DynamicAnimation.TRANSLATION_X,320f,.58f).animateToFinalPosition(0f)
-        springFor(panel,DynamicAnimation.TRANSLATION_Y,320f,.58f).animateToFinalPosition(0f)
-        springFor(panel,DynamicAnimation.ALPHA,900f,1f).animateToFinalPosition(1f)
-        overlay.animate().alpha(1f).setDuration(200L).start()
+        panel.scaleX=startScale; panel.scaleY=startScale
+        panel.translationX=startDx; panel.translationY=startDy
+        panel.alpha=0f
+        return FolderWindow(item,overlay,panel,startScale,startDx,startDy)
     }
     private fun renderFolderDots(state:FolderDotsState,active:Int) {
         if(state.last==active) return
@@ -1480,13 +1549,13 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         controller.beginWorkspaceEdit(); resizeSession=HomeEditSession(controller.layout,id)
         workspaceItems().find { it.tag==id }?.apply {
             elevation=dp(12).toFloat()
-            val card=(this as? ViewGroup)?.getChildAt(0) as? ViewGroup
-            val content=card?.getChildAt(0)
-            content?.setLayerType(View.LAYER_TYPE_HARDWARE,null)
-            resizeSpring=HomeResizeSpring(this).apply { onPresentation={ sx,sy ->
-                content?.pivotX=0f; content?.pivotY=0f
-                content?.scaleX=1f/sx.coerceAtLeast(.05f)
-                content?.scaleY=1f/sy.coerceAtLeast(.05f)
+            // The card itself is what follows the finger: no counter-scaled
+            // content (which made the widget shrink into its own corner and
+            // vanish) and no hardware layer (which blanked for a frame whenever
+            // the layer was reallocated). The glass re-records at the live size.
+            val resizing=this
+            resizeSpring=HomeResizeSpring(resizing).apply { onPresentation={ _, _ ->
+                refreshMaterial(resizing)
             } }
             (this as? HomeEditItemView)?.setResizeCaption("${resizeSession?.anchor?.spanX ?: 1} × ${resizeSession?.anchor?.spanY ?: 1}")
         }
@@ -1558,7 +1627,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         workspaceItems().forEach { it.elevation=0f }
         if(resizedId!=null) workspaceItems().firstOrNull { it.tag==resizedId }?.let { view ->
             val card=(view as? ViewGroup)?.getChildAt(0) as? ViewGroup
-            card?.getChildAt(0)?.apply { setLayerType(View.LAYER_TYPE_NONE,null); scaleX=1f; scaleY=1f }
+            card?.getChildAt(0)?.apply { scaleX=1f; scaleY=1f }
         }
         lastLayout=controller.layout.items.map { it.copy() }
         controller.endWorkspaceEdit()
