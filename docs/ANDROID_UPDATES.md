@@ -467,6 +467,13 @@ Addresses four on-device regressions reported after testing 1.6.4:
     `0.34f` only once dragged past its origin slot; excludes `dragId` from neighbor FLIP
     reflow capture.
 
+Published to `v1.4.0-debug` as versionCode **1252** / versionName 1.6.5, APK
+6,889,654 B, sha256
+`eeeb671cbf4115f7914128146dbda0bd307a78a4a7b30aa6885fb3b644afbee8`, signed with
+the unchanged channel certificate `35ec9333…a56a630a`, so it installs over 1.6.4
+in place (CI run `47536527414`, temporary release PR #10 closed and
+`OCLOCK_LEGACY_SIGNER_PR` reverted).
+
 ## 1.6.4 — true elastic folder morph, effortless shape-pivot resize, real page-edge rebound
 
 Fixes the remaining motion and layout defects found after 1.6.3:
