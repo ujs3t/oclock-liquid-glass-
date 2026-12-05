@@ -470,6 +470,12 @@ Fixes the remaining motion and layout defects found after 1.6.3:
     cached liquid-glass radial edge glow + specular crescent arc, one-shot edge haptic,
     and elastic overscroll motion on the home page indicator dots (`updateDotsOverscroll`).
 
+Published to `v1.4.0-debug` as versionCode **1245** / versionName 1.6.4, APK
+6,885,974 B, sha256
+`1177badb2e4a7df3eeb2183cf3e1084a508484f99130ca30b1c489035d9695bc`, signed with
+the unchanged channel certificate `35ec9333…a56a630a`, so it installs over 1.6.3
+in place (temporary release PR #9 closed and `OCLOCK_LEGACY_SIGNER_PR` reverted).
+
 ## 1.6.3 — the folder opens in front of you, and edges answer the finger
 
 Three feel defects, all reported on device after 1.6.2:
