@@ -424,6 +424,50 @@ It is replaced by a single sampled scene.
   ordering, symmetry, preview always below the settle). Node source contracts:
   38/38. Kotlin unit tests, lint and APK build remain CI-verified.
 
+## 1.6.8 — flashlight/camera crystal folder glass, elastic drop landing, mini-icon absorb bloom, clean widget resize grip, `> 4 apps` folder fix + elastic swipe & name/color-only folder editor
+
+Addresses six on-device refinements requested after 1.6.7:
+
+- **Open folder glass & inner shadow matched 1:1 to lock-screen flashlight/camera buttons (`LauncherGlassViews.kt`).**
+  - Replaced `FOLDER_GLASS_AGSL`'s wide soft inner rim with the exact `CARD_AGSL` /
+    `ShortcutCircleButton` optical profile (`bezel = 11.5dp`, `thick = 17.5dp`, `ior = 1.52`,
+    `crystalBlur = 0.22`, `fillOp = 18/255`, `clockInnerThick = 0.3`, `angle = 76°`,
+    `fade = 1.0`, `expDec = mix(2.40, 1.72, fillOp)`, 4× RGSS inner-shadow integration)
+    and aligned the API 26–32 `HomeShortcutGlassFrame` fallback to the same crisp thin inner rim.
+- **Elastic spring drop-landing animation (`LauncherHomeView.kt`).**
+  - Added `animateDroppedItemLanding()` backed by AndroidX `SpringAnimation` (`activeDropSprings`),
+    updating `lastDragPoint` on `ACTION_DROP` so released app icons, folders, and widgets glide
+    smoothly from the fingertip release coordinate into their target cell with a gentle elastic
+    scale cushion and floating `translationZ`, while cancelled drags (`commit = false`) remain
+    immediate and deterministic.
+- **Animated mini-icon arrival inside folder tiles (`LauncherHomeView.kt`).**
+  - Added `pendingAbsorbSlot` + `animateFolderMiniSlotIn()` so dropping an app onto an existing
+    folder flies the ghost straight into the newly added app's exact 2×2 slot center (`0..3`, or
+    tile center for `5+`) and blooms the real mini-icon in (`0.16 → 1.0`, `OvershootInterpolator(2.35f)`)
+    synced with `playFolderAbsorbBounce()`. Dwell-preview merges also animate their newly added
+    mini-slot instead of snapping it in.
+- **Clean curved widget resize handle (`HomeEditItemView.kt`).**
+  - Removed the `RadialGradient` red/white glow halo and red `resizeBlockedVisual` tint around
+    the resize arc, end dot, and drag pill; kept the clean white arc with a subtle `gripPulse`
+    stroke-width bump on resize.
+- **Fixed `> 4 apps → only 2 apps` folder bug + elastic horizontal folder paging (`LauncherHomeView.kt`, `HomeWorkspacePager.kt`).**
+  - Root cause: `makeItem()` closures (`setOnClickListener`, `setOnLongClickListener`,
+    `folderDragCallbacks`, `remove`) captured the initial 2-app `val item` across in-place
+    folder tile reuse. Added `liveItem(item)` lookup against `controller.layout.items` everywhere
+    so all apps stay intact and visible regardless of count, and synced dock folders in `rebuildDock()`.
+  - Added `elasticFolderMode = true` to `HomeWorkspacePager` with softer elastic springs
+    (`pageSnap` `285f / 22.5f`, `edgeSnap` `195f / 19.5f`), resting-zero sinusoidal parallax
+    (`-sin(uClamped * PI)`), suppressed folder edge-glow flash, and tappable elastic-expanding
+    capsule page dots that shift gently with overscroll.
+- **Dedicated name + text-color-only folder editor (`LauncherLayout.kt`, `LauncherRepository.kt`, `LauncherHomeView.kt`).**
+  - Added optional backward-compatible `customTitle: String = ""` and `titleColor: Int = 0`
+    fields to `HomeItem` and persisted them as `"title"` / `"titleColor"` in `glass_home_v1`.
+  - Replaced `"تعديل التطبيقات"` in the folder menu with `"تعديل المجلد"` opening
+    `showFolderNameEditor()` — a Liquid Glass sheet editing **only** the folder's name and name
+    text color (live preview + 12 curated color swatches) without altering folder contents,
+    applied with adaptive shadow to closed tiles and open folder headers while preserving
+    `tile.tag == item.target`.
+
 ## 1.6.7 — rubbery drag-slot ghost spring, clearer medium folder blur, fading white inner shadow, unclipped folder bounce & shadowed folder icons
 
 Addresses five on-device visual & motion refinements observed in 1.6.6 screenshots:

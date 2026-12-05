@@ -327,24 +327,14 @@ internal class HomeEditItemView(context: Context, private val editing: () -> Boo
         paint.style=Paint.Style.FILL; paint.color=0xe6e2e8f0.toInt(); canvas.drawCircle(bx,by,br,paint)
         paint.color=0xff181c24.toInt(); canvas.drawRoundRect(bx-5*d,by-1.3f*d,bx+5*d,by+1.3f*d,2*d,2*d,paint)
         if(widget) {
-            // Borderless editing: no perimeter stroke around resizing widgets;
-            // only the curved lower-right grip, soft radial glow, recoil bounce and caption pill.
-            if(gripPulse>0f) {
-                paint.style=Paint.Style.FILL
-                val glowCenter=if(resizeBlockedVisual) 0x52ff7a70 else 0x38ffffff
-                paint.shader=RadialGradient(width.toFloat(),height.toFloat(),36*d,
-                    intArrayOf(glowCenter,0x00ffffff),floatArrayOf(0f,1f),Shader.TileMode.CLAMP)
-                canvas.drawCircle(width-8*d,height-8*d,36*d,paint)
-                paint.shader=null
-            }
-            // The curved elastic handle is a thick bright arc with a soft
-            // contact dot: it reads as a liquid-glass grabber, not a line.
-            paint.style=Paint.Style.STROKE; paint.strokeWidth=(if(gripPulse>0f) 5.4f else 4.2f)*d
-            paint.strokeCap=Paint.Cap.ROUND; paint.color=if(resizeBlockedVisual) 0xf2ff9b93.toInt() else 0xebffffff.toInt()
+            // Borderless editing with zero red/white radial halo: clean crisp white
+            // curved corner grabber + contact dot, subtle width press feedback & caption pill.
+            paint.style=Paint.Style.STROKE; paint.strokeWidth=(if(gripPulse>0f) 5.0f else 4.2f)*d
+            paint.strokeCap=Paint.Cap.ROUND; paint.color=0xebffffff.toInt()
             val arcR=20*d; val inset=5*d
             rect.set(width-arcR*2-inset,height-arcR*2-inset,width-inset,height-inset)
             canvas.drawArc(rect,10f,70f,false,paint)
-            paint.style=Paint.Style.FILL; paint.color=if(resizeBlockedVisual) 0xd9ff9b93.toInt() else 0xb8ffffff.toInt()
+            paint.style=Paint.Style.FILL; paint.color=0xb8ffffff.toInt()
             canvas.drawCircle(width-inset-2*d,height-inset-2*d,2.4f*d,paint)
             if(resizing && resizeCaption.isNotEmpty()) {
                 val label=resizeCaption
@@ -354,7 +344,7 @@ internal class HomeEditItemView(context: Context, private val editing: () -> Boo
                 val tw=paint.measureText(label)
                 val pad=10*d; val pillW=tw+pad*2; val pillH=25*d
                 val cx=width/2f; val top=10*d
-                paint.style=Paint.Style.FILL; paint.color=if(resizeBlockedVisual) 0xd038161a.toInt() else 0xb8101820.toInt()
+                paint.style=Paint.Style.FILL; paint.color=0xb8101820.toInt()
                 rect.set(cx-pillW/2,top,cx+pillW/2,top+pillH)
                 canvas.drawRoundRect(rect,pillH/2,pillH/2,paint)
                 paint.style=Paint.Style.FILL; paint.color=Color.WHITE

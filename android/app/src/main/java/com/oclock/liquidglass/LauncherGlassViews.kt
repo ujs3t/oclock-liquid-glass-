@@ -294,9 +294,9 @@ internal class HomeShortcutGlassFrame(context: Context, backdrop: LiquidGlassSha
             floatArrayOf(0f,0.48f,1f),
             Shader.TileMode.CLAMP
         )
-        // Soft fading directional white inner shadow (ZERO closed perimeter stroke —
-        // completely transparent 0x00ffffff along perpendicular mid-edges).
-        val glowInset=10.5f*dens
+        // Thin, crisp directional inner rim for API 26-32 fallback using the exact
+        // ShortcutInnerLight.THICKNESS (0.3) / ANGLE (76°) recipe (zero closed stroke).
+        val glowInset=2.6f*dens
         glowRing.reset()
         glowRing.addRoundRect(veilRect,r,r,Path.Direction.CW)
         if(wf>glowInset*2f && hf>glowInset*2f) {
@@ -304,12 +304,12 @@ internal class HomeShortcutGlassFrame(context: Context, backdrop: LiquidGlassSha
             glowRing.addRoundRect(rimInnerRect,max(0f,r-glowInset),max(0f,r-glowInset),Path.Direction.CW)
         }
         glowPaint.shader=LinearGradient(
-            0f,0f,wf,hf,
-            intArrayOf(0x32ffffff,0x00ffffff,0x00ffffff,0x24ffffff),
-            floatArrayOf(0f,0.34f,0.68f,1f),
+            wf*0.38f,0f,wf*0.62f,hf,
+            intArrayOf(0x38ffffff,0x00ffffff,0x00ffffff,0x30ffffff),
+            floatArrayOf(0f,0.22f,0.78f,1f),
             Shader.TileMode.CLAMP
         )
-        val inset=2.6f*dens
+        val inset=max(0.75f*dens,(ShortcutInnerLight.THICKNESS*4.8f+0.45f)*dens)
         rimRing.reset()
         rimRing.addRoundRect(veilRect,r,r,Path.Direction.CW)
         if(wf>inset*2f && hf>inset*2f) {
@@ -317,9 +317,9 @@ internal class HomeShortcutGlassFrame(context: Context, backdrop: LiquidGlassSha
             rimRing.addRoundRect(rimInnerRect,max(0f,r-inset),max(0f,r-inset),Path.Direction.CW)
         }
         rimPaint.shader=LinearGradient(
-            0f,0f,wf,hf,
-            intArrayOf(0x52ffffff,0x00ffffff,0x00ffffff,0x3cffffff),
-            floatArrayOf(0f,0.30f,0.72f,1f),
+            wf*0.38f,0f,wf*0.62f,hf,
+            intArrayOf(0xe0ffffff.toInt(),0x00ffffff,0x00ffffff,0xc8ffffff.toInt()),
+            floatArrayOf(0f,0.18f,0.82f,1f),
             Shader.TileMode.CLAMP
         )
     }
@@ -404,10 +404,10 @@ internal class HomeShortcutGlassFrame(context: Context, backdrop: LiquidGlassSha
     }
     companion object {
         /**
-         * Physical Snell's-law Liquid Glass lens for the open folder card: refracts
-         * the single cached blurred workspace bokeh snapshot in real time with
-         * chromatic edge dispersion, adaptive ambient rim tinting, and the lock
-         * screen's 4x RGSS directional crystal inner light (zero per-frame blur pass).
+         * Exact lock-screen ShortcutCircleButton (flashlight & camera) Crystal Liquid
+         * Glass optics & unified thin sharp white inner shadow (bezelDp=11.5, thickDp=17.5,
+         * ior=1.52, crystalBlur=0.22, fill=18/255, clockInnerThick=0.3, angle=76°, fade=1.0)
+         * ported directly from CARD_AGSL over the cached blurred workspace snapshot.
          */
         private const val FOLDER_GLASS_AGSL="""
             uniform shader uSnap;
@@ -419,114 +419,128 @@ internal class HomeShortcutGlassFrame(context: Context, backdrop: LiquidGlassSha
             uniform float uBlend;
             uniform float2 uLightDir;
 
-            float rrectSdf(float2 p, float2 h, float r) {
-                float2 q = abs(p - h) - h + r;
-                return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+            float sdRoundBox(float2 p, float2 b, float r) {
+                float2 q = abs(p) - b + r;
+                return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - r;
             }
 
-            half4 main(float2 p) {
-                float2 h = uSize * 0.5;
-                float r = min(uRadius, min(h.x, h.y));
-                float dd = rrectSdf(p, h, r);
-                if (dd > 1.25) return half4(0.0);
+            half4 main(float2 fragCoord) {
+                float2 halfSz = uSize * 0.5;
+                float r = min(uRadius, min(halfSz.x, halfSz.y));
+                float2 p = fragCoord - halfSz;
+                float dd = sdRoundBox(p, halfSz, r);
+                if (dd > 1.2) return half4(0.0);
 
-                // 4x RGSS supersampled outer edge anti-aliasing.
+                // 4x RGSS outer edge supersampling (exact CARD_AGSL pattern).
                 float maskA = 1.0;
-                float d0 = dd, d1 = dd, d2 = dd, d3 = dd;
-                float m0 = 1.0, m1 = 1.0, m2 = 1.0, m3 = 1.0;
-                bool nearEdge = dd > -1.75;
+                float mSum = 4.0;
+                float d0 = dd; float d1 = dd; float d2 = dd; float d3 = dd;
+                float m0 = 1.0; float m1 = 1.0; float m2 = 1.0; float m3 = 1.0;
+                bool nearEdge = dd > -2.5;
                 if (nearEdge) {
-                    d0 = rrectSdf(p + float2(-0.375, -0.125), h, r);
-                    d1 = rrectSdf(p + float2( 0.125, -0.375), h, r);
-                    d2 = rrectSdf(p + float2( 0.375,  0.125), h, r);
-                    d3 = rrectSdf(p + float2(-0.125,  0.375), h, r);
-                    m0 = 1.0 - smoothstep(-0.55, 0.55, d0);
-                    m1 = 1.0 - smoothstep(-0.55, 0.55, d1);
-                    m2 = 1.0 - smoothstep(-0.55, 0.55, d2);
-                    m3 = 1.0 - smoothstep(-0.55, 0.55, d3);
-                    maskA = (m0 + m1 + m2 + m3) * 0.25;
-                    if (maskA < 0.002) return half4(0.0);
+                    d0 = sdRoundBox(p + float2( 0.375,  0.125), halfSz, r);
+                    d1 = sdRoundBox(p + float2(-0.375, -0.125), halfSz, r);
+                    d2 = sdRoundBox(p + float2( 0.125, -0.375), halfSz, r);
+                    d3 = sdRoundBox(p + float2(-0.125,  0.375), halfSz, r);
+                    m0 = smoothstep(0.65, -0.65, d0);
+                    m1 = smoothstep(0.65, -0.65, d1);
+                    m2 = smoothstep(0.65, -0.65, d2);
+                    m3 = smoothstep(0.65, -0.65, d3);
+                    mSum = m0 + m1 + m2 + m3;
+                    maskA = mSum * 0.25;
+                    if (maskA <= 0.0005) return half4(0.0);
                 }
 
-                float2 q = abs(p - h) - h + r;
-                float2 signP = sign(p - h);
-                float2 n = (q.x > 0.0 && q.y > 0.0)
-                    ? signP * normalize(max(q, 0.001))
-                    : (q.x > q.y ? float2(signP.x, 0.0) : float2(0.0, signP.y));
+                // Exact analytical unit SDF normal (identical to CARD_AGSL).
+                float2 bEff = max(float2(0.0), halfSz - r);
+                float2 qN = abs(p) - bEff;
+                float2 sgn = float2(p.x < 0.0 ? -1.0 : 1.0, p.y < 0.0 ? -1.0 : 1.0);
+                float2 n = (qN.x > 0.0 && qN.y > 0.0)
+                    ? sgn * normalize(max(qN, 0.0001))
+                    : (qN.x > qN.y ? float2(sgn.x, 0.0) : float2(0.0, sgn.y));
 
-                float depthPx = max(0.0, -dd);
                 float dens = max(1.0, uDensity);
-                // Thick curved liquid crystal bevel (IOR 1.52 matching lock-screen shortcuts).
-                float band = min(24.0 * dens, min(h.x, h.y) * 0.36);
-                float u = clamp(depthPx / max(1.0, band), 0.001, 0.999);
-                float a = 1.0 - u;
-                float base = max(0.001, 1.0 - a * a * a * a);
-                float slope = a * a * a / pow(base, 0.75);
-                float snz = inversesqrt(slope * slope + 1.0);
-                float eta = 0.658;
-                float fac = eta * snz - sqrt(max(0.0, 1.0 - eta * eta * (1.0 - snz * snz)));
-                float disp = (-band * pow(base, 0.25) / (-eta + fac * snz)) * (-fac * slope * snz) * 1.18;
-                float edge = 1.0 - smoothstep(band * 0.72, band, depthPx);
-
-                // Live screen-space sample of the blurred workspace snapshot + gentle center lens swell.
-                float2 avgScl = uScale;
-                float2 basePos = uOrigin + p * avgScl - n * disp * edge * avgScl + (p - h) * 0.036 * (1.0 - edge) * avgScl;
-                float ca = (0.95 + 0.022 * abs(disp)) * dens * edge;
-                float3 col;
-                col.r = uSnap.eval(basePos + n * ca).r;
-                col.g = uSnap.eval(basePos).g;
-                col.b = uSnap.eval(basePos - n * ca).b;
-
-                // Balanced vibrant Liquid Glass tone letting softly frosted apps & wallpaper glow through.
-                float lum = dot(col, float3(0.2126, 0.7152, 0.0722));
-                col = clamp((lum + (col - lum) * 1.18 - 0.5) * 1.05 + 0.5, 0.0, 1.0);
-                col *= 0.87;
-                float2 uv = clamp(p / max(uSize, float2(1.0)), 0.0, 1.0);
-                float topSheen = mix(0.11, 0.035, uv.y);
-                float bottomLift = smoothstep(0.68, 1.0, uv.y) * 0.04;
-                col = mix(col, float3(1.0), topSheen + bottomLift);
-
-                // Fading directional white inner shadow (zero closed perimeter stroke):
-                // fades completely to 0.0 along perpendicular side edges and blooms softly
-                // inward around opposing top-left and bottom-right curved corners.
-                float cornerRaw = clamp((1.0 - uv.x) * (1.0 - uv.y) + uv.x * uv.y, 0.0, 1.0);
-                float cornerGain = pow(cornerRaw, 1.35);
-                float k = abs(dot(n, uLightDir));
-                float topBias = mix(1.0, 0.74, uv.y);
-
-                // Layer 1: broad, velvety white inner shadow bleeding softly inward.
-                float softSpan = 12.5 * dens;
-                if (depthPx < softSpan + 0.75) {
-                    float softDecay = pow(max(0.0001, 1.0 - clamp(depthPx / softSpan, 0.0, 1.0)), 2.85);
-                    float dirSoft = pow(max(0.0001, clamp((k - 0.24) / 0.76, 0.0, 1.0)), 1.95);
-                    float cornerBloom = smoothstep(0.56, 0.98, cornerRaw) * 0.18;
-                    float softA = clamp((dirSoft * (0.28 + 0.72 * cornerGain) * 0.26 + cornerBloom) * softDecay * topBias, 0.0, 0.34);
-                    col = mix(col, float3(1.0), softA);
+                float depthPx = max(0.0, -dd);
+                // Flashlight / camera button optical parameters: bezel=11.5dp, thick=17.5dp, ior=1.52.
+                float uBezel = 11.5 * dens;
+                float uThick = 17.5 * dens;
+                float disp = 0.0;
+                if (dd < 0.0 && -dd < uBezel) {
+                    float u = clamp(-dd / max(1.0, uBezel), 0.0, 0.996);
+                    float omU = 1.0 - u;
+                    float omU3 = omU * omU * omU;
+                    float base4 = max(0.0001, 1.0 - omU3 * omU);
+                    float hVal = pow(base4, 0.25) * uThick;
+                    float slope = (omU3 / pow(base4, 0.75)) * uThick / max(1.0, uBezel);
+                    float sl = length(float2(-slope, 1.0));
+                    float snx = -slope / sl;
+                    float snz = 1.0 / sl;
+                    float eta = 1.0 / 1.52;
+                    float sin2 = eta * eta * (1.0 - snz * snz);
+                    if (sin2 <= 1.0) {
+                        float fac = eta * snz - sqrt(1.0 - sin2);
+                        float tx = fac * snx;
+                        float ty = -eta + fac * snz;
+                        if (abs(ty) > 0.0001) disp = (-hVal / ty) * tx;
+                    }
                 }
 
-                // Layer 2: smooth 4x RGSS tapered white inner highlight (strictly 0.0 on unlit sides).
-                float fallLimit = 4.2 * dens;
+                // Exact CARD_AGSL crystalGlassMode refraction + chromatic prism + 0.22 frosted bokeh.
+                float2 dispVec = -n * (disp * 1.85) - n * (2.6 * dens * smoothstep(0.0, 8.0 * dens, depthPx));
+                float2 samplePos = uOrigin + (fragCoord + dispVec) * uScale;
+                float2 prism = dispVec * 0.055 * uScale;
+                float3 sharpCol = float3(
+                    uSnap.eval(samplePos + prism).r,
+                    uSnap.eval(samplePos).g,
+                    uSnap.eval(samplePos - prism).b
+                );
+                float baseFrost = 0.22;
+                float2 blurPos = uOrigin + (fragCoord + dispVec * 0.45) * uScale;
+                float bRad = mix(4.5, 11.5, baseFrost) * dens * max(uScale.x, uScale.y);
+                float3 blurCol = uSnap.eval(blurPos).rgb * 0.36
+                    + uSnap.eval(blurPos + float2(bRad, 0.0)).rgb * 0.16
+                    + uSnap.eval(blurPos + float2(-bRad, 0.0)).rgb * 0.16
+                    + uSnap.eval(blurPos + float2(0.0, bRad)).rgb * 0.16
+                    + uSnap.eval(blurPos + float2(0.0, -bRad)).rgb * 0.16;
+                float interiorMask = smoothstep(1.5 * dens, 8.5 * dens, depthPx);
+                float blurBlend = mix(baseFrost * 0.35, baseFrost, interiorMask);
+                float3 col = mix(sharpCol, blurCol, blurBlend);
+
+                // Match ShortcutCircleButton tone curve + whiteGuard + topGlow + crystal fill (18/255).
+                float lum = dot(col, float3(0.2126, 0.7152, 0.0722));
+                col = clamp((lum + (col - lum) * 1.18) * 1.03, 0.0, 1.0);
+                float whiteGuard = smoothstep(0.84, 1.0, lum);
+                col = mix(col, float3(0.91, 0.94, 0.98), whiteGuard * 0.12);
+                float uvY = clamp(fragCoord.y / max(1.0, uSize.y), 0.0, 1.0);
+                float topGlow = pow(max(0.0001, 1.0 - clamp(uvY * 1.25, 0.0, 1.0)), 1.7) * 0.085;
+                col = mix(col, float3(1.0), topGlow);
+                float fillOp = 18.0 / 255.0;
+                col = mix(col, float3(1.0), fillOp);
+
+                // Exact lock-screen flashlight & camera unified white inner shadow:
+                // thin (0.3), sharp, directional (76°), fading strictly to 0.0 on unlit sides.
+                float clockInnerThick = 0.3;
+                float fallLimit = max(0.75 * dens, (clockInnerThick * 4.8 + 0.45) * dens);
                 if (depthPx < fallLimit + 0.75) {
+                    float expDec = mix(2.40, 1.72, fillOp);
                     float decay;
                     if (nearEdge) {
-                        float mSum = max(0.001, m0 + m1 + m2 + m3);
-                        float dA = max(0.0, -d0), dB = max(0.0, -d1), dC = max(0.0, -d2), dD = max(0.0, -d3);
-                        float dec0 = pow(max(0.0001, 1.0 - clamp(dA / fallLimit, 0.0, 1.0)), 2.55) * smoothstep(0.0, 0.45 * dens, dA) * m0;
-                        float dec1 = pow(max(0.0001, 1.0 - clamp(dB / fallLimit, 0.0, 1.0)), 2.55) * smoothstep(0.0, 0.45 * dens, dB) * m1;
-                        float dec2 = pow(max(0.0001, 1.0 - clamp(dC / fallLimit, 0.0, 1.0)), 2.55) * smoothstep(0.0, 0.45 * dens, dC) * m2;
-                        float dec3 = pow(max(0.0001, 1.0 - clamp(dD / fallLimit, 0.0, 1.0)), 2.55) * smoothstep(0.0, 0.45 * dens, dD) * m3;
-                        decay = (dec0 + dec1 + dec2 + dec3) / mSum;
+                        float dec0 = pow(max(0.0001, 1.0 - clamp(max(0.0, -d0) / fallLimit, 0.0, 1.0)), expDec) * m0;
+                        float dec1 = pow(max(0.0001, 1.0 - clamp(max(0.0, -d1) / fallLimit, 0.0, 1.0)), expDec) * m1;
+                        float dec2 = pow(max(0.0001, 1.0 - clamp(max(0.0, -d2) / fallLimit, 0.0, 1.0)), expDec) * m2;
+                        float dec3 = pow(max(0.0001, 1.0 - clamp(max(0.0, -d3) / fallLimit, 0.0, 1.0)), expDec) * m3;
+                        decay = (dec0 + dec1 + dec2 + dec3) / max(0.001, mSum);
                     } else {
-                        decay = pow(max(0.0001, 1.0 - clamp(depthPx / fallLimit, 0.0, 1.0)), 2.55) * smoothstep(0.0, 0.45 * dens, depthPx);
+                        decay = pow(max(0.0001, 1.0 - clamp(depthPx / fallLimit, 0.0, 1.0)), expDec);
                     }
-                    float dirSpec = pow(max(0.0001, clamp((k - 0.34) / 0.66, 0.0, 1.0)), 2.20);
-                    float cornerSpec = 0.18 + 0.82 * cornerGain;
-                    float rimA = clamp(dirSpec * cornerSpec * 0.54 * decay * topBias, 0.0, 0.56);
-                    float3 warmRim = mix(clamp(col * 1.35 + float3(0.45), 0.0, 1.0), float3(1.0), 0.82);
-                    col = mix(col, warmRim, rimA);
+                    float k = abs(dot(n, uLightDir));
+                    float lit = pow(max(0.0001, clamp((k - 0.24) / 0.76, 0.0, 1.0)), 1.75);
+                    float rimStrength = mix(0.96, 1.00, fillOp);
+                    float rimA = clamp(lit * decay * rimStrength, 0.0, 0.94);
+                    col = mix(col, float3(1.0), rimA);
+                    col = clamp(col + float3(1.0) * (rimA * 0.28 * 0.18), 0.0, 1.0);
                 }
 
-                // Slightly translucent while blooming from icon (uBlend 0 -> 1), then solid crisp crystal glass.
                 float outA = maskA * mix(0.86, 1.0, uBlend);
                 return half4(half3(col * outA), half(outA));
             }

@@ -6,6 +6,7 @@ import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.view.View
 import android.view.ViewGroup
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.GridLayout
 import android.widget.TextView
@@ -479,6 +480,167 @@ class HomePolishContractTest {
         val first=HomeInnerLight.bitmap(24,24,8f,1f)
         val second=HomeInnerLight.bitmap(24,24,8f,1f)
         assertSame("identical geometry must hit the shared sprite cache",first,second)
+    }
+    @Test fun tappingReusedFolderTileAfterAddingMoreThanFourAppsOpensAllApps() {
+        fixtureWithApps((1..7).map { "App$it" }) { home,controller,apps,traverse ->
+            home.setActive(true)
+            controller.layout.items.clear()
+            // Start as a 2-app folder so makeItem captures the initial 2-app HomeItem instance.
+            val initial=HomeItem("f1","folder","${apps[0].key}\n${apps[1].key}",page=0,cell=0)
+            controller.layout.items.add(initial)
+            apps.drop(2).forEachIndexed { idx, app ->
+                controller.layout.items.add(HomeItem("a${idx+3}","app",app.key,page=0,cell=idx+1))
+            }
+            method("rebuild").invoke(home)
+            traverse(); traverse()
+            val pager=home.getChildAt(0) as HomeWorkspacePager
+            val page0=pager.getChildAt(0) as ViewGroup
+            val originalWrapper=(0 until page0.childCount).map { page0.getChildAt(it) }.first { it.tag=="f1" }
+
+            // Drop apps 3, 4, 5, 6, 7 into the same folder sequentially via HomeDragSession.
+            for (i in 3..7) {
+                val session=HomeDragSession(controller.layout,"a$i")
+                val merged=session.previewFolder("f1","f1")!!
+                method("applyEditLayout",List::class.java).invoke(home,merged)
+                controller.persist()
+            }
+            val sameWrapper=(0 until page0.childCount).map { page0.getChildAt(it) }.first { it.tag=="f1" }
+            assertSame("folder wrapper is reused across in-place merges",originalWrapper,sameWrapper)
+            assertEquals(7,controller.layout.items.single { it.id=="f1" }.target.split('\n').size)
+
+            // Tapping the reused wrapper must resolve liveItem() and display all 7 apps, not only the first 2.
+            sameWrapper.performClick()
+            traverse()
+            val overlay=descendants(home).first { it.tag=="folder:f1" }
+            val folderPager=descendants(overlay).filterIsInstance<HomeWorkspacePager>().single()
+            val grid=descendants(folderPager.getChildAt(0)).filterIsInstance<GridLayout>().single()
+            assertEquals("all 7 merged apps must remain visible in the open folder",7,grid.childCount)
+        }
+    }
+    @Test fun folderCustomTitleAndColorPersistAndRenderAcrossClosedAndOpenViews() {
+        fixtureWithApps(listOf("One","Two","Three")) { home,controller,apps,traverse ->
+            home.setActive(true)
+            val tint=0xffff6b6b.toInt()
+            controller.layout.items.clear()
+            controller.layout.items.add(
+                HomeItem("f1","folder",apps.joinToString("\n") { it.key },page=0,cell=0,customTitle="ألعابي",titleColor=tint)
+            )
+            controller.persist()
+
+            // Round-trip through LauncherRepository.
+            val reloaded=LauncherRepository(home.context).load()
+            val saved=reloaded.items.single { it.id=="f1" }
+            assertEquals("ألعابي",saved.customTitle)
+            assertEquals(tint,saved.titleColor)
+
+            // Verify closed folder tile label text/color and preserved tile.tag contract.
+            method("rebuild").invoke(home)
+            traverse(); traverse()
+            val pager=home.getChildAt(0) as HomeWorkspacePager
+            val page0=pager.getChildAt(0) as ViewGroup
+            val wrapper=(0 until page0.childCount).map { page0.getChildAt(it) }.first { it.tag=="f1" } as ViewGroup
+            assertEquals(saved.target,wrapper.getChildAt(0).tag)
+            val closedLabel=wrapper.getChildAt(1) as TextView
+            assertEquals("ألعابي",closedLabel.text.toString())
+            assertEquals(tint,closedLabel.currentTextColor)
+
+            // Verify open folder floating title reflects the same custom title & color.
+            method("showFolder",HomeItem::class.java).invoke(home,saved)
+            traverse()
+            val overlay=descendants(home).first { it.tag=="folder:f1" }
+            val openTitle=descendants(overlay).filterIsInstance<TextView>().first { it.text.toString()=="ألعابي" }
+            assertEquals(tint,openTitle.currentTextColor)
+        }
+    }
+    @Test fun folderEditMenuOpensNameAndColorOnlyEditorWithoutAlteringApps() {
+        fixtureWithApps((1..5).map { "Item$it" }) { home,controller,apps,traverse ->
+            home.setActive(true)
+            val keys=apps.joinToString("\n") { it.key }
+            val folder=HomeItem("f1","folder",keys,page=0,cell=0)
+            controller.layout.items.clear()
+            controller.layout.items.add(folder)
+            method("rebuild").invoke(home)
+            traverse(); traverse()
+
+            // Menu offers "تعديل المجلد" and no longer offers "تعديل التطبيقات".
+            method("showItemMenu",HomeItem::class.java).invoke(home,folder)
+            traverse()
+            val menuTexts=descendants(home).filterIsInstance<TextView>().map { it.text.toString() }
+            assertTrue(menuTexts.contains("تعديل المجلد"))
+            assertFalse(menuTexts.contains("تعديل التطبيقات"))
+
+            // Open name+color editor, rename, choose teal swatch, and save.
+            val teal=0xff4fd1c5.toInt()
+            method("showFolderNameEditor",HomeItem::class.java).invoke(home,folder)
+            traverse()
+            val input=descendants(home).filterIsInstance<EditText>().single { it.tag=="folderNameInput" }
+            input.setText("العمل")
+            val swatch=descendants(home).first { it.tag=="colorSwatch:$teal" }
+            swatch.performClick()
+            val saveBtn=descendants(home).filterIsInstance<TextView>().first { it.text.toString()=="حفظ" }
+            saveBtn.performClick()
+            traverse()
+
+            val updated=controller.layout.items.single { it.id=="f1" }
+            assertEquals("العمل",updated.customTitle)
+            assertEquals(teal,updated.titleColor)
+            assertEquals("editing folder name/color must never remove or truncate apps",keys,updated.target)
+        }
+    }
+    @Test fun elasticFolderPagerKeepsRestingTranslationZeroAndExpandsActiveDot() {
+        fixtureWithApps((1..12).map { "P$it" }) { home,controller,apps,traverse ->
+            val folder=HomeItem("f1","folder",apps.joinToString("\n") { it.key },page=0,cell=0)
+            controller.layout.items.clear()
+            controller.layout.items.add(folder)
+            method("rebuild").invoke(home)
+            traverse()
+            method("showFolder",HomeItem::class.java).invoke(home,folder)
+            traverse()
+            val overlay=descendants(home).first { it.tag=="folder:f1" }
+            val folderPager=descendants(overlay).filterIsInstance<HomeWorkspacePager>().single()
+            assertEquals(2,folderPager.childCount)
+            assertEquals(0f,folderPager.getChildAt(0).translationX,0.01f)
+            assertEquals(0f,folderPager.getChildAt(1).translationX,0.01f)
+            val dots=descendants(overlay).first { it.tag=="folderDots" } as ViewGroup
+            assertEquals(2,dots.childCount)
+            assertTrue("active capsule dot should be wider than inactive dot",dots.getChildAt(0).layoutParams.width>dots.getChildAt(1).layoutParams.width)
+            folderPager.showPage(1,false)
+            assertTrue("switching to page 1 should expand second dot",dots.getChildAt(1).layoutParams.width>dots.getChildAt(0).layoutParams.width)
+        }
+    }
+    @Test fun cancelledDragResetsImmediatelyAndDirectFolderDropClearsPendingSlot() {
+        fixtureWithApps(listOf("A","B","C")) { home,controller,apps,traverse ->
+            controller.layout.items.clear()
+            controller.layout.items.add(HomeItem("f1","folder","${apps[0].key}\n${apps[1].key}",page=0,cell=0))
+            controller.layout.items.add(HomeItem("c","app",apps[2].key,page=0,cell=1))
+            method("rebuild").invoke(home)
+            traverse(); traverse()
+            val pager=home.getChildAt(0) as HomeWorkspacePager
+            val cw=pager.width/4f; val ch=pager.height/6f
+
+            // Cancelled drag keeps item visible at rest with zero offset.
+            field("dragId").set(home,"c")
+            field("dragSession").set(home,HomeDragSession(controller.layout,"c"))
+            method("finishDrag",Boolean::class.javaPrimitiveType!!).invoke(home,false)
+            val page0=pager.getChildAt(0) as ViewGroup
+            val cView=(0 until page0.childCount).map { page0.getChildAt(it) }.first { it.tag=="c" }
+            assertEquals(1f,cView.alpha,0.001f)
+            assertEquals(0f,cView.translationX,0.001f)
+            assertEquals(0f,cView.translationY,0.001f)
+
+            // Direct drop onto folder holds slot hidden until finishDrag settles it cleanly.
+            field("dragId").set(home,"c")
+            field("dragSession").set(home,HomeDragSession(controller.layout,"c"))
+            method("previewDrag",Float::class.javaPrimitiveType!!,Float::class.javaPrimitiveType!!,Boolean::class.javaPrimitiveType!!)
+                .invoke(home,pager.left+cw*0.5f,pager.top+ch*0.5f,true)
+            assertEquals("f1" to apps[2].key,field("pendingAbsorbSlot").get(home))
+            method("finishDrag",Boolean::class.javaPrimitiveType!!).invoke(home,true)
+            assertNull("pendingAbsorbSlot must clear when finishDrag completes while inactive",field("pendingAbsorbSlot").get(home))
+            val fView=(0 until page0.childCount).map { page0.getChildAt(it) }.first { it.tag=="f1" } as ViewGroup
+            val miniGrid=(fView.getChildAt(0) as ViewGroup).getChildAt(0) as GridLayout
+            assertEquals(3,miniGrid.childCount)
+            assertEquals(1f,miniGrid.getChildAt(2).alpha,0.001f)
+        }
     }
     private fun descendants(v:View):List<View> = listOf(v)+(if(v is ViewGroup) (0 until v.childCount).flatMap { descendants(v.getChildAt(it)) } else emptyList())
     private fun field(name:String)=LauncherHomeView::class.java.getDeclaredField(name).apply { isAccessible=true }

@@ -9,7 +9,9 @@ internal data class HomeItem(
     var cell: Int = 0,
     var spanX: Int = 1,
     var spanY: Int = 1,
-    var widgetId: Int = -1
+    var widgetId: Int = -1,
+    val customTitle: String = "",
+    val titleColor: Int = 0
 ) {
     val inDock get() = page == -1
 }

@@ -1242,7 +1242,9 @@ test('elastic resize release preserves velocity and the curved grip has rich tac
   assert.ok(spring.includes('releaseStarted'));
   assert.ok(home.includes('spring.releaseVelocity()'));
   assert.ok(edit.includes('CLOCK_TICK'));
-  assert.ok(edit.includes('RadialGradient'));
+  assert.ok(!edit.includes('RadialGradient'));
+  assert.ok(!edit.includes('0x52ff7a70'));
+  assert.ok(!edit.includes('0xf2ff9b93'));
   assert.ok(edit.includes('gripPulse'));
 });
 
@@ -1343,7 +1345,22 @@ test('Arabic launcher polish keeps shared optics, elastic resize and stable page
   assert.ok(home.includes('class FolderMiniIconView('));
   assert.ok(home.includes('fun alphaBlurPass('));
   assert.ok(!glass.includes('mix(0.24, 0.78, lit)'));
-  assert.ok(glass.includes('float softSpan = 12.5 * dens;'));
+  assert.ok(glass.includes('float fillOp = 18.0 / 255.0;'));
+  assert.ok(glass.includes('float clockInnerThick = 0.3;'));
+  assert.ok(glass.includes('float expDec = mix(2.40, 1.72, fillOp);'));
+  assert.ok(home.includes('fun liveItem('));
+  assert.ok(home.includes('fun animateDroppedItemLanding('));
+  assert.ok(home.includes('fun animateFolderMiniSlotIn('));
+  assert.ok(home.includes('pendingAbsorbSlot'));
+  assert.ok(home.includes('fun showFolderNameEditor('));
+  assert.ok(home.includes('"تعديل المجلد"'));
+  assert.ok(!home.includes('"تعديل التطبيقات"'));
+  assert.ok(home.includes('elasticFolderMode=true'));
+  const layoutSrc=readFileSync(root+'LauncherLayout.kt','utf8');
+  const repoSrc=readFileSync(root+'LauncherRepository.kt','utf8');
+  assert.ok(layoutSrc.includes('val customTitle: String = ""'));
+  assert.ok(layoutSrc.includes('val titleColor: Int = 0'));
+  assert.ok(repoSrc.includes('"titleColor"'));
   assert.ok(home.includes('dragGrabOffset'));
   assert.ok(home.includes('resizeEngaged'));
   // Growth smart-pivots into adjacent open lanes without pixel-exact aim, and refused growth bounces.

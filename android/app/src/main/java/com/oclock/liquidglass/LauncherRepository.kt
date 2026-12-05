@@ -26,7 +26,8 @@ internal class LauncherRepository(private val context: Context) {
             val kind = j.getString("kind")
             if (kind !in listOf("app", "folder", "calendar", "clock", "battery", "year", "music", "widget")) continue
             items.add(HomeItem(j.getString("id"), kind, j.optString("target"), j.optInt("page"), j.optInt("cell"),
-                j.optInt("sx", 1), j.optInt("sy", 1), j.optInt("widgetId", -1)))
+                j.optInt("sx", 1), j.optInt("sy", 1), j.optInt("widgetId", -1),
+                j.optString("title", ""), j.optInt("titleColor", 0)))
         }
         LauncherLayout(items).also { it.normalize() }
     } catch (_: Exception) { LauncherLayout() }
@@ -35,6 +36,8 @@ internal class LauncherRepository(private val context: Context) {
         layout.items.forEach { item -> array.put(JSONObject().apply {
             put("id", item.id); put("kind", item.kind); put("target", item.target)
             put("page", item.page); put("cell", item.cell); put("sx", item.spanX); put("sy", item.spanY); put("widgetId", item.widgetId)
+            if (item.customTitle.isNotEmpty()) put("title", item.customTitle)
+            if (item.titleColor != 0) put("titleColor", item.titleColor)
         }) }
         prefs.edit().putString("layout", array.toString()).apply()
     }

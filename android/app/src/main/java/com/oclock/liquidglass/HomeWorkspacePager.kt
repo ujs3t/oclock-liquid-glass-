@@ -13,8 +13,10 @@ import android.view.VelocityTracker
 import android.view.View
 import android.view.ViewConfiguration
 import android.widget.FrameLayout
+import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 /**
  * Horizontal workspace pager.
@@ -25,7 +27,11 @@ import kotlin.math.roundToInt
  * gentle 3D tilt, a liquid-glass edge sheen, and a real spring-back release instead
  * of hard-clamping on the first frame.
  */
-internal class HomeWorkspacePager(context: Context, private val changed: (Int) -> Unit) : FrameLayout(context) {
+internal class HomeWorkspacePager(
+    context: Context,
+    private val elasticFolderMode: Boolean = false,
+    private val changed: (Int) -> Unit
+) : FrameLayout(context) {
     var currentPage = 0; private set
     var isMoving = false; private set
     /** Signed edge overscroll in [-1, 1]: negative before page 0, positive past the last page. */
@@ -37,8 +43,16 @@ internal class HomeWorkspacePager(context: Context, private val changed: (Int) -
     var shouldCachePage: (Int) -> Boolean = { true }
 
     private val density = resources.displayMetrics.density
-    private val pageSnap = UnlockSpring(stiffness = 330f, damping = 36f, initialValue = 0f)
-    private val edgeSnap = UnlockSpring(stiffness = 210f, damping = 24f, initialValue = 0f)
+    private val pageSnap = UnlockSpring(
+        stiffness = if (elasticFolderMode) 285f else 330f,
+        damping = if (elasticFolderMode) 22.5f else 36f,
+        initialValue = 0f
+    )
+    private val edgeSnap = UnlockSpring(
+        stiffness = if (elasticFolderMode) 195f else 210f,
+        damping = if (elasticFolderMode) 19.5f else 24f,
+        initialValue = 0f
+    )
     private var activeSpring = pageSnap
     private var snapRunning = false
     private var snapLastNs = 0L
@@ -237,7 +251,10 @@ internal class HomeWorkspacePager(context: Context, private val changed: (Int) -
                 page.scaleX = depth
                 page.scaleY = depth
                 page.rotationY = 0f
-                page.translationX = -u * width * 0.055f
+                // Sinusoidal parallax peaks mid-swipe and returns cleanly to 0 at rest
+                // so adjacent page icons never peek into the resting page's side margin.
+                val uClamped = u.coerceIn(-1f, 1f)
+                page.translationX = -sin(uClamped * PI).toFloat() * width * (if (elasticFolderMode) 0.055f else 0.045f)
                 page.alpha = 1f - 0.16f * abs(u).coerceAtMost(1f)
             }
         }
@@ -259,6 +276,7 @@ internal class HomeWorkspacePager(context: Context, private val changed: (Int) -
 
     override fun dispatchDraw(canvas: Canvas) {
         super.dispatchDraw(canvas)
+        if (elasticFolderMode) return
         val mag = abs(overscrollFraction)
         if (mag <= 0.008f || width <= 0 || height <= 0) return
         ensureGlowShaders()
