@@ -36,9 +36,11 @@ internal open class HomeGlassFrame(context: Context, private val backdrop: Liqui
         // Dragging a folder, paging, the folder spring and the widget resize all
         // move an ancestor without re-recording this child. Re-record it so the
         // glass never keeps showing the screen area it used to occupy.
-        if(width>0 && height>0 && transformChanged()) invalidate()
+        if(tracksWindowTransform && width>0 && height>0 && transformChanged()) invalidate()
         true
     }
+    /** Translucent overlay glass does not sample screen-space wallpaper, so skip per-frame invalidation. */
+    protected open val tracksWindowTransform: Boolean get()=true
     protected fun readTransform() {
         getLocationInWindow(loc); shell.getLocationInWindow(root)
         gx=(loc[0]-root[0]).toFloat(); gy=(loc[1]-root[1]).toFloat()
@@ -74,8 +76,9 @@ internal open class HomeGlassFrame(context: Context, private val backdrop: Liqui
     }
     override fun onSizeChanged(w:Int,h:Int,oldw:Int,oldh:Int) {
         super.onSizeChanged(w,h,oldw,oldh)
-        rect.set(0f,0f,w.toFloat(),h.toFloat()); lens.resize(w,h,radiusDp*d,d)
-        innerLight=HomeInnerLight.bitmap(w,h,radiusDp*d,d)
+        rect.set(0f,0f,w.toFloat(),h.toFloat())
+        if(tracksWindowTransform) lens.resize(w,h,radiusDp*d,d)
+        innerLight=if(drawsInnerLightSheet) HomeInnerLight.bitmap(w,h,radiusDp*d,d) else null
     }
     /** Compile the AGSL program and build the shared inner-light sprite before the reveal. */
     fun prewarm() {
@@ -91,7 +94,7 @@ internal open class HomeGlassFrame(context: Context, private val backdrop: Liqui
         val x=gx-root[0]; val y=gy-root[1]
         val sx=if(gsx>.02f) gsx else 1f; val sy=if(gsy>.02f) gsy else 1f
         val source=backdrop.compositedShader ?: backdrop.wallShader
-        if(Build.VERSION.SDK_INT>=33 && source!=null) {
+        if(Build.VERSION.SDK_INT>=33 && source!=null && canvas.isHardwareAccelerated) {
             val material=shader ?: return
             material.setInputShader("wall",source)
             val frost=backdrop.blurredShader
@@ -104,7 +107,12 @@ internal open class HomeGlassFrame(context: Context, private val backdrop: Liqui
             // drag still refracts the wallpaper pixel that is physically behind it.
             material.setFloatUniform("scl",sx,sy)
             paint.shader=material; canvas.drawRect(rect,paint); paint.shader=null
-        } else lens.draw(canvas,x,y,sx,sy)
+        } else if(backdrop.wallBitmap!=null) {
+            lens.draw(canvas,x,y,sx,sy)
+        } else {
+            paint.shader=null; paint.color=0x30ffffff
+            canvas.drawRoundRect(rect,radiusDp*d,radiusDp*d,paint)
+        }
     }
     /** The crystal variant owns its own inner rim inside the shader. */
     protected open val drawsInnerLightSheet: Boolean get()=true
@@ -196,7 +204,8 @@ internal open class HomeGlassFrame(context: Context, private val backdrop: Liqui
  * the wallpaper that is physically behind it.
  */
 internal class HomeShortcutGlassFrame(context: Context, backdrop: LiquidGlassShaders.BackdropState,
-    perf: PerfMonitor, shell: View, radiusDp: Float = 30f) :
+    perf: PerfMonitor, shell: View, radiusDp: Float = 30f,
+    private val translucentOverlay: Boolean = false) :
     HomeGlassFrame(context, backdrop, perf, shell, radiusDp) {
     private val dens=resources.displayMetrics.density
     private val crystalRadius=radiusDp*dens
@@ -219,9 +228,74 @@ internal class HomeShortcutGlassFrame(context: Context, backdrop: LiquidGlassSha
         crystalBlur = .22f
     )
     private val rootLoc=IntArray(2)
+    private val veilPaint=Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG)
+    private val glowPaint=Paint(Paint.ANTI_ALIAS_FLAG)
+    private val rimPaint=Paint(Paint.ANTI_ALIAS_FLAG)
+    private val veilRect=RectF()
+    private val rimInnerRect=RectF()
+    private val glowRing=Path().apply { fillType=Path.FillType.EVEN_ODD }
+    private val rimRing=Path().apply { fillType=Path.FillType.EVEN_ODD }
+    override val tracksWindowTransform: Boolean get()=!translucentOverlay
     override val drawsInnerLightSheet: Boolean get()=false
+    override fun onSizeChanged(w:Int,h:Int,oldw:Int,oldh:Int) {
+        super.onSizeChanged(w,h,oldw,oldh)
+        if(!translucentOverlay || w<=0 || h<=0) return
+        val wf=w.toFloat(); val hf=h.toFloat()
+        val r=min(crystalRadius,min(wf,hf)*0.5f)
+        veilRect.set(0f,0f,wf,hf)
+        veilPaint.shader=LinearGradient(
+            0f,0f,wf*0.25f,hf,
+            intArrayOf(0x1cffffff,0x09ffffff,0x14ffffff),
+            floatArrayOf(0f,0.48f,1f),
+            Shader.TileMode.CLAMP
+        )
+        // Soft directional GPU inner light + thin crisp bevel built as EVEN_ODD
+        // filled bands (no hard stroke, zero CPU bitmap loop) so blurred colorful
+        // icons beneath stay clearly visible through the translucent folder card.
+        val glowInset=3.5f*dens
+        glowRing.reset()
+        glowRing.addRoundRect(veilRect,r,r,Path.Direction.CW)
+        if(wf>glowInset*2f && hf>glowInset*2f) {
+            rimInnerRect.set(glowInset,glowInset,wf-glowInset,hf-glowInset)
+            glowRing.addRoundRect(rimInnerRect,max(0f,r-glowInset),max(0f,r-glowInset),Path.Direction.CW)
+        }
+        glowPaint.shader=LinearGradient(
+            0f,0f,wf,hf,
+            intArrayOf(0x1cffffff,0x05ffffff,0x06ffffff,0x14ffffff),
+            floatArrayOf(0f,0.36f,0.68f,1f),
+            Shader.TileMode.CLAMP
+        )
+        val inset=1.1f*dens
+        rimRing.reset()
+        rimRing.addRoundRect(veilRect,r,r,Path.Direction.CW)
+        if(wf>inset*2f && hf>inset*2f) {
+            rimInnerRect.set(inset,inset,wf-inset,hf-inset)
+            rimRing.addRoundRect(rimInnerRect,max(0f,r-inset),max(0f,r-inset),Path.Direction.CW)
+        }
+        rimPaint.shader=LinearGradient(
+            0f,0f,wf,hf,
+            intArrayOf(0x4effffff,0x1cffffff,0x1effffff,0x3cffffff),
+            floatArrayOf(0f,0.34f,0.68f,1f),
+            Shader.TileMode.CLAMP
+        )
+    }
     override fun onDraw(canvas: Canvas) {
         if(width<=1 || height<=1) return
+        if(translucentOverlay) {
+            val r=min(crystalRadius,min(width,height)*0.5f)
+            canvas.drawRoundRect(veilRect,r,r,veilPaint)
+            canvas.drawPath(glowRing,glowPaint)
+            canvas.drawPath(rimRing,rimPaint)
+            return
+        }
+        if(!canvas.isHardwareAccelerated) {
+            veilRect.set(0f,0f,width.toFloat(),height.toFloat())
+            veilPaint.shader=null
+            veilPaint.color=0x2cffffff
+            val r=min(crystalRadius,min(width,height)*0.5f)
+            canvas.drawRoundRect(veilRect,r,r,veilPaint)
+            return
+        }
         shell.getLocationInWindow(rootLoc)
         readTransform()
         val sx=if(gsx>.02f) gsx else 1f

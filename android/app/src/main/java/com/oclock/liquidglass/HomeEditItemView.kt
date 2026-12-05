@@ -236,15 +236,8 @@ internal class HomeEditItemView(context: Context, private val editing: () -> Boo
         paint.style=Paint.Style.FILL; paint.color=0xe6e2e8f0.toInt(); canvas.drawCircle(bx,by,br,paint)
         paint.color=0xff181c24.toInt(); canvas.drawRoundRect(bx-5*d,by-1.3f*d,bx+5*d,by+1.3f*d,2*d,2*d,paint)
         if(widget) {
-            if(resizing) {
-                // Elastic frame: translucent rounded outline tinted softly warm when
-                // growth is blocked so "no space left" is legible at a glance.
-                paint.style=Paint.Style.STROKE; paint.strokeWidth=(if(resizeBlockedVisual) 2.2f else 1.5f)*d
-                paint.color=if(resizeBlockedVisual) 0xb8ff7a70.toInt() else 0x66ffffff
-                rect.set(1.5f*d,1.5f*d,width-1.5f*d,height-1.5f*d)
-                canvas.drawRoundRect(rect,24*d,24*d,paint)
-            }
-            // Soft luminous target under the curved grip.
+            // Borderless editing: no perimeter stroke around resizing widgets;
+            // only the curved lower-right grip, soft radial glow, recoil bounce and caption pill.
             if(gripPulse>0f) {
                 paint.style=Paint.Style.FILL
                 val glowCenter=if(resizeBlockedVisual) 0x52ff7a70 else 0x38ffffff
@@ -272,8 +265,6 @@ internal class HomeEditItemView(context: Context, private val editing: () -> Boo
                 val cx=width/2f; val top=10*d
                 paint.style=Paint.Style.FILL; paint.color=if(resizeBlockedVisual) 0xd038161a.toInt() else 0xb8101820.toInt()
                 rect.set(cx-pillW/2,top,cx+pillW/2,top+pillH)
-                canvas.drawRoundRect(rect,pillH/2,pillH/2,paint)
-                paint.style=Paint.Style.STROKE; paint.strokeWidth=d; paint.color=if(resizeBlockedVisual) 0x88ff8a80.toInt() else 0x40ffffff
                 canvas.drawRoundRect(rect,pillH/2,pillH/2,paint)
                 paint.style=Paint.Style.FILL; paint.color=Color.WHITE
                 canvas.drawText(label,cx,top+pillH*.69f,paint)

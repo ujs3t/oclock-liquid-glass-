@@ -246,6 +246,75 @@ class HomePolishContractTest {
             assertEquals(1f,anchorView.alpha,1e-4f)
         }
     }
+    @Test fun folderKeepsFixedThreeByThreeCardSizeRegardlessOfAppCount() {
+        fixtureWithApps((1..11).map { "A$it" }) { home,_,apps,traverse ->
+            val twoFolder=HomeItem("f2","folder",apps.take(2).joinToString("\n") { it.key })
+            method("showFolderContents",HomeItem::class.java).invoke(home,twoFolder)
+            traverse()
+            val smallOverlay=field("glassOverlay").get(home) as FrameLayout
+            val smallPanel=descendants(smallOverlay).filterIsInstance<HomeGlassFrame>().single()
+            val smallW=smallPanel.measuredWidth; val smallH=smallPanel.measuredHeight
+            val smallGrid=descendants(smallOverlay).filterIsInstance<GridLayout>().single()
+            assertEquals(3,smallGrid.columnCount)
+            assertEquals(3,smallGrid.rowCount)
+            assertEquals(2,smallGrid.childCount)
+            assertTrue("fixed 3x3 card should stay taller than wide like iOS 26",smallH>smallW)
+
+            // Draw translucent overlay + cached bokeh backdrop onto a software canvas without errors.
+            val window=field("folderWindow").get(home)!!
+            val spring=window.javaClass.getDeclaredMethod("getSpring").apply { isAccessible=true }.invoke(window) as LauncherHomeView.FolderProgressSpring
+            spring.advanceForTest(1.0f)
+            val canvasBmp=android.graphics.Bitmap.createBitmap(400,860,android.graphics.Bitmap.Config.ARGB_8888)
+            smallOverlay.draw(android.graphics.Canvas(canvasBmp))
+            canvasBmp.recycle()
+
+            val nineFolder=HomeItem("f9","folder",apps.take(9).joinToString("\n") { it.key })
+            method("showFolderContents",HomeItem::class.java).invoke(home,nineFolder)
+            traverse()
+            val fullPanel=descendants(field("glassOverlay").get(home) as FrameLayout).filterIsInstance<HomeGlassFrame>().single()
+            assertEquals("2-app folder width must match 9-app folder",fullPanel.measuredWidth,smallW)
+            assertEquals("2-app folder height must match 9-app folder",fullPanel.measuredHeight,smallH)
+
+            val elevenFolder=HomeItem("f11","folder",apps.joinToString("\n") { it.key })
+            method("showFolderContents",HomeItem::class.java).invoke(home,elevenFolder)
+            traverse()
+            val pagedPanel=descendants(field("glassOverlay").get(home) as FrameLayout).filterIsInstance<HomeGlassFrame>().single()
+            assertEquals("multi-page folder width must match single-page folder",fullPanel.measuredWidth,pagedPanel.measuredWidth)
+            assertEquals("multi-page folder height must match single-page folder",fullPanel.measuredHeight,pagedPanel.measuredHeight)
+        }
+    }
+    @Test fun boxBlurPassSmoothsImpulseCleanlyAndPreservesOpaqueAlpha() {
+        val w=12; val h=12
+        val src=IntArray(w*h) { 0xff000000.toInt() }
+        val dst=IntArray(w*h)
+        src[6*w+6]=0xffff8844.toInt()
+        boxBlurPass(src,dst,w,h,2)
+        val center=src[6*w+6]
+        val neighbor=src[6*w+7]
+        assertEquals(0xff,(center ushr 24) and 0xff)
+        assertTrue("impulse red channel spreads to neighbor",((neighbor ushr 16) and 0xff)>0)
+        assertTrue("impulse peak softens after blur",((center ushr 16) and 0xff)<0xff)
+    }
+    @Test fun finishDragCancelsPendingFadeAndKeepsSelectedItemVisible() {
+        fixture { home,controller,_,traverse ->
+            field("active").setBoolean(home,true)
+            val target=descendants(home).first { it.tag=="a" }
+            field("dragId").set(home,"a")
+            field("dragSession").set(home,HomeDragSession(controller.layout,"a"))
+            controller.beginWorkspaceEdit()
+            // Simulate a mid-flight alpha/scale animation competing with quick release.
+            target.alpha=0.22f
+            target.scaleX=0.92f; target.scaleY=0.92f
+            target.animate().alpha(0f).setDuration(200L).start()
+            method("finishDrag",Boolean::class.javaPrimitiveType!!).invoke(home,false)
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(300))
+            traverse()
+            assertEquals(1f,target.alpha,1e-4f)
+            assertEquals(1f,target.scaleX,1e-4f)
+            assertEquals(1f,target.scaleY,1e-4f)
+            assertNull(field("dragId").get(home))
+        }
+    }
     @Test fun shortcutInnerLightMatchesLockScreenRecipeAndSpritesAreCached() {
         assertEquals(1f,ShortcutInnerLight.OPACITY,0f)
         assertEquals(.3f,ShortcutInnerLight.THICKNESS,1e-7f)

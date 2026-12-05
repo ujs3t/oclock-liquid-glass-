@@ -1297,8 +1297,23 @@ test('Arabic launcher polish keeps shared optics, elastic resize and stable page
   assert.ok(glass.includes('bezelDp = 11.5f'));
   assert.ok(glass.includes('thickDp = 17.5f'));
   assert.ok(glass.includes('ior = 1.52f'));
-  assert.ok(home.includes('HomeShortcutGlassFrame(context,backdrop,perf,shell,30f)'));
+  assert.ok(home.includes('HomeShortcutGlassFrame(context,backdrop,perf,shell,40f,translucentOverlay=true)'));
   assert.ok(home.includes('class FolderProgressSpring'));
+  // Fixed iOS 26 3x3 folder proportions regardless of app count, lightweight cached bokeh blur (no per-frame RenderEffect).
+  assert.ok(home.includes('val pagerHeight=cellH*3'));
+  assert.ok(home.includes('rowCount=3'));
+  assert.ok(home.includes('fun captureFolderBlurBackdrop('));
+  assert.ok(home.includes('fun boxBlurPass('));
+  assert.ok(!home.includes('RenderEffect.createBlurEffect'));
+  // Borderless drag and resize: no rectangular outline stroke around moved apps or resized widgets.
+  assert.ok(!home.includes('private val highlight ='));
+  assert.ok(!home.includes('resizeGhostPaint'));
+  // Selection & drag stability: opaque pre-rasterized shadow, no lingering alpha(0f) fade, cancel animations on drop.
+  assert.ok(home.includes('SafeDragShadowBuilder'));
+  assert.ok(home.includes('View.DRAG_FLAG_OPAQUE'));
+  assert.ok(home.includes('fun restoreItemVisibility('));
+  assert.ok(!home.includes('wrapper.animate().alpha(0f)'));
+  assert.ok(glass.includes('canvas.isHardwareAccelerated'));
   // Opening is slow and readable with live elastic bloom, closing runs a smooth
   // reverse spring (including on Back/goHome), and blur rises continuously.
   assert.ok(home.includes('omega=if(opening) 8.4f else 10.0f'));
@@ -1319,6 +1334,8 @@ test('Arabic launcher polish keeps shared optics, elastic resize and stable page
   assert.ok(home.includes('bounceBlocked('));
   assert.ok(itemView.includes('fun bounceBlocked('));
   assert.ok(itemView.includes('fun setResizeBlocked('));
+  assert.ok(!itemView.includes('drawRoundRect(rect,24*d,24*d,paint)'));
+  assert.ok(!itemView.includes('paint.strokeWidth=d;'));
   // First/last page rubber-bands with anisotropic compression, 3D tilt, glass glow and real spring-back.
   assert.ok(pagerFile.includes('edgeSnap = UnlockSpring('));
   assert.ok(pagerFile.includes('1f - 0.09f * edge'));

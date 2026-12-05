@@ -424,6 +424,49 @@ It is replaced by a single sampled scene.
   ordering, symmetry, preview always below the settle). Node source contracts:
   38/38. Kotlin unit tests, lint and APK build remain CI-verified.
 
+## 1.6.5 — fixed iOS 26 3×3 folder, lightweight cached blur, borderless editing, flicker-free selection
+
+Addresses four on-device regressions reported after testing 1.6.4:
+
+- **Fixed 3×3 iOS 26 Liquid Glass folder card regardless of app count.**
+  - `buildFolderWindow` keeps a constant 3-row × 3-column card geometry (`~76%` screen
+    width, capped at `328dp`, `40dp` corners, fixed bottom dots slot `22dp`) whether a
+    folder holds 2, 6, 9, or 11+ apps — placing icons via explicit `(row, col)` grid specs
+    without dummy children (`grid.childCount == pageKeys.size`).
+  - Enlarged centered white title (`31sp`) floating generously above the panel, with crisp
+    shadowed `11.5sp` icon labels.
+  - `HomeShortcutGlassFrame(..., 40f, translucentOverlay = true)` uses airy translucent
+    gradients plus soft GPU `EVEN_ODD` directional inner bevel rings (no `Paint.Style.STROKE`,
+    no CPU inner-light bitmap loop, no per-frame `OnPreDrawListener` invalidation) so the
+    real colorful blurred workspace icons shine cleanly through the folder card.
+- **Lightweight, lag-free folder blur (zero per-frame `RenderEffect`).**
+  - Replaced per-frame 6-view `RenderEffect.createBlurEffect(...)` allocations in
+    `setWorkspaceBlurAmount` with a single downscaled (`maxDim = 156px`) workspace snapshot
+    captured once on open (`captureFolderBlurBackdrop`) and smoothed once via a 2-pass
+    `O(w·h)` sliding-window integer box blur (`boxBlurPass`).
+  - `FolderBackdropView` cross-fades that single cached quad (`FILTER_BITMAP_FLAG`) plus
+    a light scrim with the existing `FolderProgressSpring` elastic animation, and recycles
+    the snapshot cleanly on dispose/detach.
+- **Borderless app dragging and widget resizing (no outline strokes).**
+  - Removed the rectangular `highlight` stroke (`dragRect`) and `resizeGhostPaint` outline
+    in `LauncherHomeView`, plus the `resizing` perimeter border stroke and caption-pill
+    border stroke in `HomeEditItemView` (keeping the curved lower-right grip arc, soft
+    radial glow, elastic recoil bounce, and borderless caption pill).
+- **Fixed disappearing / flickering selected items on long-press and drag.**
+  - Removed the competing `wrapper.animate().alpha(0f).setDuration(170L)` animator that
+    outlived quick releases (`finishDrag` previously set `alpha = 1f` without canceling
+    running animators).
+  - Added `restoreItemVisibility(view)` (cancels all `ViewPropertyAnimator`s and resets
+    `alpha`/`scale`/`translation`/inner body motion) across `finishDrag`, `setEditing(false)`,
+    and drag startup, plus stale-drag recovery on `ACTION_DOWN`.
+  - Switched `startDragAndDrop` to `View.DRAG_FLAG_OPAQUE` with `SafeDragShadowBuilder`
+    (pre-rasterized full-opacity bitmap shadow) and guarded AGSL `RuntimeShader` calls in
+    `HomeGlassFrame.onDraw` behind `canvas.isHardwareAccelerated` so MIUI/HyperOS drag
+    shadows and software snapshots stay crisp and never blank out.
+  - Keeps the selected tile visible (`alpha = 0.90f`) on initial hold and dims gently to
+    `0.34f` only once dragged past its origin slot; excludes `dragId` from neighbor FLIP
+    reflow capture.
+
 ## 1.6.4 — true elastic folder morph, effortless shape-pivot resize, real page-edge rebound
 
 Fixes the remaining motion and layout defects found after 1.6.3:
