@@ -1088,7 +1088,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                 vel+=force*step; value+=vel*step
             }
             present(value)
-            if(abs(target-value)<.0025f && abs(vel)<.015f) {
+            if(kotlin.math.abs(target-value)<.0025f && kotlin.math.abs(vel)<.015f) {
                 value=target; vel=0f; present(target)
                 running=false; lastNs=0L
                 onSettled?.invoke()
