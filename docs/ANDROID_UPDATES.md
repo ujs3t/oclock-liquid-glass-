@@ -462,6 +462,12 @@ continuous blur amount, the fallback candidates, the bounce hook and the edge
 compression) plus 112 Kotlin tests, including new `HomeEditSession` cases for
 the largest-fitting fallback and for `blocked` being set then cleared.
 
+Published to `v1.4.0-debug` as versionCode **1236** / versionName 1.6.3, APK
+6,871,054 B, sha256
+`537bd15231d283fbb2e5cf59ba0f4f8e3a22019992e6a9d49e49fa2674d9c778`, signed with
+the unchanged channel certificate `35ec9333…a56a630a`, so it installs over 1.6.2
+in place.
+
 ## 1.6.2 — icons stop disappearing, folders get the lock-screen crystal
 
 - **Icons disappearing / page transitions hitching.** Three separate causes:
