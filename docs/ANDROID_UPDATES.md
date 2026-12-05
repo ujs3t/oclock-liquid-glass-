@@ -467,7 +467,9 @@ Addresses five on-device visual & motion refinements observed in 1.6.6 screensho
     `folderGridCell` tiles, and `setShadowLayer` on closed folder labels so white icons and
     text stay legible over bright white wallpapers.
 
-- **Verification:** pending CI verification & release publication on `v1.4.0-debug`.
+- **Verification & published metadata (`v1.4.0-debug`, `Latest`):**
+  - PR #8 CI (`1700ba1`): Run `47546493481` — green (`39/39` Node contract tests, all Kotlin unit tests including 3 new v1.6.7 tests, Android Lint, debug APK build).
+  - Published in-place via temporary legacy-signer PR #12 (`CLOSED`), Run `47547116154` (`run_number` `269`): `versionName` `1.6.7`, `versionCode` `1269` (up from `1260`), commit `fafc051da41e90d7277846824be031c29b80a999`, APK size `6,910,062` bytes (`sha256`: `c8dee264b2ce76f9a0bb06a8ba1fc5b9aa7dddffe1a89d9bec09c6e2d46b2722`), unchanged `signerSha256`: `35ec93335665eac40130730f9f7e24e68edc2e483dbea9ab2824b6c0a56a630a`. Temporary merge and workflow widening were reverted cleanly after verification.
 
 ## 1.6.6 — creamy opaque iOS 26 bokeh blur, real Liquid Glass folder refraction, rubbery lock-screen motion, elastic folder drop & widget anchor fix
 
