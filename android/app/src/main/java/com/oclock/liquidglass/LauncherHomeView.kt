@@ -2654,7 +2654,7 @@ internal fun alphaBlurPass(src: IntArray, dst: IntArray, w: Int, h: Int, radius:
  * shape-following drop shadow once per size/drawable change so white icons
  * remain legible over bright white wallpapers without a dark box behind them.
  */
-private class FolderMiniIconView(context: Context, private var shadowStrength: Float = 0.52f) : ImageView(context) {
+private class FolderMiniIconView(context: Context, private var shadowStrength: Float = 0.52f) : androidx.appcompat.widget.AppCompatImageView(context) {
     private val d=resources.displayMetrics.density
     private val shadowPaint=Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val shadowDst=RectF()
