@@ -136,7 +136,7 @@ class HomePolishContractTest {
             assertEquals(2,grids.size)
             assertEquals(9,grids[0].childCount)
             assertEquals(2,grids[1].childCount)
-            val dots=descendants(overlay).first { it.tag=="folderDots" }
+            val dots=descendants(overlay).first { it.tag=="folderDots" } as ViewGroup
             assertEquals(View.VISIBLE,dots.visibility)
             assertEquals(2,dots.childCount)
         }
