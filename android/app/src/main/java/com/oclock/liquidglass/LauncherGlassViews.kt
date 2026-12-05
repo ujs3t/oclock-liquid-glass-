@@ -462,11 +462,14 @@ internal class HomeShortcutGlassFrame(context: Context, backdrop: LiquidGlassSha
                 float dens = max(1.0, uDensity);
                 float depthPx = max(0.0, -dd);
                 // Flashlight / camera button optical parameters: bezel=11.5dp, thick=17.5dp, ior=1.52.
-                float uBezel = 11.5 * dens;
+                // Clamp bezel strictly inside corner radius r so the analytical SDF normal n is
+                // always C1-continuous inside the refracting band and NEVER touches the interior
+                // rounded-rect skeleton diagonals (eliminates any "X" refraction crease at every scale).
+                float uBezel = min(11.5 * dens, max(2.0 * dens, r * 0.88));
                 float uThick = 17.5 * dens;
                 float disp = 0.0;
-                if (dd < 0.0 && -dd < uBezel) {
-                    float u = clamp(-dd / max(1.0, uBezel), 0.0, 0.996);
+                if (dd < 0.0 && depthPx < uBezel) {
+                    float u = clamp(depthPx / max(1.0, uBezel), 0.0, 0.996);
                     float omU = 1.0 - u;
                     float omU3 = omU * omU * omU;
                     float base4 = max(0.0001, 1.0 - omU3 * omU);
@@ -483,25 +486,41 @@ internal class HomeShortcutGlassFrame(context: Context, backdrop: LiquidGlassSha
                         float ty = -eta + fac * snz;
                         if (abs(ty) > 0.0001) disp = (-hVal / ty) * tx;
                     }
+                    // Smooth C2 rolloff into the flat interior so no bevel ring edge appears.
+                    float bezelTaper = 1.0 - smoothstep(uBezel * 0.56, uBezel, depthPx);
+                    disp *= bezelTaper;
                 }
 
-                // Exact CARD_AGSL crystalGlassMode refraction + chromatic prism + 0.22 frosted bokeh.
-                float2 dispVec = -n * (disp * 1.85) - n * (2.6 * dens * smoothstep(0.0, 8.0 * dens, depthPx));
+                // Seamless refraction: curved Snell bevel along outer rim + C-infinity smooth radial
+                // interior magnification (zero discontinuous nearest-edge normal offset in the center).
+                float2 normP = p / max(halfSz, float2(1.0));
+                float r2 = clamp(dot(normP, normP), 0.0, 2.0);
+                float2 lensSwell = -p * (0.018 * (1.0 - 0.35 * smoothstep(0.0, 1.4, r2)));
+                float2 bevelVec = -n * (disp * 1.65);
+                float2 dispVec = bevelVec + lensSwell;
                 float2 samplePos = uOrigin + (fragCoord + dispVec) * uScale;
-                float2 prism = dispVec * 0.055 * uScale;
+                float2 prism = bevelVec * 0.055 * uScale;
                 float3 sharpCol = float3(
                     uSnap.eval(samplePos + prism).r,
                     uSnap.eval(samplePos).g,
                     uSnap.eval(samplePos - prism).b
                 );
+                // Isotropic 8-tap rotated ring frost (0.22 blend matching ShortcutCircleButton)
+                // without horizontal/vertical cross-axis ghosting.
                 float baseFrost = 0.22;
-                float2 blurPos = uOrigin + (fragCoord + dispVec * 0.45) * uScale;
-                float bRad = mix(4.5, 11.5, baseFrost) * dens * max(uScale.x, uScale.y);
-                float3 blurCol = uSnap.eval(blurPos).rgb * 0.36
-                    + uSnap.eval(blurPos + float2(bRad, 0.0)).rgb * 0.16
-                    + uSnap.eval(blurPos + float2(-bRad, 0.0)).rgb * 0.16
-                    + uSnap.eval(blurPos + float2(0.0, bRad)).rgb * 0.16
-                    + uSnap.eval(blurPos + float2(0.0, -bRad)).rgb * 0.16;
+                float2 blurPos = uOrigin + (fragCoord + bevelVec * 0.45 + lensSwell) * uScale;
+                float bRad = mix(4.2, 10.5, baseFrost) * dens * max(uScale.x, uScale.y);
+                float c1 = 0.9239 * bRad;
+                float s1 = 0.3827 * bRad;
+                float3 blurCol = uSnap.eval(blurPos).rgb * 0.24
+                    + (uSnap.eval(blurPos + float2( c1,  s1)).rgb
+                     + uSnap.eval(blurPos + float2(-c1, -s1)).rgb
+                     + uSnap.eval(blurPos + float2(-s1,  c1)).rgb
+                     + uSnap.eval(blurPos + float2( s1, -c1)).rgb
+                     + uSnap.eval(blurPos + float2( s1,  c1)).rgb
+                     + uSnap.eval(blurPos + float2(-s1, -c1)).rgb
+                     + uSnap.eval(blurPos + float2(-c1,  s1)).rgb
+                     + uSnap.eval(blurPos + float2( c1, -s1)).rgb) * 0.095;
                 float interiorMask = smoothstep(1.5 * dens, 8.5 * dens, depthPx);
                 float blurBlend = mix(baseFrost * 0.35, baseFrost, interiorMask);
                 float3 col = mix(sharpCol, blurCol, blurBlend);

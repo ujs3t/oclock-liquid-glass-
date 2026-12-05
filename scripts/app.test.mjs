@@ -1348,14 +1348,25 @@ test('Arabic launcher polish keeps shared optics, elastic resize and stable page
   assert.ok(glass.includes('float fillOp = 18.0 / 255.0;'));
   assert.ok(glass.includes('float clockInnerThick = 0.3;'));
   assert.ok(glass.includes('float expDec = mix(2.40, 1.72, fillOp);'));
+  // Seamless folder refraction: no interior nearest-edge normal offset ("X" seam) and smooth C2 bezel taper.
+  assert.ok(!glass.includes('2.6 * dens * smoothstep(0.0, 8.0 * dens, depthPx)'));
+  assert.ok(glass.includes('float bezelTaper = 1.0 - smoothstep('));
+  assert.ok(glass.includes('float2 lensSwell ='));
   assert.ok(home.includes('fun liveItem('));
   assert.ok(home.includes('fun animateDroppedItemLanding('));
+  assert.ok(home.includes('fun openAnchoredItemMenu('));
+  assert.ok(home.includes('fun buildInlineFolderEditorBody('));
   assert.ok(home.includes('fun animateFolderMiniSlotIn('));
   assert.ok(home.includes('pendingAbsorbSlot'));
   assert.ok(home.includes('fun showFolderNameEditor('));
+  assert.ok(home.includes('wasJustDragged('));
   assert.ok(home.includes('"تعديل المجلد"'));
   assert.ok(!home.includes('"تعديل التطبيقات"'));
   assert.ok(home.includes('elasticFolderMode=true'));
+  const editSrc=readFileSync(root+'HomeEditItemView.kt','utf8');
+  assert.ok(editSrc.includes('fun cancelPullOpen()'));
+  assert.ok(editSrc.includes('cancelLongPress()'));
+  assert.ok(editSrc.includes('fun prepareDropSettleBody('));
   const layoutSrc=readFileSync(root+'LauncherLayout.kt','utf8');
   const repoSrc=readFileSync(root+'LauncherRepository.kt','utf8');
   assert.ok(layoutSrc.includes('val customTitle: String = ""'));

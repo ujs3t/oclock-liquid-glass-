@@ -642,6 +642,122 @@ class HomePolishContractTest {
             assertEquals(1f,miniGrid.getChildAt(2).alpha,0.001f)
         }
     }
+    @Test fun folderEditMorphsInsideSameAnchoredMenuPanelWithReversibleBack() {
+        fixtureWithApps((1..4).map { "M$it" }) { home,controller,apps,traverse ->
+            home.setActive(true)
+            val keys=apps.joinToString("\n") { it.key }
+            val folder=HomeItem("f1","folder",keys,page=0,cell=0)
+            controller.layout.items.clear()
+            controller.layout.items.add(folder)
+            method("rebuild").invoke(home)
+            traverse(); traverse()
+
+            method("showItemMenu",HomeItem::class.java).invoke(home,folder)
+            traverse()
+            val overlay=field("glassOverlay").get(home) as FrameLayout
+            assertEquals("menuSpring",overlay.tag)
+            val panel=overlay.getChildAt(0)
+            assertTrue(panel is MenuDragPanel)
+
+            // Tapping "تعديل المجلد" morphs IN PLACE inside the exact same menuSpring overlay & panel.
+            val editRow=descendants(overlay).first { it.contentDescription=="تعديل المجلد" }
+            editRow.performClick()
+            traverse()
+            assertSame("overlay must stay the same anchored menuSpring popup",overlay,field("glassOverlay").get(home))
+            assertSame("panel must stay the same MenuDragPanel instance",panel,overlay.getChildAt(0))
+            val input=descendants(panel).filterIsInstance<EditText>().single { it.tag=="folderNameInput" }
+            assertNotNull(descendants(panel).firstOrNull { it.tag=="folderEditorBack" })
+
+            // Back tile morphs cleanly back to the action list inside the same panel.
+            descendants(panel).first { it.tag=="folderEditorBack" }.performClick()
+            traverse()
+            assertSame(panel,overlay.getChildAt(0))
+            assertTrue(descendants(panel).any { it.contentDescription=="فتح المجلد" })
+
+            // Re-enter inline editor, change name & color, and save.
+            descendants(panel).first { it.contentDescription=="تعديل المجلد" }.performClick()
+            traverse()
+            val input2=descendants(panel).filterIsInstance<EditText>().single { it.tag=="folderNameInput" }
+            input2.setText("أدواتي")
+            val gold=0xffffd166.toInt()
+            descendants(panel).first { it.tag=="colorSwatch:$gold" }.performClick()
+            descendants(panel).filterIsInstance<TextView>().first { it.text.toString()=="حفظ" }.performClick()
+            traverse()
+            val saved=controller.layout.items.single { it.id=="f1" }
+            assertEquals("أدواتي",saved.customTitle)
+            assertEquals(gold,saved.titleColor)
+            assertEquals(keys,saved.target)
+        }
+    }
+    @Test fun folderPullOpenAndMoveDragAreMutuallyExclusive() {
+        fixtureWithApps(listOf("A","B","C")) { home,controller,apps,traverse ->
+            home.setActive(true)
+            val folder=HomeItem("f1","folder","${apps[0].key}\n${apps[1].key}",page=0,cell=0)
+            controller.layout.items.clear()
+            controller.layout.items.add(folder)
+            method("rebuild").invoke(home)
+            traverse(); traverse()
+            val pager=home.getChildAt(0) as HomeWorkspacePager
+            val page0=pager.getChildAt(0) as ViewGroup
+            val wrapper=(0 until page0.childCount).map { page0.getChildAt(it) }.first { it.tag=="f1" } as HomeEditItemView
+            val callbacks=method("folderDragCallbacks",HomeItem::class.java).invoke(home,folder) as FolderDragCallbacks
+
+            // 1. Slow vertical jitter past pull window must NOT start pull-to-open (belongs to long-press/move).
+            var started=false
+            val probe=HomeEditItemView(home.context,{ false },false,{},{ _,_ -> },{},{},object:FolderDragCallbacks {
+                override fun onStart(): Boolean { started=true; return true }
+                override fun onProgress(dy: Float) {}
+                override fun onEnd(commit: Boolean, velocityY: Float) {}
+            })
+            probe.addView(View(home.context),FrameLayout.LayoutParams(60,60))
+            val down=android.view.MotionEvent.obtain(0L,0L,android.view.MotionEvent.ACTION_DOWN,30f,30f,0)
+            val slowMove=android.view.MotionEvent.obtain(0L,350L,android.view.MotionEvent.ACTION_MOVE,30f,90f,0)
+            probe.onTouchEvent(down); probe.onTouchEvent(slowMove)
+            assertFalse("holding >300ms then nudging must not hijack long-press into pull-open",started)
+            down.recycle(); slowMove.recycle()
+
+            // 2. While a folder pull-open is active, long-press move MUST be rejected.
+            assertTrue(callbacks.onStart())
+            assertFalse("long-press must not hijack an active folder pull-open",wrapper.performLongClick())
+            assertNull("dragId must remain null while pulling folder open",field("dragId").get(home))
+            method("closeGlassSheet",Boolean::class.javaPrimitiveType!!).invoke(home,false)
+
+            // 3. While dragging/editing a folder, pull-to-open and showFolder MUST be rejected.
+            field("dragId").set(home,"f1")
+            field("dragSession").set(home,HomeDragSession(controller.layout,"f1"))
+            assertFalse("pull-open must be blocked during active move drag",callbacks.onStart())
+            method("showFolder",HomeItem::class.java).invoke(home,folder)
+            assertNull("showFolder must not open overlay during active move drag",field("glassOverlay").get(home))
+            method("finishDrag",Boolean::class.javaPrimitiveType!!).invoke(home,false)
+        }
+    }
+    @Test fun committedDropSettlesSynchronouslyFromGhostAlphaWithClampedNudge() {
+        fixtureWithApps(listOf("A","B")) { home,controller,_,traverse ->
+            home.setActive(true)
+            traverse(); traverse()
+            val pager=home.getChildAt(0) as HomeWorkspacePager
+            val page0=pager.getChildAt(0) as ViewGroup
+            val aView=(0 until page0.childCount).map { page0.getChildAt(it) }.first { it.tag=="a" } as HomeEditItemView
+            val session=HomeDragSession(controller.layout,"a")
+            val movedLayout=session.preview(0,5)!!
+            method("applyEditLayout",List::class.java).invoke(home,movedLayout)
+            traverse()
+            aView.alpha=0.34f
+            field("dragId").set(home,"a")
+            field("dragSession").set(home,session)
+            field("dragMovedFromOrigin").set(home,true)
+            // Simulate release far from target cell; drop settle must NEVER rewind-teleport across the screen.
+            field("lastDragPoint").set(home,380f to 800f)
+            method("finishDrag",Boolean::class.javaPrimitiveType!!).invoke(home,true)
+            assertTrue("drop settle keeps seamless frame-0 alpha without flashing to 1.0",aView.alpha<0.6f)
+            assertEquals("wrapper itself stays anchored at its target cell",0f,aView.translationX,0.01f)
+            assertEquals("wrapper itself stays anchored at its target cell",0f,aView.translationY,0.01f)
+            val body=aView.getChildAt(0)
+            assertTrue("body nudge X must stay tightly clamped (<=12dp)",kotlin.math.abs(body.translationX)<=12f)
+            assertTrue("body nudge Y must stay tightly clamped (<=12dp)",kotlin.math.abs(body.translationY)<=12f)
+            assertTrue("body begins softly tucked below 1.0 before springing open",body.scaleX<1f && body.scaleY<1f)
+        }
+    }
     private fun descendants(v:View):List<View> = listOf(v)+(if(v is ViewGroup) (0 until v.childCount).flatMap { descendants(v.getChildAt(it)) } else emptyList())
     private fun field(name:String)=LauncherHomeView::class.java.getDeclaredField(name).apply { isAccessible=true }
     private fun method(name:String,vararg args:Class<*>)=LauncherHomeView::class.java.getDeclaredMethod(name,*args).apply { isAccessible=true }

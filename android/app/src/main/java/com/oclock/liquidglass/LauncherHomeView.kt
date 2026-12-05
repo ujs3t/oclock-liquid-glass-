@@ -54,6 +54,23 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
     /** Holds (folderId, appKey) hidden until its flying drop icon arrives in the 2x2 grid. */
     private var pendingAbsorbSlot: Pair<String,String>?=null
     private val activeDropSprings=mutableListOf<SpringAnimation>()
+    private val activeMenuSprings=mutableListOf<SpringAnimation>()
+    /** Guards against phantom folder open/pull gestures immediately after moving a folder. */
+    private var lastDraggedItemId: String?=null
+    private var lastDragEndedAtMs: Long=0L
+    private fun wasJustDragged(id: String): Boolean =
+        lastDraggedItemId==id && (android.os.SystemClock.uptimeMillis()-lastDragEndedAtMs) in 0L..180L
+    private fun cancelMenuSprings() {
+        if(activeMenuSprings.isEmpty()) return
+        val copy=activeMenuSprings.toList()
+        activeMenuSprings.clear()
+        copy.forEach { it.cancel() }
+    }
+    private fun hideSoftKeyboard(target: View? = null) {
+        val imm=context.getSystemService(Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager ?: return
+        val token=(target ?: glassOverlay ?: this).windowToken ?: return
+        imm.hideSoftInputFromWindow(token,0)
+    }
     private val folderDwell=HomeFolderDwell()
     private var hoverCell:Pair<Int,Int>?=null
     private fun liveItem(fallback: HomeItem): HomeItem =
@@ -247,7 +264,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         if (value == active) return
         active = value; controller.setVisible(value); removeCallbacks(tick)
         if (value) { rebuild(); post(tick) }
-        else { closeGlassSheet(); cancelPullSearch(); finishDrag(false); finishWidgetResize(false); cancelDropSprings(); pendingAbsorbSlot=null; resizeSpring?.cancel(); resizeSpring=null; reflowMotion.finish(); dragGhostMotion.finish(); cancelReveal(); closeSearch(); removeCallbacks(edgeScroll); edgeDirection = 0; dragId = null; dragMovedFromOrigin = false; dragOriginSlot = null; dragGrabOffset = null; setFolderDropTarget(null); pager.stop() }
+        else { closeGlassSheet(); cancelMenuSprings(); cancelPullSearch(); finishDrag(false); finishWidgetResize(false); cancelDropSprings(); pendingAbsorbSlot=null; resizeSpring?.cancel(); resizeSpring=null; reflowMotion.finish(); dragGhostMotion.finish(); cancelReveal(); closeSearch(); removeCallbacks(edgeScroll); edgeDirection = 0; dragId = null; dragMovedFromOrigin = false; dragOriginSlot = null; dragGrabOffset = null; setFolderDropTarget(null); pager.stop() }
     }
     fun resetHome() {
         closeGlassSheet(); cancelPullSearch(); closeSearch(); if (editing) setEditing(false); pager.showPage(0)
@@ -582,7 +599,10 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
     }
     private fun activeDragSourceAlpha(): Float = if(dragMovedFromOrigin) 0.34f else 0.90f
     private fun setEditing(value: Boolean) {
-        if(!value) {
+        if(value) {
+            if(folderDrag!=null || folderWindow!=null) closeGlassSheet(false)
+            workspaceItems().forEach { (it as? HomeEditItemView)?.cancelPullOpen() }
+        } else {
             finishWidgetResize(false)
             if(dragId==null) {
                 val hiddenFolderId=folderWindow?.item?.id
@@ -649,7 +669,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             controller.layout.items.filter { it.page==i && it.id !in present }.forEach { item ->
                 page.addView(makeItem(item).apply { if(item.id==dragId) alpha=activeDragSourceAlpha() },FrameLayout.LayoutParams(1,1))
             }
-            if(dragId==null && !revealApplied && !entranceRunning) {
+            if(dragId==null && !revealApplied && !entranceRunning && activeDropSprings.isEmpty()) {
                 val hiddenFolderId=folderWindow?.item?.id
                 for(c in 0 until page.childCount) {
                     val child=page.getChildAt(c)
@@ -758,7 +778,9 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         }
         wrapper.setOnClickListener {
             if (!active) return@setOnClickListener
+            if (dragId != null || dragSession != null || folderDrag != null || wrapper.isPullingFolder) return@setOnClickListener
             val latest=liveItem(item)
+            if (!editing && latest.kind=="folder" && wasJustDragged(latest.id)) return@setOnClickListener
             if (editing) { if(latest.kind in listOf("app","folder")) showItemMenu(latest) } else when (latest.kind) {
                 "app" -> launchApp(latest.target)
                 "folder" -> showFolder(latest)
@@ -769,6 +791,12 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             }
         }
         wrapper.setOnLongClickListener {
+            // Never hijack an active folder pull-to-open or open folder window into a move drag.
+            if(wrapper.isPullingFolder || folderDrag!=null || (folderWindow!=null && !folderWindow!!.closing)) {
+                return@setOnLongClickListener false
+            }
+            if(folderWindow!=null || glassOverlay!=null) closeGlassSheet(false)
+            wrapper.cancelPullOpen()
             if(dragId!=null) finishDrag(false)
             val wasEditing=editing
             setEditing(true)
@@ -812,9 +840,14 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         return wrapper
     }
     private fun showFolder(item: HomeItem) {
+        if(dragId!=null || dragSession!=null) return
         showFolderContents(liveItem(item))
     }
     private fun showItemMenu(item: HomeItem) {
+        openAnchoredItemMenu(item,startInFolderEditor=false)
+    }
+    /** Opens the dark floating anchored menu (tag="menuSpring"); folder edits morph IN PLACE inside this same card. */
+    private fun openAnchoredItemMenu(item: HomeItem, startInFolderEditor: Boolean) {
         val latest=liveItem(item)
         val anchor=workspaceItems().firstOrNull { it.tag==latest.id } ?: return
         closeGlassSheet(); closeSearch()
@@ -834,12 +867,13 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             else -> "الويدجت"
         }
         val appIcon=if(latest.kind=="app") controller.apps.find { it.key==latest.target }?.iconFor(controller.iconMode) else null
+        var imeBottom=0
         // Fully dark, elevated context menu: opaque near-black rounded panel, a real
         // drop shadow, an iPhone-like elastic spring opening from the tapped icon,
-        // and a scrim behind. No glass refraction here by design.
+        // and a scrim behind. Folder editing morphs smoothly inside this exact same card.
         val overlay=FrameLayout(context).apply {
             isClickable=true; setBackgroundColor(0x3d000000)
-            setOnClickListener { closeGlassSheet(true) }
+            setOnClickListener { hideSoftKeyboard(this); closeGlassSheet(true) }
             tag="menuSpring"; alpha=0f
         }
         val panel=MenuDragPanel(context).apply {
@@ -854,9 +888,123 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             elevation=dp(30).toFloat()*d
             contentDescription=title
             // Drag the panel with the finger: it resists, springs back, or leaves.
-            onDismiss={ closeGlassSheet(true) }
+            onDismiss={ hideSoftKeyboard(this); closeGlassSheet(true) }
         }
-        val body=LinearLayout(context).apply { orientation=LinearLayout.VERTICAL; setPadding(dp(10),dp(12),dp(10),dp(12)) }
+        val stage=FrameLayout(context).apply { clipChildren=true; clipToPadding=false }
+        var currentBody: View? = null
+
+        fun morphTo(nextBody: View, forward: Boolean, dragEnabled: Boolean) {
+            val prev=currentBody ?: run {
+                stage.removeAllViews()
+                stage.addView(nextBody,LayoutParams(-1,LayoutParams.WRAP_CONTENT))
+                currentBody=nextBody
+                panel.allowDrag=dragEnabled
+                return
+            }
+            if(prev===nextBody) return
+            cancelMenuSprings()
+            val menuW=dp(252)
+            val startH=panel.height.takeIf { it>0 } ?: run {
+                prev.measure(View.MeasureSpec.makeMeasureSpec(menuW,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(0,View.MeasureSpec.UNSPECIFIED))
+                prev.measuredHeight
+            }
+            nextBody.measure(
+                View.MeasureSpec.makeMeasureSpec(menuW,View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0,View.MeasureSpec.UNSPECIFIED)
+            )
+            val endH=nextBody.measuredHeight.coerceAtLeast(dp(120))
+            val (_, targetY, targetPivotY)=computeMenuPos(menuW,endH,anchor,imeBottom)
+            panel.allowDrag=false
+            // Drop any previously fading third body when toggling rapidly back and forth.
+            for(i in stage.childCount-1 downTo 0) {
+                val c=stage.getChildAt(i)
+                if(c!==prev) { c.animate().cancel(); stage.removeViewAt(i) }
+            }
+            val slideDist=dp(20).toFloat()*(if(forward) 1f else -1f)
+            (nextBody.parent as? ViewGroup)?.removeView(nextBody)
+            nextBody.animate().cancel()
+            nextBody.alpha=0f; nextBody.scaleX=0.95f; nextBody.scaleY=0.95f; nextBody.translationX=slideDist
+            stage.addView(nextBody,LayoutParams(-1,LayoutParams.WRAP_CONTENT))
+            currentBody=nextBody
+
+            prev.animate().cancel()
+            prev.animate()
+                .alpha(0f).scaleX(0.94f).scaleY(0.94f).translationX(-slideDist*0.85f)
+                .setDuration(125L)
+                .setInterpolator(android.view.animation.AccelerateInterpolator(1.35f))
+                .withEndAction {
+                    if(currentBody!==prev) stage.removeView(prev)
+                    prev.alpha=1f; prev.scaleX=1f; prev.scaleY=1f; prev.translationX=0f
+                }.start()
+
+            nextBody.animate()
+                .alpha(1f).scaleX(1f).scaleY(1f).translationX(0f)
+                .setStartDelay(55L)
+                .setDuration(235L)
+                .setInterpolator(android.view.animation.DecelerateInterpolator(1.75f))
+                .start()
+
+            if(panel.width>0 && startH!=endH) {
+                val plp=panel.layoutParams
+                plp.height=startH; panel.layoutParams=plp
+                val heightProp=object: FloatPropertyCompat<View>("menuHeight") {
+                    override fun getValue(v: View): Float = v.layoutParams.height.takeIf { it>0 }?.toFloat() ?: v.height.toFloat()
+                    override fun setValue(v: View, value: Float) {
+                        val lp=v.layoutParams ?: return
+                        val next=value.roundToInt().coerceAtLeast(dp(80))
+                        if(lp.height!=next) { lp.height=next; v.layoutParams=lp }
+                    }
+                }
+                val hSpring=springFor(panel,heightProp,360f,0.74f)
+                activeMenuSprings.add(hSpring)
+                hSpring.addEndListener { _, canceled, _, _ ->
+                    activeMenuSprings.remove(hSpring)
+                    if(!canceled && panel.isAttachedToWindow) {
+                        panel.layoutParams.height=LayoutParams.WRAP_CONTENT
+                        panel.requestLayout()
+                        panel.allowDrag=dragEnabled
+                    }
+                }
+                hSpring.animateToFinalPosition(endH.toFloat())
+            } else {
+                panel.layoutParams.height=LayoutParams.WRAP_CONTENT
+                panel.requestLayout()
+                panel.allowDrag=dragEnabled
+            }
+            panel.pivotX=menuW/2f; panel.pivotY=targetPivotY
+            val ySpring=springFor(panel,DynamicAnimation.TRANSLATION_Y,360f,0.78f)
+            activeMenuSprings.add(ySpring)
+            ySpring.addEndListener { _, _, _, _ -> activeMenuSprings.remove(ySpring) }
+            ySpring.animateToFinalPosition(targetY)
+
+            // Signature subtle liquid-glass breath while the card reshapes in place.
+            panel.scaleX=0.965f; panel.scaleY=0.975f
+            val sxSpring=springFor(panel,DynamicAnimation.SCALE_X,460f,0.62f)
+            val sySpring=springFor(panel,DynamicAnimation.SCALE_Y,430f,0.60f)
+            activeMenuSprings.add(sxSpring); activeMenuSprings.add(sySpring)
+            sxSpring.addEndListener { _, _, _, _ -> activeMenuSprings.remove(sxSpring) }
+            sySpring.addEndListener { _, _, _, _ -> activeMenuSprings.remove(sySpring) }
+            sxSpring.animateToFinalPosition(1f)
+            sySpring.animateToFinalPosition(1f)
+        }
+
+        lateinit var menuBody: LinearLayout
+        fun createEditorBody(folder: HomeItem): LinearLayout =
+            buildInlineFolderEditorBody(
+                folder=folder,
+                showBack=!startInFolderEditor,
+                onBack={
+                    hideSoftKeyboard(panel)
+                    morphTo(menuBody,forward=false,dragEnabled=true)
+                },
+                onSaved={
+                    hideSoftKeyboard(panel)
+                    closeGlassSheet(true)
+                    notify("تم حفظ اسم ولون المجلد")
+                }
+            )
+
+        menuBody=LinearLayout(context).apply { orientation=LinearLayout.VERTICAL; setPadding(dp(10),dp(12),dp(10),dp(12)) }
         // Header: the app's own icon in a rounded tile next to its name, iOS-style.
         val header=LinearLayout(context).apply { gravity=Gravity.CENTER_VERTICAL; setPadding(dp(4),0,dp(4),dp(4)) }
         val iconTile:View = if(appIcon!=null) {
@@ -870,41 +1018,78 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         } else {
             // Same drawn glyph family as the rows, so the header never falls back
             // to an emoji tile while the list below it is drawn by hand.
-            MenuIconTile(context,if(item.kind=="folder") MenuGlyph.FOLDER else MenuGlyph.RESIZE)
+            MenuIconTile(context,if(latest.kind=="folder") MenuGlyph.FOLDER else MenuGlyph.RESIZE)
         }
         header.addView(iconTile,LinearLayout.LayoutParams(dp(42),dp(42)))
         val headerText=LinearLayout(context).apply { orientation=LinearLayout.VERTICAL; setPadding(dp(12),0,0,0) }
+        val headerTitleColor=if(latest.kind=="folder" && latest.titleColor!=0) {
+            val c=latest.titleColor
+            val lum=0.2126f*Color.red(c)+0.7152f*Color.green(c)+0.0722f*Color.blue(c)
+            if(lum>=72f) c else 0xfff2f2f7.toInt()
+        } else 0xfff2f2f7.toInt()
         headerText.addView(TextView(context).apply {
-            text=title; textSize=15.5f; setTextColor(0xfff2f2f7.toInt()); maxLines=1
+            text=title; textSize=15.5f; setTextColor(headerTitleColor); maxLines=1
             ellipsize=android.text.TextUtils.TruncateAt.END
             typeface=Typeface.create(Typeface.SANS_SERIF,Typeface.BOLD)
         },LinearLayout.LayoutParams(-1,dp(22)))
         headerText.addView(TextView(context).apply {
-            text=if(system) "تطبيق نظام محمي" else if(item.kind=="folder") "مجلد زجاجي" else if(item.kind=="widget") "ويدجت" else "خيارات"
+            text=if(system) "تطبيق نظام محمي" else if(latest.kind=="folder") "مجلد زجاجي" else if(latest.kind=="widget") "ويدجت" else "خيارات"
             textSize=11f; setTextColor(0xff9a9aa3.toInt())
         },LinearLayout.LayoutParams(-1,dp(17)))
         header.addView(headerText,LinearLayout.LayoutParams(0,dp(42),1f))
-        body.addView(header)
+        menuBody.addView(header)
         actions.forEach { label ->
-            body.addView(menuRow(label) {
+            menuBody.addView(menuRow(label) {
+                if(label=="تعديل المجلد") {
+                    morphTo(createEditorBody(liveItem(latest)),forward=true,dragEnabled=false)
+                    return@menuRow
+                }
                 closeGlassSheet()
                 when(label) {
-                    "فتح المجلد" -> { closeGlassSheet(); showFolder(latest) }
-                    "تعديل المجلد" -> { closeGlassSheet(); showFolderNameEditor(latest) }
-                    "إزالة المجلد من الرئيسية" -> { closeGlassSheet(); controller.remove(latest) }
-                    "إزالة الاختصار من الرئيسية" -> { closeGlassSheet(); controller.remove(latest) }
-                    "تعطيل التطبيق أو إزالة تحديثاته" -> { closeGlassSheet(); controller.appInfo(latest.target); notify("من معلومات التطبيق يمكنك اختيار تعطيل أو إزالة تحديثات تطبيق النظام، حسب جهازك") }
+                    "فتح المجلد" -> showFolder(latest)
+                    "إزالة المجلد من الرئيسية" -> controller.remove(latest)
+                    "إزالة الاختصار من الرئيسية" -> controller.remove(latest)
+                    "تعطيل التطبيق أو إزالة تحديثاته" -> { controller.appInfo(latest.target); notify("من معلومات التطبيق يمكنك اختيار تعطيل أو إزالة تحديثات تطبيق النظام، حسب جهازك") }
                     "إنشاء مجلد زجاجي مع عدة تطبيقات" -> showFolderPicker(null,latest.target)
-                    "إلغاء تثبيت التطبيق" -> { closeGlassSheet(); controller.uninstall(latest.target) }
-                    "تعديل الحجم والمكان" -> { closeGlassSheet(); setEditing(true); notify("اسحب المقبض المنحني لتغيير الحجم، أو اسحب جسم الويدجت لنقله") }
-                    "إزالة الويدجت" -> { closeGlassSheet(); controller.remove(latest) }
-                    else -> { closeGlassSheet(); controller.appInfo(latest.target) }
+                    "إلغاء تثبيت التطبيق" -> controller.uninstall(latest.target)
+                    "تعديل الحجم والمكان" -> { setEditing(true); notify("اسحب المقبض المنحني لتغيير الحجم، أو اسحب جسم الويدجت لنقله") }
+                    "إزالة الويدجت" -> controller.remove(latest)
+                    else -> controller.appInfo(latest.target)
                 }
             },LinearLayout.LayoutParams(-1,dp(46)).apply { topMargin=dp(6) })
         }
-        body.addView(menuRow("إغلاق") { closeGlassSheet(true) },LinearLayout.LayoutParams(-1,dp(42)).apply { topMargin=dp(8) })
-        panel.addView(body,LayoutParams(-1,-1))
+        menuBody.addView(menuRow("إغلاق") { closeGlassSheet(true) },LinearLayout.LayoutParams(-1,dp(42)).apply { topMargin=dp(8) })
+
+        val initialBody: View = if(startInFolderEditor && latest.kind=="folder") {
+            panel.allowDrag=false
+            createEditorBody(latest)
+        } else {
+            panel.allowDrag=true
+            menuBody
+        }
+        stage.addView(initialBody,LayoutParams(-1,LayoutParams.WRAP_CONTENT))
+        currentBody=initialBody
+        panel.addView(stage,LayoutParams(-1,LayoutParams.WRAP_CONTENT))
         overlay.addView(panel,LayoutParams(dp(252),LayoutParams.WRAP_CONTENT))
+        // Lift the anchored card smoothly above the soft keyboard when typing a folder name.
+        overlay.setOnApplyWindowInsetsListener { _, insets ->
+            val newIme=if(android.os.Build.VERSION.SDK_INT>=30) {
+                insets.getInsets(android.view.WindowInsets.Type.ime()).bottom
+            } else {
+                @Suppress("DEPRECATION")
+                insets.systemWindowInsetBottom
+            }
+            if(newIme!=imeBottom && glassOverlay===overlay) {
+                imeBottom=newIme
+                val menuW=dp(252)
+                val h=panel.height.takeIf { it>0 } ?: panel.measuredHeight
+                if(h>0) {
+                    val (_, targetY, _)=computeMenuPos(menuW,h,anchor,imeBottom)
+                    springFor(panel,DynamicAnimation.TRANSLATION_Y,340f,0.82f).animateToFinalPosition(targetY)
+                }
+            }
+            insets
+        }
         glassOverlay=overlay
         addView(overlay,LayoutParams(-1,-1))
         positionMenu(panel,anchor)
@@ -914,6 +1099,234 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         springFor(panel,DynamicAnimation.SCALE_Y,430f,.58f).animateToFinalPosition(1f)
         springFor(panel,DynamicAnimation.ALPHA,900f,1f).animateToFinalPosition(1f)
         overlay.animate().alpha(1f).setDuration(160L).start()
+    }
+    /** Compact inline folder name + text-color editor rendered inside the same dark anchored menu card. */
+    private fun buildInlineFolderEditorBody(
+        folder: HomeItem,
+        showBack: Boolean,
+        onBack: () -> Unit,
+        onSaved: () -> Unit
+    ): LinearLayout {
+        val latest=liveItem(folder)
+        val keys=latest.target.split('\n').filter { it.isNotBlank() }
+        val defaultTitle=folderTitle(latest.copy(customTitle=""),keys)
+        var selectedColor=latest.titleColor
+        val box=LinearLayout(context).apply {
+            orientation=LinearLayout.VERTICAL
+            setPadding(dp(11),dp(12),dp(11),dp(12))
+            clipChildren=false; clipToPadding=false
+            tag="folderInlineEditor"
+        }
+        val header=LinearLayout(context).apply {
+            gravity=Gravity.CENTER_VERTICAL
+            setPadding(dp(2),0,dp(2),dp(6))
+        }
+        if(showBack) {
+            val backTile=MenuIconTile(context,MenuGlyph.BACK).apply {
+                isClickable=true; isFocusable=true
+                contentDescription="رجوع"
+                tag="folderEditorBack"
+                setOnClickListener {
+                    performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    onBack()
+                }
+            }
+            header.addView(backTile,LinearLayout.LayoutParams(dp(34),dp(34)))
+        } else {
+            header.addView(MenuIconTile(context,MenuGlyph.PENCIL),LinearLayout.LayoutParams(dp(34),dp(34)))
+        }
+        val previewBadge=FrameLayout(context).apply {
+            background=android.graphics.drawable.GradientDrawable().apply {
+                cornerRadius=dp(10).toFloat()
+                setColor(0x00000000)
+            }
+            setPadding(dp(8),dp(2),dp(8),dp(2))
+        }
+        val previewCol=LinearLayout(context).apply { orientation=LinearLayout.VERTICAL }
+        val previewLabel=TextView(context).apply {
+            textSize=15f; maxLines=1
+            ellipsize=android.text.TextUtils.TruncateAt.END
+            typeface=Typeface.create(Typeface.SANS_SERIF,Typeface.BOLD)
+        }
+        val subtitle=TextView(context).apply {
+            text="تعديل الاسم ولون النص"; textSize=10.5f; setTextColor(0xff9a9aa3.toInt())
+            maxLines=1
+        }
+        previewCol.addView(previewLabel,LinearLayout.LayoutParams(-1,LayoutParams.WRAP_CONTENT))
+        previewCol.addView(subtitle,LinearLayout.LayoutParams(-1,LayoutParams.WRAP_CONTENT))
+        previewBadge.addView(previewCol,LayoutParams(-1,LayoutParams.WRAP_CONTENT))
+        header.addView(previewBadge,LinearLayout.LayoutParams(0,LayoutParams.WRAP_CONTENT,1f).apply {
+            leftMargin=dp(6); rightMargin=dp(4)
+        })
+        box.addView(header)
+
+        val input=EditText(context).apply {
+            setText(latest.customTitle)
+            setSelection(text.length)
+            hint=defaultTitle
+            textSize=14f; setSingleLine()
+            setHintTextColor(0xff7d7d86.toInt())
+            setPadding(dp(12),0,dp(12),0)
+            tag="folderNameInput"
+            background=android.graphics.drawable.GradientDrawable().apply {
+                cornerRadius=dp(14).toFloat()
+                setColor(0x1affffff)
+                setStroke(dp(1),0x2effffff)
+            }
+        }
+        box.addView(input,LinearLayout.LayoutParams(-1,dp(42)).apply { topMargin=dp(4); bottomMargin=dp(10) })
+
+        box.addView(TextView(context).apply {
+            text="لون نص اسم المجلد"; textSize=11f; setTextColor(0xffaeaeb6.toInt())
+            setPadding(dp(4),0,dp(4),0)
+        },LinearLayout.LayoutParams(-1,LayoutParams.WRAP_CONTENT).apply { bottomMargin=dp(6) })
+
+        // First swatch (0) restores default adaptive white/ink; next 11 are curated text colors.
+        val swatches=listOf(
+            0 to Color.WHITE,
+            0xffd8dee9.toInt() to 0xffd8dee9.toInt(),
+            0xffffd166.toInt() to 0xffffd166.toInt(),
+            0xffff9f43.toInt() to 0xffff9f43.toInt(),
+            0xffff6b6b.toInt() to 0xffff6b6b.toInt(),
+            0xffff85b3.toInt() to 0xffff85b3.toInt(),
+            0xffb794f4.toInt() to 0xffb794f4.toInt(),
+            0xff63b3ed.toInt() to 0xff63b3ed.toInt(),
+            0xff4fd1c5.toInt() to 0xff4fd1c5.toInt(),
+            0xff68d391.toInt() to 0xff68d391.toInt(),
+            0xffd9f99d.toInt() to 0xffd9f99d.toInt(),
+            0xff181c24.toInt() to 0xff181c24.toInt()
+        )
+        val swatchViews=mutableListOf<Pair<Int,View>>()
+
+        fun refreshPreview(animated: Boolean) {
+            val activeColor=if(selectedColor!=0) selectedColor else Color.WHITE
+            val textNow=input.text?.toString()?.trim().orEmpty().ifEmpty { defaultTitle }
+            val lum=0.2126f*Color.red(activeColor)+0.7152f*Color.green(activeColor)+0.0722f*Color.blue(activeColor)
+            val isDarkText=lum<72f
+            previewLabel.text=textNow
+            previewLabel.setTextColor(activeColor)
+            previewLabel.setShadowLayer(if(isDarkText) 0f else 2.5f*d,0f,d*0.6f,titleShadowColor(activeColor))
+            (previewBadge.background as? android.graphics.drawable.GradientDrawable)?.setColor(
+                if(isDarkText) 0xd9e5e7eb.toInt() else 0x00000000
+            )
+            subtitle.setTextColor(if(isDarkText) 0xff475569.toInt() else 0xff9a9aa3.toInt())
+            input.setTextColor(activeColor)
+            (input.background as? android.graphics.drawable.GradientDrawable)?.apply {
+                setColor(if(isDarkText) 0xe6e5e7eb.toInt() else 0x1affffff)
+                setStroke(dp(1),if(selectedColor!=0) (selectedColor and 0x00ffffff) or 0x66000000 else 0x2effffff)
+            }
+            swatchViews.forEach { (stored, view) ->
+                val chosen=stored==selectedColor
+                val display=swatches.first { it.first==stored }.second
+                (view.background as? android.graphics.drawable.GradientDrawable)?.apply {
+                    setColor(display)
+                    val ringColor=if(display==Color.WHITE || display==0xffd9f99d.toInt()) 0xff38bdf8.toInt() else Color.WHITE
+                    setStroke(if(chosen) dp(2) else dp(1), if(chosen) ringColor else 0x44ffffff)
+                }
+                view.isSelected=chosen
+                val targetScale=if(chosen) 1.18f else 1f
+                if(animated) {
+                    view.animate().scaleX(targetScale).scaleY(targetScale).setDuration(200L)
+                        .setInterpolator(OvershootInterpolator(2.15f)).start()
+                } else {
+                    view.scaleX=targetScale; view.scaleY=targetScale
+                }
+            }
+        }
+
+        val palette=LinearLayout(context).apply {
+            orientation=LinearLayout.VERTICAL
+            clipChildren=false; clipToPadding=false
+            background=android.graphics.drawable.GradientDrawable().apply {
+                cornerRadius=dp(14).toFloat()
+                setColor(0x10ffffff)
+            }
+            setPadding(dp(4),dp(7),dp(4),dp(7))
+        }
+        swatches.chunked(6).forEachIndexed { rowIdx, rowItems ->
+            val row=LinearLayout(context).apply {
+                orientation=LinearLayout.HORIZONTAL; gravity=Gravity.CENTER
+                clipChildren=false; clipToPadding=false
+            }
+            rowItems.forEach { (stored, display) ->
+                val dot=View(context).apply {
+                    tag="colorSwatch:$stored"
+                    isClickable=true; isFocusable=true
+                    background=android.graphics.drawable.GradientDrawable().apply {
+                        shape=android.graphics.drawable.GradientDrawable.OVAL
+                        setColor(display)
+                        setStroke(dp(1),0x44ffffff)
+                    }
+                    setOnClickListener {
+                        selectedColor=stored
+                        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        refreshPreview(animated=true)
+                    }
+                }
+                swatchViews.add(stored to dot)
+                row.addView(dot,LinearLayout.LayoutParams(dp(27),dp(27)).apply {
+                    leftMargin=dp(4); rightMargin=dp(4); topMargin=dp(3); bottomMargin=dp(3)
+                })
+            }
+            palette.addView(row,LinearLayout.LayoutParams(-1,LayoutParams.WRAP_CONTENT).apply {
+                if(rowIdx>0) topMargin=dp(4)
+            })
+        }
+        box.addView(palette,LinearLayout.LayoutParams(-1,LayoutParams.WRAP_CONTENT).apply { bottomMargin=dp(10) })
+
+        input.addTextChangedListener(object: TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) { refreshPreview(animated=false) }
+            override fun afterTextChanged(s: Editable?) {}
+        })
+        refreshPreview(animated=false)
+
+        val btnRow=LinearLayout(context).apply { orientation=LinearLayout.HORIZONTAL; gravity=Gravity.CENTER_VERTICAL }
+        val savePill=TextView(context).apply {
+            text="حفظ"; textSize=13f; gravity=Gravity.CENTER; setTextColor(0xffffffff.toInt())
+            typeface=Typeface.create(Typeface.SANS_SERIF,Typeface.BOLD)
+            isClickable=true; isFocusable=true
+            background=android.graphics.drawable.GradientDrawable().apply {
+                cornerRadius=dp(14).toFloat()
+                setColor(0x2effffff)
+                setStroke(dp(1),0x3dffffff)
+            }
+            setOnClickListener {
+                performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                val current=liveItem(latest)
+                val idx=controller.layout.items.indexOfFirst { it.id==current.id }
+                if(idx>=0) {
+                    val updated=current.copy(
+                        customTitle=input.text?.toString()?.trim().orEmpty(),
+                        titleColor=selectedColor
+                    )
+                    controller.layout.items[idx]=updated
+                    workspaceItems().firstOrNull { it.tag==updated.id }?.let { v ->
+                        if(v is ViewGroup) updateFolderTileInPlace(v,updated)
+                    }
+                    lastLayout=controller.layout.items.map { it.copy() }
+                    controller.persist()
+                }
+                onSaved()
+            }
+        }
+        val cancelPill=TextView(context).apply {
+            text="إلغاء"; textSize=13f; gravity=Gravity.CENTER; setTextColor(0xffd1d1d6.toInt())
+            typeface=Typeface.create(Typeface.SANS_SERIF,Typeface.NORMAL)
+            isClickable=true; isFocusable=true
+            background=android.graphics.drawable.GradientDrawable().apply {
+                cornerRadius=dp(14).toFloat()
+                setColor(0x14ffffff)
+            }
+            setOnClickListener {
+                performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                if(showBack) onBack() else { hideSoftKeyboard(box); closeGlassSheet(true) }
+            }
+        }
+        btnRow.addView(savePill,LinearLayout.LayoutParams(0,dp(40),1.15f).apply { rightMargin=dp(6) })
+        btnRow.addView(cancelPill,LinearLayout.LayoutParams(0,dp(40),0.85f))
+        box.addView(btnRow,LinearLayout.LayoutParams(-1,dp(40)))
+        return box
     }
     /** One menu row: the same dark glyph tile for every action plus a clear label. */
     private fun menuRow(label:String, action:()->Unit): View {
@@ -962,6 +1375,24 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
     }
     private fun springFor(view:View, property:FloatPropertyCompat<View>, stiffness:Float, damping:Float):SpringAnimation =
         SpringAnimation(view,property).setSpring(SpringForce().apply { this.stiffness=stiffness; this.dampingRatio=damping })
+    private fun computeMenuPos(pw:Int, ph:Int, anchor:View, imeBottom:Int=0): Triple<Float,Float,Float> {
+        val anchorLoc=IntArray(2); val homeLoc=IntArray(2)
+        anchor.getLocationInWindow(anchorLoc); getLocationInWindow(homeLoc)
+        val ax=anchorLoc[0]-homeLoc[0]+anchor.width/2f
+        val ay=anchorLoc[1]-homeLoc[1]
+        val margin=dp(10).toFloat()
+        val safeBottom=maxOf(bottomSafe,imeBottom)
+        val desiredX=(ax-pw/2f).coerceIn(margin,(width-pw-margin).coerceAtLeast(margin))
+        val below=(ay+anchor.height+dp(8)).toFloat()
+        val above=(ay-ph-dp(8)).toFloat()
+        val y=when {
+            below+ph<=height-safeBottom-margin -> below
+            above>=topSafe+margin -> above
+            else -> (height-safeBottom-ph-margin).coerceAtLeast(topSafe+margin)
+        }
+        val pivotY=if(y>ay) 0f else ph.toFloat()
+        return Triple(desiredX,y,pivotY)
+    }
     private fun positionMenu(panel:View,anchor:View) {
         panel.measure(
             View.MeasureSpec.makeMeasureSpec(dp(252),View.MeasureSpec.EXACTLY),
@@ -970,22 +1401,10 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         val parent=panel.parent as? ViewGroup ?: return
         val pw=panel.measuredWidth
         val ph=panel.measuredHeight
-        val anchorLoc=IntArray(2); val homeLoc=IntArray(2)
-        anchor.getLocationInWindow(anchorLoc); getLocationInWindow(homeLoc)
-        val ax=anchorLoc[0]-homeLoc[0]+anchor.width/2f
-        val ay=anchorLoc[1]-homeLoc[1]
-        val margin=dp(10).toFloat()
-        val desiredX=(ax-pw/2f).coerceIn(margin,(width-pw-margin).coerceAtLeast(margin))
-        val below=(ay+anchor.height+dp(8)).toFloat()
-        val above=(ay-ph-dp(8)).toFloat()
-        val y=when {
-            below+ph<=height-bottomSafe-margin -> below
-            above>=topSafe+margin -> above
-            else -> (height-bottomSafe-ph-margin).coerceAtLeast(topSafe+margin)
-        }
+        val (desiredX,y,pivotY)=computeMenuPos(pw,ph,anchor,0)
         panel.translationX=desiredX
         panel.translationY=y
-        panel.pivotX=pw/2f; panel.pivotY=if(y>ay) 0f else ph.toFloat()
+        panel.pivotX=pw/2f; panel.pivotY=pivotY
         parent.invalidate()
     }
     private fun showHomeMenu() {
@@ -1092,8 +1511,10 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             }
             return
         }
+        cancelMenuSprings()
         glassOverlay=null; overlay.animate().cancel()
         val tag=overlay.tag as? String
+        if(tag=="menuSpring") hideSoftKeyboard(overlay)
         if(tag?.startsWith("folder:")==true && folderWindow?.overlay!==overlay) setWorkspaceBlurred(false)
         if(!animated) {
             folderDrag=null
@@ -1277,163 +1698,9 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         row.setOnClickListener { onClick() }
         return row
     }
-    /** Edit ONLY the folder's display name and the name text color (preserves all folder apps). */
+    /** Edit ONLY the folder's display name and text color inside the same anchored menu panel. */
     private fun showFolderNameEditor(folder: HomeItem) {
-        val latest=liveItem(folder)
-        val keys=latest.target.split('\n').filter { it.isNotBlank() }
-        val defaultTitle=folderTitle(latest.copy(customTitle=""),keys)
-        val body=openGlassSheet("تعديل المجلد")
-        var selectedColor=latest.titleColor
-
-        val previewCard=FrameLayout(context).apply {
-            background=android.graphics.drawable.GradientDrawable().apply {
-                cornerRadius=dp(20).toFloat()
-                setColor(0x28ffffff)
-                setStroke(dp(1),0x38ffffff)
-            }
-            setPadding(dp(16),dp(14),dp(16),dp(14))
-        }
-        val previewLabel=TextView(context).apply {
-            textSize=26f; gravity=Gravity.CENTER; maxLines=1
-            ellipsize=android.text.TextUtils.TruncateAt.END
-            typeface=Typeface.create("sans-serif-light",Typeface.NORMAL)
-        }
-        previewCard.addView(previewLabel,LayoutParams(-1,LayoutParams.WRAP_CONTENT,Gravity.CENTER))
-        body.addView(previewCard,LinearLayout.LayoutParams(-1,dp(68)).apply { bottomMargin=dp(14) })
-
-        body.addView(glassText("اسم المجلد",13f).apply {
-            setTextColor(0xd9ffffff.toInt())
-        },LinearLayout.LayoutParams(-1,dp(24)).apply { bottomMargin=dp(4) })
-
-        val input=EditText(context).apply {
-            setText(latest.customTitle)
-            setSelection(text.length)
-            hint=defaultTitle
-            textSize=16f; setSingleLine()
-            setHintTextColor(0x99cbd5e1.toInt())
-            setPadding(dp(16),0,dp(16),0)
-            tag="folderNameInput"
-            background=android.graphics.drawable.GradientDrawable().apply {
-                cornerRadius=dp(22).toFloat()
-                setColor(0x360d1118)
-                setStroke(dp(1),0x42ffffff)
-            }
-        }
-        body.addView(input,LinearLayout.LayoutParams(-1,dp(52)).apply { bottomMargin=dp(16) })
-
-        body.addView(glassText("لون نص اسم المجلد",13f).apply {
-            setTextColor(0xd9ffffff.toInt())
-        },LinearLayout.LayoutParams(-1,dp(24)).apply { bottomMargin=dp(8) })
-
-        // First swatch (0) resets to default white/ink; remaining 11 are curated custom colors.
-        val swatches=listOf(
-            0 to Color.WHITE,
-            0xffd8dee9.toInt() to 0xffd8dee9.toInt(),
-            0xffffd166.toInt() to 0xffffd166.toInt(),
-            0xffff9f43.toInt() to 0xffff9f43.toInt(),
-            0xffff6b6b.toInt() to 0xffff6b6b.toInt(),
-            0xffff85b3.toInt() to 0xffff85b3.toInt(),
-            0xffb794f4.toInt() to 0xffb794f4.toInt(),
-            0xff63b3ed.toInt() to 0xff63b3ed.toInt(),
-            0xff4fd1c5.toInt() to 0xff4fd1c5.toInt(),
-            0xff68d391.toInt() to 0xff68d391.toInt(),
-            0xffd9f99d.toInt() to 0xffd9f99d.toInt(),
-            0xff181c24.toInt() to 0xff181c24.toInt()
-        )
-        val swatchViews=mutableListOf<Pair<Int,View>>()
-
-        fun refreshPreview() {
-            val activeColor=if(selectedColor!=0) selectedColor else Color.WHITE
-            val textNow=input.text?.toString()?.trim().orEmpty().ifEmpty { defaultTitle }
-            previewLabel.text=textNow
-            previewLabel.setTextColor(activeColor)
-            previewLabel.setShadowLayer(4f*d,0f,d,titleShadowColor(activeColor))
-            // Keep input background contrasting gently when dark text is selected.
-            val lum=0.2126f*Color.red(activeColor)+0.7152f*Color.green(activeColor)+0.0722f*Color.blue(activeColor)
-            val isDarkText=lum<72f
-            input.setTextColor(activeColor)
-            (input.background as? android.graphics.drawable.GradientDrawable)?.setColor(
-                if(isDarkText) 0xd9f1f5f9.toInt() else 0x360d1118
-            )
-            (previewCard.background as? android.graphics.drawable.GradientDrawable)?.setColor(
-                if(isDarkText) 0xcce2e8f0.toInt() else 0x28ffffff
-            )
-            swatchViews.forEach { (stored, view) ->
-                val chosen=stored==selectedColor
-                val display=swatches.first { it.first==stored }.second
-                (view.background as? android.graphics.drawable.GradientDrawable)?.apply {
-                    setColor(display)
-                    val ringColor=if(display==Color.WHITE || display==0xffd9f99d.toInt()) 0xff38bdf8.toInt() else Color.WHITE
-                    setStroke(if(chosen) dp(3) else dp(1), if(chosen) ringColor else 0x55ffffff)
-                }
-                view.isSelected=chosen
-                val targetScale=if(chosen) 1.16f else 1f
-                view.animate().scaleX(targetScale).scaleY(targetScale).setDuration(200L)
-                    .setInterpolator(OvershootInterpolator(2.0f)).start()
-            }
-        }
-
-        val paletteRows=LinearLayout(context).apply { orientation=LinearLayout.VERTICAL }
-        swatches.chunked(6).forEachIndexed { rowIdx, rowItems ->
-            val row=LinearLayout(context).apply {
-                orientation=LinearLayout.HORIZONTAL; gravity=Gravity.CENTER
-                clipChildren=false; clipToPadding=false
-            }
-            rowItems.forEach { (stored, display) ->
-                val dot=View(context).apply {
-                    tag="colorSwatch:$stored"
-                    isClickable=true
-                    background=android.graphics.drawable.GradientDrawable().apply {
-                        shape=android.graphics.drawable.GradientDrawable.OVAL
-                        setColor(display)
-                        setStroke(dp(1),0x55ffffff)
-                    }
-                    setOnClickListener {
-                        selectedColor=stored
-                        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                        refreshPreview()
-                    }
-                }
-                swatchViews.add(stored to dot)
-                row.addView(dot,LinearLayout.LayoutParams(dp(38),dp(38)).apply {
-                    leftMargin=dp(7); rightMargin=dp(7); topMargin=dp(6); bottomMargin=dp(6)
-                })
-            }
-            paletteRows.addView(row,LinearLayout.LayoutParams(-1,LayoutParams.WRAP_CONTENT).apply {
-                if(rowIdx>0) topMargin=dp(4)
-            })
-        }
-        paletteRows.clipChildren=false; paletteRows.clipToPadding=false
-        body.addView(paletteRows,LinearLayout.LayoutParams(-1,LayoutParams.WRAP_CONTENT).apply { bottomMargin=dp(18) })
-
-        input.addTextChangedListener(object: TextWatcher {
-            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
-            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) { refreshPreview() }
-            override fun afterTextChanged(s: Editable?) {}
-        })
-        refreshPreview()
-
-        val saveBtn=glassAction("حفظ") {
-            val current=liveItem(latest)
-            val idx=controller.layout.items.indexOfFirst { it.id==current.id }
-            if(idx>=0) {
-                val updated=current.copy(
-                    customTitle=input.text?.toString()?.trim().orEmpty(),
-                    titleColor=selectedColor
-                )
-                controller.layout.items[idx]=updated
-                workspaceItems().firstOrNull { it.tag==updated.id }?.let { v ->
-                    if(v is ViewGroup) updateFolderTileInPlace(v,updated)
-                }
-                lastLayout=controller.layout.items.map { it.copy() }
-                controller.persist()
-            }
-            closeGlassSheet(true)
-            notify("تم حفظ اسم ولون المجلد")
-        }
-        body.addView(saveBtn,LinearLayout.LayoutParams(-1,dp(54)).apply { topMargin=dp(4) })
-        body.addView(glassAction("إلغاء") { closeGlassSheet(true) }.apply { alpha=0.82f },
-            LinearLayout.LayoutParams(-1,dp(48)).apply { topMargin=dp(8) })
+        openAnchoredItemMenu(folder,startInFolderEditor=true)
     }
     private fun showFolderPicker(folder:HomeItem?=null,initial:String?=null) {
         val apps=controller.apps
@@ -1902,6 +2169,9 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         if(item.kind!="folder") return null
         return object:FolderDragCallbacks {
             override fun onStart():Boolean {
+                // Strictly separate opening a folder from moving/editing it or active overlays.
+                if(!active || editing || dragId!=null || dragSession!=null || resizeSession!=null || glassOverlay!=null || pager.isMoving) return false
+                if(wasJustDragged(item.id)) return false
                 if(folderDrag!=null) return true
                 val window=buildFolderWindow(liveItem(item)) ?: return false
                 // Half a screen of travel opens the window: slow and tactile under the finger.
@@ -2477,50 +2747,94 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             }
         }
     }
-    /** Elastic spring landing when releasing a moved app icon, folder, or widget into its new cell. */
-    private fun animateDroppedItemLanding(itemId:String, dropPoint:Pair<Float,Float>?, grabOffset:Pair<Float,Float>?) {
-        if(!active) return
-        val view=workspaceItems().firstOrNull { it.tag==itemId } ?: return
-        if(view.width<=0 || view.height<=0) return
+    /**
+     * Liquid-glass drop settle matching the app's lock-screen / folder / reflow motion language:
+     * zero 1-frame flash and zero rewind teleport — fades seamlessly from the ghost's exact live
+     * opacity right inside its target cell with a soft, damped anisotropic spring breath and a
+     * subtle clamped directional inertia nudge.
+     */
+    private fun animateDroppedItemLanding(
+        view: View,
+        itemId: String,
+        fromAlpha: Float,
+        moved: Boolean,
+        residualTx: Float,
+        residualTy: Float,
+        dropPoint: Pair<Float,Float>?,
+        grabOffset: Pair<Float,Float>?
+    ) {
+        if(!active) { restoreItemVisibility(view); return }
+        if(view.width<=0 || view.height<=0) { restoreItemVisibility(view); return }
         val isWidget=controller.layout.items.firstOrNull { it.id==itemId }?.kind !in listOf("app","folder")
         cancelDropSprings()
         view.animate().cancel()
-        var dx=0f; var dy=0f
-        if(dropPoint!=null) {
+        view.translationX=0f; view.translationY=0f
+        view.scaleX=1f; view.scaleY=1f
+        // Combine any tiny live drag-ghost glide with a soft directional bias toward release,
+        // tightly capped so the item settles organically INSIDE its cell instead of snapping back.
+        val maxNudge=if(isWidget) dp(7).toFloat() else dp(11).toFloat()
+        var nudgeX=residualTx.coerceIn(-maxNudge,maxNudge)
+        var nudgeY=residualTy.coerceIn(-maxNudge,maxNudge)
+        if(moved && dropPoint!=null && kotlin.math.abs(nudgeX)<0.5f && kotlin.math.abs(nudgeY)<0.5f) {
             val vLoc=IntArray(2); val hLoc=IntArray(2)
             view.getLocationInWindow(vLoc); getLocationInWindow(hLoc)
-            val restX=(vLoc[0]-hLoc[0])-view.translationX
-            val restY=(vLoc[1]-hLoc[1])-view.translationY
+            val restCx=(vLoc[0]-hLoc[0])+view.width*0.5f
+            val restCy=(vLoc[1]-hLoc[1])+view.height*0.5f
             val gx=grabOffset?.first ?: (view.width*0.5f)
             val gy=grabOffset?.second ?: (view.height*0.5f)
-            val maxX=width.toFloat().coerceAtLeast(dp(360).toFloat())
-            val maxY=height.toFloat().coerceAtLeast(dp(640).toFloat())
-            dx=((dropPoint.first-gx)-restX).coerceIn(-maxX,maxX)
-            dy=((dropPoint.second-gy)-restY).coerceIn(-maxY,maxY)
+            val releaseCx=dropPoint.first+(view.width*0.5f-gx)
+            val releaseCy=dropPoint.second+(view.height*0.5f-gy)
+            nudgeX=((releaseCx-restCx)*0.16f).coerceIn(-maxNudge,maxNudge)
+            nudgeY=((releaseCy-restCy)*0.16f).coerceIn(-maxNudge,maxNudge)
         }
-        val liftScale=if(isWidget) 1.035f else 1.08f
-        view.alpha=1f
-        view.translationX=dx; view.translationY=dy
-        view.scaleX=liftScale; view.scaleY=liftScale
-        view.translationZ=dp(12).toFloat()
-        fun track(spring:SpringAnimation, clearZ:Boolean=false) {
+        val baseScale=when {
+            !moved -> if(isWidget) 0.965f else 0.94f
+            isWidget -> 0.935f
+            else -> 0.875f
+        }
+        // Subtle anisotropic squash along movement axis (same vocabulary as HomeReflowMotion).
+        val mag=kotlin.math.hypot(nudgeX.toDouble(),nudgeY.toDouble()).toFloat()
+        val bias=if(mag>1f && moved) ((mag/maxNudge).coerceIn(0f,1f)*(if(isWidget) 0.018f else 0.036f)) else 0f
+        val ax=if(mag>1f) kotlin.math.abs(nudgeX)/mag else 0f
+        val ay=if(mag>1f) kotlin.math.abs(nudgeY)/mag else 0f
+        val startSx=(baseScale+bias*(ax-ay)).coerceIn(0.82f,1.03f)
+        val startSy=(baseScale+bias*(ay-ax)).coerceIn(0.82f,1.03f)
+
+        val editView=view as? HomeEditItemView
+        val target: View = editView?.prepareDropSettleBody(startSx,startSy,nudgeX,nudgeY) ?: view.apply {
+            scaleX=startSx; scaleY=startSy; translationX=nudgeX; translationY=nudgeY
+        }
+        // Seamless opacity blend directly from the live drag ghost's alpha (no 1-frame snap to 1.0).
+        val startAlpha=fromAlpha.coerceIn(0.32f,1f)
+        view.alpha=startAlpha
+        view.translationZ=if(moved) dp(4).toFloat() else 0f
+        if(startAlpha<0.99f) {
+            view.animate().alpha(1f).setDuration(if(moved) 175L else 120L)
+                .setInterpolator(android.view.animation.DecelerateInterpolator(1.65f))
+                .withEndAction { view.alpha=1f }.start()
+        }
+        fun track(spring:SpringAnimation, goal:Float, clearZ:Boolean=false) {
             activeDropSprings.add(spring)
+            spring.addUpdateListener { _, _, _ -> editView?.notifyBodyOverflow() }
             spring.addEndListener { _, _, _, _ ->
                 activeDropSprings.remove(spring)
+                editView?.notifyBodyOverflow()
                 if(clearZ && activeDropSprings.isEmpty()) view.translationZ=0f
             }
-            spring.animateToFinalPosition(if(clearZ) 1f else 0f)
+            spring.animateToFinalPosition(goal)
         }
-        val moveStiff=if(isWidget) 340f else 390f
+        val moveStiff=if(isWidget) 320f else 350f
         val moveDamp=if(isWidget) 0.78f else 0.72f
-        val scaleStiff=if(isWidget) 410f else 450f
-        val scaleDamp=if(isWidget) 0.68f else 0.62f
-        if(kotlin.math.abs(dx)>0.5f) track(springFor(view,DynamicAnimation.TRANSLATION_X,moveStiff,moveDamp))
-        else view.translationX=0f
-        if(kotlin.math.abs(dy)>0.5f) track(springFor(view,DynamicAnimation.TRANSLATION_Y,moveStiff,moveDamp))
-        else view.translationY=0f
-        track(springFor(view,DynamicAnimation.SCALE_X,scaleStiff,scaleDamp),clearZ=true)
-        track(springFor(view,DynamicAnimation.SCALE_Y,scaleStiff,scaleDamp),clearZ=true)
+        val sxStiff=if(isWidget) 350f else 380f
+        val syStiff=if(isWidget) 330f else 355f
+        val scaleDamp=if(isWidget) 0.68f else 0.60f
+        if(kotlin.math.abs(nudgeX)>0.4f) track(springFor(target,DynamicAnimation.TRANSLATION_X,moveStiff,moveDamp),0f)
+        else target.translationX=0f
+        if(kotlin.math.abs(nudgeY)>0.4f) track(springFor(target,DynamicAnimation.TRANSLATION_Y,moveStiff,moveDamp),0f)
+        else target.translationY=0f
+        track(springFor(target,DynamicAnimation.SCALE_X,sxStiff,scaleDamp),1f,clearZ=true)
+        track(springFor(target,DynamicAnimation.SCALE_Y,syStiff,scaleDamp),1f,clearZ=true)
+        if(moved) performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
     }
     private fun clearFolderHover(restore:Boolean) {
         removeCallbacks(folderHover); removeCallbacks(reorderHover); folderDwell.clear(); hoverCell=null
@@ -2605,19 +2919,33 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
     }
     private fun finishDrag(commit:Boolean) {
         val session=dragSession ?: return
+        val endedId=dragId
         val droppedId=if(commit) dragId else null
+        val moved=commit && dragMovedFromOrigin
         val folderId=if(commit) session.groupedFolderId else null
         val intoExisting=commit && session.groupedExisting
         val absorbedKey=if(commit) session.groupedAppKey else null
         val dropPt=lastDragPoint
         val grab=dragGrabOffset
+        val shouldSettleDrop=commit && active && folderId==null && droppedId!=null
+        val liveDropped=if(shouldSettleDrop) workspaceItems().firstOrNull { it.tag==droppedId } else null
+        val fromAlpha=liveDropped?.alpha ?: activeDragSourceAlpha()
+        val residualTx=liveDropped?.translationX ?: 0f
+        val residualTy=liveDropped?.translationY ?: 0f
         cancelDropSprings()
         dragGhostMotion.finish()
         clearFolderHover(false)
         if(!commit || !intoExisting) pendingAbsorbSlot=null
         if(!commit) applyEditLayout(session.baseline)
         dragGhostMotion.finish()
-        workspaceItems().forEach { restoreItemVisibility(it) }
+        workspaceItems().forEach { v ->
+            (v as? HomeEditItemView)?.cancelPullOpen()
+            if(!shouldSettleDrop || v.tag!=droppedId) restoreItemVisibility(v)
+        }
+        if(endedId!=null) {
+            lastDraggedItemId=endedId
+            lastDragEndedAtMs=android.os.SystemClock.uptimeMillis()
+        }
         dragId=null; dragSession=null; lastDragPoint=null; dragCommitted=false
         dragMovedFromOrigin=false; dragOriginSlot=null; dragGrabOffset=null
         queuedDrop=null; queuedDragEnd=null
@@ -2639,8 +2967,13 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                 setEditing(false)
                 controller.layout.items.firstOrNull { it.id==folderId }?.let { folder -> if(active) showFolder(folder) }
             }
-        } else if(commit && active && droppedId!=null) {
-            post { animateDroppedItemLanding(droppedId,dropPt,grab) }
+        } else if(shouldSettleDrop && droppedId!=null) {
+            // Start drop settle synchronously (frame 0) so the ghost NEVER flashes to alpha=1.0
+            // or teleports backward on the frame after release.
+            val targetView=workspaceItems().firstOrNull { it.tag==droppedId }
+            if(targetView!=null) {
+                animateDroppedItemLanding(targetView,droppedId,fromAlpha,moved,residualTx,residualTy,dropPt,grab)
+            }
         }
     }
     private fun handleDrag(event: DragEvent): Boolean {

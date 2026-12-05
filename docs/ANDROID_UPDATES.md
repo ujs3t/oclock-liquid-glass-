@@ -424,6 +424,21 @@ It is replaced by a single sampled scene.
   ordering, symmetry, preview always below the settle). Node source contracts:
   38/38. Kotlin unit tests, lint and APK build remain CI-verified.
 
+## 1.6.9 — seamless X-free folder refraction, cohesive zero-flash drop settle, in-place anchored folder-editor menu morph & folder open/move gesture isolation
+
+Addresses four on-device polish reports from `v1.6.8` (including `Screenshot_٢٠٢٦١٢٠٥-٢٢٢٨٥٤.png`):
+
+- **Eliminated diagonal `X` refraction boundary inside open folders (`LauncherGlassViews.kt`).**
+  - Root cause: `FOLDER_GLASS_AGSL` applied `- n * (2.6 * dens * smoothstep(0.0, 8.0 * dens, depthPx))` across the entire flat interior, where the rounded-rectangle analytical SDF normal `n` jumps discontinuously by `90°` along the two interior skeleton diagonals (`|x| - bEff.x == |y| - bEff.y`), creating a visible `X` crease across blurred wallpaper.
+  - Clamped `uBezel = min(11.5 * dens, max(2.0 * dens, r * 0.88))` strictly inside corner radius `r`, added a smooth `C²` `bezelTaper` rolloff, removed the discontinuous interior `-n * 2.6 * dens` offset completely in favor of a `C^∞` continuous radial `lensSwell`, restricted chromatic prism to the curved outer bezel, and replaced the axial 5-tap `+` frost with an isotropic 8-tap rotated circular ring while keeping the razor-sharp `ShortcutCircleButton` thin white directional inner shadow (`fillOp = 18/255`, `clockInnerThick = 0.3`, `76°`).
+- **Cohesive zero-flash liquid-glass drop settle (`LauncherHomeView.kt`, `HomeEditItemView.kt`).**
+  - Replaced the `post`-delayed full-screen rewind animation with synchronous frame-0 `animateDroppedItemLanding()` + `HomeEditItemView.prepareDropSettleBody()`: fades seamlessly from the drag ghost's live opacity (`0.34 → 1.0` moved, `0.90 → 1.0` same slot) with no 1-frame snap to full opacity, keeps the wrapper anchored at its target cell, and settles the inner body with tightly clamped directional inertia (`≤ 11dp` icon/folder, `≤ 7dp` widget) and a gentle anisotropic `SpringAnimation` breath (`stiffness 380/355`, `damping 0.60`) matching `HomeReflowMotion` and lock-screen controls.
+- **In-place anchored menu morph for editing folder name & text color (`LauncherHomeView.kt`, `HomeMenuViews.kt`).**
+  - Removed the disconnected full-width glass sheet for `"تعديل المجلد"`; tapping `"تعديل المجلد"` now smoothly morphs the **same** dark elevated anchored `MenuDragPanel` (`tag = "menuSpring"`) in place via elastic height & `TRANSLATION_Y` `SpringAnimation` + subtle jelly breath + horizontal cross-slide/fade into a compact inline editor (`buildInlineFolderEditorBody`) with a matching hand-drawn `MenuGlyph.BACK` return button, live-colored title preview (with automatic contrast pill for dark text `#181c24`), sleek rounded `EditText`, 2×6 elastic color swatch circles, `"حفظ"` / `"إلغاء"` pills, and soft-keyboard (`IME`) inset shifting.
+- **Strict isolation between folder open and folder move gestures (`HomeEditItemView.kt`, `LauncherHomeView.kt`).**
+  - Fixed the `handlePullOpen` / `CheckForLongPress` collision: pulling a folder open now requires a brisk, deliberate vertical swipe (`abs(dy) > max(1.45 * slop, 14dp)`, `abs(dy) > 1.35 * abs(dx)`) **before** the long-press hold window (`58%` of `longPressTimeout`), immediately calls `cancelLongPress()` and clears `isPressed` once pulling starts, and cleans up pull state via `cancelPullOpen()` whenever edit mode begins.
+  - Added mutual-exclusion guards across `onLongClickListener`, `folderDragCallbacks.onStart()`, `setOnClickListener`, `showFolder()`, and `setEditing(true)`, plus a `180ms` post-drop cooldown (`wasJustDragged`) preventing phantom folder opens right after dropping a moved folder.
+
 ## 1.6.8 — flashlight/camera crystal folder glass, elastic drop landing, mini-icon absorb bloom, clean widget resize grip, `> 4 apps` folder fix + elastic swipe & name/color-only folder editor
 
 Addresses six on-device refinements requested after 1.6.7:

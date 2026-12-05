@@ -30,7 +30,11 @@ internal class HomeEditItemView(context: Context, private val editing: () -> Boo
     private val paint=Paint(Paint.ANTI_ALIAS_FLAG)
     private val rect=RectF()
     private val slop=ViewConfiguration.get(context).scaledTouchSlop
-    private var x0=0f; private var y0=0f; private var resizing=false; private var deleting=false; private var dragging=false; private var cancelled=false
+    private val longPressTimeoutMs=ViewConfiguration.getLongPressTimeout().toLong().coerceAtLeast(300L)
+    private var x0=0f; private var y0=0f; private var downTimeMs=0L
+    private var resizing=false; private var deleting=false; private var dragging=false; private var cancelled=false
+    /** True while this tile is actively driving a vertical pull-to-open folder gesture. */
+    val isPullingFolder: Boolean get() = pulling
     /** Exact local fingertip offset recorded on ACTION_DOWN so widget drags never jump toward the finger. */
     var lastDownX: Float = Float.NaN; private set
     var lastDownY: Float = Float.NaN; private set
@@ -38,6 +42,14 @@ internal class HomeEditItemView(context: Context, private val editing: () -> Boo
     private var resizeBlockedVisual=false
     private var resizeCaption=""
     private var pullVelocity: VelocityTracker?=null
+    /** Cancel any active/pending folder pull-open gesture so drag-move never collides with opening. */
+    fun cancelPullOpen() {
+        val wasPulling=pulling
+        pulling=false
+        pullVelocity?.recycle(); pullVelocity=null
+        if(wasPulling) parent?.requestDisallowInterceptTouchEvent(false)
+        resetBodyMotion()
+    }
     /** Called by the grid preview with the elastic size, e.g. "2 × 2". */
     fun setResizeCaption(value:String) {
         if(resizeCaption==value) return
@@ -101,6 +113,20 @@ internal class HomeEditItemView(context: Context, private val editing: () -> Boo
                 }.start()
         }
     }
+    /** Prepare the inner body at frame-0 for a soft liquid-glass drop cushion (no 1-frame flash). */
+    fun prepareDropSettleBody(startScaleX: Float, startScaleY: Float, nudgeX: Float, nudgeY: Float): View? {
+        val tile=body() ?: return null
+        tile.animate().setUpdateListener(null).cancel()
+        if(tile.width>0 && tile.height>0) {
+            tile.pivotX=tile.width*0.5f; tile.pivotY=tile.height*0.5f
+        }
+        tile.scaleX=startScaleX; tile.scaleY=startScaleY
+        tile.translationX=nudgeX; tile.translationY=nudgeY
+        invalidateOverflow()
+        return tile
+    }
+    /** Invalidate both this wrapper and its parent so elastic unclipped overshoots never smear. */
+    fun notifyBodyOverflow() = invalidateOverflow()
     /** Elastic liquid-glass hover bloom when dragging an app over a folder or grouping candidate. */
     fun setDropTargetExpanded(expanded: Boolean) {
         withCenteredBody { tile ->
@@ -158,38 +184,49 @@ internal class HomeEditItemView(context: Context, private val editing: () -> Boo
         val callback=dragOpen ?: return false
         when(event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                x0=event.rawX; y0=event.rawY; pulling=false
+                x0=event.rawX; y0=event.rawY; downTimeMs=event.eventTime; pulling=false
                 pullVelocity?.recycle(); pullVelocity=VelocityTracker.obtain()
                 addRawVelocity(event)
                 // Tactile press feedback: the folder tile visibly squishes under
                 // the finger like liquid glass before the window emerges.
                 body()?.let {
                     it.animate().cancel()
-                    it.animate().scaleX(.87f).scaleY(.87f).translationY(1.5f*d)
+                    it.animate().scaleX(.89f).scaleY(.89f).translationY(1.2f*d)
                         .setDuration(110L).setInterpolator(DecelerateInterpolator(1.6f)).start()
                 }
             }
             MotionEvent.ACTION_MOVE -> {
                 addRawVelocity(event)
                 val dx=event.rawX-x0; val dy=event.rawY-y0
+                val heldMs=(event.eventTime-downTimeMs).coerceAtLeast(0L)
+                val pullWindowMs=(longPressTimeoutMs*0.58f).toLong().coerceAtLeast(180L)
+                val pullThreshold=maxOf(slop*1.45f,14f*d)
                 if(!pulling) {
-                    // Micro rubber follow under the fingertip while deciding tap vs pull.
-                    body()?.let {
-                        val clamp=6f*d
-                        it.translationX=(dx*.16f).coerceIn(-clamp,clamp)
-                        it.translationY=(dy*.16f+1.5f*d).coerceIn(-clamp,clamp)
-                    }
-                }
-                if(!pulling && abs(dy)>slop && abs(dy)>abs(dx)*.85f) {
-                    if(callback.onStart()) {
-                        pulling=true
+                    // Micro rubber follow under the fingertip while deciding tap vs pull vs long-press.
+                    if(heldMs<pullWindowMs) {
                         body()?.let {
-                            it.animate().cancel()
-                            it.animate().scaleX(1f).scaleY(1f).translationX(0f).translationY(0f)
-                                .setDuration(120L).start()
+                            val clamp=5f*d
+                            it.translationX=(dx*.14f).coerceIn(-clamp,clamp)
+                            it.translationY=(dy*.14f+1.2f*d).coerceIn(-clamp,clamp)
                         }
-                        parent?.requestDisallowInterceptTouchEvent(true)
-                        performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    }
+                    // Require a deliberate, brisk vertical swipe BEFORE long-press hold commitment;
+                    // holding steady or nudging diagonally belongs strictly to long-press/move.
+                    if(heldMs<pullWindowMs && abs(dy)>pullThreshold && abs(dy)>abs(dx)*1.35f) {
+                        if(callback.onStart()) {
+                            pulling=true
+                            // Immediately cancel Android's pending CheckForLongPress so pausing
+                            // mid-pull can NEVER enter edit/drag mode over the opening folder.
+                            cancelLongPress()
+                            isPressed=false
+                            body()?.let {
+                                it.animate().cancel()
+                                it.animate().scaleX(1f).scaleY(1f).translationX(0f).translationY(0f)
+                                    .setDuration(120L).start()
+                            }
+                            parent?.requestDisallowInterceptTouchEvent(true)
+                            performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                        }
                     }
                 }
                 if(pulling) { callback.onProgress(dy); return true }
@@ -226,6 +263,8 @@ internal class HomeEditItemView(context: Context, private val editing: () -> Boo
             lastDownX=event.x; lastDownY=event.y
         }
         if(!editing()) return if(handlePullOpen(event)) true else super.onTouchEvent(event)
+        // If edit mode began while a folder touch/pull was in flight, discard pull state cleanly.
+        if(pulling || pullVelocity!=null) cancelPullOpen()
         when(event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 x0=event.rawX; y0=event.rawY; dragging=false; cancelled=false

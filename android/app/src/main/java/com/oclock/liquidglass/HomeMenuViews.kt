@@ -16,7 +16,7 @@ import kotlin.math.min
  * and a hand-drawn white glyph — no emoji, no per-action tint soup, so the list
  * reads as one surface instead of a grid of unrelated badges.
  */
-internal enum class MenuGlyph { FOLDER, PENCIL, TRASH, PAUSE, INFO, PLUS, SHIELD, RESIZE, CLOSE }
+internal enum class MenuGlyph { FOLDER, PENCIL, TRASH, PAUSE, INFO, PLUS, SHIELD, RESIZE, CLOSE, BACK }
 
 internal object MenuGlyphs {
     /** Glyph outline in a 24x24 design box, stroke-drawn with round joins. */
@@ -106,6 +106,11 @@ internal object MenuGlyphs {
                 p.moveTo(17.6f, 6.4f)
                 p.lineTo(6.4f, 17.6f)
             }
+            MenuGlyph.BACK -> {
+                p.moveTo(9.4f, 5.8f)
+                p.lineTo(15.6f, 12.0f)
+                p.lineTo(9.4f, 18.2f)
+            }
         }
         return p
     }
@@ -157,6 +162,7 @@ internal class MenuIconTile(context: Context, glyph: MenuGlyph) : View(context) 
  */
 internal class MenuDragPanel(context: Context) : FrameLayout(context) {
     var onDismiss: () -> Unit = {}
+    var allowDrag: Boolean = true
     private val slop = ViewConfiguration.get(context).scaledTouchSlop
     private var startY = 0f
     private var dragY = 0f
@@ -164,6 +170,7 @@ internal class MenuDragPanel(context: Context) : FrameLayout(context) {
     private var baseY = 0f
 
     override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
+        if (!allowDrag) { dragging = false; return false }
         when (ev.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 startY = ev.rawY; dragY = 0f; dragging = false; baseY = translationY
