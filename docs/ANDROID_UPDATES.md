@@ -424,6 +424,37 @@ It is replaced by a single sampled scene.
   ordering, symmetry, preview always below the settle). Node source contracts:
   38/38. Kotlin unit tests, lint and APK build remain CI-verified.
 
+## 1.6.1 — homemade optics bugs: stale glass, vanishing widget, finger-driven folder
+
+Four device-visible defects, all rooted in "the frame was recorded once":
+
+- **The glass kept showing another place.** `HomeGlassFrame` bakes the wallpaper
+  sample into its display list. Moving a folder, paging, springing the folder
+  window or resizing a widget moved an *ancestor*, which never re-records the
+  child, so the lens replayed the old screen area. The frame now tracks the
+  accumulated scale of its whole ancestor chain, samples in screen space
+  (`uniform float2 scl`, `origin + p * scl`) and re-records through a
+  `ViewTreeObserver.OnPreDrawListener` whenever its window rectangle or scale
+  changes. The API 26–32 fallback lens divides by the same node scale.
+- **A widget disappeared then reappeared while growing.** The card was presented
+  by scaling it while the content was counter-scaled by `1/s`, so the widget
+  shrank into its own top-left corner, and its hardware layer blanked whenever
+  the layer was reallocated. Both are gone: the card itself follows the finger.
+- **Resize felt capped and lifeless.** Headroom raised to 1.36× with a livelier
+  slightly under-damped follow (520/28 while dragging, 300/25 on release), so the
+  frame keeps a little momentum instead of stopping at the reserved cell.
+- **Folders open with the finger.** Pressing a folder and pulling upward drives
+  the same 0→1 presentation the tap spring uses: the window tracks the finger
+  1:1, resists past its resting place with a rubber band, then springs into
+  position or back. A plain tap still opens it exactly as before.
+- **Context menu**: every action now uses one drawn white glyph on the shared
+  dark matte tile with the inner white light (no emoji, no per-action tint
+  soup), and the panel itself follows the finger: it resists, springs back, or
+  leaves when pulled past a third of its height.
+
+Coverage: 39/39 node contracts (glass sampling/transform watch, no counter-scale,
+no hardware layer in the resize path, folder pull callbacks, drawn menu glyphs).
+
 ### 1.6.0 release run and in-place update contract
 
 The channel was refreshed from this branch with the **original** update key.
