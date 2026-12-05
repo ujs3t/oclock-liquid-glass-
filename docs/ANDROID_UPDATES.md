@@ -472,7 +472,9 @@ Addresses six on-device polish requests comparing 1.6.5 side by side with iOS 26
     adaptive lower-right resize `gripZone`, reset view transforms/pivot in `beginWidgetResize`,
     and added a `4dp` `resizeEngaged` deadzone before reserving new cells.
 
-- **Verification:** pending CI verification & release publication on `v1.4.0-debug`.
+- **Verification & published metadata (`v1.4.0-debug`, `Latest`):**
+  - PR #8 CI (`63c0bc1`): Run `47541999280` — green (`39/39` Node contract tests, all Kotlin unit tests including 5 new v1.6.6 tests, Android Lint, debug APK build).
+  - Published in-place via temporary legacy-signer PR #11 (`CLOSED`), Run `47542519154` (`run_number` `260`): `versionName` `1.6.6`, `versionCode` `1260` (up from `1252`), commit `65d3165f2165574e9bd1cc7719a26e9ae71741ab`, APK size `6,901,742` bytes (`sha256`: `6848beb6a19590a5814206eada18ecb8c4ce794655b20c4bf6d1f1cc0e63b2ad`), unchanged `signerSha256`: `35ec93335665eac40130730f9f7e24e68edc2e483dbea9ab2824b6c0a56a630a`. Temporary merge and workflow widening were reverted cleanly after verification.
 
 ## 1.6.5 — fixed iOS 26 3×3 folder, lightweight cached blur, borderless editing, flicker-free selection
 
