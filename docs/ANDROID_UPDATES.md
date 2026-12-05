@@ -468,6 +468,10 @@ Addresses six on-device refinements requested after 1.6.7:
     applied with adaptive shadow to closed tiles and open folder headers while preserving
     `tile.tag == item.target`.
 
+- **Verification & published metadata (`v1.4.0-debug`, `Latest`):**
+  - PR #8 CI (`f5b6826`): Run `47551072716` (`job 145770689344`) — green (`39/39` Node contract tests, all Kotlin unit tests including 5 new v1.6.8 tests, Android Lint, debug APK build).
+  - Published in-place via temporary legacy-signer PR #13 (`CLOSED`), Run `47551769352` (`run_number` `275`, `job 145772855882`): `versionName` `1.6.8`, `versionCode` `1275` (up from `1269`), commit `a844d0eeb5991716b97b4a98a57f96470364b6dc`, APK size `6,921,090` bytes (`sha256`: `4922db77cef40fe587b2cb62f0e53080d65d386920583d5c077e67ff8a58e983`), unchanged `signerSha256`: `35ec93335665eac40130730f9f7e24e68edc2e483dbea9ab2824b6c0a56a630a` (`OClock-Liquid-Glass-v1.4.0.apk` updated `2026-12-05T18:13:48Z`, `update.json` updated `2026-12-05T18:13:50Z`). Temporary merge and workflow widening were reverted cleanly after verification.
+
 ## 1.6.7 — rubbery drag-slot ghost spring, clearer medium folder blur, fading white inner shadow, unclipped folder bounce & shadowed folder icons
 
 Addresses five on-device visual & motion refinements observed in 1.6.6 screenshots:
