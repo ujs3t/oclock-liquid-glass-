@@ -439,6 +439,10 @@ Addresses four on-device polish reports from `v1.6.8` (including `Screenshot_٢�
   - Fixed the `handlePullOpen` / `CheckForLongPress` collision: pulling a folder open now requires a brisk, deliberate vertical swipe (`abs(dy) > max(1.45 * slop, 14dp)`, `abs(dy) > 1.35 * abs(dx)`) **before** the long-press hold window (`58%` of `longPressTimeout`), immediately calls `cancelLongPress()` and clears `isPressed` once pulling starts, and cleans up pull state via `cancelPullOpen()` whenever edit mode begins.
   - Added mutual-exclusion guards across `onLongClickListener`, `folderDragCallbacks.onStart()`, `setOnClickListener`, `showFolder()`, and `setEditing(true)`, plus a `180ms` post-drop cooldown (`wasJustDragged`) preventing phantom folder opens right after dropping a moved folder.
 
+- **Verification & published metadata (`v1.4.0-debug`, `Latest`):**
+  - PR #8 CI (`bbe7293`): Run `47560806924` (`job 145801390197`) — green (`39/39` Node contract tests, all Kotlin unit tests including 3 new v1.6.9 tests, Android Lint, debug APK build).
+  - Published in-place via temporary legacy-signer PR #14 (`CLOSED`), Run `47561285497` (`run_number` `282`, `job 145804432507`, after transient Maven Central HTTP 429 retry): `versionName` `1.6.9`, `versionCode` `1282` (up from `1275`), commit `5bb80c8690d8b632ea81fdcb1f6fa98b64ca30da`, APK size `6,934,234` bytes (`sha256`: `867fda9a3807554791f4a50a92c2c611e28afae1edafe0a58b7007a7005b0a8c`), unchanged `signerSha256`: `35ec93335665eac40130730f9f7e24e68edc2e483dbea9ab2824b6c0a56a630a` (`OClock-Liquid-Glass-v1.4.0.apk` updated `2026-12-05T19:54:21Z`, `update.json` updated `2026-12-05T19:54:23Z`). Temporary merge and workflow widening were reverted cleanly after verification.
+
 ## 1.6.8 — flashlight/camera crystal folder glass, elastic drop landing, mini-icon absorb bloom, clean widget resize grip, `> 4 apps` folder fix + elastic swipe & name/color-only folder editor
 
 Addresses six on-device refinements requested after 1.6.7:
