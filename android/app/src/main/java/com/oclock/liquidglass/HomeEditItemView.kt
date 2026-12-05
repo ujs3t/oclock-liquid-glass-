@@ -2,63 +2,394 @@ package com.oclock.liquidglass
 
 import android.content.Context
 import android.graphics.*
+import android.os.Build
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
+import android.view.VelocityTracker
+import android.view.View
 import android.view.ViewConfiguration
+import android.view.animation.DecelerateInterpolator
+import android.view.animation.OvershootInterpolator
 import android.widget.FrameLayout
 import kotlin.math.abs
+import kotlin.math.hypot
 
 /** Same remove badge / curved lower-right grip / direct drag vocabulary as Control Center. */
+/** Finger-driven pull-open for a folder: start(), live progress, then commit with velocity. */
+internal interface FolderDragCallbacks {
+    fun onStart(): Boolean
+    fun onProgress(dy: Float)
+    fun onEnd(commit: Boolean, velocityY: Float = 0f)
+}
+
 internal class HomeEditItemView(context: Context, private val editing: () -> Boolean, private val widget: Boolean,
     private val beginResize: () -> Unit, private val resize: (Float, Float) -> Unit,
-    private val endResize: (Boolean) -> Unit, private val remove: () -> Unit) : FrameLayout(context) {
+    private val endResize: (Boolean) -> Unit, private val remove: () -> Unit,
+    private val dragOpen: FolderDragCallbacks? = null) : FrameLayout(context) {
     private val d=resources.displayMetrics.density
     private val paint=Paint(Paint.ANTI_ALIAS_FLAG)
     private val rect=RectF()
     private val slop=ViewConfiguration.get(context).scaledTouchSlop
-    private var x0=0f; private var y0=0f; private var resizing=false; private var deleting=false; private var dragging=false; private var cancelled=false
-    init { clipChildren=false; isClickable=true }
-    override fun onInterceptTouchEvent(event: MotionEvent) = editing() || super.onInterceptTouchEvent(event)
+    private val longPressTimeoutMs=ViewConfiguration.getLongPressTimeout().toLong().coerceAtLeast(300L)
+    private var x0=0f; private var y0=0f; private var downTimeMs=0L
+    private var resizing=false; private var deleting=false; private var dragging=false; private var cancelled=false
+    /** True while this tile is actively driving a vertical pull-to-open folder gesture. */
+    val isPullingFolder: Boolean get() = pulling
+    /** Exact local fingertip offset recorded on ACTION_DOWN so widget drags never jump toward the finger. */
+    var lastDownX: Float = Float.NaN; private set
+    var lastDownY: Float = Float.NaN; private set
+    private var gripPulse=0f
+    private var resizeBlockedVisual=false
+    private var resizeCaption=""
+    private var pullVelocity: VelocityTracker?=null
+    /** Cancel any active/pending folder pull-open gesture so drag-move never collides with opening. */
+    fun cancelPullOpen() {
+        val wasPulling=pulling
+        pulling=false
+        pullVelocity?.recycle(); pullVelocity=null
+        if(wasPulling) parent?.requestDisallowInterceptTouchEvent(false)
+        resetBodyMotion()
+    }
+    /** Called by the grid preview with the elastic size, e.g. "2 × 2". */
+    fun setResizeCaption(value:String) {
+        if(resizeCaption==value) return
+        resizeCaption=value
+        invalidate()
+    }
+    /** Tints the elastic resize frame softly warm while pushing against a full page/edge. */
+    fun setResizeBlocked(value:Boolean) {
+        if(resizeBlockedVisual==value) return
+        resizeBlockedVisual=value
+        invalidate()
+    }
+    init { clipChildren=false; clipToPadding=false; isClickable=true }
+    override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
+        if(event.actionMasked==MotionEvent.ACTION_DOWN) {
+            lastDownX=event.x; lastDownY=event.y
+        }
+        return editing() || super.onInterceptTouchEvent(event)
+    }
+    private fun invalidateOverflow() {
+        invalidate()
+        (parent as? View)?.invalidate()
+    }
+    private fun withCenteredBody(action: (View) -> Unit) {
+        val tile=body() ?: return
+        if(tile.width>0 && tile.height>0) {
+            tile.pivotX=tile.width*0.5f; tile.pivotY=tile.height*0.5f
+            action(tile)
+        } else {
+            tile.post {
+                if(tile.isAttachedToWindow && tile.width>0 && tile.height>0) {
+                    tile.pivotX=tile.width*0.5f; tile.pivotY=tile.height*0.5f
+                    action(tile)
+                }
+            }
+        }
+    }
+    /** Reset any temporary rubber transform on the inner tile/card. */
+    fun resetBodyMotion() {
+        body()?.let {
+            it.animate().setUpdateListener(null).cancel()
+            if(it.width>0 && it.height>0) { it.pivotX=it.width*0.5f; it.pivotY=it.height*0.5f }
+            it.scaleX=1f; it.scaleY=1f
+            it.translationX=0f; it.translationY=0f
+            invalidateOverflow()
+        }
+    }
+    /** Soft rubbery pop-in when the drag slot placeholder ghost first appears or re-emerges. */
+    fun playGhostAppearBounce(fromScale: Float = 0.84f) {
+        withCenteredBody { tile ->
+            tile.animate().setUpdateListener(null).cancel()
+            tile.scaleX=fromScale; tile.scaleY=fromScale
+            tile.animate()
+                .scaleX(1f).scaleY(1f)
+                .setDuration(320L)
+                .setInterpolator(OvershootInterpolator(2.15f))
+                .setUpdateListener { invalidateOverflow() }
+                .withEndAction {
+                    tile.animate().setUpdateListener(null)
+                    invalidateOverflow()
+                }.start()
+        }
+    }
+    /** Prepare the inner body at frame-0 for a soft liquid-glass drop cushion (no 1-frame flash). */
+    fun prepareDropSettleBody(startScaleX: Float, startScaleY: Float, nudgeX: Float, nudgeY: Float): View? {
+        val tile=body() ?: return null
+        tile.animate().setUpdateListener(null).cancel()
+        if(tile.width>0 && tile.height>0) {
+            tile.pivotX=tile.width*0.5f; tile.pivotY=tile.height*0.5f
+        }
+        tile.scaleX=startScaleX; tile.scaleY=startScaleY
+        tile.translationX=nudgeX; tile.translationY=nudgeY
+        invalidateOverflow()
+        return tile
+    }
+    /** Invalidate both this wrapper and its parent so elastic unclipped overshoots never smear. */
+    fun notifyBodyOverflow() = invalidateOverflow()
+    /** Elastic liquid-glass hover bloom when dragging an app over a folder or grouping candidate. */
+    fun setDropTargetExpanded(expanded: Boolean) {
+        withCenteredBody { tile ->
+            tile.animate().setUpdateListener(null).cancel()
+            val target=if(expanded) 1.18f else 1f
+            val duration=if(expanded) 260L else 250L
+            val interp=OvershootInterpolator(if(expanded) 1.90f else 1.45f)
+            tile.animate()
+                .scaleX(target).scaleY(target)
+                .setDuration(duration)
+                .setInterpolator(interp)
+                .setUpdateListener { invalidateOverflow() }
+                .withEndAction {
+                    tile.animate().setUpdateListener(null)
+                    invalidateOverflow()
+                }.start()
+        }
+    }
+    /** Lock-screen-style anisotropic jelly gulp played when a dropped app merges into this folder. */
+    fun playFolderAbsorbBounce() {
+        withCenteredBody { tile ->
+            tile.animate().setUpdateListener(null).cancel()
+            tile.translationX=0f; tile.translationY=0f
+            tile.animate()
+                .scaleX(1.20f).scaleY(1.12f)
+                .setDuration(90L)
+                .setInterpolator(DecelerateInterpolator(1.4f))
+                .setUpdateListener { invalidateOverflow() }
+                .withEndAction {
+                    tile.animate()
+                        .scaleX(0.92f).scaleY(1.06f)
+                        .setDuration(105L)
+                        .setInterpolator(DecelerateInterpolator(1.2f))
+                        .setUpdateListener { invalidateOverflow() }
+                        .withEndAction {
+                            tile.animate()
+                                .scaleX(1f).scaleY(1f)
+                                .setDuration(340L)
+                                .setInterpolator(OvershootInterpolator(2.05f))
+                                .setUpdateListener { invalidateOverflow() }
+                                .withEndAction {
+                                    tile.animate().setUpdateListener(null)
+                                    invalidateOverflow()
+                                }.start()
+                        }.start()
+                }.start()
+        }
+    }
+    /** Ensure the folder icon tile is cleanly settled at rest after close without replaying a press squish. */
+    fun playFolderLandBounce() {
+        resetBodyMotion()
+    }
+    /** @return true when the pull-open owns this gesture. */
+    private fun handlePullOpen(event: MotionEvent): Boolean {
+        val callback=dragOpen ?: return false
+        when(event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                x0=event.rawX; y0=event.rawY; downTimeMs=event.eventTime; pulling=false
+                pullVelocity?.recycle(); pullVelocity=VelocityTracker.obtain()
+                addRawVelocity(event)
+                // Tactile press feedback: the folder tile visibly squishes under
+                // the finger like liquid glass before the window emerges.
+                body()?.let {
+                    it.animate().cancel()
+                    it.animate().scaleX(.89f).scaleY(.89f).translationY(1.2f*d)
+                        .setDuration(110L).setInterpolator(DecelerateInterpolator(1.6f)).start()
+                }
+            }
+            MotionEvent.ACTION_MOVE -> {
+                addRawVelocity(event)
+                val dx=event.rawX-x0; val dy=event.rawY-y0
+                val heldMs=(event.eventTime-downTimeMs).coerceAtLeast(0L)
+                val pullWindowMs=(longPressTimeoutMs*0.58f).toLong().coerceAtLeast(180L)
+                val pullThreshold=maxOf(slop*1.45f,14f*d)
+                if(!pulling) {
+                    // Micro rubber follow under the fingertip while deciding tap vs pull vs long-press.
+                    if(heldMs<pullWindowMs) {
+                        body()?.let {
+                            val clamp=5f*d
+                            it.translationX=(dx*.14f).coerceIn(-clamp,clamp)
+                            it.translationY=(dy*.14f+1.2f*d).coerceIn(-clamp,clamp)
+                        }
+                    }
+                    // Require a deliberate, brisk vertical swipe BEFORE long-press hold commitment;
+                    // holding steady or nudging diagonally belongs strictly to long-press/move.
+                    if(heldMs<pullWindowMs && abs(dy)>pullThreshold && abs(dy)>abs(dx)*1.35f) {
+                        if(callback.onStart()) {
+                            pulling=true
+                            // Immediately cancel Android's pending CheckForLongPress so pausing
+                            // mid-pull can NEVER enter edit/drag mode over the opening folder.
+                            cancelLongPress()
+                            isPressed=false
+                            body()?.let {
+                                it.animate().cancel()
+                                it.animate().scaleX(1f).scaleY(1f).translationX(0f).translationY(0f)
+                                    .setDuration(120L).start()
+                            }
+                            parent?.requestDisallowInterceptTouchEvent(true)
+                            performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                        }
+                    }
+                }
+                if(pulling) { callback.onProgress(dy); return true }
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                addRawVelocity(event)
+                pullVelocity?.computeCurrentVelocity(1000)
+                val vy=pullVelocity?.yVelocity ?: 0f
+                pullVelocity?.recycle(); pullVelocity=null
+                if(pulling) {
+                    pulling=false
+                    callback.onEnd(event.actionMasked==MotionEvent.ACTION_UP, vy)
+                    parent?.requestDisallowInterceptTouchEvent(false)
+                    return true
+                }
+                body()?.let {
+                    it.animate().cancel()
+                    it.animate().scaleX(1f).scaleY(1f).translationX(0f).translationY(0f)
+                        .setDuration(290L).setInterpolator(OvershootInterpolator(2.3f)).start()
+                }
+            }
+        }
+        return false
+    }
+    private fun addRawVelocity(event: MotionEvent) {
+        val vt=pullVelocity ?: return
+        val copy=MotionEvent.obtain(event)
+        copy.offsetLocation(event.rawX-event.x, event.rawY-event.y)
+        vt.addMovement(copy)
+        copy.recycle()
+    }
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        if(!editing()) return super.onTouchEvent(event)
+        if(event.actionMasked==MotionEvent.ACTION_DOWN) {
+            lastDownX=event.x; lastDownY=event.y
+        }
+        if(!editing()) return if(handlePullOpen(event)) true else super.onTouchEvent(event)
+        // If edit mode began while a folder touch/pull was in flight, discard pull state cleanly.
+        if(pulling || pullVelocity!=null) cancelPullOpen()
         when(event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 x0=event.rawX; y0=event.rawY; dragging=false; cancelled=false
-                deleting=event.x<32*d && event.y<32*d
-                resizing=widget && !deleting && event.x>=width-44*d && event.y>=height-44*d
+                deleting=event.x<36*d && event.y<36*d
+                val gripZone=minOf(72*d,maxOf(48*d,minOf(width,height)*0.44f))
+                resizing=widget && !deleting && event.x>=width-gripZone && event.y>=height-gripZone
                 parent?.requestDisallowInterceptTouchEvent(true)
-                if(resizing) beginResize()
+                if(resizing) {
+                    gripPulse=1f
+                    resizeBlockedVisual=false
+                    invalidate()
+                    performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    beginResize()
+                }
             }
             MotionEvent.ACTION_MOVE -> {
                 if(cancelled) return true
                 val dx=event.rawX-x0; val dy=event.rawY-y0
-                if(resizing) resize(dx,dy)
+                if(resizing) {
+                    resize(dx,dy)
+                    // A soft tactile tick when the finger crosses a grid step.
+                    val steps=((dx+dy)/(48*d)).toInt()
+                    if(steps!=lastSteps) { lastSteps=steps; performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK) }
+                }
                 else if(!deleting && !dragging && (abs(dx)>slop || abs(dy)>slop)) { dragging=true; performLongClick() }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 val commit=event.actionMasked==MotionEvent.ACTION_UP && !cancelled
-                if(resizing) { resizing=false; endResize(commit) }
+                if(resizing) {
+                    resizing=false; gripPulse=0f; resizeBlockedVisual=false; resizeCaption=""; invalidate()
+                    endResize(commit)
+                    if(commit) performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                }
                 else if(commit && !dragging) { if(deleting) remove() else performClick() }
-                deleting=false; dragging=false; cancelled=false; parent?.requestDisallowInterceptTouchEvent(false)
+                deleting=false; dragging=false; cancelled=false; lastSteps=0; parent?.requestDisallowInterceptTouchEvent(false)
             }
             MotionEvent.ACTION_POINTER_DOWN -> {
                 cancelled=true
-                if(resizing) { resizing=false; endResize(false) }
+                if(resizing) { resizing=false; gripPulse=0f; resizeBlockedVisual=false; resizeCaption=""; invalidate(); endResize(false) }
             }
         }
         return true
+    }
+    private var lastSteps=0
+    private var pulling=false
+    private var blockedAt=Long.MIN_VALUE
+    /** The visual body of the cell: icon disc, folder tile or widget card. */
+    private fun body(): View? = if(childCount>0) getChildAt(0) else null
+    /**
+     * Elastic "no space left" feedback: the card nudges out along the blocked resize
+     * axis, recoils inward with a subtle squash, and springs back to rest so the user
+     * immediately feels and sees that there is no room to enlarge.
+     */
+    fun bounceBlocked(dirX: Float = 1f, dirY: Float = 0f) {
+        val now=System.currentTimeMillis()
+        if(now-blockedAt<240L) return
+        blockedAt=now
+        val haptic=if(Build.VERSION.SDK_INT>=30) HapticFeedbackConstants.REJECT else HapticFeedbackConstants.CLOCK_TICK
+        performHapticFeedback(haptic)
+        val card=body() ?: return
+        val len=hypot(dirX.toDouble(),dirY.toDouble()).toFloat()
+        val nx=if(len>0.01f) dirX/len else 1f
+        val ny=if(len>0.01f) dirY/len else 0f
+        card.animate().cancel()
+        card.animate()
+            .scaleX(1f+0.055f*nx-0.022f*ny)
+            .scaleY(1f+0.055f*ny-0.022f*nx)
+            .translationX(nx*5.5f*d)
+            .translationY(ny*5.5f*d)
+            .setDuration(75L)
+            .setInterpolator(DecelerateInterpolator(1.4f))
+            .withEndAction {
+                card.animate()
+                    .scaleX(1f-0.032f*nx+0.012f*ny)
+                    .scaleY(1f-0.032f*ny+0.012f*nx)
+                    .translationX(-nx*3.5f*d)
+                    .translationY(-ny*3.5f*d)
+                    .setDuration(90L)
+                    .withEndAction {
+                        card.animate()
+                            .scaleX(1f).scaleY(1f)
+                            .translationX(0f).translationY(0f)
+                            .setDuration(290L)
+                            .setInterpolator(OvershootInterpolator(2.8f))
+                            .start()
+                    }.start()
+            }.start()
+    }
+    override fun onDetachedFromWindow() {
+        pullVelocity?.recycle(); pullVelocity=null
+        super.onDetachedFromWindow()
     }
     override fun performClick(): Boolean { super.performClick(); return true }
     override fun dispatchDraw(canvas: Canvas) {
         super.dispatchDraw(canvas)
         if(!editing()) return
+        // Delete badge.
         val br=11*d; val bx=br+4*d; val by=br+4*d
         paint.style=Paint.Style.FILL; paint.color=0xe6e2e8f0.toInt(); canvas.drawCircle(bx,by,br,paint)
         paint.color=0xff181c24.toInt(); canvas.drawRoundRect(bx-5*d,by-1.3f*d,bx+5*d,by+1.3f*d,2*d,2*d,paint)
         if(widget) {
-            paint.style=Paint.Style.STROKE; paint.strokeWidth=3.4f*d; paint.strokeCap=Paint.Cap.ROUND; paint.color=0xebffffff.toInt()
+            // Borderless editing with zero red/white radial halo: clean crisp white
+            // curved corner grabber + contact dot, subtle width press feedback & caption pill.
+            paint.style=Paint.Style.STROKE; paint.strokeWidth=(if(gripPulse>0f) 5.0f else 4.2f)*d
+            paint.strokeCap=Paint.Cap.ROUND; paint.color=0xebffffff.toInt()
             val arcR=20*d; val inset=5*d
             rect.set(width-arcR*2-inset,height-arcR*2-inset,width-inset,height-inset)
             canvas.drawArc(rect,10f,70f,false,paint)
+            paint.style=Paint.Style.FILL; paint.color=0xb8ffffff.toInt()
+            canvas.drawCircle(width-inset-2*d,height-inset-2*d,2.4f*d,paint)
+            if(resizing && resizeCaption.isNotEmpty()) {
+                val label=resizeCaption
+                paint.textSize=12f*d
+                paint.textAlign=Paint.Align.CENTER
+                paint.typeface=Typeface.create(Typeface.SANS_SERIF,Typeface.BOLD)
+                val tw=paint.measureText(label)
+                val pad=10*d; val pillW=tw+pad*2; val pillH=25*d
+                val cx=width/2f; val top=10*d
+                paint.style=Paint.Style.FILL; paint.color=0xb8101820.toInt()
+                rect.set(cx-pillW/2,top,cx+pillW/2,top+pillH)
+                canvas.drawRoundRect(rect,pillH/2,pillH/2,paint)
+                paint.style=Paint.Style.FILL; paint.color=Color.WHITE
+                canvas.drawText(label,cx,top+pillH*.69f,paint)
+                paint.typeface=null
+            }
         }
     }
 }

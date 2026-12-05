@@ -174,7 +174,23 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
     private var passcodeProgress = 0f
     private var isUnlocked = false
     private var unlockedFrac = 0f
-    private var unlockAnim: ValueAnimator? = null
+    /** Single source of truth for the lock -> home scene; 0 = locked, 1 = home at rest. */
+    private var unlockFrame = UnlockMotion.sample(0f)
+    private var unlockOriginX = -1f
+    private var unlockOriginY = -1f
+    /** True while the home cascade is owed; it is played once the spring lands. */
+    private var entranceArmed = false
+    /** Edge detector so the commit threshold buzzes exactly once per gesture. */
+    private var unlockCommitHaptic = false
+    private val systemReduceMotion: Boolean
+        get() = android.provider.Settings.Global.getFloat(
+            contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f
+        ) == 0f
+    private val unlockDriver = UnlockTransitionDriver(
+        onFrame = { frame -> applyUnlockFrame(frame) },
+        onSettled = { unlocked -> onUnlockSettled(unlocked) },
+        reduceMotion = { systemReduceMotion }
+    )
     private var blurRenderToken = 0
     private var springVelClock = 0f
     private var springVelClockFit = 0f
@@ -886,7 +902,12 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
             getRootShell = { phoneShell },
             getExpectedPin = { cfg.passcodePin },
             onUnlocked = {
-                passcodeProgress = 0f
+                // Sequence the close with the reveal: home starts becoming visible
+                // immediately (via setUnlocked), while the PIN overlay keeps
+                // owning passcodeProgress until its 520ms exit finishes. Resetting
+                // progress here would pop the lock chrome back for one frame.
+                passcodeProgress = 1f
+                homeView.prepareUnlockReveal()
                 setUnlocked(true)
                 island.pulse("تم فتح القفل ✓", 0xFF30D158.toInt(), 1800L)
             },
@@ -903,6 +924,8 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
                 applyDepthAndLayerTransforms()
             },
             onClosed = {
+                // The verified PIN exit has finished: hand the last bit of home
+                // alpha over without the lock chrome ever reappearing.
                 passcodeProgress = 0f
                 applyDepthAndLayerTransforms()
             },
@@ -1898,7 +1921,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         }
 
         // Keep wallpaper & foreground depth subject 100% locked together during notification scroll so depth cutout stays intact!
-        val wallZoom = (1f + yDp * 0.00028f + passcodeProgress * 0.015f + unlockedFrac * 0.025f) * (1f - 0.018f * wallEditorStageFrac)
+        val wallZoom = (1f + yDp * 0.00028f + passcodeProgress * 0.015f + unlockFrame.wallZoomDelta) * (1f - 0.018f * wallEditorStageFrac)
         if (!isDepthRevealAnimating && abs(wallZoom - lastAppliedWallZoom) > 0.00005f) {
             lastAppliedWallZoom = wallZoom
             wallView.scaleX = wallZoom
@@ -1937,23 +1960,25 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         clockContainer.cameraDistance = 12000f * dens
         clockContainer.pivotX = clockContainer.width * 0.5f
         clockContainer.pivotY = inkTopPx + (clockContainer.height * 0.5f - inkTopPx) * liftLead
-        clockContainer.translationY = clockLift
+        val unlockClockLift = unlockFrame.lockLiftDp * dens
+        clockContainer.translationY = clockLift + unlockClockLift
         clockContainer.rotationX = liftLead * 10f
-        val cScale = (1f - 0.11f * liftLead) * effFitScale * lockScaleMult * smartBreathScale
+        val cScale = (1f - 0.11f * liftLead) * effFitScale * lockScaleMult * smartBreathScale * unlockFrame.lockScale
         if (!isDepthRevealAnimating) {
             clockContainer.scaleX = cScale
             clockContainer.scaleY = cScale
-            clockContainer.alpha = clockStageAlpha
+            clockContainer.alpha = clockStageAlpha * unlockFrame.lockAlpha
         }
-        clockView.pullOffsetYPx = clockLift
+        clockView.pullOffsetYPx = clockLift + unlockClockLift
 
         val toplineRest = if (effClockRest < 0f) max(effClockRest * 0.14f, -(3f * dens)) else effClockRest
         toplineRow.visibility = if (toplineStageAlpha > 0.01f && passFadeT < 0.995f) View.VISIBLE else View.INVISIBLE
-        toplineRow.translationY = toplineRest + pullEff - (clockLiftTravel + 18f * dens) * liftLead
-        val tScale = (1f - 0.08f * liftLead) * lockScaleMult
+        toplineRow.translationY = toplineRest + pullEff - (clockLiftTravel + 18f * dens) * liftLead -
+            (1f - unlockFrame.chromeAlpha) * 14f * dens
+        val tScale = (1f - 0.08f * liftLead) * lockScaleMult * (0.96f + 0.04f * unlockFrame.chromeAlpha)
         toplineRow.scaleX = tScale
         toplineRow.scaleY = tScale
-        toplineRow.alpha = toplineStageAlpha
+        toplineRow.alpha = toplineStageAlpha * unlockFrame.chromeAlpha
 
         npCard.cameraDistance = 12000f * dens
         npCard.translationY = npBaseTranslationY + pullEff * 0.6f + notifCouplingY - npLiftTravel * liftLead
@@ -1961,7 +1986,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         val mScale = (1f - 0.11f * liftLead) * lockScaleMult
         npCard.scaleX = mScale
         npCard.scaleY = mScale
-        npCard.alpha = ((1f - fastFade) * lockOverlayAlpha).coerceIn(0f, 1f)
+        npCard.alpha = ((1f - fastFade) * lockOverlayAlpha * unlockFrame.chromeAlpha).coerceIn(0f, 1f)
         if (npCard.visibility != View.GONE) {
             npCard.visibility = if (hideLockChrome == View.INVISIBLE || !cfg.music || lockOverlayAlpha <= 0.01f) View.INVISIBLE else View.VISIBLE
         }
@@ -1972,7 +1997,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
             notificationCenter.translationY = pullEff * 0.52f
             notificationCenter.scaleX = lockScaleMult
             notificationCenter.scaleY = lockScaleMult
-            notificationCenter.alpha = lockOverlayAlpha.coerceIn(0f, 1f)
+            notificationCenter.alpha = (lockOverlayAlpha * unlockFrame.chromeAlpha).coerceIn(0f, 1f)
             if (notificationCenter.visibility != View.GONE) {
                 notificationCenter.visibility = if (hideLockChrome == View.INVISIBLE || lockOverlayAlpha <= 0.01f) View.INVISIBLE else View.VISIBLE
             }
@@ -1981,15 +2006,31 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         bottomRow.translationY = pullEff * 0.4f
         bottomRow.scaleX = lockScaleMult
         bottomRow.scaleY = lockScaleMult
-        bottomRow.alpha = lockOverlayAlpha.coerceIn(0f, 1f)
+        bottomRow.alpha = (lockOverlayAlpha * unlockFrame.chromeAlpha).coerceIn(0f, 1f)
 
         if (::homeView.isInitialized) {
-            val homeAlpha = (unlockedFrac * (1f - passcodeProgress) * (1f - anyEditStage) * (1f - ccFadeT)).coerceIn(0f, 1f)
-            homeView.visibility = if (homeAlpha > 0.005f) View.VISIBLE else View.GONE
+            val frame = unlockFrame
+            val homeAlpha = if (isUnlocked) {
+                (frame.homeAlpha * (1f - passcodeProgress) * (1f - anyEditStage) * (1f - ccFadeT)).coerceIn(0f, 1f)
+            } else {
+                // Lock/relock must never leak the fading home through the lock
+                // chrome while the passcode progress is being reset.
+                (frame.homeAlpha * (1f - anyEditStage) * (1f - ccFadeT)).coerceIn(0f, 1f)
+            }
+            // INVISIBLE (not GONE) keeps the launcher laid out and its glass
+            // shaders warm while the lock screen is showing. The old GONE path
+            // forced first layout + first shader draw into the unlock animation,
+            // which produced the visible glass glitch.
+            homeView.visibility = if (homeAlpha > 0.005f) View.VISIBLE else View.INVISIBLE
             homeView.alpha = homeAlpha
-            homeView.scaleX = 0.98f + 0.02f * unlockedFrac
-            homeView.scaleY = 0.98f + 0.02f * unlockedFrac
-            homeView.translationY = (1f - unlockedFrac) * 12f * dens
+            // The home screen is a rounded card that expands into the full display,
+            // the same optical language as opening an app on iOS.
+            homeView.scaleX = frame.homeScale
+            homeView.scaleY = frame.homeScale
+            homeView.translationY = frame.homeLiftDp * dens
+            homeView.setRevealRadius(frame.homeRadiusDp * dens)
+            homeView.setSceneDim(frame.dim)
+            homeView.setUnlockReveal(frame.iconCascade, frame.dockCascade, unlockOriginX, unlockOriginY)
         }
         // Use the REAL system bars on home; avoid a second fake status row and gesture handle.
         statusBar.alpha = ((1f - ccFadeT)*(1f-unlockedFrac)).coerceIn(0f, 1f)
@@ -2654,12 +2695,46 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         }.also { mainHandler.postDelayed(it, 1900L) }
     }
 
-    private fun setUnlocked(unlocked: Boolean) {
-        if (isUnlocked == unlocked && unlockAnim?.isRunning != true) return
+    /**
+     * The unlock scene is one continuous spring: drag, release, lock and screen-off all
+     * sample the same [UnlockMotion] curve, so a reversed gesture rewinds the same scene
+     * instead of cross-fading two independent animations.
+     */
+    private fun applyUnlockFrame(frame: UnlockFrame) {
+        unlockFrame = frame
+        unlockedFrac = frame.progress
+        applyDepthAndLayerTransforms()
+    }
+
+    private fun onUnlockSettled(unlocked: Boolean) {
+        unlockCommitHaptic = false
+        if (isUnlocked != unlocked) setUnlockedState(unlocked)
+        if (!::homeView.isInitialized) return
+        if (unlocked) {
+            haptic("pop")
+            if (entranceArmed) {
+                entranceArmed = false
+                homeView.playEntrance(unlockOriginX, unlockOriginY)
+            }
+        } else {
+            entranceArmed = false
+            homeView.cancelEntrance()
+        }
+    }
+
+    /** State only: never starts a second animation on top of the running spring. */
+    private fun setUnlockedState(unlocked: Boolean) {
         isUnlocked = unlocked
         if (::homeView.isInitialized) {
             homeView.setActive(unlocked)
-            if(unlocked) homeView.revealFromUnlock()
+            if (unlocked) {
+                // Compile the AGSL programs and lens geometry before the first
+                // visible frame; otherwise the very first glass draw lands inside
+                // the transition and reads as a stutter.
+                homeView.prepareUnlockReveal()
+                homeView.revealFromUnlock()
+                entranceArmed = true
+            }
         }
         if (unlocked && ::resizeOverlay.isInitialized && resizeOverlay.isOpen) {
             resizeOverlay.close()
@@ -2673,29 +2748,46 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
             haptic("tick")
             island.pulse("تم قفل الشاشة", 0xFF38BDF8.toInt(), 1400L)
         }
-        unlockAnim?.cancel()
-        val start = unlockedFrac
-        val target = if (unlocked) 1f else 0f
-        unlockAnim = ValueAnimator.ofFloat(start, target).apply {
-            duration = if (unlocked) 540L else 340L
-            interpolator = android.view.animation.PathInterpolator(0.18f, 0.92f, 0.26f, 1f)
-            addUpdateListener { a ->
-                unlockedFrac = (a.animatedValue as Float).coerceIn(0f, 1f)
-                applyDepthAndLayerTransforms()
-            }
-            start()
+        // Re-apply the current scene immediately so the freshly armed cascade never
+        // shows one frame of fully opaque icons.
+        applyDepthAndLayerTransforms()
+    }
+
+    private fun setUnlocked(unlocked: Boolean) {
+        if (isUnlocked == unlocked && !unlockDriver.isRunning && !unlockDriver.isDragging) {
+            unlockDriver.snapTo(if (unlocked) 1f else 0f)
+            return
         }
+        setUnlockedState(unlocked)
+        // Reuse the spring's current progress and momentum when the state is retargeted
+        // mid-flight (screen off while unlocking, PIN dismissed while settling, ...).
+        unlockDriver.animateTo(if (unlocked) 1f else 0f)
     }
 
     private fun previewUnlockGate(progress: Float) {
-        if (cfg.passcodeEnabled) passcodeOverlay.setInteractiveProgress(progress)
+        if (cfg.passcodeEnabled) {
+            passcodeOverlay.setInteractiveProgress(progress)
+            return
+        }
+        // No PIN: the lock chrome, wallpaper and home all follow the finger live.
+        if (progress > 0.02f && ::homeView.isInitialized) homeView.prepareUnlockReveal()
+        unlockDriver.preview(progress)
+        val ready = progress >= UnlockMotion.COMMIT_PROGRESS
+        if (ready != unlockCommitHaptic) {
+            unlockCommitHaptic = ready
+            if (ready) haptic("tick")
+        }
     }
     private fun openUnlockGate(velocity: Float) {
         if (cfg.passcodeEnabled) passcodeOverlay.openAnimated(velocity) else setUnlocked(true)
     }
     private fun settleUnlockGate(velocity: Float, distance: Float) {
-        if (cfg.passcodeEnabled) passcodeOverlay.settleInteractive(velocity, distance)
-        else if (distance >= 44f * resources.displayMetrics.density || velocity < -140f * resources.displayMetrics.density) setUnlocked(true)
+        if (cfg.passcodeEnabled) {
+            passcodeOverlay.settleInteractive(velocity, distance)
+            return
+        }
+        // Release keeps the gesture's momentum, so a flick from 5% still unlocks.
+        unlockDriver.release(velocity, distance, resources.displayMetrics.density)
     }
 
     private fun isPointInView(v: View, rawX: Float, rawY: Float, padPx: Float = 0f): Boolean {
@@ -2827,6 +2919,9 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
                     activePointerId = ev.getPointerId(0)
                     downX = ev.rawX
                     downY = ev.rawY
+                    // The home cascade radiates from where the finger actually landed.
+                    unlockOriginX = ev.rawX
+                    unlockOriginY = ev.rawY
                     startSwipeY = ev.rawY
                     ccStartPullY = ev.rawY
                     swipingUp = false
@@ -2941,6 +3036,9 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
                     activePointerId = ev.getPointerId(0)
                     downX = ev.rawX
                     downY = ev.rawY
+                    // The home cascade radiates from where the finger actually landed.
+                    unlockOriginX = ev.rawX
+                    unlockOriginY = ev.rawY
                     startSwipeY = ev.rawY
                     ccStartPullY = ev.rawY
                     swipingUp = false

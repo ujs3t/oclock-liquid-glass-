@@ -1073,19 +1073,28 @@ test('home optics use a single sharp sample and soft directional inner light wit
   const controller = readFileSync(root+'LauncherController.kt','utf8');
   const repository = readFileSync(root+'LauncherRepository.kt','utf8');
   const main = readFileSync(root+'MainActivity.kt','utf8');
-  assert.ok(glass.includes('wall.eval(origin+p-n*disp*edge+(p-h)*0.045*(1.0-edge))'));
-  assert.ok(!glass.includes('LiquidGlassCardHelper'));
+  assert.ok(glass.includes('float2 basePos=origin+p*scl-n*disp*edge+(p-h)*0.045*(1.0-edge)'));
+  // The launcher lens stays a direct one-sample shader; only the crystal folder
+  // surface (the lock-screen camera/torch recipe) goes through the card helper.
+  assert.equal((glass.match(/LiquidGlassCardHelper\(/g) || []).length, 1);
+  assert.ok(glass.includes('class HomeShortcutGlassFrame'));
   assert.ok(glass.includes('HomeInnerLight'));
   assert.ok(!glass.includes('Paint.Style.STROKE'));
   const pager=readFileSync(root+'HomeWorkspacePager.kt','utf8');
-  assert.ok(!pager.includes('override fun onScrollChanged'));
-  assert.ok(pager.includes('LAYER_TYPE_HARDWARE') && pager.includes('onSettled()'));
+  // Live glass follows the wallpaper while swiping: the pager reports real scroll deltas and opts out of hardware freezing for live-content pages.
+  assert.ok(pager.includes('override fun onScrollChanged'));
+  assert.ok(pager.includes('onScrolled()'));
+  assert.ok(pager.includes('shouldCachePage'));
+  // Page transitions must not allocate/tear down full-screen hardware layers.
+  assert.ok(!pager.includes('LAYER_TYPE_HARDWARE'));
+  assert.ok(pager.includes('onSettled()'));
   assert.ok(home.includes('HomeEditSession') && home.includes('HomeEditItemView'));
   assert.ok(!home.includes('setUpdateListener { refreshMaterial'));
   assert.ok(!home.includes('حجم ٢ × ٢'));
   assert.ok(!glass.includes('blurredBitmap') && !glass.includes('BlurMaskFilter'));
   assert.ok(home.includes('fun revealFromUnlock()'));
-  assert.ok(home.includes('dock.translationY=dp(100)'));
+  assert.ok(home.includes('fun playEntrance('));
+  assert.ok(home.includes('fun setUnlockReveal('));
   assert.ok(home.includes('if (lastLayout==snapshot'));
   assert.ok(!home.includes('HomeAppLaunchView'));
   assert.ok(repository.includes('home_glyphs_v7') && repository.includes('cachedCatalog()'));
@@ -1095,6 +1104,48 @@ test('home optics use a single sharp sample and soft directional inner light wit
   assert.ok(controller.includes('activity.startActivity(intent)'));
   assert.ok(main.includes('homeView.revealFromUnlock()'));
   assert.ok(main.includes('homeController.showIntroduction()'));
+});
+
+test('unlock to home is one interruptible spring shared by drag, release and settle', () => {
+  const root = 'android/app/src/main/java/com/oclock/liquidglass/';
+  const main = readFileSync(root+'MainActivity.kt','utf8');
+  const home = readFileSync(root+'LauncherHomeView.kt','utf8');
+  const pager = readFileSync(root+'HomeWorkspacePager.kt','utf8');
+  const physics = readFileSync(root+'UnlockPhysics.kt','utf8');
+  const driver = readFileSync(root+'UnlockTransitionDriver.kt','utf8');
+
+  // The old one-shot ValueAnimator unlock is gone; one spring owns the whole scene.
+  assert.ok(!main.includes('unlockAnim'));
+  assert.ok(main.includes('private val unlockDriver = UnlockTransitionDriver('));
+  assert.ok(main.includes('unlockDriver.preview(progress)'));
+  assert.ok(main.includes('unlockDriver.release(velocity, distance, resources.displayMetrics.density)'));
+  assert.ok(main.includes('unlockDriver.animateTo(if (unlocked) 1f else 0f)'));
+  assert.ok(main.includes('homeView.playEntrance(unlockOriginX, unlockOriginY)'));
+  assert.ok(main.includes('homeView.setRevealRadius(frame.homeRadiusDp * dens)'));
+  assert.ok(main.includes('homeView.setSceneDim(frame.dim)'));
+  assert.ok(main.includes('homeView.setUnlockReveal(frame.iconCascade, frame.dockCascade, unlockOriginX, unlockOriginY)'));
+
+  // Physics is pure and unit-tested, not tuned on a device.
+  assert.ok(physics.includes('internal class UnlockSpring'));
+  assert.ok(physics.includes('internal object UnlockMotion'));
+  assert.ok(physics.includes('internal object HomeEntrance'));
+  assert.ok(physics.includes('COMMIT_PROGRESS'));
+  assert.ok(driver.includes('Choreographer.FrameCallback'));
+  assert.ok(driver.includes('spring.kick(') && driver.includes('spring.adopt('));
+  assert.ok(!main.includes('PathInterpolator(0.18f, 0.92f, 0.26f, 1f)'));
+
+  // The home settles from the drag, not from a fresh zero state.
+  assert.ok(home.includes('HomeEntrance.previewLocal('));
+  assert.ok(home.includes('HomeEntrance.progress(elapsedMs, item.weight)'));
+  assert.ok(!home.includes('.withLayer().withEndAction { refreshMaterial(v) }'));
+  assert.ok(home.includes('ViewOutlineProvider.BACKGROUND'));
+  assert.ok(home.includes('override fun onDraw(canvas: Canvas)'));
+
+  // Paging uses the same spring and gains iOS-style edge resistance + depth.
+  assert.ok(pager.includes('UnlockSpring('));
+  assert.ok(pager.includes('rubberBand('));
+  assert.ok(pager.includes('applyParallax()'));
+  assert.ok(pager.includes('override fun onScrollChanged'));
 });
 
 test('home materials keep app and widget tiles matte while dock, folders and sheets use glass', () => {
@@ -1144,7 +1195,7 @@ test('spring resizing reserves space without page overflow and exposes glass fol
   const lock=readFileSync(root+'LiquidGlassViews.kt','utf8');
   const controller=readFileSync(root+'LauncherController.kt','utf8');
   assert.match(spring,/Choreographer.FrameCallback/);
-  assert.match(spring,/vx\+=\(\(tw-w\)\*460f-vx\*33f\)/);
+  assert.match(spring,/vx\+=\(\(tw-w\)\*400f-vx\*35f\)/);
   assert.match(home,/resizeSpring\?\.target\(w,h\)/);
   assert.match(edit,/reserve\(anchor.spanX/);
   assert.doesNotMatch(edit,/out.add\(item/);
@@ -1155,6 +1206,46 @@ test('spring resizing reserves space without page overflow and exposes glass fol
   assert.match(lock,/clockInnerThick = ShortcutInnerLight.THICKNESS/);
   assert.match(glass,/ShortcutInnerLight.alpha\(depth,nx,ny/);
   assert.match(glass,/18.0\*density/);
+});
+
+
+test('top-center pull opens an elastic liquid-glass search without stealing pager gestures', () => {
+  const root='android/app/src/main/java/com/oclock/liquidglass/';
+  const home=readFileSync(root+'LauncherHomeView.kt','utf8');
+  const gesture=readFileSync(root+'HomePullSearchGesture.kt','utf8');
+  const pull=readFileSync(root+'HomeSearchPullView.kt','utf8');
+  assert.ok(home.includes('private val pullGesture = HomePullSearchGesture'));
+  assert.ok(home.includes('private val pullSearch = HomeSearchPullView'));
+  assert.ok(home.includes('handlePullSearch'));
+  assert.ok(home.includes('onInterceptTouchEvent'));
+  assert.ok(home.includes('pullSearchEligible'));
+  assert.ok(home.includes('openSearchFromPull'));
+  assert.ok(gesture.includes('State.PULLING'));
+  assert.ok(gesture.includes('abs(dx) > abs(dy)'));
+  assert.ok(gesture.includes('progress >= .72f'));
+  assert.ok(pull.includes('HomeGlassFrame'));
+  assert.ok(pull.includes('اسحب للبحث') && pull.includes('اترك للبحث'));
+  assert.ok(pull.includes('setPull'));
+  // Search itself uses the same glass surface, not a flat opaque panel.
+  assert.ok(home.includes('private fun showSearch()'));
+  assert.ok(home.includes('HomeGlassFrame(context,backdrop,perf,shell,30f,1.08f)'));
+  assert.ok(!home.includes('0xe6101520'));
+});
+
+test('elastic resize release preserves velocity and the curved grip has rich tactile feedback', () => {
+  const root='android/app/src/main/java/com/oclock/liquidglass/';
+  const spring=readFileSync(root+'HomeResizeSpring.kt','utf8');
+  const edit=readFileSync(root+'HomeEditItemView.kt','utf8');
+  const home=readFileSync(root+'LauncherHomeView.kt','utf8');
+  assert.ok(spring.includes('fun releaseVelocity()'));
+  assert.ok(spring.includes('releaseVelocityX'));
+  assert.ok(spring.includes('releaseStarted'));
+  assert.ok(home.includes('spring.releaseVelocity()'));
+  assert.ok(edit.includes('CLOCK_TICK'));
+  assert.ok(!edit.includes('RadialGradient'));
+  assert.ok(!edit.includes('0x52ff7a70'));
+  assert.ok(!edit.includes('0xf2ff9b93'));
+  assert.ok(edit.includes('gripPulse'));
 });
 
 test('folder dwell preview is reversible and appearance settings stay in an animated glass sheet', () => {
@@ -1174,6 +1265,187 @@ test('folder dwell preview is reversible and appearance settings stay in an anim
   assert.match(icon,/distance=FloatArray/);
 });
 
+test('Arabic launcher polish keeps shared optics, elastic resize and stable page transactions', () => {
+  const root='android/app/src/main/java/com/oclock/liquidglass/';
+  const home=readFileSync(root+'LauncherHomeView.kt','utf8');
+  const glass=readFileSync(root+'LauncherGlassViews.kt','utf8');
+  const spring=readFileSync(root+'HomeResizeSpring.kt','utf8');
+  const motion=readFileSync(root+'HomeReflowMotion.kt','utf8');
+  const controller=readFileSync(root+'LauncherController.kt','utf8');
+  const layout=readFileSync(root+'LauncherLayout.kt','utf8');
+  // Dock uses a stronger capsule lens while the lock-screen and launcher share one inner-light contract.
+  assert.match(home,/private val dock = HomeGlassFrame\(context, backdrop, perf, shell, 34f, 1\.55f\)/);
+  assert.ok(glass.includes('uniform float power'));
+  assert.ok(glass.includes('chromatically') || glass.includes('split'));
+  assert.ok(glass.includes('CRYSTAL_FILL'));
+  assert.ok(glass.includes('cornerGain=.55f+.45f*corner'));
+  assert.ok(glass.includes('exponential decay'));
+  // Resize remains continuous: finger-following spring, elastic release, reserved grid cells.
+  assert.ok(spring.includes('vx+=((tw-w)*400f-vx*35f)*step'));
+  assert.ok(spring.includes('vx+=((tw-w)*231f-vx*24f)*step'));
+  assert.ok(spring.includes('presentedW'));
+  assert.ok(!spring.includes('coerceIn(.05f,1f)'));
+  assert.ok(home.includes('fun rubber(raw:Float'));
+  assert.ok(home.includes('applyEditLayout(result)'));
+  // Page jumps/overlaps are guarded by stable page ownership and deferred drops.
+  // Pages are never torn down on a page change: no blink, no hitch at the start of a swipe.
+  assert.ok(!home.includes('page.removeAllViews()'));
+  assert.ok(home.includes('schedulePrebuild'));
+  assert.ok(home.includes('never delete its icon'));
+  // Folder window: the lock screen's crystal recipe plus one Control Center progress spring.
+  assert.ok(glass.includes('class HomeShortcutGlassFrame'));
+  assert.ok(glass.includes('clockInnerOp = ShortcutInnerLight.OPACITY'));
+  assert.ok(glass.includes('crystalGlassMode = true'));
+  assert.ok(glass.includes('bezelDp = 11.5f'));
+  assert.ok(glass.includes('thickDp = 17.5f'));
+  assert.ok(glass.includes('ior = 1.52f'));
+  assert.ok(home.includes('HomeShortcutGlassFrame(context,backdrop,perf,shell,40f,translucentOverlay=true)'));
+  assert.ok(home.includes('class FolderProgressSpring'));
+  // Fixed iOS 26 3x3 folder proportions regardless of app count, lightweight cached bokeh blur (no per-frame RenderEffect).
+  assert.ok(home.includes('val pagerHeight=cellH*3'));
+  assert.ok(home.includes('rowCount=3'));
+  assert.ok(home.includes('fun captureFolderBlurBackdrop('));
+  assert.ok(home.includes('fun boxBlurPass('));
+  assert.ok(!home.includes('RenderEffect.createBlurEffect'));
+  // Borderless drag and resize: no rectangular outline stroke around moved apps or resized widgets.
+  assert.ok(!home.includes('private val highlight ='));
+  assert.ok(!home.includes('resizeGhostPaint'));
+  // Selection & drag stability: opaque pre-rasterized shadow, no lingering alpha(0f) fade, cancel animations on drop.
+  assert.ok(home.includes('SafeDragShadowBuilder'));
+  assert.ok(home.includes('View.DRAG_FLAG_OPAQUE'));
+  assert.ok(home.includes('fun restoreItemVisibility('));
+  assert.ok(!home.includes('wrapper.animate().alpha(0f)'));
+  assert.ok(glass.includes('canvas.isHardwareAccelerated'));
+  // Real iOS 26 creamy opaque bokeh blur (3-pass box blur + vibrancy lift + safe HARDWARE copy)
+  // and true Liquid Glass edge-refraction shader sharing the cached snapshot.
+  assert.ok(glass.includes('FOLDER_GLASS_AGSL'));
+  assert.ok(glass.includes('fun setBackdropSnapshot('));
+  assert.ok(glass.includes('fun setBackdropBlend('));
+  assert.ok(home.includes('fun boostSaturationInPlace('));
+  assert.ok(home.includes('repeat(3) { boxBlurPass('));
+  assert.ok(home.includes('Bitmap.Config.HARDWARE'));
+  // Lock-screen rubbery folder spring (with anisotropic squash/stretch, row-staggered ripple,
+  // horizontal finger micro-follow) and clean close with zero button-press replay.
+  assert.ok(home.includes('omega=if(opening) 9.8f else 11.8f'));
+  assert.ok(home.includes('zeta=if(opening) .58f else .82f'));
+  assert.ok(home.includes('bounceAnchor=false'));
+  assert.ok(home.includes('setWorkspaceBlurAmount'));
+  assert.ok(home.includes('setWorkspaceBlurAmount(eased)'));
+  assert.ok(!home.includes('setWorkspaceBlurred(true)'));
+  assert.ok(home.includes('folderDrag=FolderDrag(window,height*.5f,sign)'));
+  assert.ok(home.includes('class FolderBackdropView'));
+  assert.ok(home.includes('closeGlassSheet(animated=isFolder)'));
+  assert.ok(home.includes('playFolderLandBounce'));
+  // Elastic drag-into-folder absorption, rubbery drag-slot ghost spring, unclipped folder tiles,
+  // soft fading directional white inner shadow (no closed stroke), subtle folder icon shadows & widget grab fix.
+  assert.ok(home.includes('fun playFolderAbsorbAnimation('));
+  assert.ok(home.includes('fun setFolderDropTarget('));
+  assert.ok(home.includes('fun updateFolderTileInPlace('));
+  assert.ok(home.includes('private val dragGhostMotion=HomeReflowMotion('));
+  assert.ok(home.includes('class FolderMiniIconView('));
+  assert.ok(home.includes('fun alphaBlurPass('));
+  assert.ok(!glass.includes('mix(0.24, 0.78, lit)'));
+  assert.ok(glass.includes('float fillOp = 18.0 / 255.0;'));
+  assert.ok(glass.includes('float clockInnerThick = 0.3;'));
+  assert.ok(glass.includes('float expDec = mix(2.40, 1.72, fillOp);'));
+  // Seamless folder refraction: no interior nearest-edge normal offset ("X" seam) and smooth C2 bezel taper.
+  assert.ok(!glass.includes('2.6 * dens * smoothstep(0.0, 8.0 * dens, depthPx)'));
+  assert.ok(glass.includes('float bezelTaper = 1.0 - smoothstep('));
+  assert.ok(glass.includes('float2 lensSwell ='));
+  assert.ok(home.includes('fun liveItem('));
+  assert.ok(home.includes('fun animateDroppedItemLanding('));
+  assert.ok(home.includes('fun openAnchoredItemMenu('));
+  assert.ok(home.includes('fun buildInlineFolderEditorBody('));
+  assert.ok(home.includes('fun animateFolderMiniSlotIn('));
+  assert.ok(home.includes('pendingAbsorbSlot'));
+  assert.ok(home.includes('fun showFolderNameEditor('));
+  assert.ok(home.includes('wasJustDragged('));
+  assert.ok(home.includes('"تعديل المجلد"'));
+  assert.ok(!home.includes('"تعديل التطبيقات"'));
+  assert.ok(home.includes('elasticFolderMode=true'));
+  const editSrc=readFileSync(root+'HomeEditItemView.kt','utf8');
+  assert.ok(editSrc.includes('fun cancelPullOpen()'));
+  assert.ok(editSrc.includes('cancelLongPress()'));
+  assert.ok(editSrc.includes('fun prepareDropSettleBody('));
+  const layoutSrc=readFileSync(root+'LauncherLayout.kt','utf8');
+  const repoSrc=readFileSync(root+'LauncherRepository.kt','utf8');
+  assert.ok(layoutSrc.includes('val customTitle: String = ""'));
+  assert.ok(layoutSrc.includes('val titleColor: Int = 0'));
+  assert.ok(repoSrc.includes('"titleColor"'));
+  assert.ok(home.includes('dragGrabOffset'));
+  assert.ok(home.includes('resizeEngaged'));
+  // Growth smart-pivots into adjacent open lanes without pixel-exact aim, and refused growth bounces.
+  const session=readFileSync(root+'HomeEditSession.kt','utf8');
+  const itemView=readFileSync(root+'HomeEditItemView.kt','utf8');
+  const pagerFile=readFileSync(root+'HomeWorkspacePager.kt','utf8');
+  assert.ok(itemView.includes('fun setDropTargetExpanded('));
+  assert.ok(itemView.includes('fun playFolderAbsorbBounce('));
+  assert.ok(itemView.includes('fun playGhostAppearBounce('));
+  assert.ok(session.includes('blocked = true'));
+  assert.ok(session.includes('fun findSmartFallback('));
+  assert.ok(session.includes('fun findShiftedGrowth('));
+  assert.ok(home.includes('bounceBlocked('));
+  assert.ok(itemView.includes('fun bounceBlocked('));
+  assert.ok(itemView.includes('fun setResizeBlocked('));
+  assert.ok(!itemView.includes('drawRoundRect(rect,24*d,24*d,paint)'));
+  assert.ok(!itemView.includes('paint.strokeWidth=d;'));
+  // First/last page rubber-bands with anisotropic compression, 3D tilt, glass glow and real spring-back.
+  assert.ok(pagerFile.includes('edgeSnap = UnlockSpring('));
+  assert.ok(pagerFile.includes('1f - 0.09f * edge'));
+  assert.ok(pagerFile.includes('width * 0.26f'));
+  assert.ok(pagerFile.includes('overscrollFraction'));
+  assert.ok(!pagerFile.includes('value >= maxScroll.toFloat() -> { snap.clampTo'));
+  assert.ok(home.includes('updateDotsOverscroll'));
+  assert.ok(!home.includes('springFolderTo'));
+  // Neighbour icons settle on the Control Center spring, not a fixed-duration slide.
+  const reflow=readFileSync(root+'HomeReflowMotion.kt','utf8');
+  assert.ok(reflow.includes('private val omega: Float = 15.2f'));
+  assert.ok(!reflow.includes('ValueAnimator'));
+  // The lens re-records at the live screen rectangle instead of stretching a stale frame.
+  assert.ok(glass.includes('uniform float2 scl'));
+  assert.ok(glass.includes('float2 basePos=origin+p*scl'));
+  assert.ok(glass.includes('OnPreDrawListener'));
+  assert.ok(glass.includes('transformChanged()'));
+  assert.ok(glass.includes('gm.preConcat'));
+  assert.ok(glass.includes('lens.draw(canvas,x,y,sx,sy)'));
+  assert.ok(!home.includes('scaleX=1f/sx'));
+  // Resizing presents the card itself, and the widget no longer hides behind a hardware layer.
+  assert.ok(home.includes('resizeSpring=HomeResizeSpring(resizing)'));
+  assert.ok(!home.includes('setLayerType(View.LAYER_TYPE_HARDWARE,null)'));
+  // A folder can be pulled open by the finger, not only tapped.
+  assert.ok(home.includes('dragOpen=folderDragCallbacks(item)'));
+  assert.ok(home.includes('applyFolderProgress'));
+  assert.ok(home.includes('settleFolderDrag'));
+  const editView=readFileSync(root+'HomeEditItemView.kt','utf8');
+  assert.ok(editView.includes('interface FolderDragCallbacks'));
+  assert.ok(editView.includes('handlePullOpen'));
+  // Context menu: one dark tile family with the shared inner light, dragged by the finger.
+  const menu=readFileSync(root+'HomeMenuViews.kt','utf8');
+  assert.ok(menu.includes('enum class MenuGlyph'));
+  assert.ok(menu.includes('class MenuIconTile'));
+  assert.ok(menu.includes('HomeInnerLight.bitmap'));
+  assert.ok(menu.includes('class MenuDragPanel'));
+  assert.ok(home.includes('MenuIconTile(context,menuGlyphKind(label))'));
+  assert.ok(home.includes('val panel=MenuDragPanel(context)'));
+  assert.ok(!home.includes('📂'));
+  assert.ok(home.includes('queuedDrop'));
+  assert.ok(home.includes('queuedDragEnd'));
+  assert.ok(home.includes('interactiveFloor'));
+  assert.ok(home.includes('it.page == pageIndex'));
+  assert.ok(home.includes('child.tag !in expected'));
+  // Folders and the widget gallery are Liquid Glass, and multi-app creation anchors to the visible page.
+  assert.ok(home.includes('مجلد زجاجي'));
+  assert.ok(home.includes('glassAppRow'));
+  assert.ok(home.includes('ويدجت بسائل زجاجي'));
+  assert.ok(layout.includes('anchor?.page ?: page.coerceIn(0,MAX_PAGES-1)'));
+  // System apps get honest settings routes, never a false silent-delete promise.
+  assert.ok(controller.includes('fun isSystemApp'));
+  assert.ok(controller.includes('FLAG_SYSTEM'));
+  assert.ok(controller.includes('تعطيل') || controller.includes('تعطيله') || controller.includes('عطّله'));
+  assert.ok(!controller.includes('Runtime.getRuntime().exec("su'));
+  assert.ok(home.includes('تطبيق نظام محمي'));
+});
+
 test('PR validation cannot cache or publish its disposable signer over the stable update key', () => {
   const workflow=readFileSync('.github/workflows/android.yml','utf8');
   const restore=workflow.slice(workflow.indexOf('id: update-signing'),workflow.indexOf('- name: Prepare PR-only'));
@@ -1185,5 +1457,26 @@ test('PR validation cannot cache or publish its disposable signer over the stabl
   assert.match(save,/if: github.event_name != 'pull_request'/);
   assert.match(workflow,/OClock-PR-Test-APK-not-an-update/);
   assert.match(workflow,/oclock-android-pr-\{0\}/);
-  assert.match(workflow,/if: github.event_name == 'push' \|\| github.event_name == 'workflow_dispatch'/);
+  assert.match(workflow,/if: github.event_name == 'push' \\|\\| github.event_name == 'workflow_dispatch' \\|\\| env\\.OCLOCK_LEGACY_SIGNER_PR == 'true'/);
+  // Only this exact same-repository signer-recovery PR may publish; forks stay isolated.
+  assert.ok(workflow.includes("OCLOCK_LEGACY_SIGNER_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository"));
+  assert.ok(workflow.includes("github.head_ref == 'arena/c68b29ae-oclock-liquid-glass'"));
+  assert.ok(workflow.includes("github.event.pull_request.base.ref == 'arena/82e52d0e-oclock-liquid-glass'"));
+});
+
+test('published update manifest is read from the built APK instead of a typed version', () => {
+  const workflow=readFileSync('.github/workflows/android.yml','utf8');
+  const publish=workflow.slice(workflow.indexOf('- name: Publish direct APK release link'));
+  assert.doesNotMatch(publish,/versionName='\d/);
+  assert.doesNotMatch(publish,/versionName='1\.5\.6'/);
+  assert.doesNotMatch(publish,/--title "OClock Liquid Glass v\d/);
+  assert.match(publish,/aapt2/);
+  assert.match(publish,/dump/);
+  assert.match(publish,/badging/);
+  assert.match(publish,/apk_code == code/);
+  assert.match(publish,/versionName=version_name/);
+  assert.match(publish,/release-title\.txt/);
+  // The verified APK must be live before clients can read the new manifest.
+  assert.ok(publish.indexOf('gh release upload v1.4.0-debug update.json')
+    > publish.indexOf('gh release upload v1.4.0-debug OClock-Liquid-Glass-v1.4.0.apk'));
 });

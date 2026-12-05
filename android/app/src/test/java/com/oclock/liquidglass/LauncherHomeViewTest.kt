@@ -6,6 +6,7 @@ import android.graphics.Canvas
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
+import android.widget.TextView
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -35,6 +36,8 @@ class LauncherHomeViewTest {
             assertEquals(count+1,view.childCount); assertTrue(view.goHome()); assertEquals(count,view.childCount)
             method("showFolderPicker",HomeItem::class.java,String::class.java).invoke(view,null,null); traverse()
             assertEquals(count+1,view.childCount); assertTrue(view.goHome())
+            method("showFolderPicker",HomeItem::class.java,String::class.java).invoke(view,null,null); traverse()
+            assertEquals(count+1,view.childCount); assertTrue(view.goHome())
             val folder=HomeItem("f","folder",apps.joinToString("\n") { it.key })
             method("showFolderContents",HomeItem::class.java).invoke(view,folder); traverse()
             assertEquals(count+1,view.childCount); assertTrue(view.goHome())
@@ -43,7 +46,54 @@ class LauncherHomeViewTest {
             controller.uninstall(apps.first().key)
             assertEquals(android.content.Intent.ACTION_DELETE,org.robolectric.Shadows.shadowOf(activity).nextStartedActivity.action)
             assertEquals(before,controller.layout.items)
+            val packageManager=org.robolectric.Shadows.shadowOf(activity.packageManager)
+            val systemInfo=android.content.pm.PackageInfo().apply {
+                packageName="pkg.system"
+                applicationInfo=android.content.pm.ApplicationInfo().apply {
+                    packageName="pkg.system"
+                    flags=android.content.pm.ApplicationInfo.FLAG_SYSTEM
+                }
+            }
+            packageManager.installPackage(systemInfo)
+            assertTrue(controller.isSystemApp("pkg.system/Settings"))
+            assertFalse(controller.isSystemApp(apps.first().key))
         } finally { view.close(); controller.close(); perf.shutdown(); ac.pause().stop().destroy() }
+    }
+    @Test fun editingPageNeverDropsCurrentAndStaleChildrenAreRemoved() {
+        val ac=Robolectric.buildActivity(Activity::class.java).setup(); val activity=ac.get()
+        activity.getSharedPreferences("glass_home_v1",0).edit().clear().commit()
+        val controller=LauncherController(activity) {}; val perf=PerfMonitor(activity)
+        val shell=FrameLayout(activity); activity.setContentView(shell)
+        val home=LauncherHomeView(activity,controller,LiquidGlassShaders.BackdropState(),perf,shell,{},{},{ "" to false },{},{})
+        shell.addView(home,FrameLayout.LayoutParams(-1,-1)); home.visibility=View.VISIBLE
+        fun traverse() {
+            shell.measure(View.MeasureSpec.makeMeasureSpec(400,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(860,View.MeasureSpec.EXACTLY))
+            shell.layout(0,0,400,860)
+        }
+        fun field(name:String)=LauncherHomeView::class.java.getDeclaredField(name).apply { isAccessible=true }
+        try {
+            controller.layout.items.clear()
+            controller.layout.items.addAll(listOf(HomeItem("a","app","pkg/A",1,0),HomeItem("b","app","pkg/B",1,1)))
+            method("rebuild").invoke(home)
+            traverse(); traverse()
+            val pager=home.getChildAt(0) as HomeWorkspacePager
+            pager.showPage(1,false); traverse()
+            assertEquals(2,pager.childCount)
+            field("dragId").set(home,"a")
+            // Simulate a transaction which transiently leaves only page 1 in the model.
+            controller.layout.items.removeAll { it.id=="b" }
+            method("ensurePages",Int::class.javaPrimitiveType!!).invoke(home,1)
+            assertEquals(2,pager.childCount)
+            field("dragId").set(home,null)
+            controller.layout.items.removeAll { it.id=="a" }
+            val page=pager.getChildAt(1) as FrameLayout
+            val stale=View(activity).apply { tag="deleted-item" }
+            page.addView(stale,FrameLayout.LayoutParams(20,20))
+            method("populateVisiblePages").invoke(home)
+            assertTrue(page.children().none { it.tag=="deleted-item" })
+            method("rebuild").invoke(home)
+            assertEquals(1,pager.childCount)
+        } finally { home.close(); controller.close(); perf.shutdown(); ac.pause().stop().destroy() }
     }
     @Test fun realHomeMeasuresDrawsOpensSearchAndReturnsHomeWithoutLocking() {
         val activityController=Robolectric.buildActivity(Activity::class.java).setup(); val activity=activityController.get()
@@ -91,4 +141,7 @@ class LauncherHomeViewTest {
             pager.stop()
         } finally { controller.pause().stop().destroy() }
     }
+    private fun ViewGroup.children():List<View> = (0 until childCount).map { getChildAt(it) }
+    private fun method(name:String,vararg types:Class<*>):java.lang.reflect.Method =
+        LauncherHomeView::class.java.getDeclaredMethod(name,*types).apply { isAccessible=true }
 }

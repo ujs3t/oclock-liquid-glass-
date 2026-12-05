@@ -114,11 +114,18 @@ internal class LauncherController(private val activity: Activity, private val no
         try { activity.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:$name"))) }
         catch (_: Exception) { notify("تعذّر فتح معلومات التطبيق") }
     }
+    fun isSystemApp(key:String):Boolean {
+        val component=ComponentName.unflattenFromString(key) ?: return false
+        val info=runCatching { activity.packageManager.getApplicationInfo(component.packageName,0) }.getOrNull()
+        return info!=null && info.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM!=0
+    }
     fun uninstall(key:String) {
         val component=ComponentName.unflattenFromString(key) ?: return
-        val info=runCatching { activity.packageManager.getApplicationInfo(component.packageName,0) }.getOrNull()
-        if(info!=null && info.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM!=0) {
-            notify("هذا تطبيق نظام محمي؛ قد يتاح تعطيله أو إزالة تحديثاته من معلومات التطبيق")
+        if(isSystemApp(key)) {
+            // A normal launcher cannot silently delete a system package. Settings is
+            // the privileged system surface where the user may disable it or remove
+            // its updates when the device vendor exposes those actions.
+            notify("تطبيق نظام: احذفه من الرئيسية، أو عطّله/أزل تحديثاته من معلومات التطبيق إن أتاح النظام ذلك")
             appInfo(key); return
         }
         try { activity.startActivity(Intent(Intent.ACTION_DELETE,android.net.Uri.parse("package:${component.packageName}"))) }
