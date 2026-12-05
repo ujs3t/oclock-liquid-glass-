@@ -710,7 +710,8 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         val tag=overlay.tag as? String
         if(tag?.startsWith("folder:")==true) setWorkspaceBlurred(false)
         if(!animated) { removeView(overlay); return }
-        val panel=overlay.getChildAt(0)
+        // The folder overlay carries the name view above the panel, so pick the glass child.
+        val panel=(0 until overlay.childCount).map { overlay.getChildAt(it) }.firstOrNull { it is HomeGlassFrame } ?: overlay.getChildAt(0)
         if(panel!=null && tag=="menuSpring") {
             // Menus collapse back toward their anchor side, never a plain slide.
             panel.animate().scaleX(.72f).scaleY(.72f).alpha(0f).setDuration(140L)

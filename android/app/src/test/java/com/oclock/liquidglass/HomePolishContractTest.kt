@@ -151,8 +151,7 @@ class HomePolishContractTest {
             traverse()
             val overlay=field("glassOverlay").get(home) as FrameLayout
             assertEquals("folder:f",overlay.tag)
-            val panel=overlay.getChildAt(0)
-            assertTrue("folder window must be a liquid-glass panel",panel is HomeGlassFrame)
+            val panel=descendants(overlay).filterIsInstance<HomeGlassFrame>().single()
             assertTrue("folder window must sit above the workspace",panel.elevation>0f)
             val anchorView=descendants(home).first { it.tag=="f" }
             val a=IntArray(2); val h=IntArray(2)
