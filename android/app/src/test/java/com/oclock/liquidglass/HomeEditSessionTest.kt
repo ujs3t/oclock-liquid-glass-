@@ -37,6 +37,30 @@ class HomeEditSessionTest {
         assertEquals(1,items.first().spanY)
         assertTrue(items.all { it.page==0 })
     }
+    @Test fun blockedGrowthTakesTheLargestStepThatFitsBeforeFlaggingRefusal() {
+        // Only a single 4x2 band is free, so the exact 4x5 request cannot fit but
+        // the largest step that does (4x4) is taken instead of freezing the frame.
+        val items=mutableListOf(HomeItem("w","clock",spanX=2,spanY=2))
+        for(cell in 2..9) items.add(HomeItem("a$cell","app","a$cell",cell=cell))
+        val edit=HomeEditSession(LauncherLayout(items),"w")
+        val grown=edit.preview(200f,300f,100f,100f)!!
+        val w=grown.first { it.id=="w" }
+        assertEquals(4,w.spanX); assertEquals(4,w.spanY)
+        assertFalse(edit.blocked)
+        assertEquals(items.size,grown.size)
+        val check=LauncherLayout(grown.toMutableList()); grown.forEach { assertTrue(check.fits(it,it.page,it.cell)) }
+    }
+    @Test fun packedPageFlagsBlockedSoTheCallerCanBounceTheFrame() {
+        val items=mutableListOf(HomeItem("w","clock",spanX=2,spanY=2))
+        for(cell in 4..23) items.add(HomeItem("a$cell","app","a$cell",cell=cell))
+        val edit=HomeEditSession(LauncherLayout(items),"w")
+        assertNull(edit.preview(200f,200f,100f,100f))
+        assertTrue(edit.blocked)
+        // A request that does fit clears the flag so the bounce is one-shot.
+        edit.preview(0f,0f,100f,100f)
+        assertFalse(edit.blocked)
+        assertEquals(2,edit.anchor.spanX)
+    }
     @Test fun mixedWidgetPackingNeverOverlapsOrTouchesOtherPages() {
         val baseline=listOf(HomeItem("w","clock",spanX=2,spanY=2),HomeItem("a","app",cell=2),HomeItem("x","clock",cell=8,spanX=2,spanY=2),HomeItem("elsewhere","clock",page=1,spanX=4,spanY=3))
         for(sx in 1..4) for(sy in 1..4) {

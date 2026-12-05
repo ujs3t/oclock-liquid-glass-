@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.*
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
+import android.view.View
 import android.view.ViewConfiguration
 import android.widget.FrameLayout
 import kotlin.math.abs
@@ -39,12 +40,18 @@ internal class HomeEditItemView(context: Context, private val editing: () -> Boo
     private fun handlePullOpen(event: MotionEvent): Boolean {
         val callback=dragOpen ?: return false
         when(event.actionMasked) {
-            MotionEvent.ACTION_DOWN -> { x0=event.rawX; y0=event.rawY; pulling=false }
+            MotionEvent.ACTION_DOWN -> {
+                x0=event.rawX; y0=event.rawY; pulling=false
+                // Press feedback: the tile squishes under the finger before the
+                // folder window exists, so the first contact already reacts.
+                body()?.let { it.animate().cancel(); it.animate().scaleX(.94f).scaleY(.94f).setDuration(90L).start() }
+            }
             MotionEvent.ACTION_MOVE -> {
                 val dy=event.rawY-y0
                 if(!pulling && abs(dy)>slop && abs(dy)>abs(event.rawX-x0)) {
                     if(callback.onStart()) {
                         pulling=true
+                        body()?.let { it.animate().cancel(); it.animate().scaleX(1f).scaleY(1f).setDuration(110L).start() }
                         parent?.requestDisallowInterceptTouchEvent(true)
                         performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                     }
@@ -58,6 +65,9 @@ internal class HomeEditItemView(context: Context, private val editing: () -> Boo
                     parent?.requestDisallowInterceptTouchEvent(false)
                     return true
                 }
+                body()?.animate()?.cancel()
+                body()?.animate()?.scaleX(1f)?.scaleY(1f)?.setDuration(260L)
+                    ?.setInterpolator(android.view.animation.OvershootInterpolator(2.2f))?.start()
             }
         }
         return false
@@ -103,6 +113,26 @@ internal class HomeEditItemView(context: Context, private val editing: () -> Boo
     }
     private var lastSteps=0
     private var pulling=false
+    private var blockedAt=Long.MIN_VALUE
+    /** The visual body of the cell: icon disc, folder tile or widget card. */
+    private fun body(): View? = if(childCount>0) getChildAt(0) else null
+    /**
+     * Elastic "no space left" feedback: the frame pushes out along the resize
+     * axis and springs back, so a refused growth is felt, not just ignored.
+     */
+    fun bounceBlocked() {
+        val now=System.currentTimeMillis()
+        if(now-blockedAt<220L) return
+        blockedAt=now
+        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        val card=body() ?: return
+        card.animate().cancel()
+        card.animate().scaleX(1.035f).scaleY(.985f).setDuration(80L)
+            .withEndAction {
+                card.animate().scaleX(1f).scaleY(1f).setDuration(300L)
+                    .setInterpolator(android.view.animation.OvershootInterpolator(2.4f)).start()
+            }.start()
+    }
     override fun performClick(): Boolean { super.performClick(); return true }
     override fun dispatchDraw(canvas: Canvas) {
         super.dispatchDraw(canvas)

@@ -120,19 +120,30 @@ internal class HomeWorkspacePager(context: Context, private val changed: (Int) -
         applyParallax()
     }
 
-    /** Depth while moving: the page under the finger stays flat, neighbours sit back. */
+    /**
+     * Depth while moving: the page under the finger stays flat, neighbours sit
+     * back. Past the first/last page the page itself compresses and dims, so the
+     * end of the workspace is felt instead of the row going rigid.
+     */
     private fun applyParallax() {
         if (width <= 0) return
         val center = scrollX + width * 0.5f
+        val maxScroll = ((childCount - 1).coerceAtLeast(0)) * width
+        val over = when {
+            scrollX < 0 -> -scrollX.toFloat()
+            scrollX > maxScroll -> (scrollX - maxScroll).toFloat()
+            else -> 0f
+        }
+        val edge = (over / (width * 0.34f)).coerceIn(0f, 1f)
         for (i in 0 until childCount) {
             val page = getChildAt(i)
             val pageCenter = i * width + width * 0.5f
             val u = ((pageCenter - center) / width).coerceIn(-1.2f, 1.2f)
             val depth = 1f - 0.045f * abs(u).coerceAtMost(1f)
-            page.scaleX = depth
-            page.scaleY = depth
+            page.scaleX = depth * (1f - 0.07f * edge)
+            page.scaleY = depth * (1f - 0.07f * edge)
             page.translationX = -u * width * 0.055f
-            page.alpha = 1f - 0.16f * abs(u).coerceAtMost(1f)
+            page.alpha = (1f - 0.16f * abs(u).coerceAtMost(1f)) * (1f - 0.22f * edge)
         }
     }
 
@@ -185,7 +196,7 @@ internal class HomeWorkspacePager(context: Context, private val changed: (Int) -
     /** iOS-style edge resistance: the page rubber-bands instead of hard-stopping. */
     private fun rubberBand(raw: Float): Int {
         val maxScroll = (((childCount - 1).coerceAtLeast(0)) * width).toFloat()
-        val overscroll = (width * 0.16f).coerceAtLeast(48f)
+        val overscroll = (width * 0.22f).coerceAtLeast(56f)
         return when {
             raw < 0f -> (-(1f - 1f / (1f + (-raw) / overscroll)) * overscroll).roundToInt()
             raw > maxScroll -> (maxScroll + (1f - 1f / (1f + (raw - maxScroll) / overscroll)) * overscroll).roundToInt()

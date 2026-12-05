@@ -424,6 +424,44 @@ It is replaced by a single sampled scene.
   ordering, symmetry, preview always below the settle). Node source contracts:
   38/38. Kotlin unit tests, lint and APK build remain CI-verified.
 
+## 1.6.3 — the folder opens in front of you, and edges answer the finger
+
+Three feel defects, all reported on device after 1.6.2:
+
+- **The folder window now opens slowly enough to watch.** The progress spring's
+  opening rate dropped from ω 15.2 to ω 12.6 (ζ 0.72) while closing kept its
+  prompt ω 17.6 / ζ 0.92, so growth reads as motion instead of a jump. Closing
+  runs the *same* spring back down through zero; nothing snaps.
+- **Blur is a function of progress, not a switch.** `setWorkspaceBlurAmount(0..1)`
+  drives a continuous `RenderEffect` radius (`16dp × eased progress`) on the
+  pager, dock, tools row and search button, updated every spring step, and the
+  window is built with zero blur so the first frame is sharp. Previously the
+  blur toggled at one threshold and the ramp was invisible.
+- **Pressing a folder reacts before the window exists.** `handlePullOpen` scales
+  the icon to 0.94 on `ACTION_DOWN` and springs it back with an overshoot on a
+  plain tap; once the drag passes slop the window takes over. Progress is also
+  allowed to go negative, so a downward press squishes the window
+  (`1 + p × 0.14`) instead of clamping to nothing.
+- **Resize no longer demands pixel-exact placement.** If the exact rectangle is
+  taken, `HomeEditSession.preview` now tries the largest fitting step
+  (`sx, sy-1` → `sx-1, sy` → `sx-1, sy-1`) before refusing, so dragging toward
+  free space beside a row of icons usually lands. Only the exact rejected
+  rectangle is remembered, so the finger can keep trying other cells.
+- **A refused growth bounces instead of freezing.** When nothing larger fits,
+  `session.blocked` is set and the frame plays `bounceBlocked()` — a 220 ms
+  throttled `CLOCK_TICK` haptic plus a 1.035 / 0.985 squash that overshoots
+  back to 1 (tension 2.4) — so the widget visibly says "no more room".
+- **The last page answers the finger.** Past the first/last page the pager's
+  overscroll grew to 22% of the width (min 56 px) and `applyParallax` now
+  compresses and dims the edge page (scale ×(1 − 0.07·edge), alpha ×(1 − 0.22·edge))
+  so the wall is felt as a rubber band and released smoothly, not as a frozen
+  screen.
+
+Coverage: 39/39 node contracts (now asserting the slower opening spring, the
+continuous blur amount, the fallback candidates, the bounce hook and the edge
+compression) plus 112 Kotlin tests, including new `HomeEditSession` cases for
+the largest-fitting fallback and for `blocked` being set then cleared.
+
 ## 1.6.2 — icons stop disappearing, folders get the lock-screen crystal
 
 - **Icons disappearing / page transitions hitching.** Three separate causes:

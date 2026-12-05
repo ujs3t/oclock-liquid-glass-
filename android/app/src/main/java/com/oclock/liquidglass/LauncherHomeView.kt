@@ -33,6 +33,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
     private val reflowMotion=HomeReflowMotion()
     private var resizeSpring: HomeResizeSpring?=null
     private var resizeDelta=0f to 0f
+    private var resizeBlocked=false
     private var pendingResizeCommit: List<HomeItem>?=null
     private var glassOverlay: FrameLayout?=null
     private var appearanceRefresh: (() -> Unit)?=null
@@ -888,11 +889,11 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         val overlay=glassOverlay ?: return
         glassOverlay=null; overlay.animate().cancel()
         val tag=overlay.tag as? String
-        if(tag?.startsWith("folder:")==true) {
-            setWorkspaceBlurred(false)
-            if(folderWindow?.overlay===overlay) { folderWindow?.spring?.cancel(); folderWindow=null }
+        if(tag?.startsWith("folder:")==true && folderWindow?.overlay!==overlay) setWorkspaceBlurred(false)
+        if(!animated) {
+            folderWindow?.let { if(it.overlay===overlay) { it.spring.cancel(); folderWindow=null; setWorkspaceBlurred(false) } }
+            removeView(overlay); return
         }
-        if(!animated) { removeView(overlay); return }
         // The folder overlay carries the name view above the panel, so pick the glass child.
         val panel=(0 until overlay.childCount).map { overlay.getChildAt(it) }.firstOrNull { it is HomeGlassFrame } ?: overlay.getChildAt(0)
         if(panel!=null && tag=="menuSpring") {
@@ -912,10 +913,16 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         overlay.animate().alpha(0f).translationY(dp(28).toFloat()).setDuration(180L).withEndAction { removeView(overlay) }.start()
     }
     /** iOS blurs the home layer behind an open folder window (real blur on API 31+). */
-    private fun setWorkspaceBlurred(blurred:Boolean) {
+    private fun setWorkspaceBlurred(blurred:Boolean) = setWorkspaceBlurAmount(if(blurred) 1f else 0f)
+    /**
+     * Blur follows the folder's 0..1 progress instead of switching on at open
+     * time: the wallpaper behind the window sharpens and softens with the drag.
+     */
+    private fun setWorkspaceBlurAmount(fraction:Float) {
         if(android.os.Build.VERSION.SDK_INT<31) return
+        val radius=16f*d*fraction.coerceIn(0f,1f)
         try {
-            val effect=if(blurred) android.graphics.RenderEffect.createBlurEffect(16f*d,16f*d,android.graphics.Shader.TileMode.CLAMP) else null
+            val effect=if(radius>0.4f) android.graphics.RenderEffect.createBlurEffect(radius,radius,android.graphics.Shader.TileMode.CLAMP) else null
             listOf<View>(pager,dock,tools,searchButton).forEach { it.setRenderEffect(effect) }
         } catch(_:Throwable) { /* blur is decorative; never block the folder window */ }
     }
@@ -1080,8 +1087,10 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             val dt=if(lastNs==0L) 1f/60f else ((frameTimeNanos-lastNs)/1_000_000_000f).coerceIn(.004f,.032f)
             lastNs=frameTimeNanos
             val opening=target>=value
-            val omega=if(opening) 15.2f else 17.6f
-            val zeta=if(opening) .78f else .92f
+            // Opening is deliberately slower than closing: the growth has to be
+            // readable, the reverse has to feel prompt.
+            val omega=if(opening) 12.6f else 17.6f
+            val zeta=if(opening) .72f else .92f
             repeat(3) {
                 val step=dt/3f
                 val force=(target-value)*(omega*omega)-vel*(2f*zeta*omega)
@@ -1100,6 +1109,16 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
      * the window is the folder icon at 0 and its own resting rectangle at 1.
      */
     private fun applyFolderProgress(window:FolderWindow,p:Float) {
+        // Negative progress is the press squish before the window is pulled up.
+        if(p<0f) {
+            val squish=(1f+p*.14f).coerceIn(.86f,1f)
+            window.panel.scaleX=window.startScale*squish
+            window.panel.scaleY=window.startScale*squish
+            window.panel.alpha=0f
+            window.overlay.alpha=0f
+            setWorkspaceBlurAmount(0f)
+            return
+        }
         val e=p.coerceIn(0f,1f)
         val eased=e*e*(3f-2f*e)
         val panel=window.panel
@@ -1108,6 +1127,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         panel.translationX=window.startDx*(1f-eased); panel.translationY=window.startDy*(1f-eased)
         panel.alpha=(eased*1.8f).coerceIn(0f,1f)
         window.overlay.alpha=(eased*2f).coerceIn(0f,1f)
+        setWorkspaceBlurAmount(eased)
     }
     private var folderDragProgress=0f
     private fun settleFolderDrag(commit:Boolean) {
@@ -1127,7 +1147,8 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
     private fun closeFolderWindow(window:FolderWindow) {
         window.spring.onSettled={
             val overlay=window.overlay
-            if(glassOverlay===overlay) { glassOverlay=null; setWorkspaceBlurred(false) }
+            if(glassOverlay===overlay) glassOverlay=null
+            setWorkspaceBlurAmount(0f)
             if(folderWindow===window) folderWindow=null
             (overlay.parent as? ViewGroup)?.removeView(overlay)
         }
@@ -1140,7 +1161,8 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             override fun onStart():Boolean {
                 if(folderDrag!=null) return true
                 val window=buildFolderWindow(item) ?: return false
-                folderDrag=FolderDrag(window,height*.34f)
+                // Half a screen of travel opens the window: slow enough to read.
+                folderDrag=FolderDrag(window,height*.5f)
                 window.spring.cancel()
                 folderDragProgress=0f
                 applyFolderProgress(window,0f)
@@ -1216,7 +1238,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         overlay.addView(panel,LayoutParams(panelWidth,LayoutParams.WRAP_CONTENT,Gravity.CENTER))
         glassOverlay=overlay
         addView(overlay,LayoutParams(-1,-1))
-        setWorkspaceBlurred(true)
+        setWorkspaceBlurAmount(0f)
         // Geometry of the emerge transform: the panel starts as a small box over
         // the folder icon, then springs into its centered rest position.
         panel.measure(View.MeasureSpec.makeMeasureSpec(panelWidth,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(0,View.MeasureSpec.UNSPECIFIED))
@@ -1617,7 +1639,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
     private fun beginWidgetResize(id: String) {
         pendingResizeCommit?.let { completeWidgetResize(it,true) }
         resizeSpring?.cancel(); reflowMotion.finish(); cancelReveal(); resizeDelta=0f to 0f
-        controller.beginWorkspaceEdit(); resizeSession=HomeEditSession(controller.layout,id)
+        controller.beginWorkspaceEdit(); resizeSession=HomeEditSession(controller.layout,id); resizeBlocked=false
         workspaceItems().find { it.tag==id }?.apply {
             elevation=dp(12).toFloat()
             // The card itself is what follows the finger: no counter-scaled
@@ -1635,6 +1657,13 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         val session=resizeSession ?: return
         resizeDelta=dx to dy
         session.preview(dx,dy,pager.width/4f,pager.height/6f)?.let { applyEditLayout(it) }
+        // No larger cell fits: bounce the frame once instead of silently freezing.
+        // Only the false→true edge bounces, so holding at the wall does not buzz.
+        val blockedNow=session.blocked
+        if(blockedNow && !resizeBlocked) workspaceItems().firstOrNull { it.tag==session.id }?.let { v ->
+            (v as? HomeEditItemView)?.bounceBlocked()
+        }
+        resizeBlocked=blockedNow
         val item=controller.layout.items.first { it.id==session.id }
         val cw=pager.width/4f; val ch=pager.height/6f; val gap=dp(12)
         val minW=cw-gap; val minH=ch-gap
