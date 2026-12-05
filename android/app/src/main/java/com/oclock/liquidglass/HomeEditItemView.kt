@@ -31,6 +31,9 @@ internal class HomeEditItemView(context: Context, private val editing: () -> Boo
     private val rect=RectF()
     private val slop=ViewConfiguration.get(context).scaledTouchSlop
     private var x0=0f; private var y0=0f; private var resizing=false; private var deleting=false; private var dragging=false; private var cancelled=false
+    /** Exact local fingertip offset recorded on ACTION_DOWN so widget drags never jump toward the finger. */
+    var lastDownX: Float = Float.NaN; private set
+    var lastDownY: Float = Float.NaN; private set
     private var gripPulse=0f
     private var resizeBlockedVisual=false
     private var resizeCaption=""
@@ -48,7 +51,12 @@ internal class HomeEditItemView(context: Context, private val editing: () -> Boo
         invalidate()
     }
     init { clipChildren=false; isClickable=true }
-    override fun onInterceptTouchEvent(event: MotionEvent) = editing() || super.onInterceptTouchEvent(event)
+    override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
+        if(event.actionMasked==MotionEvent.ACTION_DOWN) {
+            lastDownX=event.x; lastDownY=event.y
+        }
+        return editing() || super.onInterceptTouchEvent(event)
+    }
     /** Reset any temporary rubber transform on the inner tile/card. */
     fun resetBodyMotion() {
         body()?.let {
@@ -57,14 +65,50 @@ internal class HomeEditItemView(context: Context, private val editing: () -> Boo
             it.translationX=0f; it.translationY=0f
         }
     }
-    /** Gentle catch-bounce when an open folder finishes flying back into this icon. */
-    fun playFolderLandBounce() {
+    /** Elastic liquid-glass hover bloom when dragging an app over a folder or grouping candidate. */
+    fun setDropTargetExpanded(expanded: Boolean) {
         val tile=body() ?: return
         tile.animate().cancel()
-        tile.scaleX=.91f; tile.scaleY=.91f
+        if(expanded) {
+            tile.animate()
+                .scaleX(1.24f).scaleY(1.24f)
+                .setDuration(260L)
+                .setInterpolator(OvershootInterpolator(2.15f))
+                .start()
+        } else {
+            tile.animate()
+                .scaleX(1f).scaleY(1f)
+                .setDuration(240L)
+                .setInterpolator(OvershootInterpolator(1.65f))
+                .start()
+        }
+    }
+    /** Lock-screen-style anisotropic jelly gulp played when a dropped app merges into this folder. */
+    fun playFolderAbsorbBounce() {
+        val tile=body() ?: return
+        tile.animate().cancel()
         tile.translationX=0f; tile.translationY=0f
-        tile.animate().scaleX(1f).scaleY(1f).setDuration(260L)
-            .setInterpolator(OvershootInterpolator(2.2f)).start()
+        tile.animate()
+            .scaleX(1.28f).scaleY(1.18f)
+            .setDuration(90L)
+            .setInterpolator(DecelerateInterpolator(1.4f))
+            .withEndAction {
+                tile.animate()
+                    .scaleX(0.90f).scaleY(1.07f)
+                    .setDuration(105L)
+                    .setInterpolator(DecelerateInterpolator(1.2f))
+                    .withEndAction {
+                        tile.animate()
+                            .scaleX(1f).scaleY(1f)
+                            .setDuration(360L)
+                            .setInterpolator(OvershootInterpolator(2.25f))
+                            .start()
+                    }.start()
+            }.start()
+    }
+    /** Ensure the folder icon tile is cleanly settled at rest after close without replaying a press squish. */
+    fun playFolderLandBounce() {
+        resetBodyMotion()
     }
     /** @return true when the pull-open owns this gesture. */
     private fun handlePullOpen(event: MotionEvent): Boolean {
@@ -135,12 +179,16 @@ internal class HomeEditItemView(context: Context, private val editing: () -> Boo
         copy.recycle()
     }
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if(event.actionMasked==MotionEvent.ACTION_DOWN) {
+            lastDownX=event.x; lastDownY=event.y
+        }
         if(!editing()) return if(handlePullOpen(event)) true else super.onTouchEvent(event)
         when(event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 x0=event.rawX; y0=event.rawY; dragging=false; cancelled=false
                 deleting=event.x<36*d && event.y<36*d
-                resizing=widget && !deleting && event.x>=width-64*d && event.y>=height-64*d
+                val gripZone=minOf(72*d,maxOf(48*d,minOf(width,height)*0.44f))
+                resizing=widget && !deleting && event.x>=width-gripZone && event.y>=height-gripZone
                 parent?.requestDisallowInterceptTouchEvent(true)
                 if(resizing) {
                     gripPulse=1f

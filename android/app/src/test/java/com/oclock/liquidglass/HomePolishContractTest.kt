@@ -311,8 +311,102 @@ class HomePolishContractTest {
             traverse()
             assertEquals(1f,target.alpha,1e-4f)
             assertEquals(1f,target.scaleX,1e-4f)
-            assertEquals(1f,target.scaleY,1e-4f)
-            assertNull(field("dragId").get(home))
+        assertEquals(1f,target.scaleY,1e-4f)
+        assertNull(field("dragId").get(home))
+        }
+    }
+    @Test fun boostSaturationInPlaceEnhancesColorAndKeepsNeutralAndAlpha() {
+        val pixels=intArrayOf(0xff808080.toInt(), 0xffc06040.toInt())
+        boostSaturationInPlace(pixels,1.26f)
+        assertEquals(0xff808080.toInt(),pixels[0])
+        val r=(pixels[1] ushr 16) and 0xff
+        val b=pixels[1] and 0xff
+        assertEquals(0xff,(pixels[1] ushr 24) and 0xff)
+        assertTrue("red should intensify above 0xc0, got $r",r>0xc0)
+        assertTrue("blue should separate below 0x40, got $b",b<0x40)
+    }
+    @Test fun closingFolderDoesNotReplayAnchorPressSquish() {
+        fixture { home,controller,apps,traverse ->
+            val folder=HomeItem("f","folder",apps.joinToString("\n") { it.key },cell=8)
+            controller.layout.items.add(folder)
+            method("rebuild").invoke(home)
+            traverse(); traverse()
+            val anchor=descendants(home).first { it.tag=="f" } as HomeEditItemView
+            val anchorTile=anchor.getChildAt(0)
+            method("showFolderContents",HomeItem::class.java).invoke(home,folder)
+            traverse()
+            val window=field("folderWindow").get(home)!!
+            val spring=window.javaClass.getDeclaredMethod("getSpring").apply { isAccessible=true }.invoke(window) as LauncherHomeView.FolderProgressSpring
+            spring.advanceForTest(1.2f)
+            assertTrue(home.goHome())
+            spring.advanceForTest(1.2f)
+            assertEquals("anchor tile must settle cleanly at 1.0 without press squish",1f,anchorTile.scaleX,1e-4f)
+            assertEquals("anchor tile must settle cleanly at 1.0 without press squish",1f,anchorTile.scaleY,1e-4f)
+            anchor.playFolderLandBounce()
+            assertEquals(1f,anchorTile.scaleX,1e-4f)
+            assertEquals(1f,anchorTile.scaleY,1e-4f)
+        }
+    }
+    @Test fun droppingAppOntoExistingFolderAbsorbsItImmediatelyWithoutOpeningModal() {
+        fixtureWithApps(listOf("A","B","C")) { home,controller,apps,traverse ->
+            controller.layout.items.clear()
+            controller.layout.items.add(HomeItem("f1","folder","${apps[0].key}\n${apps[1].key}",cell=1))
+            controller.layout.items.add(HomeItem("c","app",apps[2].key,cell=0))
+            method("rebuild").invoke(home)
+            traverse(); traverse()
+            val pager=home.getChildAt(0) as HomeWorkspacePager
+            val fx=pager.left+pager.width/4f*1.5f
+            val fy=pager.top+pager.height/12f
+            field("active").setBoolean(home,true)
+            field("dragId").set(home,"c")
+            field("dragSession").set(home,HomeDragSession(controller.layout,"c"))
+            controller.beginWorkspaceEdit()
+            field("lastDragPoint").set(home,fx to fy)
+            // Direct drop onto existing folder without waiting for dwell timer.
+            method("previewDrag",Float::class.javaPrimitiveType!!,Float::class.javaPrimitiveType!!,Boolean::class.javaPrimitiveType!!).invoke(home,fx,fy,true)
+            method("finishDrag",Boolean::class.javaPrimitiveType!!).invoke(home,true)
+            traverse()
+            assertNull("absorbing into existing folder stays on home screen",field("glassOverlay").get(home))
+            val updated=controller.layout.items.single()
+            assertEquals("f1",updated.id)
+            assertEquals(listOf(apps[0].key,apps[1].key,apps[2].key),updated.target.split('\n'))
+            val folderTile=(descendants(home).first { it.tag=="f1" } as ViewGroup).getChildAt(0)
+            assertEquals("mini-icon tile tag must reflect updated folder target",updated.target,folderTile.tag)
+        }
+    }
+    @Test fun multiCellWidgetDropTargetPreservesFingertipGrabOffset() {
+        fixture { home,controller,_,traverse ->
+            val wItem=HomeItem("w1","clock","",page=0,cell=0,spanX=2,spanY=2)
+            controller.layout.items.add(wItem)
+            method("rebuild").invoke(home)
+            traverse(); traverse()
+            val pager=home.getChildAt(0) as HomeWorkspacePager
+            val cw=pager.width/4f; val ch=pager.height/6f
+            // Grab near the lower-right resize corner of the 2x2 widget at cell 0.
+            val grabX=cw*1.82f; val grabY=ch*1.82f
+            field("dragId").set(home,"w1")
+            field("dragGrabOffset").set(home,grabX to grabY)
+            @Suppress("UNCHECKED_CAST")
+            val target=method("dropTarget",HomeItem::class.java,Float::class.javaPrimitiveType!!,Float::class.javaPrimitiveType!!)
+                .invoke(home,wItem,pager.left+grabX,pager.top+grabY) as Pair<Int,Int>
+            assertEquals("grabbing lower-right corner must keep widget anchored at cell 0",0 to 0,target)
+        }
+    }
+    @Test fun widgetResizeIgnoresMicroJitterInsideDeadzoneBeforeEngaging() {
+        fixture { home,controller,_,traverse ->
+            controller.layout.items.clear()
+            controller.layout.items.add(HomeItem("w1","clock","",page=0,cell=0,spanX=2,spanY=2))
+            method("rebuild").invoke(home)
+            traverse(); traverse()
+            method("beginWidgetResize",String::class.java).invoke(home,"w1")
+            // 2px micro-jitter (at mdpi d=1) stays under the 4dp deadzone and must not grow the widget.
+            method("previewWidgetResize",Float::class.javaPrimitiveType!!,Float::class.javaPrimitiveType!!).invoke(home,2f,2f)
+            assertFalse(field("resizeEngaged").getBoolean(home))
+            val item=controller.layout.items.single()
+            assertEquals(2,item.spanX)
+            assertEquals(2,item.spanY)
+            method("finishWidgetResize",Boolean::class.javaPrimitiveType!!).invoke(home,true)
+            assertEquals(2,controller.layout.items.single().spanX)
         }
     }
     @Test fun shortcutInnerLightMatchesLockScreenRecipeAndSpritesAreCached() {

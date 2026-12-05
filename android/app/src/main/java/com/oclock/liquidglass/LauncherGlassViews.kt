@@ -228,6 +228,15 @@ internal class HomeShortcutGlassFrame(context: Context, backdrop: LiquidGlassSha
         crystalBlur = .22f
     )
     private val rootLoc=IntArray(2)
+    private val folderShader by lazy { if(Build.VERSION.SDK_INT>=33) RuntimeShader(FOLDER_GLASS_AGSL) else null }
+    private var snapBitmap: Bitmap?=null
+    private var snapShader: BitmapShader?=null
+    private var snapScreenW=1f; private var snapScreenH=1f
+    private val snapMatrix=Matrix()
+    private val snapLocalMatrix=Matrix()
+    private val snapPaint=Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)
+    private val snapRings=Array(5) { Path() }
+    private val snapOuter=RectF()
     private val veilPaint=Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG)
     private val glowPaint=Paint(Paint.ANTI_ALIAS_FLAG)
     private val rimPaint=Paint(Paint.ANTI_ALIAS_FLAG)
@@ -235,6 +244,27 @@ internal class HomeShortcutGlassFrame(context: Context, backdrop: LiquidGlassSha
     private val rimInnerRect=RectF()
     private val glowRing=Path().apply { fillType=Path.FillType.EVEN_ODD }
     private val rimRing=Path().apply { fillType=Path.FillType.EVEN_ODD }
+    private var backdropBlend=1f
+    /** Attach (or clear) the cached blurred workspace snapshot for real Liquid Glass refraction. */
+    fun setBackdropSnapshot(bmp: Bitmap?, screenW: Int, screenH: Int) {
+        if(bmp==null || bmp.isRecycled || bmp.width<=0 || bmp.height<=0 || screenW<=0 || screenH<=0) {
+            snapBitmap=null; snapShader=null
+            invalidate()
+            return
+        }
+        snapBitmap=bmp
+        snapScreenW=screenW.toFloat(); snapScreenH=screenH.toFloat()
+        snapMatrix.reset()
+        snapMatrix.setScale(snapScreenW/bmp.width.toFloat(),snapScreenH/bmp.height.toFloat())
+        snapShader=BitmapShader(bmp,Shader.TileMode.CLAMP,Shader.TileMode.CLAMP).apply {
+            setLocalMatrix(snapMatrix)
+        }
+        invalidate()
+    }
+    /** Matches the overlay blur progress (0..1) so glass refraction matches the live bloom. */
+    fun setBackdropBlend(fraction: Float) {
+        backdropBlend=fraction.coerceIn(0f,1f)
+    }
     override val tracksWindowTransform: Boolean get()=!translucentOverlay
     override val drawsInnerLightSheet: Boolean get()=false
     override fun onSizeChanged(w:Int,h:Int,oldw:Int,oldh:Int) {
@@ -243,16 +273,25 @@ internal class HomeShortcutGlassFrame(context: Context, backdrop: LiquidGlassSha
         val wf=w.toFloat(); val hf=h.toFloat()
         val r=min(crystalRadius,min(wf,hf)*0.5f)
         veilRect.set(0f,0f,wf,hf)
+        for(i in snapRings.indices) {
+            val a=i*3.0f*dens; val b=(i+1)*3.0f*dens
+            snapOuter.set(a,a,wf-a,hf-a); rimInnerRect.set(b,b,wf-b,hf-b)
+            snapRings[i].reset(); snapRings[i].fillType=Path.FillType.EVEN_ODD
+            snapRings[i].addRoundRect(snapOuter,max(0f,r-a),max(0f,r-a),Path.Direction.CW)
+            if(rimInnerRect.width()>0f && rimInnerRect.height()>0f) {
+                snapRings[i].addRoundRect(rimInnerRect,max(0f,r-b),max(0f,r-b),Path.Direction.CW)
+            }
+        }
         veilPaint.shader=LinearGradient(
-            0f,0f,wf*0.25f,hf,
-            intArrayOf(0x1cffffff,0x09ffffff,0x14ffffff),
+            0f,0f,wf*0.28f,hf,
+            intArrayOf(0x22ffffff,0x0cffffff,0x18ffffff),
             floatArrayOf(0f,0.48f,1f),
             Shader.TileMode.CLAMP
         )
         // Soft directional GPU inner light + thin crisp bevel built as EVEN_ODD
-        // filled bands (no hard stroke, zero CPU bitmap loop) so blurred colorful
-        // icons beneath stay clearly visible through the translucent folder card.
-        val glowInset=3.5f*dens
+        // filled bands (no hard stroke, zero CPU bitmap loop) used on API 26-32
+        // and as a subtle fallback when no AGSL shader is active.
+        val glowInset=4.0f*dens
         glowRing.reset()
         glowRing.addRoundRect(veilRect,r,r,Path.Direction.CW)
         if(wf>glowInset*2f && hf>glowInset*2f) {
@@ -261,11 +300,11 @@ internal class HomeShortcutGlassFrame(context: Context, backdrop: LiquidGlassSha
         }
         glowPaint.shader=LinearGradient(
             0f,0f,wf,hf,
-            intArrayOf(0x1cffffff,0x05ffffff,0x06ffffff,0x14ffffff),
-            floatArrayOf(0f,0.36f,0.68f,1f),
+            intArrayOf(0x24ffffff,0x06ffffff,0x08ffffff,0x1affffff),
+            floatArrayOf(0f,0.35f,0.68f,1f),
             Shader.TileMode.CLAMP
         )
-        val inset=1.1f*dens
+        val inset=1.2f*dens
         rimRing.reset()
         rimRing.addRoundRect(veilRect,r,r,Path.Direction.CW)
         if(wf>inset*2f && hf>inset*2f) {
@@ -274,7 +313,7 @@ internal class HomeShortcutGlassFrame(context: Context, backdrop: LiquidGlassSha
         }
         rimPaint.shader=LinearGradient(
             0f,0f,wf,hf,
-            intArrayOf(0x4effffff,0x1cffffff,0x1effffff,0x3cffffff),
+            intArrayOf(0x66ffffff,0x22ffffff,0x24ffffff,0x4effffff),
             floatArrayOf(0f,0.34f,0.68f,1f),
             Shader.TileMode.CLAMP
         )
@@ -282,7 +321,58 @@ internal class HomeShortcutGlassFrame(context: Context, backdrop: LiquidGlassSha
     override fun onDraw(canvas: Canvas) {
         if(width<=1 || height<=1) return
         if(translucentOverlay) {
-            val r=min(crystalRadius,min(width,height)*0.5f)
+            val wf=width.toFloat(); val hf=height.toFloat()
+            val r=min(crystalRadius,min(wf,hf)*0.5f)
+            val bmp=snapBitmap?.takeIf { !it.isRecycled }
+            val sh=snapShader
+            val sx=if(scaleX>0.02f) scaleX else 1f
+            val sy=if(scaleY>0.02f) scaleY else 1f
+            val visLeft=left+translationX+pivotX*(1f-sx)
+            val visTop=top+translationY+pivotY*(1f-sy)
+            if(Build.VERSION.SDK_INT>=33 && bmp!=null && sh!=null && canvas.isHardwareAccelerated) {
+                val mat=folderShader
+                if(mat!=null) {
+                    sh.setLocalMatrix(snapMatrix)
+                    mat.setInputShader("uSnap",sh)
+                    mat.setFloatUniform("uOrigin",visLeft,visTop)
+                    mat.setFloatUniform("uSize",wf,hf)
+                    mat.setFloatUniform("uScale",sx,sy)
+                    mat.setFloatUniform("uRadius",r)
+                    mat.setFloatUniform("uDensity",dens)
+                    mat.setFloatUniform("uBlend",backdropBlend)
+                    val ang=Math.toRadians(ShortcutInnerLight.ANGLE.toDouble())
+                    mat.setFloatUniform("uLightDir",cos(ang).toFloat(),sin(ang).toFloat())
+                    snapPaint.shader=mat
+                    snapPaint.alpha=255
+                    canvas.drawRect(veilRect,snapPaint)
+                    snapPaint.shader=null
+                    return
+                }
+            }
+            if(bmp!=null && sh!=null) {
+                val bx=snapScreenW/bmp.width.toFloat()
+                val by=snapScreenH/bmp.height.toFloat()
+                snapLocalMatrix.reset()
+                snapLocalMatrix.setScale(bx/sx,by/sy)
+                snapLocalMatrix.postTranslate(-visLeft/sx,-visTop/sy)
+                sh.setLocalMatrix(snapLocalMatrix)
+                snapPaint.shader=sh
+                snapPaint.alpha=(165f+backdropBlend*90f).roundToInt().coerceIn(0,255)
+                canvas.drawRoundRect(veilRect,r,r,snapPaint)
+                for(i in snapRings.indices) {
+                    val mag=1f+(snapRings.size-i)*0.036f
+                    snapLocalMatrix.reset()
+                    snapLocalMatrix.setScale(bx/sx,by/sy)
+                    snapLocalMatrix.postTranslate(-visLeft/sx,-visTop/sy)
+                    snapLocalMatrix.postScale(mag,mag,wf*0.5f,hf*0.5f)
+                    sh.setLocalMatrix(snapLocalMatrix)
+                    canvas.drawPath(snapRings[i],snapPaint)
+                }
+                snapPaint.shader=null
+                snapPaint.alpha=255
+                snapPaint.color=0x34000000
+                canvas.drawRoundRect(veilRect,r,r,snapPaint)
+            }
             canvas.drawRoundRect(veilRect,r,r,veilPaint)
             canvas.drawPath(glowRing,glowPaint)
             canvas.drawPath(rimRing,rimPaint)
@@ -306,6 +396,127 @@ internal class HomeShortcutGlassFrame(context: Context, backdrop: LiquidGlassSha
             localW=width/sx,localH=height/sy,
             radiusPx=crystalRadius/min(sx,sy),
             originX=gx-rootLoc[0],originY=gy-rootLoc[1])
+    }
+    companion object {
+        /**
+         * Physical Snell's-law Liquid Glass lens for the open folder card: refracts
+         * the single cached blurred workspace bokeh snapshot in real time with
+         * chromatic edge dispersion, adaptive ambient rim tinting, and the lock
+         * screen's 4x RGSS directional crystal inner light (zero per-frame blur pass).
+         */
+        private const val FOLDER_GLASS_AGSL="""
+            uniform shader uSnap;
+            uniform float2 uOrigin;
+            uniform float2 uSize;
+            uniform float2 uScale;
+            uniform float uRadius;
+            uniform float uDensity;
+            uniform float uBlend;
+            uniform float2 uLightDir;
+
+            float rrectSdf(float2 p, float2 h, float r) {
+                float2 q = abs(p - h) - h + r;
+                return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+            }
+
+            half4 main(float2 p) {
+                float2 h = uSize * 0.5;
+                float r = min(uRadius, min(h.x, h.y));
+                float dd = rrectSdf(p, h, r);
+                if (dd > 1.25) return half4(0.0);
+
+                // 4x RGSS supersampled outer edge anti-aliasing.
+                float maskA = 1.0;
+                float d0 = dd, d1 = dd, d2 = dd, d3 = dd;
+                float m0 = 1.0, m1 = 1.0, m2 = 1.0, m3 = 1.0;
+                bool nearEdge = dd > -1.75;
+                if (nearEdge) {
+                    d0 = rrectSdf(p + float2(-0.375, -0.125), h, r);
+                    d1 = rrectSdf(p + float2( 0.125, -0.375), h, r);
+                    d2 = rrectSdf(p + float2( 0.375,  0.125), h, r);
+                    d3 = rrectSdf(p + float2(-0.125,  0.375), h, r);
+                    m0 = 1.0 - smoothstep(-0.55, 0.55, d0);
+                    m1 = 1.0 - smoothstep(-0.55, 0.55, d1);
+                    m2 = 1.0 - smoothstep(-0.55, 0.55, d2);
+                    m3 = 1.0 - smoothstep(-0.55, 0.55, d3);
+                    maskA = (m0 + m1 + m2 + m3) * 0.25;
+                    if (maskA < 0.002) return half4(0.0);
+                }
+
+                float2 q = abs(p - h) - h + r;
+                float2 signP = sign(p - h);
+                float2 n = (q.x > 0.0 && q.y > 0.0)
+                    ? signP * normalize(max(q, 0.001))
+                    : (q.x > q.y ? float2(signP.x, 0.0) : float2(0.0, signP.y));
+
+                float depthPx = max(0.0, -dd);
+                float dens = max(1.0, uDensity);
+                // Thick curved liquid crystal bevel (IOR 1.52 matching lock-screen shortcuts).
+                float band = min(24.0 * dens, min(h.x, h.y) * 0.36);
+                float u = clamp(depthPx / max(1.0, band), 0.001, 0.999);
+                float a = 1.0 - u;
+                float base = max(0.001, 1.0 - a * a * a * a);
+                float slope = a * a * a / pow(base, 0.75);
+                float snz = inversesqrt(slope * slope + 1.0);
+                float eta = 0.658;
+                float fac = eta * snz - sqrt(max(0.0, 1.0 - eta * eta * (1.0 - snz * snz)));
+                float disp = (-band * pow(base, 0.25) / (-eta + fac * snz)) * (-fac * slope * snz) * 1.18;
+                float edge = 1.0 - smoothstep(band * 0.72, band, depthPx);
+
+                // Live screen-space sample of the blurred workspace snapshot + gentle center lens swell.
+                float2 avgScl = uScale;
+                float2 basePos = uOrigin + p * avgScl - n * disp * edge * avgScl + (p - h) * 0.036 * (1.0 - edge) * avgScl;
+                float ca = (0.95 + 0.022 * abs(disp)) * dens * edge;
+                float3 col;
+                col.r = uSnap.eval(basePos + n * ca).r;
+                col.g = uSnap.eval(basePos).g;
+                col.b = uSnap.eval(basePos - n * ca).b;
+
+                // Subtle moody iOS 26 backdrop balance + vibrant luminous glass lift inside the card.
+                float lum = dot(col, float3(0.2126, 0.7152, 0.0722));
+                col = clamp((lum + (col - lum) * 1.24 - 0.5) * 1.06 + 0.5, 0.0, 1.0);
+                // Slight interior darkening so crisp white labels read over bright blurred widgets,
+                // brighter than the dimmed outer scrim so the glass panel glows organically.
+                col *= 0.78;
+                float topSheen = mix(0.11, 0.04, clamp(p.y / max(1.0, uSize.y), 0.0, 1.0));
+                float bottomLift = smoothstep(0.65, 1.0, p.y / max(1.0, uSize.y)) * 0.045;
+                col = mix(col, float3(1.0), topSheen + bottomLift);
+
+                // Subtle color-adaptive bevel caustics so orange/blue icons tint the glass edge like iOS 26.
+                float3 rimTint = clamp(col * 1.65 + float3(0.32), 0.0, 1.0);
+                float fresnelSpan = 2.6 * dens;
+                if (depthPx < fresnelSpan + 0.75) {
+                    float fDec = pow(max(0.0001, 1.0 - clamp(depthPx / fresnelSpan, 0.0, 1.0)), 2.25);
+                    col = mix(col, rimTint, clamp(fDec * 0.34, 0.0, 0.45));
+                }
+
+                // Lock-screen ShortcutInnerLight directional crystal highlight (76 deg, exponential decay).
+                float fallLimit = max(1.1 * dens, (0.3 * 4.8 + 0.55) * dens);
+                if (depthPx < fallLimit + 0.75) {
+                    float decay;
+                    if (nearEdge) {
+                        float mSum = max(0.001, m0 + m1 + m2 + m3);
+                        float dec0 = pow(max(0.0001, 1.0 - clamp(max(0.0, -d0) / fallLimit, 0.0, 1.0)), 2.25) * m0;
+                        float dec1 = pow(max(0.0001, 1.0 - clamp(max(0.0, -d1) / fallLimit, 0.0, 1.0)), 2.25) * m1;
+                        float dec2 = pow(max(0.0001, 1.0 - clamp(max(0.0, -d2) / fallLimit, 0.0, 1.0)), 2.25) * m2;
+                        float dec3 = pow(max(0.0001, 1.0 - clamp(max(0.0, -d3) / fallLimit, 0.0, 1.0)), 2.25) * m3;
+                        decay = (dec0 + dec1 + dec2 + dec3) / mSum;
+                    } else {
+                        decay = pow(max(0.0001, 1.0 - clamp(depthPx / fallLimit, 0.0, 1.0)), 2.25);
+                    }
+                    float k = abs(dot(n, uLightDir));
+                    float lit = pow(max(0.0001, clamp((k - 0.18) / 0.82, 0.0, 1.0)), 1.65);
+                    float rimA = clamp(mix(0.24, 0.78, lit) * decay, 0.0, 0.82);
+                    float3 specCol = mix(rimTint, float3(1.0), 0.72);
+                    col = mix(col, specCol, rimA);
+                    col = clamp(col + specCol * (rimA * 0.14), 0.0, 1.0);
+                }
+
+                // Slightly translucent while blooming from icon (uBlend 0 -> 1), then solid crisp crystal glass.
+                float outA = maskA * mix(0.86, 1.0, uBlend);
+                return half4(half3(col * outA), half(outA));
+            }
+        """
     }
 }
 

@@ -1314,9 +1314,19 @@ test('Arabic launcher polish keeps shared optics, elastic resize and stable page
   assert.ok(home.includes('fun restoreItemVisibility('));
   assert.ok(!home.includes('wrapper.animate().alpha(0f)'));
   assert.ok(glass.includes('canvas.isHardwareAccelerated'));
-  // Opening is slow and readable with live elastic bloom, closing runs a smooth
-  // reverse spring (including on Back/goHome), and blur rises continuously.
-  assert.ok(home.includes('omega=if(opening) 8.4f else 10.0f'));
+  // Real iOS 26 creamy opaque bokeh blur (3-pass box blur + vibrancy lift + safe HARDWARE copy)
+  // and true Liquid Glass edge-refraction shader sharing the cached snapshot.
+  assert.ok(glass.includes('FOLDER_GLASS_AGSL'));
+  assert.ok(glass.includes('fun setBackdropSnapshot('));
+  assert.ok(glass.includes('fun setBackdropBlend('));
+  assert.ok(home.includes('fun boostSaturationInPlace('));
+  assert.ok(home.includes('repeat(3) { boxBlurPass('));
+  assert.ok(home.includes('Bitmap.Config.HARDWARE'));
+  // Lock-screen rubbery folder spring (with anisotropic squash/stretch, row-staggered ripple,
+  // horizontal finger micro-follow) and clean close with zero button-press replay.
+  assert.ok(home.includes('omega=if(opening) 9.8f else 11.8f'));
+  assert.ok(home.includes('zeta=if(opening) .58f else .82f'));
+  assert.ok(home.includes('bounceAnchor=false'));
   assert.ok(home.includes('setWorkspaceBlurAmount'));
   assert.ok(home.includes('setWorkspaceBlurAmount(eased)'));
   assert.ok(!home.includes('setWorkspaceBlurred(true)'));
@@ -1324,10 +1334,17 @@ test('Arabic launcher polish keeps shared optics, elastic resize and stable page
   assert.ok(home.includes('class FolderBackdropView'));
   assert.ok(home.includes('closeGlassSheet(animated=isFolder)'));
   assert.ok(home.includes('playFolderLandBounce'));
+  // Elastic drag-into-folder absorption & fingertip grab offset / resize deadzone.
+  assert.ok(home.includes('fun playFolderAbsorbAnimation('));
+  assert.ok(home.includes('fun setFolderDropTarget('));
+  assert.ok(home.includes('dragGrabOffset'));
+  assert.ok(home.includes('resizeEngaged'));
   // Growth smart-pivots into adjacent open lanes without pixel-exact aim, and refused growth bounces.
   const session=readFileSync(root+'HomeEditSession.kt','utf8');
   const itemView=readFileSync(root+'HomeEditItemView.kt','utf8');
   const pagerFile=readFileSync(root+'HomeWorkspacePager.kt','utf8');
+  assert.ok(itemView.includes('fun setDropTargetExpanded('));
+  assert.ok(itemView.includes('fun playFolderAbsorbBounce('));
   assert.ok(session.includes('blocked = true'));
   assert.ok(session.includes('fun findSmartFallback('));
   assert.ok(session.includes('fun findShiftedGrowth('));

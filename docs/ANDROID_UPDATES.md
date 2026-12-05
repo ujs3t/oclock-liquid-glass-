@@ -424,6 +424,56 @@ It is replaced by a single sampled scene.
   ordering, symmetry, preview always below the settle). Node source contracts:
   38/38. Kotlin unit tests, lint and APK build remain CI-verified.
 
+## 1.6.6 — creamy opaque iOS 26 bokeh blur, real Liquid Glass folder refraction, rubbery lock-screen motion, elastic folder drop & widget anchor fix
+
+Addresses six on-device polish requests comparing 1.6.5 side by side with iOS 26 and the app's lock-screen animation language:
+
+- **Real creamy, ghost-free iOS 26 folder blur.**
+  - Fixed `captureFolderBlurBackdrop` wallpaper draw when the source bitmap uses
+    `Bitmap.Config.HARDWARE` (safe temporary `ARGB_8888` copy + `finally` recycle),
+    temporarily hides the opening folder's own anchor tile during capture, upgrades
+    the cached snapshot (`maxDim = 192px`) to a 3-pass sliding-window Gaussian-equivalent
+    `boxBlurPass`, and adds `boostSaturationInPlace(..., 1.26f)` for vibrant floating color clouds.
+  - `FolderBackdropView` now ramps `blurPaint.alpha` cleanly to full **`255`** opacity
+    before `progress = 1` (including the wallpaper fallback) under a deeper scrim (`dimFraction * 104`),
+    eliminating sharp readable icon/text ghosts leaking behind the open folder.
+- **True Liquid Glass optics on the expanded 3×3 folder card.**
+  - Upgraded `HomeShortcutGlassFrame(..., translucentOverlay = true)` with shared
+    `setBackdropSnapshot` / `setBackdropBlend` sampling the exact cached blurred workspace
+    snapshot (detached **before** bitmap recycle in `disposeFolderWindow` and `onDetachedFromWindow`).
+  - API 33+ hardware canvases run `FOLDER_GLASS_AGSL`: 4× RGSS rounded-rect SDF, Snell's-law
+    bevel refraction (`ior = 1.52`, `eta = 0.658`), RGB chromatic edge dispersion, subtle
+    convex interior magnification, color-adaptive bevel caustics, and 4× RGSS `ShortcutInnerLight`
+    76° specular rim; API 26–32 and software canvases use a 5-ring `EVEN_ODD` magnified
+    `BitmapShader` lens fallback with zero `Paint.Style.STROKE`.
+- **Rubbery lock-screen-style folder animation & interactive finger physics.**
+  - Tuned `FolderProgressSpring` to underdamped liquid opening (`ω = 9.8, ζ = 0.58`, exposing
+    `velocity`) and velvety close (`ω = 11.8, ζ = 0.82`).
+  - `applyFolderProgress` couples spring velocity to anisotropic, volume-preserving jelly
+    squash/stretch along the launch axis, sideways liquid plump on overshoot, 1:1 reversible
+    row-staggered icon bloom, airy `sans-serif-light` title scale bloom, and live Liquid Glass
+    refraction updates (`panel.invalidate()`).
+  - `FolderBackdropView` tracks damped horizontal finger drift (`±26dp`) with subtle `rotationY` tilt.
+- **Zero button-press animation replay on folder close.**
+  - `closeFolderWindow` / `disposeFolderWindow` now settle with `bounceAnchor = false` and
+    `HomeEditItemView.playFolderLandBounce()` calls `resetBodyMotion()` instead of re-playing
+    the `0.91 → 1.0` press squish after the folder returns to its icon.
+- **Elastic drag-onto-folder absorption & live icon update.**
+  - Widened existing-folder center target (`0.43×0.45` cell), added `1.24×` lock-screen
+    overshoot hover swell (`setDropTargetExpanded`), immediate merge on direct drop (`dropping = true`),
+    flying mini-icon absorption (`playFolderAbsorbAnimation`) + anisotropic jelly gulp
+    (`playFolderAbsorbBounce`) staying smoothly on the home screen (new 2-app folder creation
+    still opens the folder directly), and automatic mini-icon grid rebuild via
+    `shouldRebuildFolderTile` when a folder's `target` changes.
+- **No sudden widget jump on first press of the resize handle.**
+  - Captured exact touch coordinates (`lastDownX`/`lastDownY`) in `HomeEditItemView`,
+    anchored `SafeDragShadowBuilder(view, touchX, touchY)` under the fingertip, preserved
+    `dragGrabOffset` with `roundToInt()` for multi-cell items in `dropTarget`, widened the
+    adaptive lower-right resize `gripZone`, reset view transforms/pivot in `beginWidgetResize`,
+    and added a `4dp` `resizeEngaged` deadzone before reserving new cells.
+
+- **Verification:** pending CI verification & release publication on `v1.4.0-debug`.
+
 ## 1.6.5 — fixed iOS 26 3×3 folder, lightweight cached blur, borderless editing, flicker-free selection
 
 Addresses four on-device regressions reported after testing 1.6.4:
