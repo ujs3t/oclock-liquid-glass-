@@ -34,6 +34,12 @@ internal class HomeSurfaceFrame(context: Context, radiusDp: Float = 22f, private
             light=HomeInnerLight.bitmap(w,h,radius,d)
         }
     }
+    /** Build the fixed matte fill and shared inner-light sprite before first reveal. */
+    fun prewarm() {
+        if(!matte || width<=0 || height<=0) return
+        if(fill==null) fill=LinearGradient(0f,0f,width*.65f,height.toFloat(),0xff252628.toInt(),0xff101113.toInt(),Shader.TileMode.CLAMP)
+        if(light==null) light=HomeInnerLight.bitmap(width,height,radius,d)
+    }
     override fun onDraw(canvas: Canvas) {
         if(!matte) return
         paint.shader=fill; canvas.drawRoundRect(rect,radius,radius,paint); paint.shader=null

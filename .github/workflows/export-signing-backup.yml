@@ -1,0 +1,57 @@
+name: Export encrypted signing backup (one-shot)
+# Security model:
+# - Runs ONLY when you press "Run workflow" on this file in the Actions tab.
+# - Decoded keystore bytes never touch the logs; the job fails loudly if the
+#   backup secret is missing instead of printing anything.
+# - The keystore is encrypted to a FIXED recipient: the repo secret
+#   OCLOCK_EXPORT_PGP_PUBLIC (your ASCII-armored PGP PUBLIC key). Anyone who
+#   triggers this workflow, whoever they are, receives a file only you can
+#   decrypt with your PGP private key. No raw key material is ever uploaded.
+# - Delete this workflow file after your one download (or keep it; it is inert
+#   and fails safely when either secret is absent).
+on:
+  workflow_dispatch:
+
+permissions: {} # no repo token rights needed at all
+
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Restore stable signer from the encrypted backup secret
+        env:
+          BACKUP_B64: ${{ secrets.OCLOCK_UPDATE_KEYSTORE_B64 }}
+        run: |
+          set -euo pipefail
+          mkdir -p .signing
+          if [ -z "${BACKUP_B64:-}" ]; then
+            echo "::error::OCLOCK_UPDATE_KEYSTORE_B64 is not set on this repository."
+            exit 1
+          fi
+          printf '%s' "$BACKUP_B64" | base64 --decode > .signing/debug.keystore
+          test -s .signing/debug.keystore
+          echo "Restored signer keystore ($(stat -c%s .signing/debug.keystore) bytes)."
+      - name: Encrypt the keystore to the maintainer's PGP key only
+        env:
+          RECIPIENT_PGP: ${{ secrets.OCLOCK_EXPORT_PGP_PUBLIC }}
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/out
+          if [ -z "${RECIPIENT_PGP:-}" ]; then
+            echo "::error::Set the repo secret OCLOCK_EXPORT_PGP_PUBLIC to your ASCII-armored PGP PUBLIC key."
+            exit 1
+          fi
+          printf '%s' "$RECIPIENT_PGP" > /tmp/recipient.asc
+          gpg --batch --import /tmp/recipient.asc
+          FPR=$(gpg --list-keys --with-colons | awk -F: '$1=="pub"{print $5; exit}')
+          gpg --batch --yes --trust-model always \
+            --recipient "$FPR" \
+            --output /tmp/out/oclock-update-signer.keystore.gpg \
+            --encrypt .signing/debug.keystore
+          shred -u .signing/debug.keystore 2>/dev/null || rm -f .signing/debug.keystore
+      - name: Upload encrypted backup artifact (kept 1 day)
+        uses: actions/upload-artifact@v4
+        with:
+          name: oclock-update-signer-encrypted-backup
+          path: /tmp/out/oclock-update-signer.keystore.gpg
+          retention-days: 1

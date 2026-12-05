@@ -1,0 +1,219 @@
+package com.oclock.liquidglass
+
+import android.app.Activity
+import android.content.ComponentName
+import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
+import android.view.View
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import android.widget.GridLayout
+import android.widget.TextView
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.LooperMode
+
+/**
+ * Contract tests for the unlock reveal polish, live swipe glass opt-out,
+ * prewarm sequencing, the compact anchored item menu, the reference-style
+ * folder grid and the shared inner-light constants.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk=[28], manifest=Config.NONE, qualifiers="w400dp-h860dp-mdpi")
+@LooperMode(LooperMode.Mode.PAUSED)
+class HomePolishContractTest {
+    @Test fun pagerReportsRealScrollDeltasAndLivePagesSkipHardwareFreeze() {
+        val ac=Robolectric.buildActivity(Activity::class.java).setup(); val activity=ac.get()
+        try {
+            val pager=HomeWorkspacePager(activity) { _ -> }
+            val pageA=FrameLayout(activity).apply { setLayerType(View.LAYER_TYPE_HARDWARE,null) }
+            val pageB=FrameLayout(activity).apply { setLayerType(View.LAYER_TYPE_HARDWARE,null) }
+            pager.addView(pageA,FrameLayout.LayoutParams(400,300))
+            pager.addView(pageB,FrameLayout.LayoutParams(400,300))
+            pager.measure(View.MeasureSpec.makeMeasureSpec(400,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(300,View.MeasureSpec.EXACTLY))
+            pager.layout(0,0,400,300)
+            pager.shouldCachePage={ false }
+            var deltas=0
+            pager.onScrolled={ deltas++ }
+            pager.showPage(1,true)
+            assertTrue(pager.isMoving)
+            (0 until pager.childCount).forEach { assertEquals("live page $it must stay unfrozen",View.LAYER_TYPE_NONE,pager.getChildAt(it).layerType) }
+            pager.showPage(0,false)
+            assertFalse(pager.isMoving)
+            (0 until pager.childCount).forEach { assertEquals(View.LAYER_TYPE_NONE,pager.getChildAt(it).layerType) }
+            val onScrollChanged=HomeWorkspacePager::class.java.getDeclaredMethod("onScrollChanged",Int::class.javaPrimitiveType,Int::class.javaPrimitiveType,Int::class.javaPrimitiveType,Int::class.javaPrimitiveType).apply { isAccessible=true }
+            onScrollChanged.invoke(pager,12,0,0,0)
+            assertEquals(1,deltas)
+            onScrollChanged.invoke(pager,12,0,12,0)
+            assertEquals("same offset must not report",1,deltas)
+            onScrollChanged.invoke(pager,20,0,12,0)
+            assertEquals(2,deltas)
+        } finally { ac.pause().stop().destroy() }
+    }
+    @Test fun prepareUnlockRevealPrewarmsWithLayoutAndRetriesOnlyOnceWithoutIt() {
+        val ac=Robolectric.buildActivity(Activity::class.java).setup(); val activity=ac.get()
+        activity.getSharedPreferences("glass_home_v1",0).edit().clear().commit()
+        val controller=LauncherController(activity) {}; val perf=PerfMonitor(activity)
+        val shell=FrameLayout(activity)
+        val view=LauncherHomeView(activity,controller,LiquidGlassShaders.BackdropState(),perf,shell,{},{},{ "" to false },{},{})
+        // Not attached yet: nothing to warm, so a single pending retry is posted instead of crashing.
+        assertEquals(0,view.width)
+        view.prepareUnlockReveal()
+        assertFalse(field("prewarmed").getBoolean(view))
+        assertTrue(field("prewarmPending").getBoolean(view))
+        view.prepareUnlockReveal()
+        assertTrue(field("prewarmPending").getBoolean(view))
+        try {
+            activity.setContentView(shell); shell.addView(view,FrameLayout.LayoutParams(-1,-1)); view.visibility=View.VISIBLE
+            shell.measure(View.MeasureSpec.makeMeasureSpec(400,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(860,View.MeasureSpec.EXACTLY))
+            shell.layout(0,0,400,860)
+            view.prepareUnlockReveal()
+            assertTrue(field("prewarmed").getBoolean(view))
+            view.prepareUnlockReveal()
+            assertTrue(field("prewarmed").getBoolean(view))
+        } finally { view.close(); controller.close(); perf.shutdown(); ac.pause().stop().destroy() }
+    }
+    @Test fun itemMenuIsAnchoredCompactGlassAndKeepsEveryCommand() {
+        fixture { home,controller,apps,traverse ->
+            val item=controller.layout.items.first { it.id=="a" }
+            method("showItemMenu",HomeItem::class.java).invoke(home,item)
+            traverse()
+            val overlay=field("glassOverlay").get(home) as FrameLayout
+            val panel=overlay.getChildAt(0)
+            // Fully dark, elevated panel: opaque gradient background, real drop elevation, header tile icon.
+            assertTrue("menu panel must use the dark gradient, not glass",panel.background is android.graphics.drawable.GradientDrawable)
+            assertTrue("menu must cast a real drop shadow",panel.elevation>0f)
+            assertEquals("menuSpring",overlay.tag)
+            assertTrue("menu header must show the app icon",descendants(overlay).any { it is android.widget.ImageView })
+            val anchor=descendants(home).first { it.tag=="a" }
+            method("positionMenu",View::class.java,View::class.java).invoke(home,panel,anchor)
+            val margin=10f
+            assertTrue("panel must stay on screen horizontally",panel.translationX in margin..(400f-252f-margin))
+            assertTrue("panel must stay on screen vertically",panel.translationY in 0f..860f)
+            assertEquals(252f/2f,panel.pivotX,0.01f)
+            val labels=descendants(overlay).filterIsInstance<TextView>().map { it.text.toString() }
+            listOf("إزالة الاختصار من الرئيسية","معلومات التطبيق","إنشاء مجلد زجاجي مع عدة تطبيقات","إلغاء تثبيت التطبيق","إغلاق").forEach { expected ->
+                assertTrue("menu lost its '$expected' command",labels.contains(expected))
+            }
+            val removeRow=descendants(overlay).first { it.contentDescription=="إزالة الاختصار من الرئيسية" }
+            removeRow.performClick()
+            assertTrue(controller.layout.items.none { it.id=="a" })
+        }
+    }
+    @Test fun folderContentsRenderThreeByThreeIosPagesWithBigNameAndNoDotsForOnePage() {
+        fixture { home,controller,apps,traverse ->
+            val keys=listOf(apps[0].key,apps[1].key)
+            val folder=HomeItem("f","folder",keys.joinToString("\n"))
+            method("showFolderContents",HomeItem::class.java).invoke(home,folder)
+            traverse()
+            val overlay=field("glassOverlay").get(home) as FrameLayout
+            val texts=descendants(overlay).filterIsInstance<TextView>().map { it.text.toString() }
+            assertTrue("large folder name must sit above the panel",texts.contains("A وB"))
+            val grid=descendants(overlay).filterIsInstance<GridLayout>().single()
+            assertEquals(3,grid.columnCount)
+            assertEquals(2,grid.childCount)
+            val dots=descendants(overlay).first { it.tag=="folderDots" }
+            assertEquals(View.GONE,dots.visibility)
+            val pager=descendants(overlay).filterIsInstance<HomeWorkspacePager>().single()
+            assertEquals(1,pager.childCount)
+            val title=method("folderTitle",HomeItem::class.java,List::class.java).invoke(home,folder,keys) as String
+            assertEquals("A وB",title)
+        }
+    }
+    @Test fun folderWithMoreThanNineAppsPagesIntoIosStyleDots() {
+        fixtureWithApps((1..11).map { "A$it" }) { home,controller,apps,traverse ->
+            val folder=HomeItem("f","folder",apps.joinToString("\n") { it.key })
+            method("showFolderContents",HomeItem::class.java).invoke(home,folder)
+            traverse()
+            val overlay=field("glassOverlay").get(home) as FrameLayout
+            val pager=descendants(overlay).filterIsInstance<HomeWorkspacePager>().single()
+            assertEquals(2,pager.childCount)
+            val grids=descendants(overlay).filterIsInstance<GridLayout>()
+            assertEquals(2,grids.size)
+            assertEquals(9,grids[0].childCount)
+            assertEquals(2,grids[1].childCount)
+            val dots=descendants(overlay).first { it.tag=="folderDots" } as ViewGroup
+            assertEquals(View.VISIBLE,dots.visibility)
+            assertEquals(2,dots.childCount)
+        }
+    }
+    @Test fun folderWindowSpringsOutOfIconAndSettlesAsElevatedCenteredGlass() {
+        fixture { home,controller,apps,traverse ->
+            val folder=HomeItem("f","folder",apps.joinToString("\n") { it.key })
+            controller.layout.items.add(folder)
+            method("rebuild").invoke(home)
+            traverse(); traverse()
+            method("showFolderContents",HomeItem::class.java).invoke(home,folder)
+            traverse()
+            val overlay=field("glassOverlay").get(home) as FrameLayout
+            assertEquals("folder:f",overlay.tag)
+            val panel=descendants(overlay).filterIsInstance<HomeGlassFrame>().single()
+            assertTrue("folder window must sit above the workspace",panel.elevation>0f)
+            val anchorView=descendants(home).first { it.tag=="f" }
+            val a=IntArray(2); val h=IntArray(2)
+            anchorView.getLocationInWindow(a); home.getLocationInWindow(h)
+            val pw=panel.measuredWidth.toFloat(); val ph=panel.measuredHeight.toFloat()
+            val restX=(home.width-pw)/2f; val restY=(home.height-ph)/2f
+            val t=folderOpenTransform((a[0]-h[0]).toFloat(),(a[1]-h[1]).toFloat(),anchorView.width.toFloat(),anchorView.height.toFloat(),restX,restY,pw,ph)
+            // Springs never run under the paused looper, so the panel still sits at the anchor pose.
+            assertEquals(t.startScale,panel.scaleX,1e-4f)
+            assertEquals(t.startScale,panel.scaleY,1e-4f)
+            assertEquals(t.startDx,panel.translationX,1e-3f)
+            assertEquals(t.startDy,panel.translationY,1e-3f)
+            assertEquals(t.pivotX,panel.pivotX,1e-3f)
+            assertEquals(t.pivotY,panel.pivotY,1e-3f)
+            val grid=descendants(overlay).filterIsInstance<GridLayout>().single()
+            assertEquals(3,grid.columnCount)
+        }
+    }
+    @Test fun folderOpenTransformSpringsFromAnchorToCenterGeometry() {
+        val t=folderOpenTransform(anchorX=20f,anchorY=600f,anchorWidth=54f,anchorHeight=54f,restX=10f,restY=200f,panelWidth=340f,panelHeight=300f)
+        assertEquals(54f/340f,t.startScale,1e-4f)
+        assertEquals(-133f,t.startDx,1e-3f)
+        assertEquals(277f,t.startDy,1e-3f)
+        assertEquals(37f,t.pivotX,1e-3f)
+        assertEquals(300f,t.pivotY,1e-3f)
+        val clamped=folderOpenTransform(anchorX=-500f,anchorY=-500f,anchorWidth=1f,anchorHeight=1f,restX=10f,restY=10f,panelWidth=200f,panelHeight=200f)
+        assertEquals(0f,clamped.pivotX,0f)
+        assertEquals(0f,clamped.pivotY,0f)
+        assertEquals(.14f,clamped.startScale,1e-4f)
+        assertTrue(clamped.startDx<0f)
+    }
+    @Test fun shortcutInnerLightMatchesLockScreenRecipeAndSpritesAreCached() {
+        assertEquals(1f,ShortcutInnerLight.OPACITY,0f)
+        assertEquals(.3f,ShortcutInnerLight.THICKNESS,1e-7f)
+        assertEquals(76f,ShortcutInnerLight.ANGLE,1e-7f)
+        assertEquals(1f,ShortcutInnerLight.FADE,0f)
+        assertEquals(18f/255f,ShortcutInnerLight.CRYSTAL_FILL,1e-7f)
+        assertNull(HomeInnerLight.bitmap(0,0,8f,1f))
+        val first=HomeInnerLight.bitmap(24,24,8f,1f)
+        val second=HomeInnerLight.bitmap(24,24,8f,1f)
+        assertSame("identical geometry must hit the shared sprite cache",first,second)
+    }
+    private fun descendants(v:View):List<View> = listOf(v)+(if(v is ViewGroup) (0 until v.childCount).flatMap { descendants(v.getChildAt(it)) } else emptyList())
+    private fun field(name:String)=LauncherHomeView::class.java.getDeclaredField(name).apply { isAccessible=true }
+    private fun method(name:String,vararg args:Class<*>)=LauncherHomeView::class.java.getDeclaredMethod(name,*args).apply { isAccessible=true }
+    private fun fixture(test:(LauncherHomeView,LauncherController,List<LaunchableApp>,()->Unit)->Unit) = fixtureWithApps(listOf("A","B"),test)
+    private fun fixtureWithApps(appNames:List<String>, test:(LauncherHomeView,LauncherController,List<LaunchableApp>,()->Unit)->Unit) {
+        val ac=Robolectric.buildActivity(Activity::class.java).setup(); val activity=ac.get()
+        val prefs=activity.getSharedPreferences("glass_home_v1",0)
+        prefs.edit().clear().putBoolean("seeded",true).putBoolean("apps_seeded",true).commit()
+        val controller=LauncherController(activity) {}; val perf=PerfMonitor(activity)
+        val apps=appNames.mapIndexed { i,name -> LaunchableApp(ComponentName("pkg.$name","Main"),name,ColorDrawable(if(i%2==0) Color.WHITE else Color.BLUE)) }
+        LauncherController::class.java.getDeclaredField("apps").apply { isAccessible=true }.set(controller,apps)
+        controller.layout.items.clear(); controller.layout.items.addAll(listOf(HomeItem("a","app",apps[0].key),HomeItem("b","app",apps[1].key,cell=1)))
+        val root=FrameLayout(activity); activity.setContentView(root)
+        val home=LauncherHomeView(activity,controller,LiquidGlassShaders.BackdropState(),perf,root,{},{},{ "" to false },{},{})
+        root.addView(home,FrameLayout.LayoutParams(-1,-1)); home.visibility=View.VISIBLE
+        fun traverse() {
+            root.measure(View.MeasureSpec.makeMeasureSpec(400,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(860,View.MeasureSpec.EXACTLY))
+            root.layout(0,0,400,860)
+        }
+        try { traverse(); traverse(); test(home,controller,apps,::traverse) }
+        finally { home.close(); controller.close(); perf.shutdown(); prefs.edit().clear().commit(); ac.pause().stop().destroy() }
+    }
+}

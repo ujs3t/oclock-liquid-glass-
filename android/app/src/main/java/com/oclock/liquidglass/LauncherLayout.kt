@@ -70,7 +70,13 @@ internal class LauncherLayout(val items: MutableList<HomeItem> = mutableListOf()
         val existing=items.find { it.id==folderId }
         if(existing!=null && existing.kind!="folder") return false
         val selected=items.filter { it.kind=="app" && it.target in members }
-        val candidate=existing?.copy(target=members.joinToString("\n")) ?: HomeItem(folderId,"folder",members.joinToString("\n"),selected.firstOrNull()?.page ?: page,selected.firstOrNull()?.cell ?: 0)
+        // Prefer the page the user is looking at. Existing shortcuts can be on any
+        // page; anchoring a brand-new folder to an off-screen app made creation look
+        // like it had failed.
+        val anchor=selected.firstOrNull { it.page==page }
+        val candidate=existing?.copy(target=members.joinToString("\n")) ?: HomeItem(
+            folderId,"folder",members.joinToString("\n"),
+            anchor?.page ?: page.coerceIn(0,MAX_PAGES-1),anchor?.cell ?: 0)
         val transaction=LauncherLayout(items.filter { it.id!=folderId && it !in selected }.map { it.copy() }.toMutableList())
         if(transaction.fits(candidate,candidate.page,candidate.cell)) transaction.items.add(candidate)
         else if(!transaction.add(candidate,page)) return false

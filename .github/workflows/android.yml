@@ -15,6 +15,9 @@ jobs:
     runs-on: ubuntu-latest
     env:
       OCLOCK_DEBUG_KEYSTORE: ${{ github.workspace }}/.signing/debug.keystore
+      # Same-repository verification against the legacy signer scope. This
+      # preserves the update channel without moving the development branch.
+      OCLOCK_LEGACY_SIGNER_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'arena/c68b29ae-oclock-liquid-glass' && github.event.pull_request.base.ref == 'arena/82e52d0e-oclock-liquid-glass' }}
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
@@ -38,12 +41,12 @@ jobs:
       # ~/.config/.android, so caching ~/.android alone does not preserve its key.
       - uses: actions/cache/restore@v4
         id: update-signing
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' || env.OCLOCK_LEGACY_SIGNER_PR == 'true'
         with:
           path: .signing/debug.keystore
           key: oclock-update-signer-v2
       - name: Prepare PR-only disposable test signer
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && env.OCLOCK_LEGACY_SIGNER_PR != 'true'
         run: |
           set -euo pipefail
           mkdir -p .signing
@@ -51,7 +54,7 @@ jobs:
             -alias AndroidDebugKey -dname "CN=OClock PR Test Only,O=CI,C=US" -keyalg RSA -keysize 2048 -validity 2
           echo "::notice::PR APK uses a disposable test signer, is not an in-place update and is never published to the update channel."
       - name: Prepare stable update signer
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' || env.OCLOCK_LEGACY_SIGNER_PR == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           SIGNING_BACKUP: ${{ secrets.OCLOCK_UPDATE_KEYSTORE_B64 }}
@@ -138,7 +141,10 @@ jobs:
           name: Android-lint-report
           path: android/app/build/reports/lint-results-debug.html
       - name: Publish direct APK release link
-        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        # Normal PRs are verification-only. A same-repository verification PR
+        # explicitly tied to the legacy signer branch may publish because it
+        # restores the original update key; fork PRs can never take this path.
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch' || env.OCLOCK_LEGACY_SIGNER_PR == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |

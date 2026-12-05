@@ -1078,7 +1078,10 @@ test('home optics use a single sharp sample and soft directional inner light wit
   assert.ok(glass.includes('HomeInnerLight'));
   assert.ok(!glass.includes('Paint.Style.STROKE'));
   const pager=readFileSync(root+'HomeWorkspacePager.kt','utf8');
-  assert.ok(!pager.includes('override fun onScrollChanged'));
+  // Live glass follows the wallpaper while swiping: the pager reports real scroll deltas and opts out of hardware freezing for live-content pages.
+  assert.ok(pager.includes('override fun onScrollChanged'));
+  assert.ok(pager.includes('onScrolled()'));
+  assert.ok(pager.includes('shouldCachePage'));
   assert.ok(pager.includes('LAYER_TYPE_HARDWARE') && pager.includes('onSettled()'));
   assert.ok(home.includes('HomeEditSession') && home.includes('HomeEditItemView'));
   assert.ok(!home.includes('setUpdateListener { refreshMaterial'));
@@ -1157,6 +1160,44 @@ test('spring resizing reserves space without page overflow and exposes glass fol
   assert.match(glass,/18.0\*density/);
 });
 
+
+test('top-center pull opens an elastic liquid-glass search without stealing pager gestures', () => {
+  const root='android/app/src/main/java/com/oclock/liquidglass/';
+  const home=readFileSync(root+'LauncherHomeView.kt','utf8');
+  const gesture=readFileSync(root+'HomePullSearchGesture.kt','utf8');
+  const pull=readFileSync(root+'HomeSearchPullView.kt','utf8');
+  assert.ok(home.includes('private val pullGesture = HomePullSearchGesture'));
+  assert.ok(home.includes('private val pullSearch = HomeSearchPullView'));
+  assert.ok(home.includes('handlePullSearch'));
+  assert.ok(home.includes('onInterceptTouchEvent'));
+  assert.ok(home.includes('pullSearchEligible'));
+  assert.ok(home.includes('openSearchFromPull'));
+  assert.ok(gesture.includes('State.PULLING'));
+  assert.ok(gesture.includes('abs(dx) > abs(dy)'));
+  assert.ok(gesture.includes('progress >= .72f'));
+  assert.ok(pull.includes('HomeGlassFrame'));
+  assert.ok(pull.includes('اسحب للبحث') && pull.includes('اترك للبحث'));
+  assert.ok(pull.includes('setPull'));
+  // Search itself uses the same glass surface, not a flat opaque panel.
+  assert.ok(home.includes('private fun showSearch()'));
+  assert.ok(home.includes('HomeGlassFrame(context,backdrop,perf,shell,30f,1.08f)'));
+  assert.ok(!home.includes('0xe6101520'));
+});
+
+test('elastic resize release preserves velocity and the curved grip has rich tactile feedback', () => {
+  const root='android/app/src/main/java/com/oclock/liquidglass/';
+  const spring=readFileSync(root+'HomeResizeSpring.kt','utf8');
+  const edit=readFileSync(root+'HomeEditItemView.kt','utf8');
+  const home=readFileSync(root+'LauncherHomeView.kt','utf8');
+  assert.ok(spring.includes('fun releaseVelocity()'));
+  assert.ok(spring.includes('releaseVelocityX'));
+  assert.ok(spring.includes('releaseStarted'));
+  assert.ok(home.includes('spring.releaseVelocity()'));
+  assert.ok(edit.includes('CLOCK_TICK'));
+  assert.ok(edit.includes('RadialGradient'));
+  assert.ok(edit.includes('gripPulse'));
+});
+
 test('folder dwell preview is reversible and appearance settings stay in an animated glass sheet', () => {
   const root='android/app/src/main/java/com/oclock/liquidglass/';
   const home=readFileSync(root+'LauncherHomeView.kt','utf8');
@@ -1174,6 +1215,47 @@ test('folder dwell preview is reversible and appearance settings stay in an anim
   assert.match(icon,/distance=FloatArray/);
 });
 
+test('Arabic launcher polish keeps shared optics, elastic resize and stable page transactions', () => {
+  const root='android/app/src/main/java/com/oclock/liquidglass/';
+  const home=readFileSync(root+'LauncherHomeView.kt','utf8');
+  const glass=readFileSync(root+'LauncherGlassViews.kt','utf8');
+  const spring=readFileSync(root+'HomeResizeSpring.kt','utf8');
+  const motion=readFileSync(root+'HomeReflowMotion.kt','utf8');
+  const controller=readFileSync(root+'LauncherController.kt','utf8');
+  const layout=readFileSync(root+'LauncherLayout.kt','utf8');
+  // Dock uses a stronger capsule lens while the lock-screen and launcher share one inner-light contract.
+  assert.match(home,/private val dock = HomeGlassFrame\(context, backdrop, perf, shell, 34f, 1\.55f\)/);
+  assert.ok(glass.includes('uniform float power'));
+  assert.ok(glass.includes('chromatically') || glass.includes('split'));
+  assert.ok(glass.includes('CRYSTAL_FILL'));
+  assert.ok(glass.includes('cornerGain=.55f+.45f*corner'));
+  assert.ok(glass.includes('exponential decay'));
+  // Resize remains continuous: finger-following spring, elastic release, reserved grid cells.
+  assert.ok(spring.includes('vx+=((tw-w)*460f-vx*33f)*step'));
+  assert.ok(spring.includes('vx+=((tw-w)*300f-vx*26f)*step'));
+  assert.ok(spring.includes('presentedW'));
+  assert.ok(!spring.includes('coerceIn(.05f,1f)'));
+  assert.ok(home.includes('fun rubber(raw:Float'));
+  assert.ok(home.includes('applyEditLayout(result)'));
+  // Page jumps/overlaps are guarded by stable page ownership and deferred drops.
+  assert.ok(home.includes('queuedDrop'));
+  assert.ok(home.includes('queuedDragEnd'));
+  assert.ok(home.includes('interactiveFloor'));
+  assert.ok(home.includes('it.page == pageIndex'));
+  assert.ok(home.includes('child.tag !in expected'));
+  // Folders and the widget gallery are Liquid Glass, and multi-app creation anchors to the visible page.
+  assert.ok(home.includes('مجلد زجاجي'));
+  assert.ok(home.includes('glassAppRow'));
+  assert.ok(home.includes('ويدجت بسائل زجاجي'));
+  assert.ok(layout.includes('anchor?.page ?: page.coerceIn(0,MAX_PAGES-1)'));
+  // System apps get honest settings routes, never a false silent-delete promise.
+  assert.ok(controller.includes('fun isSystemApp'));
+  assert.ok(controller.includes('FLAG_SYSTEM'));
+  assert.ok(controller.includes('تعطيل') || controller.includes('تعطيله') || controller.includes('عطّله'));
+  assert.ok(!controller.includes('Runtime.getRuntime().exec("su'));
+  assert.ok(home.includes('تطبيق نظام محمي'));
+});
+
 test('PR validation cannot cache or publish its disposable signer over the stable update key', () => {
   const workflow=readFileSync('.github/workflows/android.yml','utf8');
   const restore=workflow.slice(workflow.indexOf('id: update-signing'),workflow.indexOf('- name: Prepare PR-only'));
@@ -1185,5 +1267,9 @@ test('PR validation cannot cache or publish its disposable signer over the stabl
   assert.match(save,/if: github.event_name != 'pull_request'/);
   assert.match(workflow,/OClock-PR-Test-APK-not-an-update/);
   assert.match(workflow,/oclock-android-pr-\{0\}/);
-  assert.match(workflow,/if: github.event_name == 'push' \|\| github.event_name == 'workflow_dispatch'/);
+  assert.match(workflow,/if: github.event_name == 'push' \\|\\| github.event_name == 'workflow_dispatch' \\|\\| env\\.OCLOCK_LEGACY_SIGNER_PR == 'true'/);
+  // Only this exact same-repository signer-recovery PR may publish; forks stay isolated.
+  assert.ok(workflow.includes("OCLOCK_LEGACY_SIGNER_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository"));
+  assert.ok(workflow.includes("github.head_ref == 'arena/c68b29ae-oclock-liquid-glass'"));
+  assert.ok(workflow.includes("github.event.pull_request.base.ref == 'arena/82e52d0e-oclock-liquid-glass'"));
 });

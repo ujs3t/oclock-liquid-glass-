@@ -8,18 +8,27 @@ import android.view.View
 import android.widget.FrameLayout
 import kotlin.math.*
 
-/** One sharp backdrop tap + curved refraction. No blur kernel or per-card multi-tap crystal shader. */
+/**
+ * Launcher Liquid Glass: a clear, physically curved lens with a soft frosted
+ * interior, directional specular rim and restrained chromatic dispersion.
+ *
+ * It deliberately keeps the same one-source optical contract as the lock
+ * screen: no per-card blur pass, no closed perimeter stroke, and a shared
+ * ShortcutInnerLight profile on top. One sharp wallpaper sample + the already
+ * prepared soft backdrop keeps scrolling and resizing on the RenderThread.
+ */
 internal open class HomeGlassFrame(context: Context, private val backdrop: LiquidGlassShaders.BackdropState,
-    @Suppress("UNUSED_PARAMETER") perf: PerfMonitor, private val shell: View, private val radiusDp: Float = 26f) : FrameLayout(context) {
+    @Suppress("UNUSED_PARAMETER") perf: PerfMonitor, private val shell: View, private val radiusDp: Float = 26f,
+    private val opticalPower: Float = 1f) : FrameLayout(context) {
     private val shader by lazy { if(Build.VERSION.SDK_INT>=33) RuntimeShader(HOME_GLASS) else null }
     private val loc=IntArray(2); private val root=IntArray(2)
     private val paint=Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val rect=RectF()
     private val d=resources.displayMetrics.density
-    private val lens=HomeLensFallback(backdrop,shell)
+    private val lens=HomeLensFallback(backdrop,shell,opticalPower)
     private var innerLight: Bitmap?=null
-    init {
-        setWillNotDraw(false); clipChildren=true; clipToOutline=true
+    init { setWillNotDraw(false); clipChildren=true; clipToOutline=true
+        paint.isDither=true
         outlineProvider=object: android.view.ViewOutlineProvider() {
             override fun getOutline(view: View, outline: Outline) { outline.setRoundRect(0,0,view.width,view.height,radiusDp*d) }
         }
@@ -29,6 +38,13 @@ internal open class HomeGlassFrame(context: Context, private val backdrop: Liqui
         rect.set(0f,0f,w.toFloat(),h.toFloat()); lens.resize(w,h,radiusDp*d,d)
         innerLight=HomeInnerLight.bitmap(w,h,radiusDp*d,d)
     }
+    /** Compile the AGSL program and build the shared inner-light sprite before the reveal. */
+    fun prewarm() {
+        if(width<=0 || height<=0) return
+        if(Build.VERSION.SDK_INT>=33) shader
+        if(innerLight==null) innerLight=HomeInnerLight.bitmap(width,height,radiusDp*d,d)
+        lens.resize(width,height,radiusDp*d,d)
+    }
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         getLocationInWindow(loc); shell.getLocationInWindow(root)
@@ -37,8 +53,12 @@ internal open class HomeGlassFrame(context: Context, private val backdrop: Liqui
         if(Build.VERSION.SDK_INT>=33 && source!=null) {
             val material=shader ?: return
             material.setInputShader("wall",source)
+            val frost=backdrop.blurredShader
+            material.setInputShader("frost",frost ?: source)
+            material.setFloatUniform("hasFrost",if(frost!=null) 1f else 0f)
             material.setFloatUniform("origin",x,y); material.setFloatUniform("size",width.toFloat(),height.toFloat())
             material.setFloatUniform("radius",radiusDp*d); material.setFloatUniform("density",d)
+            material.setFloatUniform("power",opticalPower)
             paint.shader=material; canvas.drawRect(rect,paint); paint.shader=null
         } else lens.draw(canvas,x,y)
     }
@@ -50,10 +70,13 @@ internal open class HomeGlassFrame(context: Context, private val backdrop: Liqui
     companion object {
         private const val HOME_GLASS="""
             uniform shader wall;
+            uniform shader frost;
+            uniform float hasFrost;
             uniform float2 origin;
             uniform float2 size;
             uniform float radius;
             uniform float density;
+            uniform float power;
             half4 main(float2 p) {
                 float2 h=size*0.5;
                 float r=min(radius,min(h.x,h.y));
@@ -63,46 +86,92 @@ internal open class HomeGlassFrame(context: Context, private val backdrop: Liqui
                 if(aa<0.001) return half4(0.0);
                 float2 signP=sign(p-h);
                 float2 n=(q.x>0.0 && q.y>0.0) ? signP*normalize(max(q,0.001)) : (q.x>q.y ? float2(signP.x,0.0) : float2(0.0,signP.y));
-                float u=clamp(-dd/(18.0*density),0.001,0.999);
+                float band=18.0*density;
+                float u=clamp(-dd/band,0.001,0.999);
                 float a=1.0-u;
                 float base=max(0.001,1.0-a*a*a*a);
                 float slope=a*a*a/pow(base,0.75);
                 float snz=inversesqrt(slope*slope+1.0);
                 float eta=0.685;
                 float fac=eta*snz-sqrt(max(0.0,1.0-eta*eta*(1.0-snz*snz)));
-                float disp=(-18.0*density*pow(base,0.25)/(-eta+fac*snz))*(-fac*slope*snz);
-                float edge=1.0-smoothstep(15.0*density,18.0*density,-dd);
+                float disp=(-band*pow(base,0.25)/(-eta+fac*snz))*(-fac*slope*snz)*max(0.65,power);
+                float edge=1.0-smoothstep(band*0.78,band,-dd);
+                float2 basePos=origin+p-n*disp*edge+(p-h)*0.045*(1.0-edge);
                 half3 color=wall.eval(origin+p-n*disp*edge+(p-h)*0.045*(1.0-edge)).rgb;
-                float sheen=0.025+0.055*pow(1.0-clamp(p.y/max(size.y,1.0),0.0,1.0),2.0);
-                color=mix(color,half3(1.0),sheen);
+                // Chromatic separation is optical, confined to the refracting rim.
+                float ca=(0.55+0.018*abs(disp))*density*edge;
+                half3 sharp=wall.eval(basePos).rgb;
+                color=half3(wall.eval(basePos+n*ca).r,sharp.g,wall.eval(basePos-n*ca).b);
+                // The prepared soft backdrop gives small cards an iOS-like body
+                // without paying for a blur kernel per card per frame.
+                if(hasFrost>0.5) {
+                    float2 frostPos=origin+p-n*disp*edge*0.35;
+                    half3 soft=frost.eval(frostPos).rgb;
+                    color=mix(color,soft,0.16*hasFrost);
+                }
+                if(power>1.01) {
+                    // The dock is a thicker lens: split the rim into RGB, bend the
+                    // wallpaper along the capsule and add a restrained specular lift.
+                    float dockBand=smoothstep(0.0,band,-dd);
+                    float split=(0.7+0.05*abs(disp))*density*dockBand;
+                    float wave=sin((p.x-p.y)*0.055/density)*density*0.8*dockBand;
+                    float2 dir=normalize(n+float2(0.0001,0.0));
+                    float2 tangent=float2(-dir.y,dir.x);
+                    float2 bend=tangent*wave;
+                    color=half3(wall.eval(basePos+dir*split+bend).r,color.g,wall.eval(basePos-dir*split-bend).b);
+                    color=mix(color,half3(1.0),0.025*dockBand);
+                }
+                // Directional liquid-glass specular and a faint top sheen.
+                float2 lightDir=normalize(float2(-0.45,-0.82));
+                float ndl=clamp(dot(n,lightDir)*0.5+0.5,0.0,1.0);
+                float spec=pow(ndl,7.0)*(1.0-smoothstep(0.0,2.4*density,-dd));
+                color=mix(color,half3(1.0),clamp(spec*0.58,0.0,0.72));
+                float top=pow(1.0-clamp(p.y/max(size.y,1.0),0.0,1.0),2.0);
+                color=mix(color,half3(1.0),0.028+0.050*top);
+                float bottom=smoothstep(h.y*0.45,h.y,p.y);
+                color*=1.0-0.09*bottom;
                 return half4(color*aa,aa);
             }
         """
     }
 }
 
-/** Same fixed optical inner-light profile as the lock-screen camera/torch controls. */
+/**
+ * Single optical inner-light contract shared by the lock-screen camera/torch
+ * buttons, launcher glass, folder/dock surfaces and icon mattes.
+ *
+ * The constants mirror the lock-screen notification glass recipe: 100% opacity,
+ * 0.3 thickness, a 76° key light and full directional fade; exponential decay,
+ * RGSS edge integration and the small crystal lift keep it soft, never a stroke.
+ */
 internal object ShortcutInnerLight {
-    const val OPACITY=.96f
-    const val THICKNESS=.28f
-    const val ANGLE=36f
-    const val FADE=.78f
+    const val OPACITY=1f
+    const val THICKNESS=.3f
+    const val ANGLE=76f
+    const val FADE=1f
+    const val CRYSTAL_FILL=18f/255f
     private val dirX=cos(Math.toRadians(ANGLE.toDouble())).toFloat()
     private val dirY=sin(Math.toRadians(ANGLE.toDouble())).toFloat()
     fun alpha(depth:Float,nx:Float,ny:Float,density:Float):Float {
         if(depth<=0f) return 0f
         val limit=(THICKNESS*4.8f+.45f)*density
         if(depth>=limit) return 0f
+        val fill=CRYSTAL_FILL
+        val exponent=2.40f+(1.72f-2.40f)*fill
+        val decay=(1f-depth/limit).coerceIn(0f,1f).pow(exponent)
         val k=abs(nx*dirX+ny*dirY)
         val lit=((k-.24f)/.76f).coerceIn(0f,1f).pow(1.75f)
         val directional=(1f-FADE)+FADE*lit
-        return (directional*(1-depth/limit).pow(2.1f)*OPACITY*.96f).coerceIn(0f,.94f)
+        val rimStrength=.96f+.04f*fill
+        val rim=(directional*decay*OPACITY*rimStrength).coerceIn(0f,.94f)
+        val crystalLift=rim*.28f*.18f
+        return (rim+crystalLift).coerceIn(0f,.94f)
     }
 }
 
 /** Shared, size-bounded soft-light sprites. Generated only for a new geometry, never per frame. */
 internal object HomeInnerLight {
-    private val cache=object: LruCache<String,Bitmap>(4*1024*1024) { override fun sizeOf(key:String,value:Bitmap)=value.allocationByteCount }
+    private val cache=object: LruCache<String,Bitmap>(16*1024*1024) { override fun sizeOf(key:String,value:Bitmap)=value.allocationByteCount }
     fun alphaAt(x:Float,y:Float,w:Float,h:Float,radius:Float,softness:Float): Int {
         val r=min(radius,min(w,h)*.5f)
         val px=x-w*.5f; val py=y-h*.5f
@@ -114,18 +183,21 @@ internal object HomeInnerLight {
         val nx:Float; val ny:Float
         if(qx>0 && qy>0) { val len=sqrt(ex*ex+ey*ey).coerceAtLeast(.001f); nx=sign(px)*ex/len; ny=sign(py)*ey/len }
         else if(qx>qy) { nx=sign(px); ny=0f } else { nx=0f; ny=sign(py) }
+        // Same directional profile as the lock-screen controls. A restrained
+        // corner response keeps the diagonal light readable without a vignette.
         val u=(x/w).coerceIn(0f,1f); val v=(y/h).coerceIn(0f,1f)
         val corner=((1-u)*(1-v)+u*v).pow(.7f)
-        return (ShortcutInnerLight.alpha(depth,nx,ny,softness/.65f)*corner*255).roundToInt().coerceIn(0,240)
+        val cornerGain=.55f+.45f*corner
+        return (ShortcutInnerLight.alpha(depth,nx,ny,softness/.65f)*cornerGain*255).roundToInt().coerceIn(0,240)
     }
-    /** Pixel-area integration (2x2 RGSS); never widens the fixed optical light profile. */
+    /** Pixel-area integration (3x3 supersampling): a noticeably softer, jaggies-free white inner light. */
     fun sampledAlpha(x:Float,y:Float,w:Float,h:Float,r:Float,density:Float,footprint:Float=1f):Int {
         var sum=0
-        sum+=alphaAt(x-.375f*footprint,y-.125f*footprint,w,h,r,.65f*density)
-        sum+=alphaAt(x+.125f*footprint,y-.375f*footprint,w,h,r,.65f*density)
-        sum+=alphaAt(x+.375f*footprint,y+.125f*footprint,w,h,r,.65f*density)
-        sum+=alphaAt(x-.125f*footprint,y+.375f*footprint,w,h,r,.65f*density)
-        return (sum/4f).roundToInt()
+        val offsets=floatArrayOf(-.375f,0f,.375f)
+        for(oy in offsets) for(ox in offsets) {
+            sum+=alphaAt(x+ox*footprint,y+oy*footprint,w,h,r,.65f*density)
+        }
+        return (sum/9f).roundToInt()
     }
     private fun nearEdge(x:Float,y:Float,w:Float,h:Float,radius:Float,span:Float):Boolean {
         val r=min(radius,min(w,h)*.5f)
@@ -136,9 +208,10 @@ internal object HomeInnerLight {
     }
     fun bitmap(width:Int,height:Int,r:Float,density:Float): Bitmap? {
         if(width<=0 || height<=0) return null
-        val key="$width:$height:${r.roundToInt()}:${(density*100).roundToInt()}"
+        val key="v4:$width:$height:${r.roundToInt()}:${(density*100).roundToInt()}"
         cache.get(key)?.let { return it }
-        val scale=min(1f,512f/max(width,height)); val w=max(1,(width*scale).roundToInt()); val h=max(1,(height*scale).roundToInt())
+        // Full-resolution sprites (no downscale below view size); the 2048px cap only bounds huge frames.
+        val scale=min(1f,2048f/max(width,height)); val w=max(1,(width*scale).roundToInt()); val h=max(1,(height*scale).roundToInt())
         val pixels=IntArray(w*h)
         val span=(ShortcutInnerLight.THICKNESS*4.8f+.45f)*density+1f/scale
         for(y in 0 until h) for(x in 0 until w) {
@@ -152,7 +225,7 @@ internal object HomeInnerLight {
 }
 
 /** Cheap, sharp three-band geometric lens for API 26–32. No JNI rasterization or blurred copy. */
-private class HomeLensFallback(private val backdrop: LiquidGlassShaders.BackdropState,private val shell: View) {
+private class HomeLensFallback(private val backdrop: LiquidGlassShaders.BackdropState,private val shell: View,private val opticalPower:Float=1f) {
     private val paint=Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val base=Matrix(); private val refracted=Matrix()
     private val rect=RectF(); private val outer=RectF(); private val inner=RectF()
@@ -181,7 +254,7 @@ private class HomeLensFallback(private val backdrop: LiquidGlassShaders.Backdrop
         base.reset(); base.setScale(sx,sy); base.postTranslate(left-x,top-y)
         val material=shader ?: return
         material.setLocalMatrix(base); paint.shader=material; canvas.drawRoundRect(rect,radius,radius,paint)
-        for(i in rings.indices) { refracted.set(base); val mag=1f+(6-i)*.028f; refracted.postScale(mag,mag,w/2,h/2); material.setLocalMatrix(refracted); canvas.drawPath(rings[i],paint) }
+        for(i in rings.indices) { refracted.set(base); val mag=1f+(6-i)*.028f*opticalPower; refracted.postScale(mag,mag,w/2,h/2); material.setLocalMatrix(refracted); canvas.drawPath(rings[i],paint) }
         paint.shader=null; paint.color=0x10ffffff; canvas.drawRoundRect(rect,radius,radius,paint)
     }
 }

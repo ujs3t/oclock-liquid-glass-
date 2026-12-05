@@ -41,6 +41,10 @@ class HomeEditingTouchTest {
         assertEquals(0,HomeInnerLight.alphaAt(100f,50f,100f,100f,22f,2f))
         assertTrue(HomeInnerLight.alphaAt(50f,2f,100f,100f,22f,2f)>0)
         assertEquals(0,HomeInnerLight.alphaAt(50f,50f,100f,100f,22f,2f))
+        assertTrue(HomeInnerLight.alphaAt(50f,2f,100f,100f,22f,2f)<=240)
+        // Same lock-screen optics now drives launcher glass: edge light is
+        // directional and bounded, never a hard perimeter.
+        assertTrue(ShortcutInnerLight.CRYSTAL_FILL>0f && ShortcutInnerLight.CRYSTAL_FILL<.2f)
         val ac=Robolectric.buildActivity(Activity::class.java).setup(); val activity=ac.get()
         val pager=HomeWorkspacePager(activity) {}; activity.setContentView(pager)
         repeat(3) { pager.addView(FrameLayout(activity)) }
