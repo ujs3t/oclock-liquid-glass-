@@ -152,6 +152,7 @@ jobs:
           trap 'echo "::error::Release publication failed at line $LINENO"' ERR
           # Never publish an incompatible signer over the in-app update channel.
           BT_DIR=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
+          export BT_DIR
           "$BT_DIR/apksigner" verify --print-certs android/app/build/outputs/apk/debug/app-debug.apk > apk-certificates.txt
           cat apk-certificates.txt
           export APK_SIGNER=$(python3 -c "import re,pathlib; m=re.search(r'certificate SHA-256 digest:\s*([0-9a-fA-F]{64})',pathlib.Path('apk-certificates.txt').read_text()); assert m, 'Missing APK signing certificate'; print(m.group(1))")
@@ -161,16 +162,25 @@ jobs:
             gh release download v1.4.0-debug --pattern update.json --dir previous-update
           fi
           python3 - <<'PYUPDATE'
-          import hashlib, json, os, pathlib
+          import hashlib, json, os, pathlib, re, subprocess
           apk = pathlib.Path('android/app/build/outputs/apk/debug/app-debug.apk')
           code = 1000 + int(os.environ['GITHUB_RUN_NUMBER'])
           signer = os.environ['APK_SIGNER'].lower()
+          # Read the identity from the APK itself: the manifest must describe the
+          # exact binary clients will download, never a hand-typed version string.
+          badging = subprocess.run([os.path.join(os.environ['BT_DIR'], 'aapt2'), 'dump', 'badging', str(apk)],
+              capture_output=True, text=True, check=True).stdout
+          package_line = next(line for line in badging.splitlines() if line.startswith('package: '))
+          apk_code = int(re.search(r"versionCode='(\d+)'", package_line).group(1))
+          version_name = re.search(r"versionName='([^']*)'", package_line).group(1)
+          assert apk_code == code, f'APK versionCode {apk_code} does not match published versionCode {code}'
+          assert re.fullmatch(r'\d+(\.\d+)*', version_name), f'Unexpected versionName {version_name!r}'
           previous = pathlib.Path('previous-update/update.json')
           if previous.exists():
               old = json.loads(previous.read_text())
               assert old['signerSha256'] == signer, 'Signing key changed. Restore original signing key; do not replace the release.'
               assert code >= old['versionCode'], 'Do not publish an older build over a newer update.'
-          manifest = dict(versionCode=code, versionName='1.5.6',
+          manifest = dict(versionCode=code, versionName=version_name,
               apkUrl='https://github.com/ujs3t/oclock-liquid-glass-/releases/download/v1.4.0-debug/OClock-Liquid-Glass-v1.4.0.apk',
               sha256=hashlib.sha256(apk.read_bytes()).hexdigest(), size=apk.stat().st_size,
               signerSha256=signer, commit=os.environ['GITHUB_SHA'])
@@ -178,6 +188,7 @@ jobs:
           pathlib.Path('release-notes.txt').write_text(
               'Native Android build from ' + os.environ['GITHUB_REF_NAME'] + ' (' + os.environ['GITHUB_SHA'] + ').\n\n'
               + 'Verified update metadata:\n```json\n' + json.dumps(manifest, indent=2) + '\n```\n')
+          pathlib.Path('release-title.txt').write_text('OClock Liquid Glass v' + version_name + ' (Android APK)')
           PYUPDATE
           cp android/app/build/outputs/apk/debug/app-debug.apk OClock-Liquid-Glass-v1.4.0.apk
           zip -j OClock-Liquid-Glass-v1.4.0.zip OClock-Liquid-Glass-v1.4.0.apk
@@ -186,13 +197,13 @@ jobs:
             gh release edit v1.4.0-debug \
               --prerelease=false \
               --latest \
-              --title "OClock Liquid Glass v1.5.6 (Android APK)" \
+              --title "$(cat release-title.txt)" \
               --notes-file release-notes.txt
           else
             gh release create v1.4.0-debug OClock-Liquid-Glass-v1.4.0.apk OClock-Liquid-Glass-v1.4.0.zip \
               --target "$GITHUB_SHA" \
               --latest \
-              --title "OClock Liquid Glass v1.5.6 (Android APK)" \
+              --title "$(cat release-title.txt)" \
               --notes-file release-notes.txt
           fi
           # Manifest last: clients never see metadata before the verified APK is live.

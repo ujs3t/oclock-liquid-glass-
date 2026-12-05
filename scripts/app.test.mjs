@@ -1316,3 +1316,20 @@ test('PR validation cannot cache or publish its disposable signer over the stabl
   assert.ok(workflow.includes("github.head_ref == 'arena/c68b29ae-oclock-liquid-glass'"));
   assert.ok(workflow.includes("github.event.pull_request.base.ref == 'arena/82e52d0e-oclock-liquid-glass'"));
 });
+
+test('published update manifest is read from the built APK instead of a typed version', () => {
+  const workflow=readFileSync('.github/workflows/android.yml','utf8');
+  const publish=workflow.slice(workflow.indexOf('- name: Publish direct APK release link'));
+  assert.doesNotMatch(publish,/versionName='\d/);
+  assert.doesNotMatch(publish,/versionName='1\.5\.6'/);
+  assert.doesNotMatch(publish,/--title "OClock Liquid Glass v\d/);
+  assert.match(publish,/aapt2/);
+  assert.match(publish,/dump/);
+  assert.match(publish,/badging/);
+  assert.match(publish,/apk_code == code/);
+  assert.match(publish,/versionName=version_name/);
+  assert.match(publish,/release-title\.txt/);
+  // The verified APK must be live before clients can read the new manifest.
+  assert.ok(publish.indexOf('gh release upload v1.4.0-debug update.json')
+    > publish.indexOf('gh release upload v1.4.0-debug OClock-Liquid-Glass-v1.4.0.apk'));
+});
