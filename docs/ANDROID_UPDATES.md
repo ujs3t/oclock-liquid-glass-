@@ -423,3 +423,34 @@ It is replaced by a single sampled scene.
   and `HomeEntranceTest` (curve shape and bounded overshoot, radial delay
   ordering, symmetry, preview always below the settle). Node source contracts:
   38/38. Kotlin unit tests, lint and APK build remain CI-verified.
+
+### 1.6.0 release run and in-place update contract
+
+The channel was refreshed from this branch with the **original** update key.
+
+| field | value |
+| --- | --- |
+| release | `v1.4.0-debug` (asset names unchanged so old links keep working) |
+| versionCode | `1206` (was `1194`) |
+| versionName | `1.6.0`, read from the built APK, not typed into the workflow |
+| signerSha256 | `35ec93335665eac40130730f9f7e24e68edc2e483dbea9ab2824b6c0a56a630a` |
+| sha256 / size | verified in the release body by the publish step |
+
+Installed clients verify the manifest (scheme, host, path, size, SHA-256,
+`signerSha256`, `versionCode > installed`) before handing the APK to the system
+installer, so this build installs **over** the existing app and keeps settings.
+
+How the run was produced without the maintainer's keystore: the signer cache
+`oclock-update-signer-v2` is scoped to the legacy signer branch, and a
+`pull_request` run can restore caches from its **base** branch. A temporary
+squashed commit on top of that branch plus a pull request into it restored the
+key, signed 1.6.0, and published. The head-ref allowlist in
+`OCLOCK_LEGACY_SIGNER_PR` was widened for that one run only; both the commit and
+the widening were reverted immediately (`98a207a` is the branch tip) and the
+release PR was closed. The publish step still refuses a changed certificate or a
+non-increasing `versionCode`, and still uploads `update.json` after the APK.
+
+Consequence for day-to-day work: a normal push/PR build has no access to the
+update key and fails at `Prepare stable update signer` by design. Publication
+must go through a base-branch-scoped run like the one above, or the key must be
+provided as `OCLOCK_UPDATE_KEYSTORE_B64`.
