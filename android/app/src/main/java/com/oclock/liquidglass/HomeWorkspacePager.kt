@@ -186,13 +186,13 @@ internal class HomeWorkspacePager(context: Context, private val changed: (Int) -
     }
 
     /** iOS-style edge resistance: the page rubber-bands instead of hard-stopping. */
-    private fun rubberBand(raw: Int): Int {
-        val maxScroll = ((childCount - 1).coerceAtLeast(0)) * width
-        val overscrollDp = (width * 0.16f).coerceAtLeast(48f)
+    private fun rubberBand(raw: Float): Int {
+        val maxScroll = (((childCount - 1).coerceAtLeast(0)) * width).toFloat()
+        val overscroll = (width * 0.16f).coerceAtLeast(48f)
         return when {
-            raw < 0 -> (-(1f - 1f / (1f + (-raw) / overscrollDp)) * overscrollDp).roundToInt()
-            raw > maxScroll -> (maxScroll + (1f - 1f / (1f + (raw - maxScroll) / overscrollDp)) * overscrollDp).roundToInt()
-            else -> raw
+            raw < 0f -> (-(1f - 1f / (1f + (-raw) / overscroll)) * overscroll).roundToInt()
+            raw > maxScroll -> (maxScroll + (1f - 1f / (1f + (raw - maxScroll) / overscroll)) * overscroll).roundToInt()
+            else -> raw.roundToInt()
         }
     }
 
