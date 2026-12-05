@@ -424,6 +424,52 @@ It is replaced by a single sampled scene.
   ordering, symmetry, preview always below the settle). Node source contracts:
   38/38. Kotlin unit tests, lint and APK build remain CI-verified.
 
+## 1.6.4 — true elastic folder morph, effortless shape-pivot resize, real page-edge rebound
+
+Fixes the remaining motion and layout defects found after 1.6.3:
+
+- **Folder opens squarely from its icon with readable, rubbery motion and gradual blur.**
+  - Fixed `folderOpenTransform` double-applying the anchor offset through both `pivot`
+    and `translation`, so the panel now emerges directly from the folder icon's center
+    and blooms symmetrically at screen center.
+  - Tuned `FolderProgressSpring` to ω 8.4 / ζ 0.68 opening (slow, readable ~365 ms rise
+    with a live ~5% overshoot bloom — no longer clamped flat by `coerceIn(0f, 1f)`) and
+    ω 10.0 / ζ 0.88 closing (smooth visible reverse glide with a gentle catch-bounce
+    on the folder icon when it lands).
+  - Gradual blur (`0 -> 22dp` `RenderEffect` on API 31+ covering `pager`, `dock`, `dots`,
+    `tools`, `searchButton` and the underlying wallpaper `ImageView`, plus a smooth
+    `backdrop.blurredBitmap` veil fade on API 26–30) and linear eased scrim dimming
+    (replacing the rushed `eased * 2f` alpha jump).
+  - Pressing a folder squishes the tile to `0.87` with micro fingertip tracking; pulling
+    toward screen center works for top, middle and bottom/dock folders and hands off
+    release velocity; pulling the opposite way drives the negative-progress rubber squish.
+  - Back navigation (`goHome()`) now runs the reverse close spring instead of removing
+    the overlay immediately; `FolderBackdropView` supports interactive vertical drag-to-close;
+    tapping a folder mid-close catches it in flight without spawning a duplicate overlay.
+- **Widget resize pivots smoothly beside app columns and bounces unmistakably when blocked.**
+  - `HomeEditSession.findSmartFallback` adds full tiered candidate resolution: largest
+    non-shrinking growth first, then shape pivots into adjacent free lanes (e.g. pulling
+    a wide `4×2` top widget downward turns it into `2×4` right beside a right-side column
+    of apps/widgets without pixel-exact aim), then left/up anchor shifting when pushing
+    past the right/bottom edge with open space beside the widget.
+  - Recording the rejected exact `(sx, sy)` when a fallback resolves eliminates per-frame
+    re-evaluation, oscillation and false-positive `blocked` triggers on steady/jittering thumbs.
+  - `settled()` now preserves the smart-fit rectangle shown under the finger when the
+    rounded raw rectangle cannot fit.
+  - `HomeEditItemView` enlarges the curved resize grip hit zone (`64dp`), adds a
+    directional push → counter-recoil → overshoot `bounceBlocked(dirX, dirY)` with `REJECT`
+    haptic (API 30+), tints the elastic outline/grip/pill softly warm (`لا مساحة`) while
+    blocked, re-triggers on each deeper blocked step (`blockedSeq`), and adds an inward
+    recoil velocity on release.
+- **First/last workspace page actually rebounds elastically instead of snapping on frame 1.**
+  - Removed the premature `value <= 0` / `value >= maxScroll` hard clamp in
+    `HomeWorkspacePager` that snapped overscrolled pages straight back on the first frame.
+  - Added a dedicated `edgeSnap` spring (`stiffness = 210`, `damping = 24`), quick-flick
+    edge kick on the first/last page, `26%` overscroll span, anisotropic edge compression
+    (`scaleX` × `1 − 0.09·edge`, `scaleY` × `1 − 0.035·edge`), gentle 3D `rotationY` tilt,
+    cached liquid-glass radial edge glow + specular crescent arc, one-shot edge haptic,
+    and elastic overscroll motion on the home page indicator dots (`updateDotsOverscroll`).
+
 ## 1.6.3 — the folder opens in front of you, and edges answer the finger
 
 Three feel defects, all reported on device after 1.6.2:

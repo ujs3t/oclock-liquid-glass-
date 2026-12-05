@@ -2,19 +2,24 @@ package com.oclock.liquidglass
 
 import android.content.Context
 import android.graphics.*
+import android.os.Build
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
+import android.view.VelocityTracker
 import android.view.View
 import android.view.ViewConfiguration
+import android.view.animation.DecelerateInterpolator
+import android.view.animation.OvershootInterpolator
 import android.widget.FrameLayout
 import kotlin.math.abs
+import kotlin.math.hypot
 
 /** Same remove badge / curved lower-right grip / direct drag vocabulary as Control Center. */
-/** Finger-driven pull-open for a folder: start(), live progress, then commit. */
+/** Finger-driven pull-open for a folder: start(), live progress, then commit with velocity. */
 internal interface FolderDragCallbacks {
     fun onStart(): Boolean
     fun onProgress(dy: Float)
-    fun onEnd(commit: Boolean)
+    fun onEnd(commit: Boolean, velocityY: Float = 0f)
 }
 
 internal class HomeEditItemView(context: Context, private val editing: () -> Boolean, private val widget: Boolean,
@@ -27,31 +32,75 @@ internal class HomeEditItemView(context: Context, private val editing: () -> Boo
     private val slop=ViewConfiguration.get(context).scaledTouchSlop
     private var x0=0f; private var y0=0f; private var resizing=false; private var deleting=false; private var dragging=false; private var cancelled=false
     private var gripPulse=0f
+    private var resizeBlockedVisual=false
     private var resizeCaption=""
-    /** Called by the grid preview with the elastic size, e.g. "٢ × ٢". */
+    private var pullVelocity: VelocityTracker?=null
+    /** Called by the grid preview with the elastic size, e.g. "2 × 2". */
     fun setResizeCaption(value:String) {
         if(resizeCaption==value) return
         resizeCaption=value
         invalidate()
     }
+    /** Tints the elastic resize frame softly warm while pushing against a full page/edge. */
+    fun setResizeBlocked(value:Boolean) {
+        if(resizeBlockedVisual==value) return
+        resizeBlockedVisual=value
+        invalidate()
+    }
     init { clipChildren=false; isClickable=true }
     override fun onInterceptTouchEvent(event: MotionEvent) = editing() || super.onInterceptTouchEvent(event)
+    /** Reset any temporary rubber transform on the inner tile/card. */
+    fun resetBodyMotion() {
+        body()?.let {
+            it.animate().cancel()
+            it.scaleX=1f; it.scaleY=1f
+            it.translationX=0f; it.translationY=0f
+        }
+    }
+    /** Gentle catch-bounce when an open folder finishes flying back into this icon. */
+    fun playFolderLandBounce() {
+        val tile=body() ?: return
+        tile.animate().cancel()
+        tile.scaleX=.91f; tile.scaleY=.91f
+        tile.translationX=0f; tile.translationY=0f
+        tile.animate().scaleX(1f).scaleY(1f).setDuration(260L)
+            .setInterpolator(OvershootInterpolator(2.2f)).start()
+    }
     /** @return true when the pull-open owns this gesture. */
     private fun handlePullOpen(event: MotionEvent): Boolean {
         val callback=dragOpen ?: return false
         when(event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 x0=event.rawX; y0=event.rawY; pulling=false
-                // Press feedback: the tile squishes under the finger before the
-                // folder window exists, so the first contact already reacts.
-                body()?.let { it.animate().cancel(); it.animate().scaleX(.94f).scaleY(.94f).setDuration(90L).start() }
+                pullVelocity?.recycle(); pullVelocity=VelocityTracker.obtain()
+                addRawVelocity(event)
+                // Tactile press feedback: the folder tile visibly squishes under
+                // the finger like liquid glass before the window emerges.
+                body()?.let {
+                    it.animate().cancel()
+                    it.animate().scaleX(.87f).scaleY(.87f).translationY(1.5f*d)
+                        .setDuration(110L).setInterpolator(DecelerateInterpolator(1.6f)).start()
+                }
             }
             MotionEvent.ACTION_MOVE -> {
-                val dy=event.rawY-y0
-                if(!pulling && abs(dy)>slop && abs(dy)>abs(event.rawX-x0)) {
+                addRawVelocity(event)
+                val dx=event.rawX-x0; val dy=event.rawY-y0
+                if(!pulling) {
+                    // Micro rubber follow under the fingertip while deciding tap vs pull.
+                    body()?.let {
+                        val clamp=6f*d
+                        it.translationX=(dx*.16f).coerceIn(-clamp,clamp)
+                        it.translationY=(dy*.16f+1.5f*d).coerceIn(-clamp,clamp)
+                    }
+                }
+                if(!pulling && abs(dy)>slop && abs(dy)>abs(dx)*.85f) {
                     if(callback.onStart()) {
                         pulling=true
-                        body()?.let { it.animate().cancel(); it.animate().scaleX(1f).scaleY(1f).setDuration(110L).start() }
+                        body()?.let {
+                            it.animate().cancel()
+                            it.animate().scaleX(1f).scaleY(1f).translationX(0f).translationY(0f)
+                                .setDuration(120L).start()
+                        }
                         parent?.requestDisallowInterceptTouchEvent(true)
                         performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                     }
@@ -59,18 +108,31 @@ internal class HomeEditItemView(context: Context, private val editing: () -> Boo
                 if(pulling) { callback.onProgress(dy); return true }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                addRawVelocity(event)
+                pullVelocity?.computeCurrentVelocity(1000)
+                val vy=pullVelocity?.yVelocity ?: 0f
+                pullVelocity?.recycle(); pullVelocity=null
                 if(pulling) {
                     pulling=false
-                    callback.onEnd(event.actionMasked==MotionEvent.ACTION_UP)
+                    callback.onEnd(event.actionMasked==MotionEvent.ACTION_UP, vy)
                     parent?.requestDisallowInterceptTouchEvent(false)
                     return true
                 }
-                body()?.animate()?.cancel()
-                body()?.animate()?.scaleX(1f)?.scaleY(1f)?.setDuration(260L)
-                    ?.setInterpolator(android.view.animation.OvershootInterpolator(2.2f))?.start()
+                body()?.let {
+                    it.animate().cancel()
+                    it.animate().scaleX(1f).scaleY(1f).translationX(0f).translationY(0f)
+                        .setDuration(290L).setInterpolator(OvershootInterpolator(2.3f)).start()
+                }
             }
         }
         return false
+    }
+    private fun addRawVelocity(event: MotionEvent) {
+        val vt=pullVelocity ?: return
+        val copy=MotionEvent.obtain(event)
+        copy.offsetLocation(event.rawX-event.x, event.rawY-event.y)
+        vt.addMovement(copy)
+        copy.recycle()
     }
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if(!editing()) return if(handlePullOpen(event)) true else super.onTouchEvent(event)
@@ -78,10 +140,11 @@ internal class HomeEditItemView(context: Context, private val editing: () -> Boo
             MotionEvent.ACTION_DOWN -> {
                 x0=event.rawX; y0=event.rawY; dragging=false; cancelled=false
                 deleting=event.x<36*d && event.y<36*d
-                resizing=widget && !deleting && event.x>=width-56*d && event.y>=height-56*d
+                resizing=widget && !deleting && event.x>=width-64*d && event.y>=height-64*d
                 parent?.requestDisallowInterceptTouchEvent(true)
                 if(resizing) {
                     gripPulse=1f
+                    resizeBlockedVisual=false
                     invalidate()
                     performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                     beginResize()
@@ -100,13 +163,17 @@ internal class HomeEditItemView(context: Context, private val editing: () -> Boo
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 val commit=event.actionMasked==MotionEvent.ACTION_UP && !cancelled
-                if(resizing) { resizing=false; gripPulse=0f; resizeCaption=""; invalidate(); endResize(commit); if(commit) performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP) }
+                if(resizing) {
+                    resizing=false; gripPulse=0f; resizeBlockedVisual=false; resizeCaption=""; invalidate()
+                    endResize(commit)
+                    if(commit) performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                }
                 else if(commit && !dragging) { if(deleting) remove() else performClick() }
                 deleting=false; dragging=false; cancelled=false; lastSteps=0; parent?.requestDisallowInterceptTouchEvent(false)
             }
             MotionEvent.ACTION_POINTER_DOWN -> {
                 cancelled=true
-                if(resizing) { resizing=false; gripPulse=0f; resizeCaption=""; invalidate(); endResize(false) }
+                if(resizing) { resizing=false; gripPulse=0f; resizeBlockedVisual=false; resizeCaption=""; invalidate(); endResize(false) }
             }
         }
         return true
@@ -117,21 +184,48 @@ internal class HomeEditItemView(context: Context, private val editing: () -> Boo
     /** The visual body of the cell: icon disc, folder tile or widget card. */
     private fun body(): View? = if(childCount>0) getChildAt(0) else null
     /**
-     * Elastic "no space left" feedback: the frame pushes out along the resize
-     * axis and springs back, so a refused growth is felt, not just ignored.
+     * Elastic "no space left" feedback: the card nudges out along the blocked resize
+     * axis, recoils inward with a subtle squash, and springs back to rest so the user
+     * immediately feels and sees that there is no room to enlarge.
      */
-    fun bounceBlocked() {
+    fun bounceBlocked(dirX: Float = 1f, dirY: Float = 0f) {
         val now=System.currentTimeMillis()
-        if(now-blockedAt<220L) return
+        if(now-blockedAt<240L) return
         blockedAt=now
-        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        val haptic=if(Build.VERSION.SDK_INT>=30) HapticFeedbackConstants.REJECT else HapticFeedbackConstants.CLOCK_TICK
+        performHapticFeedback(haptic)
         val card=body() ?: return
+        val len=hypot(dirX.toDouble(),dirY.toDouble()).toFloat()
+        val nx=if(len>0.01f) dirX/len else 1f
+        val ny=if(len>0.01f) dirY/len else 0f
         card.animate().cancel()
-        card.animate().scaleX(1.035f).scaleY(.985f).setDuration(80L)
+        card.animate()
+            .scaleX(1f+0.055f*nx-0.022f*ny)
+            .scaleY(1f+0.055f*ny-0.022f*nx)
+            .translationX(nx*5.5f*d)
+            .translationY(ny*5.5f*d)
+            .setDuration(75L)
+            .setInterpolator(DecelerateInterpolator(1.4f))
             .withEndAction {
-                card.animate().scaleX(1f).scaleY(1f).setDuration(300L)
-                    .setInterpolator(android.view.animation.OvershootInterpolator(2.4f)).start()
+                card.animate()
+                    .scaleX(1f-0.032f*nx+0.012f*ny)
+                    .scaleY(1f-0.032f*ny+0.012f*nx)
+                    .translationX(-nx*3.5f*d)
+                    .translationY(-ny*3.5f*d)
+                    .setDuration(90L)
+                    .withEndAction {
+                        card.animate()
+                            .scaleX(1f).scaleY(1f)
+                            .translationX(0f).translationY(0f)
+                            .setDuration(290L)
+                            .setInterpolator(OvershootInterpolator(2.8f))
+                            .start()
+                    }.start()
             }.start()
+    }
+    override fun onDetachedFromWindow() {
+        pullVelocity?.recycle(); pullVelocity=null
+        super.onDetachedFromWindow()
     }
     override fun performClick(): Boolean { super.performClick(); return true }
     override fun dispatchDraw(canvas: Canvas) {
@@ -143,42 +237,43 @@ internal class HomeEditItemView(context: Context, private val editing: () -> Boo
         paint.color=0xff181c24.toInt(); canvas.drawRoundRect(bx-5*d,by-1.3f*d,bx+5*d,by+1.3f*d,2*d,2*d,paint)
         if(widget) {
             if(resizing) {
-                // Elastic frame: a single translucent rounded outline shows the
-                // exact stretched bounds rather than scaling the whole card.
-                paint.style=Paint.Style.STROKE; paint.strokeWidth=1.5f*d
-                paint.color=0x66ffffff
+                // Elastic frame: translucent rounded outline tinted softly warm when
+                // growth is blocked so "no space left" is legible at a glance.
+                paint.style=Paint.Style.STROKE; paint.strokeWidth=(if(resizeBlockedVisual) 2.2f else 1.5f)*d
+                paint.color=if(resizeBlockedVisual) 0xb8ff7a70.toInt() else 0x66ffffff
                 rect.set(1.5f*d,1.5f*d,width-1.5f*d,height-1.5f*d)
                 canvas.drawRoundRect(rect,24*d,24*d,paint)
             }
             // Soft luminous target under the curved grip.
             if(gripPulse>0f) {
                 paint.style=Paint.Style.FILL
-                paint.shader=RadialGradient(width.toFloat(),height.toFloat(),34*d,
-                    intArrayOf(0x38ffffff,0x00ffffff),floatArrayOf(0f,1f),Shader.TileMode.CLAMP)
-                canvas.drawCircle(width-8*d,height-8*d,34*d,paint)
+                val glowCenter=if(resizeBlockedVisual) 0x52ff7a70 else 0x38ffffff
+                paint.shader=RadialGradient(width.toFloat(),height.toFloat(),36*d,
+                    intArrayOf(glowCenter,0x00ffffff),floatArrayOf(0f,1f),Shader.TileMode.CLAMP)
+                canvas.drawCircle(width-8*d,height-8*d,36*d,paint)
                 paint.shader=null
             }
             // The curved elastic handle is a thick bright arc with a soft
             // contact dot: it reads as a liquid-glass grabber, not a line.
-            paint.style=Paint.Style.STROKE; paint.strokeWidth=(if(gripPulse>0f) 5.2f else 4.2f)*d
-            paint.strokeCap=Paint.Cap.ROUND; paint.color=0xebffffff.toInt()
+            paint.style=Paint.Style.STROKE; paint.strokeWidth=(if(gripPulse>0f) 5.4f else 4.2f)*d
+            paint.strokeCap=Paint.Cap.ROUND; paint.color=if(resizeBlockedVisual) 0xf2ff9b93.toInt() else 0xebffffff.toInt()
             val arcR=20*d; val inset=5*d
             rect.set(width-arcR*2-inset,height-arcR*2-inset,width-inset,height-inset)
             canvas.drawArc(rect,10f,70f,false,paint)
-            paint.style=Paint.Style.FILL; paint.color=0xb8ffffff.toInt()
+            paint.style=Paint.Style.FILL; paint.color=if(resizeBlockedVisual) 0xd9ff9b93.toInt() else 0xb8ffffff.toInt()
             canvas.drawCircle(width-inset-2*d,height-inset-2*d,2.4f*d,paint)
             if(resizing && resizeCaption.isNotEmpty()) {
                 val label=resizeCaption
                 paint.textSize=12f*d
                 paint.textAlign=Paint.Align.CENTER
-                paint.typeface=android.graphics.Typeface.create(android.graphics.Typeface.SANS_SERIF,android.graphics.Typeface.BOLD)
+                paint.typeface=Typeface.create(Typeface.SANS_SERIF,Typeface.BOLD)
                 val tw=paint.measureText(label)
-                val pad=9*d; val pillW=tw+pad*2; val pillH=25*d
+                val pad=10*d; val pillW=tw+pad*2; val pillH=25*d
                 val cx=width/2f; val top=10*d
-                paint.style=Paint.Style.FILL; paint.color=0xb8101820.toInt()
+                paint.style=Paint.Style.FILL; paint.color=if(resizeBlockedVisual) 0xd038161a.toInt() else 0xb8101820.toInt()
                 rect.set(cx-pillW/2,top,cx+pillW/2,top+pillH)
                 canvas.drawRoundRect(rect,pillH/2,pillH/2,paint)
-                paint.style=Paint.Style.STROKE; paint.strokeWidth=d; paint.color=0x40ffffff
+                paint.style=Paint.Style.STROKE; paint.strokeWidth=d; paint.color=if(resizeBlockedVisual) 0x88ff8a80.toInt() else 0x40ffffff
                 canvas.drawRoundRect(rect,pillH/2,pillH/2,paint)
                 paint.style=Paint.Style.FILL; paint.color=Color.WHITE
                 canvas.drawText(label,cx,top+pillH*.69f,paint)

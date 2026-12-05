@@ -1299,24 +1299,33 @@ test('Arabic launcher polish keeps shared optics, elastic resize and stable page
   assert.ok(glass.includes('ior = 1.52f'));
   assert.ok(home.includes('HomeShortcutGlassFrame(context,backdrop,perf,shell,30f)'));
   assert.ok(home.includes('class FolderProgressSpring'));
-  // Opening is slower than closing so the growth is readable, and the blur is a
-  // continuous function of the folder progress instead of an on/off switch.
-  assert.ok(home.includes('omega=if(opening) 12.6f else 17.6f'));
+  // Opening is slow and readable with live elastic bloom, closing runs a smooth
+  // reverse spring (including on Back/goHome), and blur rises continuously.
+  assert.ok(home.includes('omega=if(opening) 8.4f else 10.0f'));
   assert.ok(home.includes('setWorkspaceBlurAmount'));
   assert.ok(home.includes('setWorkspaceBlurAmount(eased)'));
   assert.ok(!home.includes('setWorkspaceBlurred(true)'));
-  assert.ok(home.includes('folderDrag=FolderDrag(window,height*.5f)'));
-  // Growth takes the largest step that fits, and a refused growth bounces.
+  assert.ok(home.includes('folderDrag=FolderDrag(window,height*.5f,sign)'));
+  assert.ok(home.includes('class FolderBackdropView'));
+  assert.ok(home.includes('closeGlassSheet(animated=isFolder)'));
+  assert.ok(home.includes('playFolderLandBounce'));
+  // Growth smart-pivots into adjacent open lanes without pixel-exact aim, and refused growth bounces.
   const session=readFileSync(root+'HomeEditSession.kt','utf8');
   const itemView=readFileSync(root+'HomeEditItemView.kt','utf8');
   const pagerFile=readFileSync(root+'HomeWorkspacePager.kt','utf8');
-  assert.ok(session.includes('blocked=true'));
-  assert.ok(session.includes('val candidates=listOf('));
-  assert.ok(home.includes('bounceBlocked()'));
-  assert.ok(itemView.includes('fun bounceBlocked()'));
-  // The last page answers the finger instead of staying rigid.
-  assert.ok(pagerFile.includes('1f - 0.07f * edge'));
-  assert.ok(pagerFile.includes('width * 0.22f').valueOf());
+  assert.ok(session.includes('blocked = true'));
+  assert.ok(session.includes('fun findSmartFallback('));
+  assert.ok(session.includes('fun findShiftedGrowth('));
+  assert.ok(home.includes('bounceBlocked('));
+  assert.ok(itemView.includes('fun bounceBlocked('));
+  assert.ok(itemView.includes('fun setResizeBlocked('));
+  // First/last page rubber-bands with anisotropic compression, 3D tilt, glass glow and real spring-back.
+  assert.ok(pagerFile.includes('edgeSnap = UnlockSpring('));
+  assert.ok(pagerFile.includes('1f - 0.09f * edge'));
+  assert.ok(pagerFile.includes('width * 0.26f'));
+  assert.ok(pagerFile.includes('overscrollFraction'));
+  assert.ok(!pagerFile.includes('value >= maxScroll.toFloat() -> { snap.clampTo'));
+  assert.ok(home.includes('updateDotsOverscroll'));
   assert.ok(!home.includes('springFolderTo'));
   // Neighbour icons settle on the Control Center spring, not a fixed-duration slide.
   const reflow=readFileSync(root+'HomeReflowMotion.kt','utf8');

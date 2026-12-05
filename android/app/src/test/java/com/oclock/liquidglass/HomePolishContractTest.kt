@@ -175,13 +175,76 @@ class HomePolishContractTest {
         assertEquals(54f/340f,t.startScale,1e-4f)
         assertEquals(-133f,t.startDx,1e-3f)
         assertEquals(277f,t.startDy,1e-3f)
-        assertEquals(37f,t.pivotX,1e-3f)
-        assertEquals(300f,t.pivotY,1e-3f)
+        // Center pivot guarantees the scaled panel's visual center sits directly over the anchor icon.
+        assertEquals(170f,t.pivotX,1e-3f)
+        assertEquals(150f,t.pivotY,1e-3f)
+        val visualCx=10f+t.startDx+t.pivotX+(170f-t.pivotX)*t.startScale
+        val visualCy=200f+t.startDy+t.pivotY+(150f-t.pivotY)*t.startScale
+        assertEquals(47f,visualCx,1e-3f)
+        assertEquals(627f,visualCy,1e-3f)
         val clamped=folderOpenTransform(anchorX=-500f,anchorY=-500f,anchorWidth=1f,anchorHeight=1f,restX=10f,restY=10f,panelWidth=200f,panelHeight=200f)
-        assertEquals(0f,clamped.pivotX,0f)
-        assertEquals(0f,clamped.pivotY,0f)
+        assertEquals(100f,clamped.pivotX,0f)
+        assertEquals(100f,clamped.pivotY,0f)
         assertEquals(.14f,clamped.startScale,1e-4f)
         assertTrue(clamped.startDx<0f)
+    }
+    @Test fun folderOpensGraduallyWithElasticBloomAndRewindsSmoothlyOnClose() {
+        fixture { home,controller,apps,traverse ->
+            val folder=HomeItem("f","folder",apps.joinToString("\n") { it.key },cell=20)
+            controller.layout.items.add(folder)
+            method("rebuild").invoke(home)
+            traverse(); traverse()
+            method("showFolderContents",HomeItem::class.java).invoke(home,folder)
+            traverse()
+            val window=field("folderWindow").get(home)!!
+            val spring=window.javaClass.getDeclaredMethod("getSpring").apply { isAccessible=true }.invoke(window) as LauncherHomeView.FolderProgressSpring
+            val overlay=field("glassOverlay").get(home) as FrameLayout
+            val panel=descendants(overlay).filterIsInstance<HomeGlassFrame>().single()
+            val anchorView=descendants(home).first { it.tag=="f" }
+            assertEquals(0f,field("lastBlurFraction").getFloat(home),1e-4f)
+            assertEquals(1f,anchorView.alpha,1e-4f)
+
+            // Mid-flight (~160ms): visibly en route to center with gradual partial blur.
+            spring.advanceForTest(0.16f)
+            val midBlur=field("lastBlurFraction").getFloat(home)
+            assertTrue("blur must ramp gradually, was $midBlur",midBlur>0.12f && midBlur<0.85f)
+            assertTrue("panel must still be traveling upward",panel.translationY>10f)
+            assertTrue("panel must still be growing",panel.scaleX>0.3f && panel.scaleX<0.95f)
+
+            // Peak bloom (~500ms total): underdamped spring overshoots slightly past 1.0.
+            var peakScale=panel.scaleX
+            repeat(24) {
+                spring.advanceForTest(1f/60f)
+                if(panel.scaleX>peakScale) peakScale=panel.scaleX
+            }
+            assertTrue("open spring must preserve elastic bloom, peak=$peakScale",peakScale>1.015f)
+            spring.advanceForTest(1.0f)
+            assertEquals(1f,panel.scaleX,0.005f)
+            assertEquals(0f,panel.translationY,0.5f)
+            assertEquals(1f,field("lastBlurFraction").getFloat(home),0.005f)
+
+            // Pressing Back (goHome) rewinds smoothly instead of removing the overlay instantly.
+            assertTrue(home.goHome())
+            assertSame("overlay must remain attached while reverse animation runs",home,overlay.parent)
+            assertTrue("reverse close spring must be running",spring.isRunning)
+            spring.advanceForTest(0.16f)
+            val closeBlur=field("lastBlurFraction").getFloat(home)
+            assertTrue("close blur must fade gradually, was $closeBlur",closeBlur>0.08f && closeBlur<0.85f)
+            assertTrue("panel must shrink back during close",panel.scaleX<0.9f)
+
+            // Interrupting mid-close catches the exact same overlay and reverses it back to open.
+            method("showFolderContents",HomeItem::class.java).invoke(home,folder)
+            assertSame(overlay,field("glassOverlay").get(home))
+            spring.advanceForTest(1.2f)
+            assertEquals(1f,panel.scaleX,0.005f)
+
+            // Complete close removes overlay, clears blur and restores the anchor icon.
+            assertTrue(home.goHome())
+            spring.advanceForTest(1.2f)
+            assertNull("overlay must be removed after close settles",overlay.parent)
+            assertEquals(0f,field("lastBlurFraction").getFloat(home),1e-4f)
+            assertEquals(1f,anchorView.alpha,1e-4f)
+        }
     }
     @Test fun shortcutInnerLightMatchesLockScreenRecipeAndSpritesAreCached() {
         assertEquals(1f,ShortcutInnerLight.OPACITY,0f)

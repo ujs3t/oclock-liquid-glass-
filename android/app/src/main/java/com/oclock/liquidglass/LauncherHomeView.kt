@@ -34,6 +34,9 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
     private var resizeSpring: HomeResizeSpring?=null
     private var resizeDelta=0f to 0f
     private var resizeBlocked=false
+    private var resizeBlockedSeq=0
+    private var lastBlurRadius=-1f
+    private var lastBlurFraction=0f
     private var pendingResizeCommit: List<HomeItem>?=null
     private var glassOverlay: FrameLayout?=null
     private var appearanceRefresh: (() -> Unit)?=null
@@ -174,7 +177,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         setOnLongClickListener { showHomeMenu(); true }
         setOnDragListener { _, event -> handleDrag(event) }
         pager.onSettled = { removeCallbacks(settled); post(settled) }
-        pager.onScrolled = { refreshLiveGlass() }
+        pager.onScrolled = { refreshLiveGlass(); updateDotsOverscroll(pager.overscrollFraction) }
         pager.shouldCachePage = { page ->
             val p=pager.getChildAt(page) as? ViewGroup
             p==null || (0 until p.childCount).none { i ->
@@ -217,11 +220,29 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         closeGlassSheet(); cancelPullSearch(); closeSearch(); if (editing) setEditing(false); pager.showPage(0)
     }
     fun goHome(): Boolean {
-        if(glassOverlay!=null) { closeGlassSheet(); return true }
+        val overlay=glassOverlay
+        if(overlay!=null) {
+            val isFolder=(overlay.tag as? String)?.startsWith("folder:")==true
+            closeGlassSheet(animated=isFolder)
+            return true
+        }
         if (searchOverlay != null) { closeSearch(); return true }
         if (editing) { setEditing(false); return true }
         if (pager.currentPage != 0) { pager.showPage(0); return true }
         return false
+    }
+    /** Mirror the pager's edge overscroll on the page dots so the last page feels alive. */
+    private fun updateDotsOverscroll(fraction: Float) {
+        val f=fraction.coerceIn(-1f,1f)
+        val mag=kotlin.math.abs(f)
+        if(mag<=0.002f) {
+            dots.translationX=0f; dots.scaleX=1f; dots.scaleY=1f; dots.alpha=1f
+        } else {
+            dots.translationX=-dp(14)*f
+            dots.scaleX=1f+0.22f*mag
+            dots.scaleY=1f-0.10f*mag
+            dots.alpha=1f-0.14f*mag
+        }
     }
     private fun workspaceItems(): List<View> {
         val result=mutableListOf<View>()
@@ -884,14 +905,44 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         appearanceRefresh?.invoke()
     }
     private fun showAddMenu() { showWidgetGallery() }
+    private fun restoreFolderAnchor(window:FolderWindow, bounce:Boolean=false) {
+        val anchor=window.anchor ?: return
+        anchor.alpha=1f
+        val itemView=anchor as? HomeEditItemView
+        if(bounce) itemView?.playFolderLandBounce() else itemView?.resetBodyMotion()
+    }
+    private fun disposeFolderWindow(window:FolderWindow, bounceAnchor:Boolean=false) {
+        window.spring.cancel()
+        window.closing=false
+        restoreFolderAnchor(window,bounceAnchor)
+        val overlay=window.overlay
+        if(glassOverlay===overlay) glassOverlay=null
+        if(folderWindow===window) {
+            folderWindow=null
+            setWorkspaceBlurAmount(0f)
+        }
+        (overlay.parent as? ViewGroup)?.removeView(overlay)
+    }
     private fun closeGlassSheet(animated:Boolean=false) {
         appearanceRefresh=null
-        val overlay=glassOverlay ?: return
+        val overlay=glassOverlay
+        if(overlay==null) {
+            // If a folder is still playing its reverse close animation and an
+            // immediate teardown is requested (lock, new sheet, detach), finish cleanly.
+            if(!animated) {
+                folderDrag=null
+                folderWindow?.let { disposeFolderWindow(it) }
+            }
+            return
+        }
         glassOverlay=null; overlay.animate().cancel()
         val tag=overlay.tag as? String
         if(tag?.startsWith("folder:")==true && folderWindow?.overlay!==overlay) setWorkspaceBlurred(false)
         if(!animated) {
-            folderWindow?.let { if(it.overlay===overlay) { it.spring.cancel(); folderWindow=null; setWorkspaceBlurred(false) } }
+            folderDrag=null
+            val window=folderWindow?.takeIf { it.overlay===overlay }
+            if(window!=null) { disposeFolderWindow(window); return }
+            folderWindow?.let { disposeFolderWindow(it) }
             removeView(overlay); return
         }
         // The folder overlay carries the name view above the panel, so pick the glass child.
@@ -904,7 +955,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             return
         }
         if(tag!=null && tag.startsWith("folder:")) {
-            // The window rewinds along the same progress curve it opened with.
+            // The window rewinds smoothly along the reverse spring curve into its icon.
             val window=folderWindow?.takeIf { it.overlay===overlay }
             if(window!=null) { closeFolderWindow(window); return }
             removeView(overlay); setWorkspaceBlurred(false)
@@ -915,15 +966,26 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
     /** iOS blurs the home layer behind an open folder window (real blur on API 31+). */
     private fun setWorkspaceBlurred(blurred:Boolean) = setWorkspaceBlurAmount(if(blurred) 1f else 0f)
     /**
-     * Blur follows the folder's 0..1 progress instead of switching on at open
-     * time: the wallpaper behind the window sharpens and softens with the drag.
+     * Blur and subtle workspace depth follow the folder's 0..1 progress continuously
+     * instead of switching on abruptly: icons, dock, dots, tools and the wallpaper
+     * behind home all soften and sharpen together with the spring and the finger.
      */
     private fun setWorkspaceBlurAmount(fraction:Float) {
+        val f=fraction.coerceIn(0f,1f)
+        lastBlurFraction=f
+        val wsScale=1f-0.036f*f
+        pager.scaleX=wsScale; pager.scaleY=wsScale
+        val dockScale=1f-0.024f*f
+        dock.scaleX=dockScale; dock.scaleY=dockScale
         if(android.os.Build.VERSION.SDK_INT<31) return
-        val radius=16f*d*fraction.coerceIn(0f,1f)
+        val radius=22f*d*f
+        val quantized=if(radius<=0.35f) 0f else radius
+        if(lastBlurRadius>=0f && kotlin.math.abs(quantized-lastBlurRadius)<0.14f && (quantized>0f)==(lastBlurRadius>0f)) return
+        lastBlurRadius=quantized
         try {
-            val effect=if(radius>0.4f) android.graphics.RenderEffect.createBlurEffect(radius,radius,android.graphics.Shader.TileMode.CLAMP) else null
-            listOf<View>(pager,dock,tools,searchButton).forEach { it.setRenderEffect(effect) }
+            val effect=if(quantized>0f) android.graphics.RenderEffect.createBlurEffect(quantized,quantized,android.graphics.Shader.TileMode.CLAMP) else null
+            val wall=(shell as? ViewGroup)?.getChildAt(0)?.takeIf { it is ImageView }
+            listOfNotNull<View>(pager,dock,dots,tools,searchButton,wall).forEach { it.setRenderEffect(effect) }
         } catch(_:Throwable) { /* blur is decorative; never block the folder window */ }
     }
     private fun openGlassSheet(title:String): LinearLayout {
@@ -1049,31 +1111,208 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         body.addView(save,LinearLayout.LayoutParams(-1,dp(56)).apply { topMargin=dp(10) })
     }
     private fun showFolderContents(item:HomeItem) {
+        // Interruptible: tapping the same folder while it is mid-close catches it
+        // smoothly in flight and reverses it back to the center of the screen.
+        val existing=folderWindow
+        if(existing!=null && existing.item.id==item.id && existing.overlay.parent===this) {
+            existing.closing=false
+            existing.spring.onSettled=null
+            glassOverlay=existing.overlay
+            existing.spring.animate(1f)
+            return
+        }
         val window=buildFolderWindow(item) ?: return
         applyFolderProgress(window,0f)
         window.spring.animate(1f,0f)
     }
-    /** One open folder window plus the transform it is dragged/springs out of. */
-    private class FolderWindow(val item:HomeItem,val overlay:FrameLayout,val panel:HomeGlassFrame,
+    /**
+     * Folder backdrop container: renders a gradual scrim (plus a smooth pre-blurred
+     * wallpaper veil on API < 31 where RenderEffect is unavailable) and lets the user
+     * interactively drag vertically to rewind the open folder back into its icon.
+     */
+    private inner class FolderBackdropView(context:Context) : FrameLayout(context) {
+        private var dimFraction=0f
+        private val blurPaint=Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        private val scrimPaint=Paint().apply { style=Paint.Style.FILL }
+        private val wallMatrix=Matrix()
+        private val touchSlop=ViewConfiguration.get(context).scaledTouchSlop
+        private var downX=0f; private var downY=0f
+        private var dismissing=false
+        private var dragProgress=1f
+        private var vt: VelocityTracker?=null
+        var owner: FolderWindow?=null
+
+        init {
+            isClickable=true
+            setWillNotDraw(false)
+        }
+
+        fun setDimFraction(fraction:Float) {
+            val f=fraction.coerceIn(0f,1f)
+            if(kotlin.math.abs(f-dimFraction)<0.002f && (f==0f)==(dimFraction==0f)) return
+            dimFraction=f
+            invalidate()
+        }
+
+        override fun onDraw(canvas:Canvas) {
+            if(dimFraction<=0.002f || width<=0 || height<=0) return
+            if(android.os.Build.VERSION.SDK_INT<31) {
+                backdrop.blurredBitmap?.let { bmp ->
+                    val bw=maxOf(1f,bmp.width.toFloat())
+                    val bh=maxOf(1f,bmp.height.toFloat())
+                    val sc=maxOf(width/bw,height/bh)
+                    wallMatrix.reset()
+                    wallMatrix.setScale(sc,sc)
+                    wallMatrix.postTranslate((width-bw*sc)*0.5f,(height-bh*sc)*0.5f)
+                    blurPaint.alpha=(dimFraction*132f).roundToInt().coerceIn(0,140)
+                    canvas.drawBitmap(bmp,wallMatrix,blurPaint)
+                    blurPaint.alpha=255
+                }
+            }
+            scrimPaint.color=Color.argb((dimFraction*110f).roundToInt().coerceIn(0,120),0,0,0)
+            canvas.drawRect(0f,0f,width.toFloat(),height.toFloat(),scrimPaint)
+        }
+
+        private fun pullDirectionSign(window:FolderWindow): Float =
+            // Natural dismiss: pull down, or pull up toward a folder that lives at the top.
+            if(window.startDy < -dp(84)) -1f else 1f
+
+        private fun progressForDy(window:FolderWindow, dy:Float): Float {
+            val reach=(height*0.42f).coerceAtLeast(dp(220).toFloat())
+            val away=dy*pullDirectionSign(window)
+            val altDown=if(away<0f && dy>0f) dy else away
+            return if(altDown>=0f) {
+                (1f - altDown/reach).coerceIn(0f,1f)
+            } else {
+                // Rubber-band slightly past 1.0 when pulled past the open rest pose.
+                val over=(-altDown)/reach
+                1f + over*0.18f/(1f+over*1.2f)
+            }
+        }
+
+        override fun onInterceptTouchEvent(ev:MotionEvent): Boolean {
+            val window=owner ?: return false
+            if(window.closing) return true
+            when(ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX=ev.rawX; downY=ev.rawY; dismissing=false
+                    vt?.recycle(); vt=VelocityTracker.obtain()
+                    addRaw(ev)
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    addRaw(ev)
+                    val dx=ev.rawX-downX; val dy=ev.rawY-downY
+                    val wantsClose=dy>touchSlop || (window.startDy < -dp(84) && dy < -touchSlop)
+                    if(wantsClose && kotlin.math.abs(dy)>kotlin.math.abs(dx)*1.25f) {
+                        dismissing=true
+                        window.spring.cancel()
+                        dragProgress=window.spring.current.coerceIn(0f,1f)
+                        return true
+                    }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    vt?.recycle(); vt=null; dismissing=false
+                }
+            }
+            return false
+        }
+
+        override fun onTouchEvent(ev:MotionEvent): Boolean {
+            val window=owner ?: return super.onTouchEvent(ev)
+            if(window.closing) return true
+            if(!dismissing) {
+                when(ev.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        downX=ev.rawX; downY=ev.rawY
+                        vt?.recycle(); vt=VelocityTracker.obtain()
+                        addRaw(ev)
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        addRaw(ev)
+                        val dx=ev.rawX-downX; val dy=ev.rawY-downY
+                        val wantsClose=dy>touchSlop || (window.startDy < -dp(84) && dy < -touchSlop)
+                        if(wantsClose && kotlin.math.abs(dy)>kotlin.math.abs(dx)*1.2f) {
+                            dismissing=true
+                            window.spring.cancel()
+                            dragProgress=progressForDy(window,dy)
+                            applyFolderProgress(window,dragProgress)
+                            return true
+                        }
+                    }
+                }
+                return super.onTouchEvent(ev)
+            }
+            addRaw(ev)
+            when(ev.actionMasked) {
+                MotionEvent.ACTION_MOVE -> {
+                    val dy=ev.rawY-downY
+                    dragProgress=progressForDy(window,dy)
+                    applyFolderProgress(window,dragProgress)
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    vt?.computeCurrentVelocity(1000)
+                    val vy=vt?.yVelocity ?: 0f
+                    vt?.recycle(); vt=null
+                    dismissing=false
+                    val reach=(height*0.42f).coerceAtLeast(dp(220).toFloat())
+                    val awayVel=maxOf(vy*pullDirectionSign(window), vy)
+                    val progressVel=(-awayVel/reach).coerceIn(-6f,6f)
+                    val shouldClose=ev.actionMasked==MotionEvent.ACTION_UP &&
+                        (dragProgress<0.74f || progressVel<-1.15f)
+                    if(shouldClose) {
+                        if(glassOverlay===this) glassOverlay=null
+                        closeFolderWindow(window,from=dragProgress.coerceIn(0f,1.06f),initialVelocity=progressVel)
+                    } else {
+                        window.spring.onSettled=null
+                        window.spring.animate(1f,dragProgress,progressVel)
+                    }
+                }
+            }
+            return true
+        }
+
+        private fun addRaw(ev:MotionEvent) {
+            val tracker=vt ?: return
+            val copy=MotionEvent.obtain(ev)
+            copy.offsetLocation(ev.rawX-ev.x,ev.rawY-ev.y)
+            tracker.addMovement(copy)
+            copy.recycle()
+        }
+
+        override fun performClick(): Boolean { super.performClick(); return true }
+
+        override fun onDetachedFromWindow() {
+            vt?.recycle(); vt=null
+            super.onDetachedFromWindow()
+        }
+    }
+    /** One open folder window plus the exact icon transform it emerges from and rewinds to. */
+    private class FolderWindow(val item:HomeItem,val overlay:FolderBackdropView,val panel:HomeGlassFrame,
+        val nameView:TextView,val anchor:View?,
         val startScale:Float,val startDx:Float,val startDy:Float) {
         val spring=FolderProgressSpring()
+        var closing=false
     }
-    /** Live press-and-drag state while a finger pulls a folder open. */
-    private class FolderDrag(val window:FolderWindow,val reach:Float)
+    /** Live press-and-drag state while a finger pulls a folder open toward screen center. */
+    private class FolderDrag(val window:FolderWindow,val reach:Float,val openSign:Float)
     private var folderDrag:FolderDrag?=null
     private var folderWindow:FolderWindow?=null
     /**
-     * Control Center physics for the folder window: one 0..1 progress spring
-     * drives scale, travel, the scrim and the name together, so the tap open,
-     * the finger drag and the close all read as the same material.
+     * Slow, readable, elastic progress spring for the folder window: one 0..1
+     * spring (with live underdamped overshoot past 1.0) drives scale, flight to
+     * center, source icon cross-fade, title rise, scrim and workspace blur together.
      */
     internal class FolderProgressSpring : Choreographer.FrameCallback {
         var onProgress:(Float)->Unit = {}
         private var value=0f; private var vel=0f; private var target=0f
         private var lastNs=0L; private var running=false
+        val current get()=value
+        val isRunning get()=running
         var onSettled:(()->Unit)?=null
-        fun animate(to:Float,from:Float?=null) {
-            if(from!=null) { value=from; vel=0f }
+        fun animate(to:Float,from:Float?=null,initialVelocity:Float?=null) {
+            if(from!=null) value=from
+            if(initialVelocity!=null) vel=initialVelocity.coerceIn(-8f,8f)
+            else if(from!=null) vel=0f
             target=to
             if(!running) { running=true; lastNs=0L; Choreographer.getInstance().postFrameCallback(this) }
         }
@@ -1081,88 +1320,135 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             if(running) Choreographer.getInstance().removeFrameCallback(this)
             running=false; lastNs=0L
         }
-        private fun present(v:Float) { onProgress(v.coerceIn(0f,1.06f)) }
-        override fun doFrame(frameTimeNanos:Long) {
-            if(!running) return
-            val dt=if(lastNs==0L) 1f/60f else ((frameTimeNanos-lastNs)/1_000_000_000f).coerceIn(.004f,.032f)
-            lastNs=frameTimeNanos
+        private fun present(v:Float) { onProgress(v.coerceIn(-0.45f,1.12f)) }
+        private fun integrate(dt:Float): Boolean {
             val opening=target>=value
-            // Opening is deliberately slower than closing: the growth has to be
-            // readable, the reverse has to feel prompt.
-            val omega=if(opening) 12.6f else 17.6f
-            val zeta=if(opening) .72f else .92f
+            // Slow, deliberate opening (ω 8.4, ζ 0.68) so the user watches the
+            // folder bloom elastically to center; smooth reverse close (ω 10.0, ζ 0.88)
+            // so closing visibly glides back into the folder icon without snapping.
+            val omega=if(opening) 8.4f else 10.0f
+            val zeta=if(opening) .68f else .88f
             repeat(3) {
                 val step=dt/3f
                 val force=(target-value)*(omega*omega)-vel*(2f*zeta*omega)
                 vel+=force*step; value+=vel*step
             }
+            if(!opening && target==0f && value<0f) { value=0f; vel=0f }
             present(value)
             if(kotlin.math.abs(target-value)<.0025f && kotlin.math.abs(vel)<.015f) {
                 value=target; vel=0f; present(target)
                 running=false; lastNs=0L
                 onSettled?.invoke()
-            } else Choreographer.getInstance().postFrameCallback(this)
+                return true
+            }
+            return false
+        }
+        /** Deterministic clock for JVM/Robolectric unit tests; production uses Choreographer. */
+        internal fun advanceForTest(seconds:Float) {
+            if(!running) return
+            var remaining=seconds.coerceAtLeast(0f)
+            while(remaining>0f && running) {
+                val step=minOf(remaining,1f/60f)
+                remaining-=step
+                if(integrate(step)) return
+            }
+        }
+        override fun doFrame(frameTimeNanos:Long) {
+            if(!running) return
+            val dt=if(lastNs==0L) 1f/60f else ((frameTimeNanos-lastNs)/1_000_000_000f).coerceIn(.004f,.032f)
+            lastNs=frameTimeNanos
+            if(!integrate(dt)) Choreographer.getInstance().postFrameCallback(this)
         }
     }
     /**
-     * Single 0..1 presentation shared by the tap spring and the finger drag:
-     * the window is the folder icon at 0 and its own resting rectangle at 1.
+     * Single continuous presentation shared by tap-open, finger pull-open,
+     * interactive drag-close and reverse spring-close: 0 is the exact folder icon,
+     * 1 is the centered open window, >1 is the rubbery bloom overshoot, and <0
+     * squishes the folder tile right under the finger.
      */
     private fun applyFolderProgress(window:FolderWindow,p:Float) {
-        // Negative progress is the press squish before the window is pulled up.
+        val anchorTile=(window.anchor as? ViewGroup)?.getChildAt(0)
         if(p<0f) {
-            val squish=(1f+p*.14f).coerceIn(.86f,1f)
+            val squish=(1f+p*.18f).coerceIn(.82f,1f)
+            window.anchor?.alpha=1f
+            anchorTile?.let { it.scaleX=squish; it.scaleY=squish }
             window.panel.scaleX=window.startScale*squish
             window.panel.scaleY=window.startScale*squish
+            window.panel.translationX=window.startDx
+            window.panel.translationY=window.startDy
             window.panel.alpha=0f
-            window.overlay.alpha=0f
+            window.nameView.alpha=0f
+            window.overlay.setDimFraction(0f)
             setWorkspaceBlurAmount(0f)
             return
         }
-        val e=p.coerceIn(0f,1f)
-        val eased=e*e*(3f-2f*e)
+        val clamped=p.coerceIn(0f,1f)
+        val overshoot=(p-1f).coerceAtLeast(0f)
+        val eased=clamped*clamped*(3f-2f*clamped)
         val panel=window.panel
-        val scale=window.startScale+(1f-window.startScale)*eased
+        // Direct spring travel preserves real elastic velocity and bloom past 1.0.
+        val scale=window.startScale+(1f-window.startScale)*clamped+overshoot*0.72f
+        val pos=clamped+overshoot*0.14f
         panel.scaleX=scale; panel.scaleY=scale
-        panel.translationX=window.startDx*(1f-eased); panel.translationY=window.startDy*(1f-eased)
-        panel.alpha=(eased*1.8f).coerceIn(0f,1f)
-        window.overlay.alpha=(eased*2f).coerceIn(0f,1f)
+        panel.translationX=window.startDx*(1f-pos)
+        panel.translationY=window.startDy*(1f-pos)
+        // Cross-fade seamlessly with the real folder icon so the tile itself reads
+        // as morphing into the center window and shrinking right back into place.
+        panel.alpha=(clamped/0.22f).coerceIn(0f,1f)
+        window.anchor?.alpha=(1f-clamped/0.24f).coerceIn(0f,1f)
+        anchorTile?.let {
+            val launchScale=1f+clamped.coerceAtMost(0.24f)*0.36f
+            it.scaleX=launchScale; it.scaleY=launchScale
+        }
+        val titleP=((clamped-0.28f)/0.72f).coerceIn(0f,1f)
+        val titleEase=titleP*titleP*(3f-2f*titleP)
+        window.nameView.alpha=titleEase
+        window.nameView.translationY=dp(20)*(1f-titleEase)
+        window.overlay.setDimFraction(eased)
         setWorkspaceBlurAmount(eased)
     }
     private var folderDragProgress=0f
-    private fun settleFolderDrag(commit:Boolean) {
+    private fun settleFolderDrag(commit:Boolean, velocityY:Float=0f) {
         val drag=folderDrag ?: return
         folderDrag=null
         val window=drag.window
-        val open=commit && folderDragProgress>.34f
+        val progressVel=if(drag.openSign==0f) (kotlin.math.abs(velocityY)/drag.reach) else ((velocityY*drag.openSign)/drag.reach)
+        val clampedVel=progressVel.coerceIn(-6f,6f)
+        val open=commit && (folderDragProgress>.28f || (folderDragProgress>.06f && clampedVel>1.25f))
         if(open) {
+            window.closing=false
             window.spring.onSettled=null
-            window.spring.animate(1f,folderDragProgress)
+            window.spring.animate(1f,folderDragProgress.coerceAtLeast(0f),clampedVel)
         } else {
-            closeFolderWindow(window)
+            closeFolderWindow(window,from=folderDragProgress.coerceAtLeast(0f),initialVelocity=clampedVel.coerceAtMost(0f))
         }
         folderDragProgress=0f
     }
-    /** Spring the window back into its icon and take it out once it has arrived. */
-    private fun closeFolderWindow(window:FolderWindow) {
-        window.spring.onSettled={
-            val overlay=window.overlay
-            if(glassOverlay===overlay) glassOverlay=null
-            setWorkspaceBlurAmount(0f)
-            if(folderWindow===window) folderWindow=null
-            (overlay.parent as? ViewGroup)?.removeView(overlay)
+    /** Spring the window smoothly back into its folder icon and settle with a subtle catch bounce. */
+    private fun closeFolderWindow(window:FolderWindow, from:Float?=null, initialVelocity:Float?=null) {
+        window.closing=true
+        val startVal=from ?: window.spring.current
+        if(startVal<=0.004f) {
+            disposeFolderWindow(window,bounceAnchor=false)
+            return
         }
-        window.spring.animate(0f)
+        window.spring.onSettled={ disposeFolderWindow(window,bounceAnchor=true) }
+        window.spring.animate(0f,from,initialVelocity)
     }
-    /** Press-and-drag opening for a folder that holds more than one app. */
+    /** Press-and-drag opening toward screen center (up from bottom/dock, down from top). */
     private fun folderDragCallbacks(item:HomeItem):FolderDragCallbacks? {
         if(item.kind!="folder") return null
         return object:FolderDragCallbacks {
             override fun onStart():Boolean {
                 if(folderDrag!=null) return true
                 val window=buildFolderWindow(item) ?: return false
-                // Half a screen of travel opens the window: slow enough to read.
-                folderDrag=FolderDrag(window,height*.5f)
+                // Half a screen of travel opens the window: slow and tactile under the finger.
+                val sign=when {
+                    window.startDy < -dp(56) -> 1f   // Folder above center: pull down toward center.
+                    window.startDy > dp(56) -> -1f   // Folder below center/dock: pull up toward center.
+                    else -> 0f                        // Middle row: pull either way to bloom open.
+                }
+                folderDrag=FolderDrag(window,height*.5f,sign)
                 window.spring.cancel()
                 folderDragProgress=0f
                 applyFolderProgress(window,0f)
@@ -1170,27 +1456,30 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             }
             override fun onProgress(dy:Float) {
                 val drag=folderDrag ?: return
-                // The window follows the finger 1:1 upward, then resists with a
-                // rubber band once it has reached its own place.
-                val raw=(-dy)/drag.reach
-                val p=if(raw>1f) 1f+(raw-1f)*.24f/(1f+(raw-1f)*.7f) else raw.coerceAtLeast(0f)
-                folderDragProgress=p.coerceIn(0f,1f)
+                // Pull toward center grows the window 1:1 with rubber resistance past 1.0;
+                // pulling away produces a negative-progress elastic squish on the icon itself.
+                val signed=if(drag.openSign==0f) kotlin.math.abs(dy) else dy*drag.openSign
+                val raw=signed/drag.reach
+                val p=when {
+                    raw>1f -> 1f+(raw-1f)*.22f/(1f+(raw-1f)*.9f)
+                    raw<0f -> raw*.45f/(1f+(-raw)*.8f)
+                    else -> raw
+                }
+                folderDragProgress=p.coerceIn(-0.45f,1.12f)
                 applyFolderProgress(drag.window,p)
             }
-            override fun onEnd(commit:Boolean) { settleFolderDrag(commit) }
+            override fun onEnd(commit:Boolean, velocityY:Float) { settleFolderDrag(commit,velocityY) }
         }
     }
     private fun buildFolderWindow(item:HomeItem):FolderWindow? {
         val keys=item.target.split('\n').filter { it.isNotBlank() }
         // iOS 18/26-style folder window: the folder's NAME sits large above a big,
         // frosted, rounded-square panel that springs out of the tapped icon and
-        // settles centered; the workspace behind blurs and dims like iOS. Inside is
-        // a 3x3 paged grid (9 apps per page) with iOS page dots — no scroll list.
+        // settles centered; the workspace behind blurs and dims gradually like iOS.
         closeGlassSheet(); closeSearch()
-        val overlay=FrameLayout(context).apply {
-            isClickable=true; setBackgroundColor(0x73000000)
+        val overlay=FolderBackdropView(context).apply {
             setOnClickListener { closeGlassSheet(true) }
-            tag="folder:${item.id}"; alpha=0f
+            tag="folder:${item.id}"
         }
         val panelWidth=minOf(width-dp(64),dp(336))
         // Same crystal recipe as the lock screen camera / torch buttons.
@@ -1203,6 +1492,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             setTextColor(0xfff2f2f7.toInt()); typeface=Typeface.create(Typeface.SANS_SERIF,Typeface.NORMAL)
             setShadowLayer(3f*d,0f,d,0xcc000000.toInt()); maxLines=1
             ellipsize=android.text.TextUtils.TruncateAt.END
+            alpha=0f
         }
         overlay.addView(nameView,FrameLayout.LayoutParams(-1,dp(40),Gravity.TOP).apply { topMargin=dp(28) })
         val body=LinearLayout(context).apply { orientation=LinearLayout.VERTICAL; setPadding(dp(8),dp(10),dp(8),dp(6)); setBackgroundColor(0x2e000000) }
@@ -1239,13 +1529,17 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         glassOverlay=overlay
         addView(overlay,LayoutParams(-1,-1))
         setWorkspaceBlurAmount(0f)
-        // Geometry of the emerge transform: the panel starts as a small box over
-        // the folder icon, then springs into its centered rest position.
+        // Geometry of the emerge transform: centered pivot so the scaled panel
+        // starts squarely on top of the folder icon and blooms symmetrically to center.
         panel.measure(View.MeasureSpec.makeMeasureSpec(panelWidth,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(0,View.MeasureSpec.UNSPECIFIED))
         val pw=panel.measuredWidth; val ph=panel.measuredHeight
         val restX=(width-pw)/2f; val restY=(height-ph)/2f
         (nameView.layoutParams as FrameLayout.LayoutParams).topMargin=maxOf((restY-dp(46)).toInt(),topSafe+dp(8))
         val anchor=workspaceItems().firstOrNull { it.tag==item.id }
+        (anchor as? ViewGroup)?.getChildAt(0)?.let { tile ->
+            tile.animate().cancel()
+            tile.translationX=0f; tile.translationY=0f
+        }
         var startScale=.72f; var startDx=0f; var startDy=0f
         if(anchor!=null) {
             val a=IntArray(2); val h=IntArray(2); anchor.getLocationInWindow(a); getLocationInWindow(h)
@@ -1259,7 +1553,8 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         panel.scaleX=startScale; panel.scaleY=startScale
         panel.translationX=startDx; panel.translationY=startDy
         panel.alpha=0f
-        val window=FolderWindow(item,overlay,panel,startScale,startDx,startDy)
+        val window=FolderWindow(item,overlay,panel,nameView,anchor,startScale,startDx,startDy)
+        overlay.owner=window
         window.spring.onProgress={ v -> applyFolderProgress(window,v) }
         folderWindow=window
         return window
@@ -1639,7 +1934,8 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
     private fun beginWidgetResize(id: String) {
         pendingResizeCommit?.let { completeWidgetResize(it,true) }
         resizeSpring?.cancel(); reflowMotion.finish(); cancelReveal(); resizeDelta=0f to 0f
-        controller.beginWorkspaceEdit(); resizeSession=HomeEditSession(controller.layout,id); resizeBlocked=false
+        controller.beginWorkspaceEdit(); resizeSession=HomeEditSession(controller.layout,id)
+        resizeBlocked=false; resizeBlockedSeq=0
         workspaceItems().find { it.tag==id }?.apply {
             elevation=dp(12).toFloat()
             // The card itself is what follows the finger: no counter-scaled
@@ -1650,39 +1946,48 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             resizeSpring=HomeResizeSpring(resizing).apply { onPresentation={ _, _ ->
                 refreshMaterial(resizing)
             } }
-            (this as? HomeEditItemView)?.setResizeCaption("${resizeSession?.anchor?.spanX ?: 1} × ${resizeSession?.anchor?.spanY ?: 1}")
+            (this as? HomeEditItemView)?.apply {
+                setResizeBlocked(false)
+                setResizeCaption("${resizeSession?.anchor?.spanX ?: 1} × ${resizeSession?.anchor?.spanY ?: 1}")
+            }
         }
     }
     private fun previewWidgetResize(dx: Float,dy: Float) {
         val session=resizeSession ?: return
         resizeDelta=dx to dy
         session.preview(dx,dy,pager.width/4f,pager.height/6f)?.let { applyEditLayout(it) }
-        // No larger cell fits: bounce the frame once instead of silently freezing.
-        // Only the false→true edge bounces, so holding at the wall does not buzz.
+        // No larger cell fits: bounce the frame along the blocked pull direction
+        // whenever entering a blocked state or crossing into a deeper blocked step.
         val blockedNow=session.blocked
-        if(blockedNow && !resizeBlocked) workspaceItems().firstOrNull { it.tag==session.id }?.let { v ->
-            (v as? HomeEditItemView)?.bounceBlocked()
+        val blockedSeqNow=session.blockedSeq
+        val targetView=workspaceItems().firstOrNull { it.tag==session.id } as? HomeEditItemView
+        if(blockedNow && (!resizeBlocked || blockedSeqNow!=resizeBlockedSeq)) {
+            targetView?.bounceBlocked(session.blockedDirX.toFloat(),session.blockedDirY.toFloat())
         }
         resizeBlocked=blockedNow
+        resizeBlockedSeq=blockedSeqNow
+        targetView?.setResizeBlocked(blockedNow)
         val item=controller.layout.items.first { it.id==session.id }
         val cw=pager.width/4f; val ch=pager.height/6f; val gap=dp(12)
         val minW=cw-gap; val minH=ch-gap
         val maxW=item.spanX*cw-gap; val maxH=item.spanY*ch-gap
+        val shiftCols=(session.anchor.cell%4)-(item.cell%4)
+        val shiftRows=(session.anchor.cell/4)-(item.cell/4)
+        val resist=if(blockedNow) .20f else .28f
+        val reachX=cw*(if(blockedNow) .40f else .55f)
+        val reachY=ch*(if(blockedNow) .40f else .55f)
         // Resistance at the reserved edge: the widget stretches with the finger
-        // and elastically returns to the last valid cell on release.
+        // and elastically rebounds back to the last valid cell on release.
         fun rubber(raw:Float,min:Float,max:Float,reach:Float):Float = when {
-            raw<min -> min-(min-raw)*.28f/(1f+(min-raw)/reach)
-            raw>max -> max+(raw-max)*.28f/(1f+(raw-max)/reach)
+            raw<min -> min-(min-raw)*resist/(1f+(min-raw)/reach)
+            raw>max -> max+(raw-max)*resist/(1f+(raw-max)/reach)
             else -> raw
         }
-        val w=rubber(session.anchor.spanX*cw-gap+dx,minW,maxW,cw*.55f)
-        val h=rubber(session.anchor.spanY*ch-gap+dy,minH,maxH,ch*.55f)
+        val w=rubber((session.anchor.spanX+shiftCols)*cw-gap+dx,minW,maxW,reachX)
+        val h=rubber((session.anchor.spanY+shiftRows)*ch-gap+dy,minH,maxH,reachY)
         resizeSpring?.target(w,h)
-        val itemNow=controller.layout.items.first { it.id==session.id }
-        val caption="${itemNow.spanX} × ${itemNow.spanY}"
-        workspaceItems().firstOrNull { it.tag==session.id }?.let { view ->
-            (view as? HomeEditItemView)?.setResizeCaption(caption)
-        }
+        val caption=if(blockedNow) "${item.spanX} × ${item.spanY} • لا مساحة" else "${item.spanX} × ${item.spanY}"
+        targetView?.setResizeCaption(caption)
     }
     private fun applyEditLayout(result: List<HomeItem>) {
         val views=workspaceItems().associateBy { it.tag }
@@ -1713,19 +2018,26 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         pendingResizeCommit=result
         applyEditLayout(result)
         val spring=resizeSpring
+        val wasBlocked=resizeBlocked
+        val blockedDirX=session.blockedDirX; val blockedDirY=session.blockedDirY
         if(spring==null) completeWidgetResize(result,true)
         else {
             spring.onSettled={ pendingResizeCommit?.let { completeWidgetResize(it,true) } }
-            val (releaseVx,releaseVy)=spring.releaseVelocity()
+            val (rawVx,rawVy)=spring.releaseVelocity()
+            // Releasing from a blocked stretch snaps back with a crisp elastic recoil.
+            val releaseVx=if(wasBlocked && blockedDirX>0) minOf(rawVx,-340f*d) else rawVx
+            val releaseVy=if(wasBlocked && blockedDirY>0) minOf(rawVy,-340f*d) else rawVy
             post { spring.target(final.spanX*pager.width/4f-dp(12),final.spanY*pager.height/6f-dp(12),true,releaseVx,releaseVy) }
         }
     }
     private fun completeWidgetResize(result:List<HomeItem>,commit:Boolean) {
         val resizedId=resizeSession?.id
         resizeSpring?.cancel(); resizeSpring=null
+        resizeBlocked=false; resizeBlockedSeq=0
         applyEditLayout(result); resizeSession=null; pendingResizeCommit=null
         workspaceItems().forEach { it.elevation=0f }
         if(resizedId!=null) workspaceItems().firstOrNull { it.tag==resizedId }?.let { view ->
+            (view as? HomeEditItemView)?.apply { setResizeBlocked(false); resetBodyMotion() }
             val card=(view as? ViewGroup)?.getChildAt(0) as? ViewGroup
             card?.getChildAt(0)?.apply { scaleX=1f; scaleY=1f }
         }
@@ -1871,9 +2183,12 @@ internal fun folderOpenTransform(
     val anchorCx=anchorX+anchorWidth/2f; val anchorCy=anchorY+anchorHeight/2f
     val restCx=restX+panelWidth/2f; val restCy=restY+panelHeight/2f
     val scale=(anchorWidth/panelWidth).coerceIn(.14f,.62f)
+    // Center pivot avoids double-applying the anchor offset through both scale and
+    // translation, so at progress=0 the panel's visual center sits directly over the
+    // folder icon and overshoot past 1.0 blooms symmetrically from screen center.
     return FolderOpenTransform(
         scale, anchorCx-restCx, anchorCy-restCy,
-        (anchorCx-restX).coerceIn(0f,panelWidth), (anchorCy-restY).coerceIn(0f,panelHeight)
+        panelWidth/2f, panelHeight/2f
     )
 }
 
