@@ -3,7 +3,10 @@ package com.oclock.liquidglass
 import android.graphics.RectF
 import android.view.Choreographer
 import android.view.View
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.hypot
+import kotlin.math.sin
 
 /**
  * FLIP bounds: capture the current presentation, lay out once, then run the
@@ -15,8 +18,17 @@ import kotlin.math.abs
  * own numbers (ω 15.2, ζ 0.78), so home edit gestures and the Control Center
  * share one feel. Pending bounds survive several MOVE events before a
  * traversal, and retargeting never snaps back to an old end.
+ *
+ * Optional [jellyStretch] enables velocity-coupled anisotropic squash/stretch
+ * along the travel axis for the dragged item's live target-slot ghost.
  */
-internal class HomeReflowMotion {
+internal class HomeReflowMotion(
+    private val omega: Float = 15.2f,
+    private val zeta: Float = .78f,
+    private val jellyStretch: Float = 0f,
+    private val maxOvershoot: Float = 1.09f,
+    private val onStep: ((View) -> Unit)? = null
+) {
     private val pending=linkedMapOf<View,RectF>()
     private var tracks=emptyMap<View,RectF>()
     private var targets=emptyMap<View,RectF>()
@@ -30,26 +42,46 @@ internal class HomeReflowMotion {
     private fun reset(view:View) {
         view.translationX=0f; view.translationY=0f; view.scaleX=1f; view.scaleY=1f
         view.pivotX=view.width/2f; view.pivotY=view.height/2f
+        onStep?.invoke(view)
     }
     private fun present(progress:Float) {
         for((view,old) in tracks) {
             val target=targets[view] ?: continue
             if(view.width<=0 || view.height<=0) continue
-            view.pivotX=0f; view.pivotY=0f
-            view.translationX=(old.left-target.left)*(1f-progress)
-            view.translationY=(old.top-target.top)*(1f-progress)
-            view.scaleX=1f+(old.width()/view.width-1f)*(1f-progress)
-            view.scaleY=1f+(old.height()/view.height-1f)*(1f-progress)
+            if(jellyStretch>0f) {
+                val dx=target.centerX()-old.centerX()
+                val dy=target.centerY()-old.centerY()
+                val dist=hypot(dx.toDouble(),dy.toDouble()).toFloat()
+                val ax=if(dist>1f) abs(dx)/dist else 0f
+                val ay=if(dist>1f) abs(dy)/dist else 0f
+                val clamped=progress.coerceIn(0f,1f)
+                val over=(progress-1f).coerceAtLeast(0f)
+                val env=sin(clamped*PI).toFloat().coerceIn(0f,1f)
+                val stretch=(abs(v)*0.017f*env).coerceIn(0f,jellyStretch)
+                // Soft rubbery rebound squash perpendicular to motion past 1.0.
+                val landSquash=(over*0.42f).coerceIn(0f,0.08f)
+                view.pivotX=view.width*0.5f; view.pivotY=view.height*0.5f
+                view.translationX=-dx*(1f-progress)
+                view.translationY=-dy*(1f-progress)
+                view.scaleX=1f+stretch*(ax-ay*0.46f)+landSquash*(ay-ax*0.5f)
+                view.scaleY=1f+stretch*(ay-ax*0.46f)+landSquash*(ax-ay*0.5f)
+            } else {
+                view.pivotX=0f; view.pivotY=0f
+                view.translationX=(old.left-target.left)*(1f-progress)
+                view.translationY=(old.top-target.top)*(1f-progress)
+                view.scaleX=1f+(old.width()/view.width-1f)*(1f-progress)
+                view.scaleY=1f+(old.height()/view.height-1f)*(1f-progress)
+            }
+            onStep?.invoke(view)
         }
     }
     private fun integrate(dt:Float) {
-        val omega=15.2f; val zeta=.78f
         repeat(3) {
             val step=dt/3f
             val force=(1f-t)*(omega*omega)-v*(2f*zeta*omega)
             v+=force*step; t+=v*step
         }
-        present(t.coerceIn(0f,1.09f))
+        present(t.coerceIn(0f,maxOvershoot))
     }
     private fun settleIfDone(): Boolean {
         if(abs(1f-t)>=.0025f || abs(v)>=.015f) return false

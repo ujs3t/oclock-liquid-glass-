@@ -1334,9 +1334,16 @@ test('Arabic launcher polish keeps shared optics, elastic resize and stable page
   assert.ok(home.includes('class FolderBackdropView'));
   assert.ok(home.includes('closeGlassSheet(animated=isFolder)'));
   assert.ok(home.includes('playFolderLandBounce'));
-  // Elastic drag-into-folder absorption & fingertip grab offset / resize deadzone.
+  // Elastic drag-into-folder absorption, rubbery drag-slot ghost spring, unclipped folder tiles,
+  // soft fading directional white inner shadow (no closed stroke), subtle folder icon shadows & widget grab fix.
   assert.ok(home.includes('fun playFolderAbsorbAnimation('));
   assert.ok(home.includes('fun setFolderDropTarget('));
+  assert.ok(home.includes('fun updateFolderTileInPlace('));
+  assert.ok(home.includes('private val dragGhostMotion=HomeReflowMotion('));
+  assert.ok(home.includes('class FolderMiniIconView('));
+  assert.ok(home.includes('fun alphaBlurPass('));
+  assert.ok(!glass.includes('mix(0.24, 0.78, lit)'));
+  assert.ok(glass.includes('float softSpan = 12.5 * dens;'));
   assert.ok(home.includes('dragGrabOffset'));
   assert.ok(home.includes('resizeEngaged'));
   // Growth smart-pivots into adjacent open lanes without pixel-exact aim, and refused growth bounces.
@@ -1345,6 +1352,7 @@ test('Arabic launcher polish keeps shared optics, elastic resize and stable page
   const pagerFile=readFileSync(root+'HomeWorkspacePager.kt','utf8');
   assert.ok(itemView.includes('fun setDropTargetExpanded('));
   assert.ok(itemView.includes('fun playFolderAbsorbBounce('));
+  assert.ok(itemView.includes('fun playGhostAppearBounce('));
   assert.ok(session.includes('blocked = true'));
   assert.ok(session.includes('fun findSmartFallback('));
   assert.ok(session.includes('fun findShiftedGrowth('));
@@ -1363,7 +1371,7 @@ test('Arabic launcher polish keeps shared optics, elastic resize and stable page
   assert.ok(!home.includes('springFolderTo'));
   // Neighbour icons settle on the Control Center spring, not a fixed-duration slide.
   const reflow=readFileSync(root+'HomeReflowMotion.kt','utf8');
-  assert.ok(reflow.includes('val omega=15.2f'));
+  assert.ok(reflow.includes('private val omega: Float = 15.2f'));
   assert.ok(!reflow.includes('ValueAnimator'));
   // The lens re-records at the live screen rectangle instead of stretching a stale frame.
   assert.ok(glass.includes('uniform float2 scl'));

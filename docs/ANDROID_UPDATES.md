@@ -424,6 +424,51 @@ It is replaced by a single sampled scene.
   ordering, symmetry, preview always below the settle). Node source contracts:
   38/38. Kotlin unit tests, lint and APK build remain CI-verified.
 
+## 1.6.7 — rubbery drag-slot ghost spring, clearer medium folder blur, fading white inner shadow, unclipped folder bounce & shadowed folder icons
+
+Addresses five on-device visual & motion refinements observed in 1.6.6 screenshots:
+
+- **Elastic rubbery drag target-slot ghost.**
+  - Extended `HomeReflowMotion` with optional constructor parameters (`omega`, `zeta`,
+    `jellyStretch`, `maxOvershoot`, `onStep`) keeping default neighbor reflow identical
+    (`ω = 15.2, ζ = 0.78`).
+  - Added dedicated `dragGhostMotion` (`ω = 12.6, ζ = 0.60, jellyStretch = 0.14`) in
+    `LauncherHomeView` so the semi-transparent target-slot placeholder glides and stretches
+    anisotropically along the travel axis between grid cells (and across page ↔ dock)
+    instead of teleporting abruptly, refreshing glass refraction mid-flight.
+  - Added smooth alpha transition + `HomeEditItemView.playGhostAppearBounce()` when the
+    slot ghost first separates from origin or re-emerges from a folder preview (cleanly
+    cancelled by `dragGhostMotion.finish()` and `restoreItemVisibility()` on drop).
+- **Lighter, clearer medium folder blur.**
+  - Fixed double-blurring of the wallpaper inside `captureFolderBlurBackdrop` by preferring
+    crisp `backdrop.wallBitmap` first (falling back to `backdrop.blurredBitmap` only if null).
+  - Raised cached snapshot resolution (`maxDim = 272px`) with a lighter 3-pass `boxBlurPass`
+    (`rad = 2..3`, effective `~22px` screen Gaussian sigma) and softer scrim
+    (`dimFraction * 72`, while keeping full `opaqueAlpha = 255`) so wallpaper art and home
+    app shapes softly peek through while small text remains silky dissolved.
+- **Soft fading directional white inner shadow (zero closed perimeter stroke).**
+  - Replaced the closed 360° Fresnel ring and `0.24` non-zero rim floor in `FOLDER_GLASS_AGSL`
+    with two zero-floor directional white inner-shadow layers (broad `12.5dp` velvety inner
+    shadow + 4× RGSS `4.2dp` tapered highlight peaking diagonally across opposing corners and
+    fading cleanly to `0.0` on unlit side edges). Updated API 26–32 fallback gradients to
+    `0x00ffffff` mid-stops and disabled `clipToOutline` on `translucentOverlay` cards.
+- **Unclipped folder hover & absorption bounce (no visible mask cut).**
+  - Disabled clipping along the folder tile chain (`page`, `dock`, `wrapper`, and folder
+    `tile` `clipChildren = false; clipToPadding = false`; `clipToOutline = false` on dock
+    and folder tiles whose `HOME_GLASS` SDF / `drawRoundRect` already anti-alias smooth
+    rounded corners), added `2dp` top clearance for row-0 tiles, replaced `elevation` Z-lift
+    with `translationZ`, enforced centered `pivotX/pivotY` + ancestor dirty-rect invalidation
+    in `HomeEditItemView`, and switched folder membership updates to `updateFolderTileInPlace`
+    so active scale animators stay continuous without destroying/recreating views.
+- **Subtle soft black silhouette shadow behind folder icons.**
+  - Added `FolderMiniIconView` (backed by cached 2-pass `alphaBlurPass` offscreen silhouette
+    shadows with thin-outline boost + gentle max alpha cap) for closed folder 2×2 mini-icons
+    and open-folder transparent icons, subtle black elevation drop shadows on open-folder
+    `folderGridCell` tiles, and `setShadowLayer` on closed folder labels so white icons and
+    text stay legible over bright white wallpapers.
+
+- **Verification:** pending CI verification & release publication on `v1.4.0-debug`.
+
 ## 1.6.6 — creamy opaque iOS 26 bokeh blur, real Liquid Glass folder refraction, rubbery lock-screen motion, elastic folder drop & widget anchor fix
 
 Addresses six on-device polish requests comparing 1.6.5 side by side with iOS 26 and the app's lock-screen animation language:

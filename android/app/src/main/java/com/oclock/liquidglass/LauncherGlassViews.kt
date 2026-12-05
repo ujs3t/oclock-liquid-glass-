@@ -89,9 +89,8 @@ internal open class HomeGlassFrame(context: Context, private val backdrop: Liqui
     }
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        shell.getLocationInWindow(root)
         readTransform()
-        val x=gx-root[0]; val y=gy-root[1]
+        val x=gx; val y=gy
         val sx=if(gsx>.02f) gsx else 1f; val sy=if(gsy>.02f) gsy else 1f
         val source=backdrop.compositedShader ?: backdrop.wallShader
         if(Build.VERSION.SDK_INT>=33 && source!=null && canvas.isHardwareAccelerated) {
@@ -245,6 +244,13 @@ internal class HomeShortcutGlassFrame(context: Context, backdrop: LiquidGlassSha
     private val glowRing=Path().apply { fillType=Path.FillType.EVEN_ODD }
     private val rimRing=Path().apply { fillType=Path.FillType.EVEN_ODD }
     private var backdropBlend=1f
+    init {
+        if(translucentOverlay) {
+            // The 4x RGSS SDF shader draws smooth anti-aliased glass edges directly;
+            // disable hard outline clipping so no synthetic perimeter rim shows.
+            clipToOutline=false
+        }
+    }
     /** Attach (or clear) the cached blurred workspace snapshot for real Liquid Glass refraction. */
     fun setBackdropSnapshot(bmp: Bitmap?, screenW: Int, screenH: Int) {
         if(bmp==null || bmp.isRecycled || bmp.width<=0 || bmp.height<=0 || screenW<=0 || screenH<=0) {
@@ -288,10 +294,9 @@ internal class HomeShortcutGlassFrame(context: Context, backdrop: LiquidGlassSha
             floatArrayOf(0f,0.48f,1f),
             Shader.TileMode.CLAMP
         )
-        // Soft directional GPU inner light + thin crisp bevel built as EVEN_ODD
-        // filled bands (no hard stroke, zero CPU bitmap loop) used on API 26-32
-        // and as a subtle fallback when no AGSL shader is active.
-        val glowInset=4.0f*dens
+        // Soft fading directional white inner shadow (ZERO closed perimeter stroke —
+        // completely transparent 0x00ffffff along perpendicular mid-edges).
+        val glowInset=10.5f*dens
         glowRing.reset()
         glowRing.addRoundRect(veilRect,r,r,Path.Direction.CW)
         if(wf>glowInset*2f && hf>glowInset*2f) {
@@ -300,11 +305,11 @@ internal class HomeShortcutGlassFrame(context: Context, backdrop: LiquidGlassSha
         }
         glowPaint.shader=LinearGradient(
             0f,0f,wf,hf,
-            intArrayOf(0x24ffffff,0x06ffffff,0x08ffffff,0x1affffff),
-            floatArrayOf(0f,0.35f,0.68f,1f),
+            intArrayOf(0x32ffffff,0x00ffffff,0x00ffffff,0x24ffffff),
+            floatArrayOf(0f,0.34f,0.68f,1f),
             Shader.TileMode.CLAMP
         )
-        val inset=1.2f*dens
+        val inset=2.6f*dens
         rimRing.reset()
         rimRing.addRoundRect(veilRect,r,r,Path.Direction.CW)
         if(wf>inset*2f && hf>inset*2f) {
@@ -313,8 +318,8 @@ internal class HomeShortcutGlassFrame(context: Context, backdrop: LiquidGlassSha
         }
         rimPaint.shader=LinearGradient(
             0f,0f,wf,hf,
-            intArrayOf(0x66ffffff,0x22ffffff,0x24ffffff,0x4effffff),
-            floatArrayOf(0f,0.34f,0.68f,1f),
+            intArrayOf(0x52ffffff,0x00ffffff,0x00ffffff,0x3cffffff),
+            floatArrayOf(0f,0.30f,0.72f,1f),
             Shader.TileMode.CLAMP
         )
     }
@@ -472,44 +477,53 @@ internal class HomeShortcutGlassFrame(context: Context, backdrop: LiquidGlassSha
                 col.g = uSnap.eval(basePos).g;
                 col.b = uSnap.eval(basePos - n * ca).b;
 
-                // Subtle moody iOS 26 backdrop balance + vibrant luminous glass lift inside the card.
+                // Balanced vibrant Liquid Glass tone letting softly frosted apps & wallpaper glow through.
                 float lum = dot(col, float3(0.2126, 0.7152, 0.0722));
-                col = clamp((lum + (col - lum) * 1.24 - 0.5) * 1.06 + 0.5, 0.0, 1.0);
-                // Slight interior darkening so crisp white labels read over bright blurred widgets,
-                // brighter than the dimmed outer scrim so the glass panel glows organically.
-                col *= 0.78;
-                float topSheen = mix(0.11, 0.04, clamp(p.y / max(1.0, uSize.y), 0.0, 1.0));
-                float bottomLift = smoothstep(0.65, 1.0, p.y / max(1.0, uSize.y)) * 0.045;
+                col = clamp((lum + (col - lum) * 1.18 - 0.5) * 1.05 + 0.5, 0.0, 1.0);
+                col *= 0.87;
+                float2 uv = clamp(p / max(uSize, float2(1.0)), 0.0, 1.0);
+                float topSheen = mix(0.11, 0.035, uv.y);
+                float bottomLift = smoothstep(0.68, 1.0, uv.y) * 0.04;
                 col = mix(col, float3(1.0), topSheen + bottomLift);
 
-                // Subtle color-adaptive bevel caustics so orange/blue icons tint the glass edge like iOS 26.
-                float3 rimTint = clamp(col * 1.65 + float3(0.32), 0.0, 1.0);
-                float fresnelSpan = 2.6 * dens;
-                if (depthPx < fresnelSpan + 0.75) {
-                    float fDec = pow(max(0.0001, 1.0 - clamp(depthPx / fresnelSpan, 0.0, 1.0)), 2.25);
-                    col = mix(col, rimTint, clamp(fDec * 0.34, 0.0, 0.45));
+                // Fading directional white inner shadow (zero closed perimeter stroke):
+                // fades completely to 0.0 along perpendicular side edges and blooms softly
+                // inward around opposing top-left and bottom-right curved corners.
+                float cornerRaw = clamp((1.0 - uv.x) * (1.0 - uv.y) + uv.x * uv.y, 0.0, 1.0);
+                float cornerGain = pow(cornerRaw, 1.35);
+                float k = abs(dot(n, uLightDir));
+                float topBias = mix(1.0, 0.74, uv.y);
+
+                // Layer 1: broad, velvety white inner shadow bleeding softly inward.
+                float softSpan = 12.5 * dens;
+                if (depthPx < softSpan + 0.75) {
+                    float softDecay = pow(max(0.0001, 1.0 - clamp(depthPx / softSpan, 0.0, 1.0)), 2.85);
+                    float dirSoft = pow(max(0.0001, clamp((k - 0.24) / 0.76, 0.0, 1.0)), 1.95);
+                    float cornerBloom = smoothstep(0.56, 0.98, cornerRaw) * 0.18;
+                    float softA = clamp((dirSoft * (0.28 + 0.72 * cornerGain) * 0.26 + cornerBloom) * softDecay * topBias, 0.0, 0.34);
+                    col = mix(col, float3(1.0), softA);
                 }
 
-                // Lock-screen ShortcutInnerLight directional crystal highlight (76 deg, exponential decay).
-                float fallLimit = max(1.1 * dens, (0.3 * 4.8 + 0.55) * dens);
+                // Layer 2: smooth 4x RGSS tapered white inner highlight (strictly 0.0 on unlit sides).
+                float fallLimit = 4.2 * dens;
                 if (depthPx < fallLimit + 0.75) {
                     float decay;
                     if (nearEdge) {
                         float mSum = max(0.001, m0 + m1 + m2 + m3);
-                        float dec0 = pow(max(0.0001, 1.0 - clamp(max(0.0, -d0) / fallLimit, 0.0, 1.0)), 2.25) * m0;
-                        float dec1 = pow(max(0.0001, 1.0 - clamp(max(0.0, -d1) / fallLimit, 0.0, 1.0)), 2.25) * m1;
-                        float dec2 = pow(max(0.0001, 1.0 - clamp(max(0.0, -d2) / fallLimit, 0.0, 1.0)), 2.25) * m2;
-                        float dec3 = pow(max(0.0001, 1.0 - clamp(max(0.0, -d3) / fallLimit, 0.0, 1.0)), 2.25) * m3;
+                        float dA = max(0.0, -d0), dB = max(0.0, -d1), dC = max(0.0, -d2), dD = max(0.0, -d3);
+                        float dec0 = pow(max(0.0001, 1.0 - clamp(dA / fallLimit, 0.0, 1.0)), 2.55) * smoothstep(0.0, 0.45 * dens, dA) * m0;
+                        float dec1 = pow(max(0.0001, 1.0 - clamp(dB / fallLimit, 0.0, 1.0)), 2.55) * smoothstep(0.0, 0.45 * dens, dB) * m1;
+                        float dec2 = pow(max(0.0001, 1.0 - clamp(dC / fallLimit, 0.0, 1.0)), 2.55) * smoothstep(0.0, 0.45 * dens, dC) * m2;
+                        float dec3 = pow(max(0.0001, 1.0 - clamp(dD / fallLimit, 0.0, 1.0)), 2.55) * smoothstep(0.0, 0.45 * dens, dD) * m3;
                         decay = (dec0 + dec1 + dec2 + dec3) / mSum;
                     } else {
-                        decay = pow(max(0.0001, 1.0 - clamp(depthPx / fallLimit, 0.0, 1.0)), 2.25);
+                        decay = pow(max(0.0001, 1.0 - clamp(depthPx / fallLimit, 0.0, 1.0)), 2.55) * smoothstep(0.0, 0.45 * dens, depthPx);
                     }
-                    float k = abs(dot(n, uLightDir));
-                    float lit = pow(max(0.0001, clamp((k - 0.18) / 0.82, 0.0, 1.0)), 1.65);
-                    float rimA = clamp(mix(0.24, 0.78, lit) * decay, 0.0, 0.82);
-                    float3 specCol = mix(rimTint, float3(1.0), 0.72);
-                    col = mix(col, specCol, rimA);
-                    col = clamp(col + specCol * (rimA * 0.14), 0.0, 1.0);
+                    float dirSpec = pow(max(0.0001, clamp((k - 0.34) / 0.66, 0.0, 1.0)), 2.20);
+                    float cornerSpec = 0.18 + 0.82 * cornerGain;
+                    float rimA = clamp(dirSpec * cornerSpec * 0.54 * decay * topBias, 0.0, 0.56);
+                    float3 warmRim = mix(clamp(col * 1.35 + float3(0.45), 0.0, 1.0), float3(1.0), 0.82);
+                    col = mix(col, warmRim, rimA);
                 }
 
                 // Slightly translucent while blooming from icon (uBlend 0 -> 1), then solid crisp crystal glass.

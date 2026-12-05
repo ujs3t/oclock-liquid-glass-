@@ -50,61 +50,104 @@ internal class HomeEditItemView(context: Context, private val editing: () -> Boo
         resizeBlockedVisual=value
         invalidate()
     }
-    init { clipChildren=false; isClickable=true }
+    init { clipChildren=false; clipToPadding=false; isClickable=true }
     override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
         if(event.actionMasked==MotionEvent.ACTION_DOWN) {
             lastDownX=event.x; lastDownY=event.y
         }
         return editing() || super.onInterceptTouchEvent(event)
     }
+    private fun invalidateOverflow() {
+        invalidate()
+        (parent as? View)?.invalidate()
+    }
+    private fun withCenteredBody(action: (View) -> Unit) {
+        val tile=body() ?: return
+        if(tile.width>0 && tile.height>0) {
+            tile.pivotX=tile.width*0.5f; tile.pivotY=tile.height*0.5f
+            action(tile)
+        } else {
+            tile.post {
+                if(tile.isAttachedToWindow && tile.width>0 && tile.height>0) {
+                    tile.pivotX=tile.width*0.5f; tile.pivotY=tile.height*0.5f
+                    action(tile)
+                }
+            }
+        }
+    }
     /** Reset any temporary rubber transform on the inner tile/card. */
     fun resetBodyMotion() {
         body()?.let {
-            it.animate().cancel()
+            it.animate().setUpdateListener(null).cancel()
+            if(it.width>0 && it.height>0) { it.pivotX=it.width*0.5f; it.pivotY=it.height*0.5f }
             it.scaleX=1f; it.scaleY=1f
             it.translationX=0f; it.translationY=0f
+            invalidateOverflow()
+        }
+    }
+    /** Soft rubbery pop-in when the drag slot placeholder ghost first appears or re-emerges. */
+    fun playGhostAppearBounce(fromScale: Float = 0.84f) {
+        withCenteredBody { tile ->
+            tile.animate().setUpdateListener(null).cancel()
+            tile.scaleX=fromScale; tile.scaleY=fromScale
+            tile.animate()
+                .scaleX(1f).scaleY(1f)
+                .setDuration(320L)
+                .setInterpolator(OvershootInterpolator(2.15f))
+                .setUpdateListener { invalidateOverflow() }
+                .withEndAction {
+                    tile.animate().setUpdateListener(null)
+                    invalidateOverflow()
+                }.start()
         }
     }
     /** Elastic liquid-glass hover bloom when dragging an app over a folder or grouping candidate. */
     fun setDropTargetExpanded(expanded: Boolean) {
-        val tile=body() ?: return
-        tile.animate().cancel()
-        if(expanded) {
+        withCenteredBody { tile ->
+            tile.animate().setUpdateListener(null).cancel()
+            val target=if(expanded) 1.18f else 1f
+            val duration=if(expanded) 260L else 250L
+            val interp=OvershootInterpolator(if(expanded) 1.90f else 1.45f)
             tile.animate()
-                .scaleX(1.24f).scaleY(1.24f)
-                .setDuration(260L)
-                .setInterpolator(OvershootInterpolator(2.15f))
-                .start()
-        } else {
-            tile.animate()
-                .scaleX(1f).scaleY(1f)
-                .setDuration(240L)
-                .setInterpolator(OvershootInterpolator(1.65f))
-                .start()
+                .scaleX(target).scaleY(target)
+                .setDuration(duration)
+                .setInterpolator(interp)
+                .setUpdateListener { invalidateOverflow() }
+                .withEndAction {
+                    tile.animate().setUpdateListener(null)
+                    invalidateOverflow()
+                }.start()
         }
     }
     /** Lock-screen-style anisotropic jelly gulp played when a dropped app merges into this folder. */
     fun playFolderAbsorbBounce() {
-        val tile=body() ?: return
-        tile.animate().cancel()
-        tile.translationX=0f; tile.translationY=0f
-        tile.animate()
-            .scaleX(1.28f).scaleY(1.18f)
-            .setDuration(90L)
-            .setInterpolator(DecelerateInterpolator(1.4f))
-            .withEndAction {
-                tile.animate()
-                    .scaleX(0.90f).scaleY(1.07f)
-                    .setDuration(105L)
-                    .setInterpolator(DecelerateInterpolator(1.2f))
-                    .withEndAction {
-                        tile.animate()
-                            .scaleX(1f).scaleY(1f)
-                            .setDuration(360L)
-                            .setInterpolator(OvershootInterpolator(2.25f))
-                            .start()
-                    }.start()
-            }.start()
+        withCenteredBody { tile ->
+            tile.animate().setUpdateListener(null).cancel()
+            tile.translationX=0f; tile.translationY=0f
+            tile.animate()
+                .scaleX(1.20f).scaleY(1.12f)
+                .setDuration(90L)
+                .setInterpolator(DecelerateInterpolator(1.4f))
+                .setUpdateListener { invalidateOverflow() }
+                .withEndAction {
+                    tile.animate()
+                        .scaleX(0.92f).scaleY(1.06f)
+                        .setDuration(105L)
+                        .setInterpolator(DecelerateInterpolator(1.2f))
+                        .setUpdateListener { invalidateOverflow() }
+                        .withEndAction {
+                            tile.animate()
+                                .scaleX(1f).scaleY(1f)
+                                .setDuration(340L)
+                                .setInterpolator(OvershootInterpolator(2.05f))
+                                .setUpdateListener { invalidateOverflow() }
+                                .withEndAction {
+                                    tile.animate().setUpdateListener(null)
+                                    invalidateOverflow()
+                                }.start()
+                        }.start()
+                }.start()
+        }
     }
     /** Ensure the folder icon tile is cleanly settled at rest after close without replaying a press squish. */
     fun playFolderLandBounce() {

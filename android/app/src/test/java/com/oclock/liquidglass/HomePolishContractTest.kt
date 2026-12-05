@@ -409,6 +409,66 @@ class HomePolishContractTest {
             assertEquals(2,controller.layout.items.single().spanX)
         }
     }
+    @Test fun dragGhostSpringSlidesWithJellyStretchAndResetsOnSettle() {
+        val ac=Robolectric.buildActivity(Activity::class.java).setup(); val activity=ac.get()
+        val root=FrameLayout(activity); activity.setContentView(root)
+        val ghost=View(activity); root.addView(ghost,FrameLayout.LayoutParams(80,80))
+        root.measure(View.MeasureSpec.makeMeasureSpec(400,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(800,View.MeasureSpec.EXACTLY))
+        root.layout(0,0,400,800)
+        val motion=HomeReflowMotion(omega=12.6f,zeta=.60f,jellyStretch=.14f,maxOvershoot=1.14f)
+        try {
+            motion.capture(listOf(ghost))
+            (ghost.layoutParams as FrameLayout.LayoutParams).leftMargin=200
+            ghost.layout(200,0,280,80)
+            motion.afterLayout()
+            assertTrue("ghost spring should start moving immediately",motion.isRunning)
+            assertEquals(-200f,ghost.translationX,0.5f)
+            motion.advanceForTest(0.10f)
+            assertTrue("horizontal motion stretches scaleX above scaleY",ghost.scaleX>ghost.scaleY)
+            motion.advanceForTest(1.4f)
+            assertFalse("ghost spring must settle cleanly",motion.isRunning)
+            assertEquals(0f,ghost.translationX,0.01f)
+            assertEquals(1f,ghost.scaleX,0.01f)
+            assertEquals(1f,ghost.scaleY,0.01f)
+        } finally { motion.finish(); ac.pause().stop().destroy() }
+    }
+    @Test fun folderTileStaysUnclippedAndUpdatesInPlaceWithoutReplacingWrapper() {
+        fixtureWithApps(listOf("A","B","C")) { home,controller,apps,traverse ->
+            controller.layout.items.clear()
+            controller.layout.items.add(HomeItem("f1","folder","${apps[0].key}\n${apps[1].key}",cell=1))
+            controller.layout.items.add(HomeItem("c","app",apps[2].key,cell=0))
+            method("rebuild").invoke(home)
+            traverse(); traverse()
+            val pager=home.getChildAt(0) as HomeWorkspacePager
+            val page=pager.getChildAt(0) as ViewGroup
+            val dockView=field("dock").get(home) as ViewGroup
+            val originalWrapper=descendants(home).first { it.tag=="f1" } as ViewGroup
+            val originalTile=originalWrapper.getChildAt(0) as ViewGroup
+            assertFalse("page must not clip expanding folder tiles",page.clipChildren)
+            assertFalse("dock must not clip expanding folder tiles",dockView.clipChildren)
+            assertFalse("folder wrapper must not clip expanding tile",originalWrapper.clipChildren)
+            assertFalse("folder tile disables hard outline clipping during hover bounce",originalTile.clipToOutline)
+            val fx=pager.left+pager.width/4f*1.5f; val fy=pager.top+pager.height/12f
+            field("active").setBoolean(home,true); field("dragId").set(home,"c")
+            field("dragSession").set(home,HomeDragSession(controller.layout,"c"))
+            controller.beginWorkspaceEdit(); field("lastDragPoint").set(home,fx to fy)
+            method("previewDrag",Float::class.javaPrimitiveType!!,Float::class.javaPrimitiveType!!,Boolean::class.javaPrimitiveType!!).invoke(home,fx,fy,true)
+            traverse()
+            val afterWrapper=descendants(home).first { it.tag=="f1" } as ViewGroup
+            assertSame("updating folder apps must preserve wrapper & tile in place",originalWrapper,afterWrapper)
+            assertEquals(3,(originalTile.getChildAt(0) as GridLayout).childCount)
+        }
+    }
+    @Test fun alphaBlurPassSoftensGlyphAlphaCleanlyForFolderIconShadows() {
+        val w=11; val h=11
+        val src=IntArray(w*h)
+        val dst=IntArray(w*h)
+        src[5*w+5]=255
+        alphaBlurPass(src,dst,w,h,2)
+        assertTrue("alpha spreads to neighboring halo pixel",src[5*w+6]>0)
+        assertTrue("center peak softens into smooth shadow",src[5*w+5] in 1..254)
+        assertEquals("far corner remains transparent",0,src[0])
+    }
     @Test fun shortcutInnerLightMatchesLockScreenRecipeAndSpritesAreCached() {
         assertEquals(1f,ShortcutInnerLight.OPACITY,0f)
         assertEquals(.3f,ShortcutInnerLight.THICKNESS,1e-7f)
