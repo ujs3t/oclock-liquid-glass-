@@ -424,6 +424,22 @@ It is replaced by a single sampled scene.
   ordering, symmetry, preview always below the settle). Node source contracts:
   38/38. Kotlin unit tests, lint and APK build remain CI-verified.
 
+## 1.7.0 — lock-screen-matched Home settings bottom sheet & iOS 26.2 Beta 3 Liquid Glass morphing popup menu
+
+Complete visual, icon, and motion redesign for two core unlocked home surfaces:
+
+- **Unlocked Home settings panel matches lock screen `EditorSheetView` identity 1:1 (`HomeMenuViews.kt`, `LauncherHomeView.kt`).**
+  - Replaced the legacy full-height translucent sheet and unicode-prefixed button stack with reusable lock-screen-identical optical glass components (`SettingsGlassSheetCard` at `30dp` radius / `Color.argb(198, 12, 14, 22)`, `SettingsGlassSectionCard` at `20dp` radius / `Color.argb(172, 17, 20, 31)`, `SettingsGlassPill` neutral `148/26/30/44` & accent blue `166/26/86/146` with `#E0F2FE` text, and `SettingsIconBadge` `28dp` tinted rounded-square badges with crisp monochrome vector glyphs).
+  - Floating `Gravity.BOTTOM` sheet (`8dp` side margin, `safeBottom + 6dp` bottom margin) featuring a top `36dp × 4dp` drag grabber with elastic swipe-down-to-dismiss on both grabber and sticky RTL header, bold `16sp` title, accent `"تم"` pill, and neutral `"رجوع"` back pills across sub-sheets (`showAppearanceMenu`, `showWidgetGallery`, `showProviderGallery`, `showFolderPicker`).
+  - Organized `showHomeMenu()` into a 3-tile quick action strip (`المظهر`, `ويدجت`, `مجلد`) plus three grouped sections (`الشاشة والمظهر`, `إضافة وتنظيم`, `النظام والأمان`) with muted `12sp` section headers, indented `0.6dp` hairline dividers, live value captions, RTL iOS chevrons, and spring press feedback.
+- **App & folder long-press popup menu redesigned after iOS 26.2 Beta 3 Liquid Glass (`HomeMenuViews.kt`, `LauncherHomeView.kt`).**
+  - Luminous frosted crystal card (`28dp` radius) backed by a fast cached workspace bokeh snapshot (`captureFolderBlurBackdrop(null)`) refracting live wallpaper right behind the menu while keeping the surrounding screen sharp and vivid; region luminance sampling (`sampleMenuRegionLuminance`) adapts seamlessly between milky bright crystal with `#16181D` charcoal ink and translucent smoked crystal with `#F5F6FA` white ink over deep dark wallpapers.
+  - Real `UnlockSpring`-driven reversible 5-stage droplet morph (`animateLiquidOpen` / `animateLiquidClose`): early metaball smooth-minimum bud rising out of the tapped icon edge → organic pear/teardrop silhouette with misty frosted horizontal streaks → spherical convex barrel-lens inflation via transient API 33+ `MENU_CONTENT_AGSL` `RenderEffect` stretching outer rows and icons along the curved bezel → razor-sharp distortion-free rest (`setRenderEffect(null)` at rest, NaN-proof AGSL `pow()` guards, zero interior `X` crease). API 26–32 uses a smooth cubic-Bézier teardrop clip fallback with frosted `BitmapShader` and directional white inner highlight.
+  - Clean minimalist frameless inline SF-Symbol-style monochrome stroke icons (`MenuIconTile`, `framed = false` by default, zero boxed square icon tiles), expanded crisp vector set (`REMOVE`, `ARRANGE`, `PALETTE`, `WIDGET`, `SEARCH`, `HOME`, `WALLPAPER`, `LOCK`, `APPS`), subtle capsule press highlight, whisper-thin hairline group dividers, and preserved in-place morph to the adaptive inline folder name/color editor (`"تعديل المجلد"` + `pulseContentMorph()`).
+  - Stationary long-press-and-release on an app or folder outside edit mode (`dragStartedOutsideEdit && !moved`) cleanly exits wiggle mode and blooms the anchored Liquid Glass menu right out of the held icon without disturbing drag-to-move or folder pull-open gesture isolation.
+- **Version & tests (`android/app/build.gradle`, `HomePolishContractTest.kt`, `scripts/app.test.mjs`).**
+  - Bumped `versionName` to `'1.7.0'`, updated `itemMenuIsAnchoredCompactGlassAndKeepsEveryCommand` for the live Liquid Glass menu, added `homeSettingsSheetMatchesLockScreenFloatingGlassIdentity` and `stationaryLongPressOutsideEditModeOpensLiquidGlassMenu`, and added `v1.7.0` source-contract checks (`40/40` Node tests passing).
+
 ## 1.6.9 — seamless X-free folder refraction, cohesive zero-flash drop settle, in-place anchored folder-editor menu morph & folder open/move gesture isolation
 
 Addresses four on-device polish reports from `v1.6.8` (including `Screenshot_٢٠٢٦١٢٠٥-٢٢٢٨٥٤.png`):

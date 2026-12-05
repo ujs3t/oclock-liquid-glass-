@@ -1446,6 +1446,43 @@ test('Arabic launcher polish keeps shared optics, elastic resize and stable page
   assert.ok(home.includes('تطبيق نظام محمي'));
 });
 
+test('v1.7.0 lock-screen-matched Home settings sheet and iOS 26.2 Liquid Glass popup menu contracts', () => {
+  const root = 'android/app/src/main/java/com/oclock/liquidglass/';
+  const menu = readFileSync(root + 'HomeMenuViews.kt', 'utf8');
+  const home = readFileSync(root + 'LauncherHomeView.kt', 'utf8');
+  const gradle = readFileSync('android/app/build.gradle', 'utf8');
+  assert.ok(gradle.includes("versionName '1.7.0'"), 'versionName must be bumped to 1.7.0');
+  // Lock-screen EditorSheetView identity reused across Home settings sheets.
+  assert.ok(menu.includes('class SettingsGlassSheetCard'));
+  assert.ok(menu.includes('class SettingsGlassSectionCard'));
+  assert.ok(menu.includes('class SettingsGlassPill'));
+  assert.ok(menu.includes('class SettingsIconBadge'));
+  assert.ok(menu.includes('Color.argb(198, 12, 14, 22)'));
+  assert.ok(menu.includes('Color.argb(172, 17, 20, 31)'));
+  assert.ok(menu.includes('Color.argb(166, 26, 86, 146)'));
+  assert.ok(home.includes('tag="settingsSheet"'));
+  assert.ok(home.includes('SettingsGlassSheetCard(context,backdrop,perf,shell)'));
+  assert.ok(home.includes('settingsSectionHeader("الشاشة والمظهر")'));
+  assert.ok(home.includes('settingsSectionHeader("إضافة وتنظيم")'));
+  assert.ok(home.includes('settingsSectionHeader("النظام والأمان")'));
+  assert.ok(!home.includes('"◐  مظهر الأيقونات"'), 'legacy unicode symbol menu rows must stay removed');
+  // iOS 26.2 Beta 3 Liquid Glass teardrop + barrel-lens morphing popup menu.
+  assert.ok(menu.includes('MENU_GLASS_AGSL'));
+  assert.ok(menu.includes('MENU_CONTENT_AGSL'));
+  assert.ok(menu.includes('sdTeardropMorph'));
+  assert.ok(menu.includes('createRuntimeShaderEffect'));
+  assert.ok(menu.includes('target.setRenderEffect(null)'), 'RenderEffect must clear at rest for sharp native text');
+  assert.ok(menu.includes('fun animateLiquidOpen()'));
+  assert.ok(menu.includes('fun animateLiquidClose('));
+  assert.ok(menu.includes('fun pulseContentMorph()'));
+  assert.ok(!menu.includes('pow(1.0 - p,'), 'AGSL must guard against pow(0.0, y) NaN when p == 1.0');
+  assert.ok(home.includes('sampleMenuRegionLuminance'));
+  assert.ok(home.includes('menuHairline('));
+  assert.ok(home.includes('dragStartedOutsideEdit'));
+  assert.ok(home.includes('panel.animateLiquidOpen()'));
+  assert.ok(home.includes('dragPanel.animateLiquidClose'));
+});
+
 test('PR validation cannot cache or publish its disposable signer over the stable update key', () => {
   const workflow=readFileSync('.github/workflows/android.yml','utf8');
   const restore=workflow.slice(workflow.indexOf('id: update-signing'),workflow.indexOf('- name: Prepare PR-only'));

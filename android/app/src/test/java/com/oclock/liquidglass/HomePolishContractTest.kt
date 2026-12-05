@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.ComponentName
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
+import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
@@ -84,12 +85,17 @@ class HomePolishContractTest {
             method("showItemMenu",HomeItem::class.java).invoke(home,item)
             traverse()
             val overlay=field("glassOverlay").get(home) as FrameLayout
-            val panel=overlay.getChildAt(0)
-            // Fully dark, elevated panel: opaque gradient background, real drop elevation, header tile icon.
-            assertTrue("menu panel must use the dark gradient, not glass",panel.background is android.graphics.drawable.GradientDrawable)
+            val panel=overlay.getChildAt(0) as MenuDragPanel
+            // iOS 26.2 Beta 3 frosted Liquid Glass panel: custom glass renderer (not opaque static drawable),
+            // active droplet morph spring starting from the anchor bud, real elevation, and crisp header icon.
+            assertTrue("menu panel must render live Liquid Glass instead of a flat static background",panel.background == null)
+            assertTrue("menu morph should start emerging from the icon anchor bud",panel.morphProgress < 0.5f)
             assertTrue("menu must cast a real drop shadow",panel.elevation>0f)
+            panel.applyMorphProgress(1f)
+            assertTrue("settled Liquid Glass menu must elevate cleanly",panel.elevation>=20f)
             assertEquals("menuSpring",overlay.tag)
             assertTrue("menu header must show the app icon",descendants(overlay).any { it is android.widget.ImageView })
+            assertTrue("menu rows must use inline minimalist MenuIconTile strokes",descendants(overlay).count { it is MenuIconTile } >= 5)
             val anchor=descendants(home).first { it.tag=="a" }
             method("positionMenu",View::class.java,View::class.java).invoke(home,panel,anchor)
             val margin=10f
@@ -97,7 +103,7 @@ class HomePolishContractTest {
             assertTrue("panel must stay on screen vertically",panel.translationY in 0f..860f)
             assertEquals(252f/2f,panel.pivotX,0.01f)
             val labels=descendants(overlay).filterIsInstance<TextView>().map { it.text.toString() }
-            listOf("إزالة الاختصار من الرئيسية","معلومات التطبيق","إنشاء مجلد زجاجي مع عدة تطبيقات","إلغاء تثبيت التطبيق","إغلاق").forEach { expected ->
+            listOf("إزالة الاختصار من الرئيسية","معلومات التطبيق","إنشاء مجلد زجاجي مع عدة تطبيقات","تعديل الشاشة الرئيسية","إلغاء تثبيت التطبيق","إغلاق").forEach { expected ->
                 assertTrue("menu lost its '$expected' command",labels.contains(expected))
             }
             val removeRow=descendants(overlay).first { it.contentDescription=="إزالة الاختصار من الرئيسية" }
@@ -759,6 +765,56 @@ class HomePolishContractTest {
         }
     }
     private fun descendants(v:View):List<View> = listOf(v)+(if(v is ViewGroup) (0 until v.childCount).flatMap { descendants(v.getChildAt(it)) } else emptyList())
+    @Test fun homeSettingsSheetMatchesLockScreenFloatingGlassIdentity() {
+        fixture { home,_,_,traverse ->
+            method("showHomeMenu").invoke(home)
+            traverse()
+            val overlay=field("glassOverlay").get(home) as FrameLayout
+            assertEquals("settingsSheet",overlay.tag)
+            val sheet=overlay.getChildAt(0) as SettingsGlassSheetCard
+            val lp=sheet.layoutParams as FrameLayout.LayoutParams
+            assertEquals(Gravity.BOTTOM,lp.gravity and Gravity.VERTICAL_GRAVITY_MASK)
+            val all=descendants(overlay)
+            assertTrue("expected grouped section cards matching EditorSheetView",all.count { it is SettingsGlassSectionCard } >= 6)
+            assertTrue("expected tinted vector icon badges instead of unicode prefixes",all.count { it is SettingsIconBadge } >= 8)
+            val texts=all.filterIsInstance<TextView>().map { it.text.toString() }
+            listOf("إعدادات الشاشة الرئيسية","تم","الشاشة والمظهر","إضافة وتنظيم","النظام والأمان",
+                "مظهر الأيقونات","إضافة ويدجت","إنشاء مجلد زجاجي","ترتيب الأيقونات",
+                "تطبيقات الجهاز والبحث","تعيين كشاشة رئيسية","تخصيص الخلفية والقفل","قفل واجهة OClock").forEach { expected ->
+                assertTrue("settings sheet lost '$expected'",texts.contains(expected))
+            }
+            assertTrue("old unicode symbol prefixes must not appear in redesigned settings",
+                texts.none { it.contains('◐') || it.contains('▦') || it.contains('▧') || it.contains('◈') })
+            // Navigating to appearance sub-sheet surfaces a back pill returning to main home settings.
+            method("showAppearanceMenu").invoke(home)
+            traverse()
+            val subOverlay=field("glassOverlay").get(home) as FrameLayout
+            val backPill=descendants(subOverlay).filterIsInstance<SettingsGlassPill>().first { it.tv.text.toString()=="رجوع" }
+            backPill.performClick()
+            traverse()
+            val returnedTexts=descendants(field("glassOverlay").get(home) as FrameLayout).filterIsInstance<TextView>().map { it.text.toString() }
+            assertTrue("back pill must return to main home settings sheet",returnedTexts.contains("إعدادات الشاشة الرئيسية"))
+        }
+    }
+    @Test fun stationaryLongPressOutsideEditModeOpensLiquidGlassMenu() {
+        fixture { home,controller,_,traverse ->
+            home.setActive(true)
+            traverse()
+            field("dragId").set(home,"a")
+            field("dragSession").set(home,HomeDragSession(controller.layout,"a"))
+            field("dragMovedFromOrigin").set(home,false)
+            field("dragStartedOutsideEdit").set(home,true)
+            method("setEditing",Boolean::class.javaPrimitiveType!!).invoke(home,true)
+            method("finishDrag",Boolean::class.javaPrimitiveType!!).invoke(home,true)
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            traverse()
+            val overlay=field("glassOverlay").get(home) as? FrameLayout
+            assertNotNull("stationary long-press must open the anchored Liquid Glass menu",overlay)
+            assertEquals("menuSpring",overlay?.tag)
+            assertTrue("anchored panel must be MenuDragPanel",overlay?.getChildAt(0) is MenuDragPanel)
+            assertFalse("stationary long-press context menu should not leave icons wiggling",field("editing").getBoolean(home))
+        }
+    }
     private fun field(name:String)=LauncherHomeView::class.java.getDeclaredField(name).apply { isAccessible=true }
     private fun method(name:String,vararg args:Class<*>)=LauncherHomeView::class.java.getDeclaredMethod(name,*args).apply { isAccessible=true }
     private fun fixture(test:(LauncherHomeView,LauncherController,List<LaunchableApp>,()->Unit)->Unit) = fixtureWithApps(listOf("A","B"),test)
