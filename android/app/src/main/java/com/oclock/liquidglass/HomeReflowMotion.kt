@@ -78,6 +78,9 @@ internal class HomeReflowMotion {
         // capture() recorded the bounds that are on screen right now, so the
         // fresh spring starts at 0 = current presentation, never at a stale end.
         t=0f; v=0f
+        // Put the start state on screen immediately: the next frame is a spring
+        // step, not a delayed jump from the finished layout.
+        present(0f)
         running=true; lastNs=0L
         Choreographer.getInstance().postFrameCallback(spring)
     }

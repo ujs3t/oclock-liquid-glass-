@@ -63,9 +63,10 @@ internal class HomeWorkspacePager(context: Context, private val changed: (Int) -
     private fun beginMotion() {
         if (isMoving) return
         isMoving = true
-        // No per-page hardware layers: allocating a full-screen texture at the
-        // first touch and tearing it down at settle was the visible hitch at
-        // both ends of a page transition. The pages hold plain views.
+        // Live pages stay unfrozen: no full-screen hardware texture is allocated
+        // at the first touch (that allocation was the hitch at the start of a
+        // swipe) and any layer left over from elsewhere is released now.
+        for (i in 0 until childCount) getChildAt(i).setLayerType(View.LAYER_TYPE_NONE, null)
     }
 
     private fun finishMotion() {
