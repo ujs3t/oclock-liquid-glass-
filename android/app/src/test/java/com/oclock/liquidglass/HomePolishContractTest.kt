@@ -125,7 +125,7 @@ class HomePolishContractTest {
         }
     }
     @Test fun folderWithMoreThanNineAppsPagesIntoIosStyleDots() {
-        fixture(appNames=(1..11).map { "A$it" }) { home,controller,apps,traverse ->
+        fixtureWithApps((1..11).map { "A$it" }) { home,controller,apps,traverse ->
             val folder=HomeItem("f","folder",apps.joinToString("\n") { it.key })
             method("showFolderContents",HomeItem::class.java).invoke(home,folder)
             traverse()
@@ -198,7 +198,8 @@ class HomePolishContractTest {
     private fun descendants(v:View):List<View> = listOf(v)+(if(v is ViewGroup) (0 until v.childCount).flatMap { descendants(v.getChildAt(it)) } else emptyList())
     private fun field(name:String)=LauncherHomeView::class.java.getDeclaredField(name).apply { isAccessible=true }
     private fun method(name:String,vararg args:Class<*>)=LauncherHomeView::class.java.getDeclaredMethod(name,*args).apply { isAccessible=true }
-    private fun fixture(appNames:List<String>=listOf("A","B"), test:(LauncherHomeView,LauncherController,List<LaunchableApp>,()->Unit)->Unit) {
+    private fun fixture(test:(LauncherHomeView,LauncherController,List<LaunchableApp>,()->Unit)->Unit) = fixtureWithApps(listOf("A","B"),test)
+    private fun fixtureWithApps(appNames:List<String>, test:(LauncherHomeView,LauncherController,List<LaunchableApp>,()->Unit)->Unit) {
         val ac=Robolectric.buildActivity(Activity::class.java).setup(); val activity=ac.get()
         val prefs=activity.getSharedPreferences("glass_home_v1",0)
         prefs.edit().clear().putBoolean("seeded",true).putBoolean("apps_seeded",true).commit()
