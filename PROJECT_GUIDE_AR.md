@@ -9,7 +9,7 @@
 
 **تطبيق أندرويد أصلي (Kotlin) يحوّل شاشة قفل الهاتف إلى واجهة «Liquid Glass»**: ساعة زجاجية ضخمة بانكسار ضوئي حقيقي، خلفيات مولّدة برمجيًا، مركز تحكّم، مركز إشعارات، مشغّل موسيقى، و«لانشر» كامل للشاشة الرئيسية — كل ذلك دون أي WebView، ودون خادم، ودون حساب مستخدم.
 
-اسم الحزمة: `com.oclock.liquidglass` · الإصدار الحالي: **1.5.6** (`versionCode = 1000 + GITHUB_RUN_NUMBER`) · `minSdk 26` (أندرويد 8) · `compileSdk/targetSdk 35`.
+اسم الحزمة: `com.oclock.liquidglass` · الإصدار الحالي: **1.6.0** (`versionCode = 1000 + GITHUB_RUN_NUMBER`) · `minSdk 26` (أندرويد 8) · `compileSdk/targetSdk 35`.
 
 ---
 
@@ -339,10 +339,17 @@ gradle :app:testDebugUnitTest :app:assembleDebug :app:lintDebug
 
 ---
 
-## ١٩. ملاحظة عن حالة الفرع الحالي
+## ١٩. حالة الفرع الحالي — محدّثة
 
-قرأت **الكود الكامل** من لقطة المشروع المتاحة في مساحة العمل (`/tmp/oclock-inspect/latest`، ٥٫٦ MB، محدّثة إلى 1.5.6).
-لكن الفرع `arena/72c39a79-oclock-liquid-glass` في Git لا يحتوي حاليًا سوى `README.md` (كوميت واحد: `Initial commit`)، أي أن **الكود لم يُرفع إلى هذا المستودع بعد**. إن أردت، أنسخ اللقطة كاملة إلى المستودع وأرفعها على نفس الفرع حتى تصبح قابلة للتتبّع والبناء من GitHub Actions.
+أُضيف الكود الكامل إلى الفرع `arena/72c39a79-oclock-liquid-glass` (كوميت الاستيراد)، ثم جاءت **إعادة هيكلة مشهد فتح القفل** في كوميت مستقل:
+
+| ملف جديد | الدور |
+|---|---|
+| `UnlockPhysics.kt` | `UnlockSpring` + `UnlockFrame` + `UnlockMotion` + `HomeEntrance` — كل الرياضيات نقية وقابلة للاختبار |
+| `UnlockTransitionDriver.kt` | سائق `Choreographer` يربط السحب والإفلات والقفل بنابض واحد |
+| `UnlockPhysicsTest.kt` / `HomeEntranceTest.kt` | ١٥ حالة اختبار تغطي النهايات، الرتابة، تسليم السرعة، واستقلال النتيجة عن معدل الإطارات |
+
+الوثيقة المرفقة `docs/ANDROID_UPDATES.md` تحتوي قسم **1.6.0** بشرح كامل للتغيير.
 
 ---
 
