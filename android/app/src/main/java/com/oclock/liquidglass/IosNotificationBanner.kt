@@ -1,0 +1,1632 @@
+package com.oclock.liquidglass
+
+import android.annotation.SuppressLint
+import android.app.KeyguardManager
+import android.app.NotificationManager
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapShader
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
+import android.graphics.LinearGradient
+import android.graphics.Matrix
+import android.graphics.Outline
+import android.graphics.Paint
+import android.graphics.PixelFormat
+import android.graphics.RectF
+import android.graphics.RenderEffect
+import android.graphics.RuntimeShader
+import android.graphics.Shader
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.net.Uri
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.PowerManager
+import android.provider.Settings
+import android.text.TextUtils
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.HapticFeedbackConstants
+import android.view.MotionEvent
+import android.view.VelocityTracker
+import android.view.View
+import android.view.ViewConfiguration
+import android.view.ViewOutlineProvider
+import android.view.WindowInsets
+import android.view.WindowManager
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.TextView
+import androidx.dynamicanimation.animation.DynamicAnimation
+import androidx.dynamicanimation.animation.SpringAnimation
+import androidx.dynamicanimation.animation.SpringForce
+import java.util.ArrayDeque
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+import kotlin.math.sin
+
+/**
+ * Pure filtering, preference, deduplication, clock-origin geometry, and 3-tier title-splitting
+ * policy for the iOS 27 beta Liquid Glass top notification banner (both in-app on OClock Home
+ * and floating over opened third-party apps via SYSTEM_ALERT_WINDOW).
+ */
+internal object IosNotificationBannerPolicy {
+    const val PREFS_NAME = "oclock_notifs"
+    const val KEY_BANNER_ENABLED = "ios_banner_enabled"
+    const val KEY_BANNER_LIGHT_GLASS = "ios_banner_light_glass"
+    private const val KEY_MUTED_PKGS = "muted_pkgs"
+    const val CONNECT_GRACE_MS = 1_200L
+    const val DEDUPE_WINDOW_MS = 3_000L
+
+    /** Horizontal pivot fraction right under the status-bar clock (LTR top-left, RTL top-right). */
+    const val CLOCK_PIVOT_LTR = 0.13f
+    const val CLOCK_PIVOT_RTL = 0.87f
+
+    /** Perceptual luminance threshold above which clear transparent Liquid Glass flips to dark ink. */
+    const val DARK_INK_LUMINANCE_THRESHOLD = 0.54f
+
+    /** Sleek compact banner width margins & cap (dp). */
+    const val HORIZONTAL_MARGIN_DP = 19f
+    const val MAX_WIDTH_DP = 364f
+    const val MIN_WIDTH_DP = 240f
+    const val CORNER_RADIUS_DP = 21f
+    const val ICON_SIZE_DP = 34f
+
+    private val recentLock = Any()
+    private val recentFingerprints = LinkedHashMap<String, Long>(16, 0.75f, true)
+
+    fun isEnabled(context: Context): Boolean =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_BANNER_ENABLED, true)
+
+    fun setEnabled(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_BANNER_ENABLED, enabled)
+            .apply()
+    }
+
+    /** True (default) = clear transparent Liquid Glass with light blur & adaptive ink. */
+    fun isLightGlass(context: Context): Boolean =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_BANNER_LIGHT_GLASS, true)
+
+    fun setLightGlass(context: Context, light: Boolean) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_BANNER_LIGHT_GLASS, light)
+            .apply()
+    }
+
+    fun clockOriginPivotFraction(isRtl: Boolean): Float =
+        if (isRtl) CLOCK_PIVOT_RTL else CLOCK_PIVOT_LTR
+
+    fun computeBannerWidthPx(screenWidthPx: Int, density: Float): Int {
+        val marginPx = (HORIZONTAL_MARGIN_DP * 2f * density).roundToInt()
+        val maxPx = (MAX_WIDTH_DP * density).roundToInt()
+        val minPx = (MIN_WIDTH_DP * density).roundToInt()
+        return min(screenWidthPx - marginPx, maxPx).coerceAtLeast(minPx)
+    }
+
+    fun usesDarkInkForLuminance(lightGlass: Boolean, backdropLum: Float): Boolean =
+        lightGlass && backdropLum >= DARK_INK_LUMINANCE_THRESHOLD
+
+    /**
+     * Sample mean perceptual luminance (0..1) inside the banner's resting screen rect on [snap]
+     * so transparent non-milky Liquid Glass automatically selects crisp white ink over dark
+     * widgets/wallpapers and crisp dark ink over bright backgrounds.
+     */
+    fun sampleBackdropLuminance(
+        snap: Bitmap?,
+        leftPx: Float,
+        topPx: Float,
+        widthPx: Float,
+        heightPx: Float,
+        screenW: Float,
+        screenH: Float
+    ): Float {
+        if (snap == null || snap.isRecycled || snap.width <= 0 || snap.height <= 0) return 0.22f
+        if (screenW <= 1f || screenH <= 1f || widthPx <= 1f || heightPx <= 1f) return 0.22f
+        if (Build.VERSION.SDK_INT >= 26 && snap.config == Bitmap.Config.HARDWARE) return 0.22f
+        val cols = 10
+        val rows = 4
+        var sum = 0f
+        var count = 0
+        val bw = snap.width - 1
+        val bh = snap.height - 1
+        for (r in 0 until rows) {
+            val fy = (topPx + heightPx * ((r + 0.5f) / rows)) / screenH
+            val py = (fy * bh).roundToInt().coerceIn(0, bh)
+            for (c in 0 until cols) {
+                val fx = (leftPx + widthPx * ((c + 0.5f) / cols)) / screenW
+                val px = (fx * bw).roundToInt().coerceIn(0, bw)
+                val color = snap.getPixel(px, py)
+                val rl = Color.red(color) / 255f
+                val gl = Color.green(color) / 255f
+                val bl = Color.blue(color) / 255f
+                sum += 0.2126f * rl + 0.7152f * gl + 0.0722f * bl
+                count++
+            }
+        }
+        return if (count > 0) (sum / count).coerceIn(0f, 1f) else 0.22f
+    }
+
+    fun isPackageMuted(context: Context, packageName: String): Boolean {
+        val set = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getStringSet(KEY_MUTED_PKGS, emptySet())
+        return set?.contains(packageName) == true
+    }
+
+    fun canDrawOverlays(context: Context): Boolean = try {
+        Settings.canDrawOverlays(context)
+    } catch (_: Throwable) {
+        false
+    }
+
+    fun openOverlaySettings(context: Context): Boolean = try {
+        val intent = Intent(
+            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+            Uri.parse("package:${context.packageName}")
+        ).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+        true
+    } catch (_: Throwable) {
+        try {
+            val fallback = Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(fallback)
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    fun statusSummary(context: Context, hasNotificationAccess: Boolean): String = when {
+        !isEnabled(context) -> "متوقفة"
+        !hasNotificationAccess -> "فعّل صلاحية الإشعارات"
+        !canDrawOverlays(context) -> "فعّل الظهور فوق التطبيقات"
+        else -> "مفعّلة فوق التطبيقات"
+    }
+
+    /**
+     * Returns true when a freshly posted system notification should pop up as a top banner.
+     * Suppresses disabled state, muted apps, own package, ongoing progress, silent/low-importance
+     * alerts, initial listener-connect snapshot bursts, and rapid identical reposts.
+     */
+    fun shouldPresent(
+        enabled: Boolean,
+        item: LockNotification,
+        selfPackage: String,
+        muted: Boolean,
+        isOngoing: Boolean,
+        importance: Int,
+        nowMs: Long,
+        listenerConnectedAtMs: Long
+    ): Boolean {
+        if (!enabled) return false
+        if (item.packageName.isBlank() || item.packageName == selfPackage) return false
+        if (muted) return false
+        if (isOngoing) return false
+        if (importance in 0 until NotificationManager.IMPORTANCE_DEFAULT) return false
+        if (listenerConnectedAtMs > 0L && (nowMs - listenerConnectedAtMs) < CONNECT_GRACE_MS) return false
+
+        val fp = "${item.id}|${item.title}|${item.text}"
+        synchronized(recentLock) {
+            val prev = recentFingerprints[fp]
+            if (prev != null && (nowMs - prev) in 0L until DEDUPE_WINDOW_MS) {
+                return false
+            }
+            recentFingerprints[fp] = nowMs
+            while (recentFingerprints.size > 48) {
+                val oldestKey = recentFingerprints.entries.firstOrNull()?.key ?: break
+                recentFingerprints.remove(oldestKey)
+            }
+        }
+        return true
+    }
+
+    /**
+     * Split notification metadata into the iconic 3-tier iOS 27 banner hierarchy:
+     * (bold title line, optional semibold subtitle line, trailing relative time e.g. "الآن").
+     * Example: appName="Test", title="Test • from @BetaProfiles" -> ("Test", "from @BetaProfiles", "الآن").
+     */
+    fun splitDisplayParts(item: LockNotification): Triple<String, String?, String> {
+        val timeText = NotificationHub.formatRelativeTime(item.timestampMs)
+        val app = item.appName.trim()
+        val raw = item.title.trim()
+        val prefix = "$app • "
+        return when {
+            app.isNotEmpty() && raw.startsWith(prefix) -> {
+                val sub = raw.removePrefix(prefix).trim().takeIf { it.isNotEmpty() && !it.equals(app, ignoreCase = true) }
+                Triple(app, sub, timeText)
+            }
+            raw.isEmpty() || raw.equals(app, ignoreCase = true) -> {
+                Triple(app.ifEmpty { raw }, null, timeText)
+            }
+            app.isNotEmpty() -> {
+                Triple(raw, app, timeText)
+            }
+            else -> Triple(raw, null, timeText)
+        }
+    }
+
+    fun resetForTest() {
+        synchronized(recentLock) {
+            recentFingerprints.clear()
+        }
+    }
+}
+
+/**
+ * iOS 27 beta luminous frosted Liquid Glass capsule surface:
+ * - On API 33+ inside OClock Home, executes [BANNER_GLASS_AGSL] over a live workspace bokeh
+ *   snapshot (wallpaper + actual top-row colorful app icons) mapped in true screen space so each
+ *   icon's vibrant color glow stays locked underneath as the banner unfolds horizontally from
+ *   underneath the status-bar clock, with optically uniform non-squished rounded corners at every
+ *   intermediate `scaleX`/`scaleY`.
+ * - Supports luminous milky-crystal light mode (default — exact iOS 27 beta look with double
+ *   white specular inner rim + fine dark outer crystal hairline) and optional neutral `#1D1E20`
+ *   desaturated smoked glass mode.
+ * - On API 26–32 and cross-app `WindowManager` overlays, draws an aspect-compensated translucent
+ *   frosted capsule with crisp specular rims and zero OEM cross-window blur artifacts.
+ */
+@SuppressLint("ViewConstructor")
+internal class IosNotificationBannerCard(
+    context: Context,
+    private val backdrop: LiquidGlassShaders.BackdropState? = null,
+    private val shell: View? = null
+) : FrameLayout(context) {
+    private val d = resources.displayMetrics.density
+    private val cornerPx = IosNotificationBannerPolicy.CORNER_RADIUS_DP * d
+    private val rect = RectF()
+    private val rimRect = RectF()
+    private val clipPath = android.graphics.Path()
+    private val glassPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val sheenPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val snapMatrix = Matrix()
+    private val localMatrix = Matrix()
+    private val loc = IntArray(2)
+    private val rootLoc = IntArray(2)
+
+    private var customSnap: Bitmap? = null
+    private var customSnapW: Float = 0f
+    private var customSnapH: Float = 0f
+    private var cachedBmp: Bitmap? = null
+    private var cachedShader: BitmapShader? = null
+
+    private val runtimeShader: RuntimeShader? = if (Build.VERSION.SDK_INT >= 33) {
+        try { RuntimeShader(BANNER_GLASS_AGSL) } catch (_: Throwable) { null }
+    } else null
+
+    var isLightGlass: Boolean = true
+        set(value) {
+            if (field != value) {
+                field = value
+                invalidate()
+            }
+        }
+
+    var isUsingDarkInk: Boolean = false
+        set(value) {
+            if (field != value) {
+                field = value
+                invalidate()
+            }
+        }
+
+    val baseSurfaceColor: Int
+        get() = if (isLightGlass) IOS27_LIGHT_SURFACE_COLOR else MenuDragPanel.MENU_SURFACE_COLOR
+
+    private fun activeBackdropBitmap(): Bitmap? =
+        customSnap?.takeIf { !it.isRecycled }
+            ?: (backdrop?.compositedBitmap ?: backdrop?.wallBitmap ?: backdrop?.blurredBitmap)?.takeIf { !it.isRecycled }
+
+    init {
+        setWillNotDraw(false)
+        elevation = 12f * d
+        clipToOutline = true
+        outlineProvider = object : ViewOutlineProvider() {
+            override fun getOutline(v: View, outline: Outline) {
+                outline.setRoundRect(0, 0, v.width, v.height, min(cornerPx, min(v.width, v.height) * 0.5f))
+                outline.alpha = if (activeBackdropBitmap() != null) 0.85f else 0.28f
+            }
+        }
+    }
+
+    fun setWorkspaceSnapshot(bmp: Bitmap?, screenW: Int, screenH: Int) {
+        val old = customSnap
+        customSnap = bmp
+        customSnapW = screenW.coerceAtLeast(1).toFloat()
+        customSnapH = screenH.coerceAtLeast(1).toFloat()
+        if (old !== bmp) {
+            cachedBmp = null
+            cachedShader = null
+            if (old != null && !old.isRecycled &&
+                old !== backdrop?.blurredBitmap &&
+                old !== backdrop?.compositedBitmap &&
+                old !== backdrop?.wallBitmap
+            ) {
+                old.recycle()
+            }
+        }
+        invalidateOutline()
+        invalidate()
+    }
+
+    fun clearWorkspaceSnapshot() {
+        setWorkspaceSnapshot(null, 1, 1)
+    }
+
+    fun syncOutlineClipping(settled: Boolean, morphFraction: Float) {
+        elevation = if (settled) 12f * d else max(2f * d, 12f * d * morphFraction.coerceIn(0f, 1f))
+        if (clipToOutline != settled) {
+            clipToOutline = settled
+            invalidateOutline()
+        }
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        rect.set(0f, 0f, w.toFloat(), h.toFloat())
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val wf = width.toFloat()
+        val hf = height.toFloat()
+        if (wf <= 1f || hf <= 1f) return
+        val sx = if (scaleX > 0.04f) scaleX else 0.04f
+        val sy = if (scaleY > 0.04f) scaleY else 0.04f
+        val root = shell
+        val bmp = activeBackdropBitmap()
+        val scrW = when {
+            customSnap != null && customSnapW > 1f -> customSnapW
+            root != null && root.width > 0 -> root.width.toFloat()
+            else -> resources.displayMetrics.widthPixels.toFloat().coerceAtLeast(1f)
+        }
+        val scrH = when {
+            customSnap != null && customSnapH > 1f -> customSnapH
+            root != null && root.height > 0 -> root.height.toFloat()
+            else -> resources.displayMetrics.heightPixels.toFloat().coerceAtLeast(1f)
+        }
+        if (bmp != null && cachedBmp !== bmp) {
+            cachedBmp = bmp
+            cachedShader = BitmapShader(bmp, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+        }
+        val sh = if (bmp != null) cachedShader else null
+
+        // Physical screen-space origin of local (0, 0) under active pivot/scale/translation.
+        val visLeft = left + translationX + pivotX * (1f - sx)
+        val visTop = top + translationY + pivotY * (1f - sy)
+
+        if (Build.VERSION.SDK_INT >= 33 && bmp != null && sh != null && canvas.isHardwareAccelerated) {
+            val mat = runtimeShader
+            if (mat != null) {
+                snapMatrix.reset()
+                snapMatrix.setScale(scrW / bmp.width.toFloat(), scrH / bmp.height.toFloat())
+                sh.setLocalMatrix(snapMatrix)
+                mat.setInputShader("uSnap", sh)
+                mat.setFloatUniform("uOrigin", visLeft, visTop)
+                mat.setFloatUniform("uSize", wf, hf)
+                mat.setFloatUniform("uScale", sx, sy)
+                mat.setFloatUniform("uRadius", min(cornerPx, min(wf, hf) * 0.5f))
+                mat.setFloatUniform("uDensity", d)
+                mat.setFloatUniform("uLightMode", if (isLightGlass) 1f else 0f)
+                val ang = Math.toRadians(ShortcutInnerLight.ANGLE.toDouble())
+                mat.setFloatUniform("uLightDir", cos(ang).toFloat(), sin(ang).toFloat())
+                glassPaint.shader = mat
+                glassPaint.colorFilter = null
+                glassPaint.alpha = 255
+                rect.set(0f, 0f, wf, hf)
+                canvas.drawRect(rect, glassPaint)
+                glassPaint.shader = null
+                return
+            }
+        }
+
+        // Aspect-compensated rounded corners so horizontal stretch (scaleX < scaleY) keeps sleek
+        // uniform iOS 27 beta curves instead of squished needle corners.
+        val physW = wf * sx
+        val physH = hf * sy
+        val minScale = min(sx, sy)
+        val radScale = (0.44f + 0.56f * ((minScale - 0.10f) / 0.75f).coerceIn(0f, 1f))
+        val rPhys = min(cornerPx * radScale, min(physW, physH) * 0.49f)
+        val rx = (rPhys / sx).coerceAtMost(wf * 0.5f)
+        val ry = (rPhys / sy).coerceAtMost(hf * 0.5f)
+        rect.set(0f, 0f, wf, hf)
+
+        if (!clipToOutline) {
+            shadowPaint.color = Color.argb((26f * minScale.coerceIn(0f, 1f)).roundToInt(), 0, 0, 0)
+            canvas.save()
+            canvas.translate(0f, 2.5f * d / sy)
+            canvas.drawRoundRect(rect, rx, ry, shadowPaint)
+            canvas.restore()
+        }
+
+        val save = canvas.save()
+        clipPath.reset()
+        clipPath.addRoundRect(rect, rx, ry, android.graphics.Path.Direction.CW)
+        canvas.clipPath(clipPath)
+
+        val hasLiveSnap = bmp != null && sh != null
+        if (hasLiveSnap && bmp != null && sh != null) {
+            val dx: Float
+            val dy: Float
+            if (root != null && root.width > 0 && isAttachedToWindow) {
+                getLocationInWindow(loc)
+                root.getLocationInWindow(rootLoc)
+                dx = (loc[0] - rootLoc[0]).toFloat()
+                dy = (loc[1] - rootLoc[1]).toFloat()
+            } else {
+                dx = visLeft
+                dy = visTop
+            }
+            localMatrix.reset()
+            localMatrix.setScale(scrW / bmp.width / sx, scrH / bmp.height / sy)
+            localMatrix.postTranslate(-dx / sx, -dy / sy)
+            sh.setLocalMatrix(localMatrix)
+            glassPaint.shader = sh
+            glassPaint.alpha = 248
+            glassPaint.colorFilter = if (isLightGlass) LIGHT_VIBRANT_FILTER else DARK_DESAT_FILTER
+            canvas.drawRect(rect, glassPaint)
+            glassPaint.shader = null
+            glassPaint.colorFilter = null
+        }
+
+        if (isLightGlass) {
+            // Clear transparent Liquid Glass surface (never opaque milky white).
+            fillPaint.shader = LinearGradient(
+                0f, 0f, 0f, hf,
+                if (hasLiveSnap) {
+                    intArrayOf(0x28ffffff, 0x16f3f6fc, 0x20eef2f8)
+                } else {
+                    // Cross-app overlay without screenshot access: airy clear smoked crystal
+                    // that stays genuinely transparent & legible over both dark and light apps.
+                    intArrayOf(0x8a242832.toInt(), 0x7c1b1e26.toInt(), 0x86181b22.toInt())
+                },
+                floatArrayOf(0f, 0.50f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            canvas.drawRect(rect, fillPaint)
+            fillPaint.shader = null
+
+            // Delicate top convex Liquid Glass highlight sheen.
+            sheenPaint.shader = LinearGradient(
+                0f, 0f, 0f, hf * 0.54f,
+                intArrayOf(0x32ffffff, 0x0effffff, 0x00ffffff),
+                floatArrayOf(0f, 0.42f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            canvas.drawRect(0f, 0f, wf, hf * 0.54f, sheenPaint)
+            sheenPaint.shader = null
+        } else {
+            // Optional smoked neutral #1D1E20 transparent Liquid Glass (zero warm/orange tint).
+            fillPaint.shader = LinearGradient(
+                0f, 0f, 0f, hf,
+                if (hasLiveSnap) {
+                    intArrayOf(0x9e222326.toInt(), 0x941d1e20.toInt(), 0x9c18191b.toInt())
+                } else {
+                    intArrayOf(0xc2222326.toInt(), 0xba1d1e20.toInt(), 0xc418191b.toInt())
+                },
+                floatArrayOf(0f, 0.52f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            canvas.drawRect(rect, fillPaint)
+            fillPaint.shader = null
+
+            sheenPaint.shader = LinearGradient(
+                0f, 0f, 0f, hf * 0.44f,
+                intArrayOf(0x22ffffff, 0x07ffffff, 0x00ffffff),
+                floatArrayOf(0f, 0.45f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            canvas.drawRect(0f, 0f, wf, hf * 0.44f, sheenPaint)
+            sheenPaint.shader = null
+        }
+
+        canvas.restoreToCount(save)
+
+        // Soft fading directional 76° white inner glow (ZERO closed perimeter stroke!).
+        // Matches ShortcutInnerLight / HomeInnerLight: fades completely to transparent 0x00 along unlit sides.
+        val settled = abs(sx - 1f) < 0.02f && abs(sy - 1f) < 0.02f
+        val innerBmp = if (settled) HomeInnerLight.bitmap(width, height, min(cornerPx, min(wf, hf) * 0.5f), d) else null
+        if (innerBmp != null) {
+            canvas.drawBitmap(innerBmp, null, rect, null)
+        } else {
+            val glowSave = canvas.save()
+            canvas.clipPath(clipPath)
+            val ang = Math.toRadians(ShortcutInnerLight.ANGLE.toDouble())
+            val lx = cos(ang).toFloat()
+            val ly = sin(ang).toFloat()
+            val x0 = wf * (0.5f - lx * 0.52f)
+            val y0 = hf * (0.5f - ly * 0.52f)
+            val x1 = wf * (0.5f + lx * 0.52f)
+            val y1 = hf * (0.5f + ly * 0.52f)
+            val sc = sqrtScale(sx, sy)
+            // Outer soft feathered white inner bloom fading smoothly to 0x00 on sides
+            rimPaint.strokeWidth = 4.2f * d / sc
+            rimPaint.shader = LinearGradient(
+                x0, y0, x1, y1,
+                if (isLightGlass) {
+                    intArrayOf(0x3affffff, 0x0cffffff, 0x00ffffff, 0x00ffffff, 0x0affffff, 0x30ffffff)
+                } else {
+                    intArrayOf(0x28ffffff, 0x08ffffff, 0x00ffffff, 0x00ffffff, 0x06ffffff, 0x20ffffff)
+                },
+                floatArrayOf(0f, 0.20f, 0.36f, 0.64f, 0.80f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            val fX = 1.6f * d / sx
+            val fY = 1.6f * d / sy
+            rimRect.set(fX, fY, max(fX + 1f, wf - fX), max(fY + 1f, hf - fY))
+            canvas.drawRoundRect(rimRect, max(1f, rx - fX), max(1f, ry - fY), rimPaint)
+            // Core directional white inner light arc fading completely to 0x00 along sides
+            rimPaint.strokeWidth = 1.45f * d / sc
+            rimPaint.shader = LinearGradient(
+                x0, y0, x1, y1,
+                if (isLightGlass) {
+                    intArrayOf(0xd6ffffff.toInt(), 0x2cffffff, 0x00ffffff, 0x00ffffff, 0x24ffffff, 0xb8ffffff.toInt())
+                } else {
+                    intArrayOf(0x9effffff.toInt(), 0x1effffff, 0x00ffffff, 0x00ffffff, 0x18ffffff, 0x7effffff)
+                },
+                floatArrayOf(0f, 0.17f, 0.34f, 0.66f, 0.83f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            val insetX = 0.65f * d / sx
+            val insetY = 0.65f * d / sy
+            rimRect.set(insetX, insetY, max(insetX + 1f, wf - insetX), max(insetY + 1f, hf - insetY))
+            canvas.drawRoundRect(rimRect, max(1f, rx - insetX), max(1f, ry - insetY), rimPaint)
+            rimPaint.shader = null
+            canvas.restoreToCount(glowSave)
+        }
+    }
+
+    private fun sqrtScale(sx: Float, sy: Float): Float =
+        kotlin.math.sqrt(max(0.02f, sx * sy))
+
+    override fun onDetachedFromWindow() {
+        clearWorkspaceSnapshot()
+        super.onDetachedFromWindow()
+    }
+
+    companion object {
+        const val IOS27_LIGHT_SURFACE_COLOR: Int = 0x26F4F7FC
+        private val DARK_DESAT_FILTER = ColorMatrixColorFilter(ColorMatrix().apply { setSaturation(0.06f) })
+        private val LIGHT_VIBRANT_FILTER = ColorMatrixColorFilter(ColorMatrix().apply { setSaturation(1.16f) })
+
+        /**
+         * API 33+ AGSL clear transparent Liquid Glass notification shader (matching the launcher
+         * dock & glass folder optics with a light, airy crystal blur — never thick milky fog):
+         * - Evaluates rounded-rect SDF in physical scaled pixel space so anisotropic clock-corner
+         *   bloom (`scaleX < scaleY`) keeps perfectly uniform, non-squished rounded glass corners.
+         * - Samples live crisp workspace snapshot in exact screen coordinates (`uOrigin + physP`)
+         *   with bold Snell bevel refraction (`ior = 1.50`), subtle center convex lens magnification,
+         *   and delicate RGB chromatic dispersion confined to the bent rim.
+         * - Applies a **light** 8-tap rotated circular blur (`bRad = 2.8 * dens`) in the glass
+         *   interior while preserving crisp jewel-like refraction along the outer bevel.
+         * - Uses only minimal translucent crystal tint (`0.085..0.145`) plus opposing `76°` white
+         *   specular rim catchlights (`ShortcutInnerLight` profile) so dark widgets and bright
+         *   colorful icons shine right through like true clear Liquid Glass.
+         */
+        private const val BANNER_GLASS_AGSL = """
+            uniform shader uSnap;
+            uniform float2 uOrigin;
+            uniform float2 uSize;
+            uniform float2 uScale;
+            uniform float uRadius;
+            uniform float uDensity;
+            uniform float uLightMode;
+            uniform float2 uLightDir;
+
+            float sdRoundBox(float2 p, float2 b, float r) {
+                float2 q = abs(p) - b;
+                return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+            }
+
+            half4 main(float2 fragCoord) {
+                float dens = max(1.0, uDensity);
+                float2 pScale = max(uScale, float2(0.04));
+                float2 physSize = uSize * pScale;
+                float2 physP = fragCoord * pScale;
+                float minScale = min(pScale.x, pScale.y);
+                float radGain = mix(0.42, 1.0, smoothstep(0.10, 0.85, minScale));
+                float rPhys = min(uRadius * radGain, min(physSize.x, physSize.y) * 0.49);
+                float2 halfBox = max(float2(0.5), physSize * 0.5 - float2(rPhys));
+                float2 relC = physP - physSize * 0.5;
+                float dd = sdRoundBox(relC, halfBox, rPhys);
+                if (dd > 1.4) return half4(0.0);
+
+                // 4x RGSS smooth outer contour anti-aliasing.
+                float maskA = 1.0;
+                if (dd > -2.2) {
+                    float m0 = smoothstep(0.65, -0.65, sdRoundBox(relC + float2( 0.375,  0.125), halfBox, rPhys));
+                    float m1 = smoothstep(0.65, -0.65, sdRoundBox(relC + float2(-0.375, -0.125), halfBox, rPhys));
+                    float m2 = smoothstep(0.65, -0.65, sdRoundBox(relC + float2( 0.125, -0.375), halfBox, rPhys));
+                    float m3 = smoothstep(0.65, -0.65, sdRoundBox(relC + float2(-0.125,  0.375), halfBox, rPhys));
+                    maskA = (m0 + m1 + m2 + m3) * 0.25;
+                    if (maskA <= 0.0005) return half4(0.0);
+                }
+
+                float depthPx = max(0.0, -dd);
+                float uBezel = min(13.5 * dens, max(3.0 * dens, rPhys * 0.72));
+                float2 n = float2(0.0, -1.0);
+                float disp = 0.0;
+                if (depthPx < uBezel + 1.5) {
+                    float e = 1.05;
+                    float gx = sdRoundBox(relC + float2(e, 0.0), halfBox, rPhys)
+                             - sdRoundBox(relC - float2(e, 0.0), halfBox, rPhys);
+                    float gy = sdRoundBox(relC + float2(0.0, e), halfBox, rPhys)
+                             - sdRoundBox(relC - float2(0.0, e), halfBox, rPhys);
+                    float gl = max(0.0001, length(float2(gx, gy)));
+                    n = float2(gx / gl, gy / gl);
+                }
+                if (depthPx < uBezel) {
+                    float u = clamp(depthPx / max(1.0, uBezel), 0.0, 0.996);
+                    float omU = 1.0 - u;
+                    float omU3 = omU * omU * omU;
+                    float base4 = max(0.0001, 1.0 - omU3 * omU);
+                    float uThick = 16.5 * dens;
+                    float hVal = pow(base4, 0.25) * uThick;
+                    float slope = (omU3 / pow(base4, 0.75)) * uThick / max(1.0, uBezel);
+                    float sl = length(float2(-slope, 1.0));
+                    float snx = -slope / sl;
+                    float snz = 1.0 / sl;
+                    float eta = 1.0 / 1.50;
+                    float sin2 = eta * eta * (1.0 - snz * snz);
+                    if (sin2 <= 1.0) {
+                        float fac = eta * snz - sqrt(1.0 - sin2);
+                        float tx = fac * snx;
+                        float ty = -eta + fac * snz;
+                        if (abs(ty) > 0.0001) disp = (-hVal / ty) * tx;
+                    }
+                    disp *= (1.0 - smoothstep(uBezel * 0.62, uBezel, depthPx));
+                }
+
+                float edgeBand = 1.0 - smoothstep(0.0, uBezel, depthPx);
+                float2 centerWarp = relC * (0.032 * (1.0 - edgeBand));
+                float2 bevelVec = -n * (disp * 1.42);
+                float2 samplePos = uOrigin + physP + bevelVec + centerWarp;
+
+                // Crisp optical RGB chromatic dispersion strictly inside the curved Liquid Glass rim.
+                float ca = (0.55 + 0.028 * abs(disp)) * dens * edgeBand * mix(0.35, 1.0, uLightMode);
+                float3 sharpCol = float3(
+                    uSnap.eval(samplePos + n * ca).r,
+                    uSnap.eval(samplePos).g,
+                    uSnap.eval(samplePos - n * ca).b
+                );
+
+                // Light, airy 8-tap crystal blur (never heavy opaque fog) so underlying widgets,
+                // wallpaper warmth, and icons remain recognizably translucent behind the glass.
+                float2 blurPos = uOrigin + physP + bevelVec * 0.55 + centerWarp;
+                float bRad = 2.8 * dens;
+                float c1 = 0.9239 * bRad;
+                float s1 = 0.3827 * bRad;
+                float3 blurCol = uSnap.eval(blurPos).rgb * 0.24
+                    + (uSnap.eval(blurPos + float2( c1,  s1)).rgb
+                     + uSnap.eval(blurPos + float2(-c1, -s1)).rgb
+                     + uSnap.eval(blurPos + float2(-s1,  c1)).rgb
+                     + uSnap.eval(blurPos + float2( s1, -c1)).rgb
+                     + uSnap.eval(blurPos + float2( s1,  c1)).rgb
+                     + uSnap.eval(blurPos + float2(-s1, -c1)).rgb
+                     + uSnap.eval(blurPos + float2(-c1,  s1)).rgb
+                     + uSnap.eval(blurPos + float2( c1, -s1)).rgb) * 0.095;
+                // Keep the outer refracting lens rim crisper than the gently blurred core.
+                float blurMix = mix(0.60, 0.22, edgeBand);
+                float3 col = mix(sharpCol, blurCol, blurMix);
+
+                float lum = dot(col, float3(0.2126, 0.7152, 0.0722));
+                float uvY = clamp(physP.y / max(1.0, physSize.y), 0.0, 1.0);
+                float topSheen = pow(max(0.0001, 1.0 - clamp(uvY * 1.65, 0.0, 1.0)), 2.2) * 0.105;
+                float bottomShade = smoothstep(0.55, 1.0, uvY);
+
+                if (uLightMode > 0.5) {
+                    // True clear transparent Liquid Glass — minimal crystal veil (zero milky cast).
+                    col = clamp(float3(lum) + (col - float3(lum)) * 1.18, 0.0, 1.0);
+                    float glassTint = mix(0.085, 0.145, smoothstep(0.10, 0.78, lum));
+                    glassTint = clamp(glassTint - edgeBand * 0.035, 0.04, 0.18);
+                    col = mix(col, float3(0.95, 0.97, 1.0), glassTint);
+                    col = mix(col, float3(1.0), topSheen);
+                    col *= (1.0 - 0.065 * bottomShade);
+                } else {
+                    // Optional transparent neutral smoked #1D1E20 Liquid Glass (zero orange cast).
+                    float3 base1D = float3(29.0 / 255.0, 30.0 / 255.0, 32.0 / 255.0);
+                    float neutralSat = mix(0.06, 0.16, edgeBand);
+                    float3 neutralCol = clamp(float3(lum * 0.58) + (col - float3(lum)) * neutralSat, 0.0, 0.58);
+                    col = mix(neutralCol, base1D, mix(0.60, 0.44, edgeBand));
+                    col = mix(col, float3(1.0), topSheen * 0.55);
+                }
+
+                // Soft fading directional 76° white inner light & feather shadow (ZERO closed stroke!).
+                // Follows ShortcutInnerLight: fades completely to 0.0 along side edges (k <= 0.24).
+                float kDir = abs(dot(n, normalize(uLightDir)));
+                float litCore = pow(max(0.0001, clamp((kDir - 0.24) / 0.76, 0.0, 1.0)), 1.85)
+                              * step(0.2401, kDir);
+                float rimW = 3.2 * dens;
+                if (depthPx < rimW && litCore > 0.001) {
+                    float rimDecay = pow(max(0.0001, 1.0 - clamp(depthPx / rimW, 0.0, 1.0)), 2.55);
+                    float rimStr = litCore * rimDecay * mix(0.66, 0.90, uLightMode);
+                    col = mix(col, float3(1.0), clamp(rimStr, 0.0, 0.88));
+                }
+                // Soft inward white shadow/glow bloom dissolving smoothly into the transparent glass.
+                float featherW = min(7.8 * dens, uBezel);
+                if (depthPx < featherW && kDir > 0.32) {
+                    float litF = pow(max(0.0001, clamp((kDir - 0.32) / 0.68, 0.0, 1.0)), 2.1);
+                    float decF = pow(max(0.0001, 1.0 - clamp(depthPx / featherW, 0.0, 1.0)), 3.0);
+                    col = mix(col, float3(1.0), clamp(litF * decF * mix(0.14, 0.24, uLightMode), 0.0, 0.24));
+                }
+
+                return half4(half3(col * maskA), half(maskA));
+            }
+        """
+    }
+}
+
+/**
+ * iOS 27 beta top-of-screen Liquid Glass notification banner:
+ * - **Entrance animation** matches the iOS 27 beta clock-corner bloom frame-for-frame:
+ *   spawns as a tiny miniature card (`scaleX = 0.11, scaleY = 0.15`) tucked directly beneath
+ *   the status-bar clock (`pivotX = 13%` in LTR / `87%` in RTL Arabic right under `٣:١٣`),
+ *   drops down vertically quickly (`scaleY` + `translationY` faster springs) while unfolding
+ *   horizontally across the screen (`scaleX` softer elastic spring -> passes through the iconic
+ *   tall narrow mid-unroll silhouette around `scaleX ≈ 0.41, scaleY ≈ 0.90` with transient API 31+
+ *   directional motion blur on text & icon!), then settles with a silky overshoot into razor-sharp
+ *   luminous frosted glass (`setRenderEffect(null)` at rest).
+ * - **Exit animation** collapses gracefully right back into that miniature pill under the clock.
+ * - **Layout** reproduces the clean seamless iOS 27 3-tier banner (no cluttered bottom grabber):
+ *   centered `42dp` rounded-square app icon, bold title + trailing `"الآن"`, optional semibold
+ *   subtitle line, and 2-line body expanding to 6 lines on elastic pull-down peek.
+ */
+@SuppressLint("ViewConstructor", "ClickableViewAccessibility")
+internal class IosNotificationBannerView(
+    context: Context,
+    private val backdrop: LiquidGlassShaders.BackdropState? = null,
+    shell: View? = null,
+    private val snapshotProvider: (() -> Bitmap?)? = null,
+    private val onOpen: (LockNotification) -> Unit = {},
+    private val onDismissed: (LockNotification, Boolean) -> Unit = { _, _ -> },
+    private val onFullyHidden: () -> Unit = {}
+) : FrameLayout(context) {
+
+    private val d = resources.displayMetrics.density
+    private fun dp(v: Float): Int = (v * d).roundToInt()
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+
+    internal val card = IosNotificationBannerCard(context, backdrop, shell)
+    private val contentRow = LinearLayout(context)
+    private val iconView = ImageView(context)
+    private val iconBg = GradientDrawable()
+    private val countBadge = TextView(context)
+    private val badgeBg = GradientDrawable()
+    private val titleView = TextView(context)
+    private val subtitleView = TextView(context)
+    private val metaView = TextView(context)
+    private val bodyView = TextView(context)
+
+    private var activeItem: LockNotification? = null
+    private var showing = false
+    private var expanded = false
+    private var dragging = false
+    private var dragMode = 0 // 0=none, 1=vertical, 2=horizontal
+    private var downRawX = 0f
+    private var downRawY = 0f
+    private var velocityTracker: VelocityTracker? = null
+    private var topInsetPx = 0
+    private var hasMotionBlur = false
+
+    private val queue = ArrayDeque<Pair<LockNotification, Bitmap?>>(6)
+    private val activeSprings = ArrayList<SpringAnimation>(4)
+    private var autoHideRunnable: Runnable? = null
+
+    val isBannerVisible: Boolean get() = showing
+    val currentNotificationId: String? get() = activeItem?.id
+    val isExpandedPeek: Boolean get() = expanded
+
+    init {
+        tag = "iosNotifBanner"
+        clipChildren = false
+        clipToPadding = false
+        visibility = GONE
+        isClickable = false
+        isFocusable = false
+
+        val iconWrap = FrameLayout(context).apply {
+            clipChildren = false
+            clipToPadding = false
+        }
+        val iconRadiusPx = 9.5f * d
+        val iconPx = dp(IosNotificationBannerPolicy.ICON_SIZE_DP)
+        iconBg.apply {
+            cornerRadius = iconRadiusPx
+            setColor(0x28ffffff)
+        }
+        iconView.apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            elevation = 1.5f * d
+            clipToOutline = true
+            outlineProvider = object : ViewOutlineProvider() {
+                override fun getOutline(v: View, outline: Outline) {
+                    outline.setRoundRect(0, 0, v.width, v.height, iconRadiusPx)
+                }
+            }
+            background = iconBg
+        }
+        iconWrap.addView(iconView, LayoutParams(iconPx, iconPx, Gravity.CENTER))
+
+        badgeBg.apply {
+            cornerRadius = 999f
+            setColor(0xffff3b30.toInt()) // Authentic iOS notification badge red
+        }
+        countBadge.apply {
+            visibility = GONE
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 8.5f)
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            includeFontPadding = false
+            gravity = Gravity.CENTER
+            minWidth = dp(15f)
+            setPadding(dp(3.5f), 0, dp(3.5f), 0)
+            background = badgeBg
+        }
+        iconWrap.addView(
+            countBadge,
+            LayoutParams(LayoutParams.WRAP_CONTENT, dp(15f), Gravity.TOP or Gravity.END).apply {
+                topMargin = -dp(3f)
+                marginEnd = -dp(3f)
+            }
+        )
+
+        titleView.apply {
+            tag = "iosBannerTitle"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            includeFontPadding = false
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            textAlignment = View.TEXT_ALIGNMENT_VIEW_START
+            textDirection = View.TEXT_DIRECTION_LOCALE
+        }
+        subtitleView.apply {
+            tag = "iosBannerSubtitle"
+            visibility = GONE
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            includeFontPadding = false
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            gravity = Gravity.START
+            textAlignment = View.TEXT_ALIGNMENT_VIEW_START
+            textDirection = View.TEXT_DIRECTION_LOCALE
+        }
+        metaView.apply {
+            tag = "iosBannerMeta"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
+            includeFontPadding = false
+            maxLines = 1
+            gravity = Gravity.END or Gravity.CENTER_VERTICAL
+            setPaddingRelative(dp(6f), 0, 0, 0)
+        }
+        bodyView.apply {
+            tag = "iosBannerBody"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
+            includeFontPadding = false
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+            setLineSpacing(0.5f * d, 0.98f)
+            gravity = Gravity.START
+            textAlignment = View.TEXT_ALIGNMENT_VIEW_START
+            textDirection = View.TEXT_DIRECTION_LOCALE
+        }
+
+        val headerLine = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutDirection = LAYOUT_DIRECTION_LOCALE
+            gravity = Gravity.CENTER_VERTICAL
+            addView(titleView, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+            addView(metaView, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
+        }
+        val textCol = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutDirection = LAYOUT_DIRECTION_LOCALE
+            addView(headerLine, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+            addView(subtitleView, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(0.5f)
+            })
+            addView(bodyView, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(1f)
+            })
+        }
+
+        contentRow.apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutDirection = LAYOUT_DIRECTION_LOCALE
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(11.5f), dp(8.5f), dp(11.5f), dp(8.5f))
+            addView(iconWrap, LinearLayout.LayoutParams(dp(36f), dp(36f)).apply {
+                marginEnd = dp(9.5f)
+            })
+            addView(textCol, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+        }
+
+        card.addView(contentRow, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        card.isClickable = true
+        card.isFocusable = true
+        card.setOnTouchListener { _, ev -> handleCardTouch(ev) }
+
+        applyGlassStyle(IosNotificationBannerPolicy.isLightGlass(context), useDarkInk = false)
+
+        val maxW = IosNotificationBannerPolicy.computeBannerWidthPx(resources.displayMetrics.widthPixels, d)
+        addView(
+            card,
+            LayoutParams(maxW, LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
+                topMargin = dp(6f)
+                bottomMargin = dp(18f)
+            }
+        )
+    }
+
+    fun applyGlassStyle(light: Boolean, useDarkInk: Boolean = false) {
+        val darkInk = light && useDarkInk
+        card.isLightGlass = light
+        card.isUsingDarkInk = darkInk
+        if (darkInk) {
+            titleView.setTextColor(0xff0e1015.toInt())
+            subtitleView.setTextColor(0xe614171e.toInt())
+            bodyView.setTextColor(0xdc181b22.toInt())
+            metaView.setTextColor(0x96181b22.toInt())
+            titleView.setShadowLayer(1.6f * d, 0f, 0.5f * d, 0x55ffffff)
+            subtitleView.setShadowLayer(1.4f * d, 0f, 0.4f * d, 0x48ffffff)
+            bodyView.setShadowLayer(1.4f * d, 0f, 0.4f * d, 0x48ffffff)
+            metaView.setShadowLayer(1.2f * d, 0f, 0.4f * d, 0x44ffffff)
+            iconBg.setColor(0x38ffffff)
+            badgeBg.setStroke(max(1, dp(1f)), 0xdcf4f6fa.toInt())
+        } else {
+            titleView.setTextColor(Color.WHITE)
+            subtitleView.setTextColor(0xf0f4f7fc.toInt())
+            bodyView.setTextColor(0xe4edf1f8.toInt())
+            metaView.setTextColor(0xb0f2f4fa.toInt())
+            titleView.setShadowLayer(2.2f * d, 0f, 0.7f * d, 0x72000000)
+            subtitleView.setShadowLayer(1.9f * d, 0f, 0.6f * d, 0x64000000)
+            bodyView.setShadowLayer(1.9f * d, 0f, 0.6f * d, 0x64000000)
+            metaView.setShadowLayer(1.6f * d, 0f, 0.5f * d, 0x5c000000)
+            iconBg.setColor(0x28ffffff)
+            badgeBg.setStroke(max(1, dp(1f)), 0xb01b1d22.toInt())
+        }
+    }
+
+    fun applyTopInset(safeTopPx: Int) {
+        topInsetPx = max(0, safeTopPx)
+        val lp = card.layoutParams as LayoutParams
+        val desired = topInsetPx + dp(6f)
+        if (lp.topMargin != desired) {
+            lp.topMargin = desired
+            card.layoutParams = lp
+        }
+    }
+
+    fun refreshGlass() {
+        if (visibility == VISIBLE) card.invalidate()
+    }
+
+    private fun isClockOnRight(): Boolean =
+        resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL
+
+    private fun computeClockPivotX(cardWidth: Float): Float =
+        cardWidth * IosNotificationBannerPolicy.clockOriginPivotFraction(isClockOnRight())
+
+    /**
+     * Present an iOS 27 beta notification banner blooming out from directly beneath the
+     * status-bar clock (`scaleX = 0.11, scaleY = 0.15` -> fast vertical drop + elastic horizontal
+     * unroll across the top of the screen with soft transient directional motion blur).
+     */
+    fun show(item: LockNotification, iconBmp: Bitmap?, durationMs: Long = AUTO_HIDE_MS) {
+        if (showing && dragging) {
+            queue.removeAll { it.first.id == item.id }
+            if (queue.size >= 4) queue.removeFirst()
+            queue.addLast(item to iconBmp)
+            return
+        }
+        val wasShowing = showing && visibility == VISIBLE && activeItem != null
+        val lightPref = IosNotificationBannerPolicy.isLightGlass(context)
+        activeItem = item
+        showing = true
+        expanded = false
+        bodyView.maxLines = 2
+        bindContent(item, iconBmp, animateSwap = wasShowing)
+        scheduleAutoHide(durationMs)
+
+        val screenW = resources.displayMetrics.widthPixels
+        val screenH = resources.displayMetrics.heightPixels
+        val lp = card.layoutParams as LayoutParams
+        val targetW = IosNotificationBannerPolicy.computeBannerWidthPx(screenW, d)
+        if (lp.width != targetW) {
+            lp.width = targetW
+            card.layoutParams = lp
+        }
+
+        // Capture a fresh crisp-light workspace snapshot (wallpaper + live widgets & colorful icons)
+        // right before blooming into view, and pick adaptive text ink from the sampled luminance
+        // directly behind the banner so clear transparent Liquid Glass stays crisp on any background.
+        var freshSnap: Bitmap? = null
+        if (!wasShowing && snapshotProvider != null) {
+            val prevVis = visibility
+            visibility = INVISIBLE
+            freshSnap = try { snapshotProvider.invoke() } catch (_: Throwable) { null }
+            visibility = prevVis
+            if (freshSnap != null) {
+                card.setWorkspaceSnapshot(freshSnap, screenW, screenH)
+            }
+        }
+        val sampleBmp = freshSnap
+            ?: if (!wasShowing) (backdrop?.compositedBitmap ?: backdrop?.wallBitmap)?.takeIf { !it.isRecycled } else null
+        val estLeft = (screenW - targetW) * 0.5f
+        val estTop = lp.topMargin.toFloat()
+        val estH = dp(64f).toFloat()
+        val lum = IosNotificationBannerPolicy.sampleBackdropLuminance(
+            sampleBmp,
+            estLeft,
+            estTop,
+            targetW.toFloat(),
+            estH,
+            screenW.toFloat(),
+            screenH.toFloat()
+        )
+        val adaptiveDarkInk = if (sampleBmp != null) {
+            IosNotificationBannerPolicy.usesDarkInkForLuminance(lightPref, lum)
+        } else if (wasShowing) {
+            card.isUsingDarkInk && lightPref
+        } else {
+            false
+        }
+        applyGlassStyle(lightPref, useDarkInk = adaptiveDarkInk)
+
+        val pivotW = (if (card.width > 0) card.width else targetW).toFloat()
+        card.pivotX = computeClockPivotX(pivotW)
+        card.pivotY = 0f
+
+        if (wasShowing) {
+            // Smooth rubbery horizontal/vertical breath in place for consecutive incoming alerts.
+            cancelSprings()
+            card.animate().cancel()
+            card.alpha = 1f
+            card.translationX = 0f
+            card.translationY = -dp(8f).toFloat()
+            card.scaleX = 0.90f
+            card.scaleY = 0.92f
+            syncVisualMotionState()
+            launchSpring(card, DynamicAnimation.TRANSLATION_Y, 0f, 390f, 0.68f, startVelocity = 140f * d)
+            launchSpring(card, DynamicAnimation.SCALE_X, 1f, 270f, 0.64f)
+            launchSpring(card, DynamicAnimation.SCALE_Y, 1f, 410f, 0.68f)
+            card.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            return
+        }
+
+        // Keyframe 1 -> 2 -> 3 -> 4 (iOS 27 beta clock-corner rubber bloom):
+        // Tiny miniature banner spawns directly below the status-bar clock, dives down vertically
+        // quickly while unrolling horizontally across the full width of the screen.
+        cancelSprings()
+        card.animate().cancel()
+        visibility = VISIBLE
+        card.translationX = 0f
+        card.translationY = -dp(16f).toFloat()
+        card.scaleX = ORIGIN_SCALE_X
+        card.scaleY = ORIGIN_SCALE_Y
+        card.alpha = 0f
+        syncVisualMotionState()
+
+        card.animate()
+            .alpha(1f)
+            .setDuration(68L)
+            .start()
+        // Vertical drop & height expansion lead (stiffer), horizontal width unfolds elastically behind!
+        launchSpring(card, DynamicAnimation.TRANSLATION_Y, 0f, 430f, 0.68f, startVelocity = 290f * d)
+        launchSpring(card, DynamicAnimation.SCALE_Y, 1f, 470f, 0.72f, startVelocity = 1.4f)
+        launchSpring(card, DynamicAnimation.SCALE_X, 1f, 225f, 0.70f, startVelocity = 0.45f)
+        card.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+    }
+
+    fun dismissIfMatches(id: String, animated: Boolean = true) {
+        queue.removeAll { it.first.id == id }
+        if (showing && activeItem?.id == id) {
+            dismiss(animated = animated, clearedByUser = false)
+        }
+    }
+
+    fun dismiss(animated: Boolean = true, clearedByUser: Boolean = false, horizontalDir: Float = 0f) {
+        cancelAutoHide()
+        val old = activeItem
+        if (!showing && visibility != VISIBLE) return
+        if (!animated) {
+            cancelSprings()
+            card.animate().cancel()
+            clearContentMotionBlur()
+            card.clearWorkspaceSnapshot()
+            queue.clear()
+            showing = false
+            expanded = false
+            dragging = false
+            activeItem = null
+            visibility = GONE
+            card.translationX = 0f
+            card.translationY = 0f
+            card.scaleX = 1f
+            card.scaleY = 1f
+            card.alpha = 1f
+            card.syncOutlineClipping(settled = true, morphFraction = 1f)
+            if (old != null) onDismissed(old, clearedByUser)
+            onFullyHidden()
+            return
+        }
+
+        showing = false
+        dragging = false
+        cancelSprings()
+        card.animate().cancel()
+        val w = (if (card.width > 0) card.width else card.measuredWidth).coerceAtLeast(dp(260f)).toFloat()
+        card.pivotX = computeClockPivotX(w)
+        card.pivotY = 0f
+
+        val finishAction = {
+            if (!showing) {
+                activeItem = null
+                expanded = false
+                clearContentMotionBlur()
+                if (old != null) onDismissed(old, clearedByUser)
+                val next = queue.pollFirst()
+                if (next != null) {
+                    show(next.first, next.second)
+                } else {
+                    card.clearWorkspaceSnapshot()
+                    visibility = GONE
+                    card.translationX = 0f
+                    card.translationY = 0f
+                    card.scaleX = 1f
+                    card.scaleY = 1f
+                    card.alpha = 1f
+                    card.syncOutlineClipping(settled = true, morphFraction = 1f)
+                    onFullyHidden()
+                }
+            }
+        }
+
+        if (abs(horizontalDir) > 0.1f) {
+            val exitX = horizontalDir * (w + dp(48f))
+            card.animate()
+                .translationX(exitX)
+                .scaleX(0.88f)
+                .scaleY(0.88f)
+                .alpha(0f)
+                .setDuration(200L)
+                .withEndAction { finishAction() }
+                .start()
+        } else {
+            // Reverse iOS 27 clock-corner collapse: fold smoothly back into the miniature card
+            // right beneath the status-bar clock.
+            card.animate()
+                .alpha(0f)
+                .setStartDelay(55L)
+                .setDuration(155L)
+                .start()
+            val sxSpring = launchSpring(card, DynamicAnimation.SCALE_X, ORIGIN_SCALE_X, 390f, 0.90f)
+            launchSpring(card, DynamicAnimation.SCALE_Y, ORIGIN_SCALE_Y, 320f, 0.90f)
+            launchSpring(card, DynamicAnimation.TRANSLATION_Y, -dp(16f).toFloat(), 350f, 0.90f)
+            sxSpring.addEndListener { _, canceled, _, _ ->
+                if (!canceled) finishAction()
+            }
+        }
+    }
+
+    private fun bindContent(item: LockNotification, iconBmp: Bitmap?, animateSwap: Boolean) {
+        val (title, subtitle, timeText) = IosNotificationBannerPolicy.splitDisplayParts(item)
+        val apply = {
+            titleView.text = title
+            if (!subtitle.isNullOrBlank()) {
+                subtitleView.text = subtitle
+                subtitleView.visibility = VISIBLE
+            } else {
+                subtitleView.text = ""
+                subtitleView.visibility = GONE
+            }
+            metaView.text = timeText
+            bodyView.text = item.text
+            if (iconBmp != null && !iconBmp.isRecycled) {
+                iconView.setImageBitmap(iconBmp)
+            } else {
+                iconView.setImageBitmap(NotificationHub.loadPackageIcon(context, item.packageName, dp(IosNotificationBannerPolicy.ICON_SIZE_DP)))
+            }
+            if (item.count > 1) {
+                countBadge.visibility = VISIBLE
+                countBadge.text = if (item.count > 99) "99+" else item.count.toString()
+            } else {
+                countBadge.visibility = GONE
+            }
+            contentDescription = if (subtitle != null) "$title — $subtitle: ${item.text}" else "$title: ${item.text}"
+        }
+        if (animateSwap) {
+            contentRow.animate().cancel()
+            contentRow.alpha = 0.25f
+            contentRow.translationY = -dp(3f).toFloat()
+            apply()
+            contentRow.animate()
+                .alpha(1f)
+                .translationY(0f)
+                .setDuration(185L)
+                .start()
+        } else {
+            contentRow.animate().cancel()
+            contentRow.alpha = 1f
+            contentRow.translationY = 0f
+            apply()
+        }
+    }
+
+    /**
+     * Sync aspect-aware outline clipping and subtle API 31+ directional horizontal motion blur
+     * while the card unfolds across the screen; clears RenderEffect completely at rest for
+     * razor-sharp native text rendering.
+     */
+    private fun syncVisualMotionState() {
+        val dx = abs(1f - card.scaleX)
+        val dy = abs(1f - card.scaleY)
+        val settled = dx < 0.015f && dy < 0.015f && !dragging
+        card.syncOutlineClipping(settled, min(card.scaleX, card.scaleY))
+        if (Build.VERSION.SDK_INT >= 31 && contentRow.isHardwareAccelerated) {
+            if (!settled && (dx > 0.028f || dy > 0.028f)) {
+                val bx = ((1f - card.scaleX).coerceIn(0f, 0.88f) * 5.2f * d).coerceAtMost(14f * d)
+                val by = ((1f - card.scaleY).coerceIn(0f, 0.88f) * 1.6f * d).coerceAtMost(4.5f * d)
+                if (bx > 0.4f || by > 0.4f) {
+                    contentRow.setRenderEffect(
+                        RenderEffect.createBlurEffect(max(0.1f, bx), max(0.1f, by), Shader.TileMode.CLAMP)
+                    )
+                    hasMotionBlur = true
+                } else {
+                    clearContentMotionBlur()
+                }
+            } else {
+                clearContentMotionBlur()
+            }
+        }
+        card.invalidate()
+    }
+
+    private fun clearContentMotionBlur() {
+        if (hasMotionBlur && Build.VERSION.SDK_INT >= 31) {
+            contentRow.setRenderEffect(null)
+        }
+        hasMotionBlur = false
+    }
+
+    private fun handleCardTouch(ev: MotionEvent): Boolean {
+        if (!showing) return false
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                cancelAutoHide()
+                downRawX = ev.rawX
+                downRawY = ev.rawY
+                dragging = false
+                dragMode = 0
+                velocityTracker?.recycle()
+                velocityTracker = VelocityTracker.obtain().also { it.addMovement(ev) }
+                card.animate().cancel()
+                val w = (if (card.width > 0) card.width else card.measuredWidth).coerceAtLeast(1).toFloat()
+                card.pivotX = w * 0.5f
+                card.pivotY = card.height * 0.5f
+                launchSpring(card, DynamicAnimation.SCALE_X, 0.976f, 540f, 0.78f)
+                launchSpring(card, DynamicAnimation.SCALE_Y, 0.976f, 540f, 0.78f)
+                return true
+            }
+            MotionEvent.ACTION_MOVE -> {
+                velocityTracker?.addMovement(ev)
+                val dx = ev.rawX - downRawX
+                val dy = ev.rawY - downRawY
+                if (dragMode == 0 && (abs(dx) > touchSlop || abs(dy) > touchSlop)) {
+                    dragging = true
+                    dragMode = if (abs(dy) >= abs(dx) * 0.85f) 1 else 2
+                    cancelSprings()
+                    val w = (if (card.width > 0) card.width else card.measuredWidth).coerceAtLeast(1).toFloat()
+                    card.pivotX = computeClockPivotX(w)
+                    card.pivotY = 0f
+                }
+                if (dragMode == 1) {
+                    if (dy < 0f) {
+                        // Pulling up pulls gently back toward the clock corner like iOS 27 beta.
+                        card.translationY = dy * 0.85f
+                        val upFrac = (-dy / dp(110f).toFloat()).coerceIn(0f, 1f)
+                        card.scaleX = 1f - upFrac * 0.34f
+                        card.scaleY = 1f - upFrac * 0.22f
+                        card.alpha = 1f - upFrac * 0.25f
+                    } else {
+                        // Rubber-band pull-down peek to read full message cleanly.
+                        val damped = dy * 0.34f / (1f + dy / (180f * d))
+                        card.translationY = damped
+                        val stretch = (damped / dp(46f).toFloat()).coerceIn(0f, 1f)
+                        card.scaleX = 1f + stretch * 0.022f
+                        card.scaleY = 1f + stretch * 0.028f
+                        card.alpha = 1f
+                        if (!expanded && dy > dp(34f)) {
+                            expanded = true
+                            bodyView.maxLines = 6
+                            card.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        }
+                    }
+                    syncVisualMotionState()
+                } else if (dragMode == 2) {
+                    card.translationX = dx * 0.92f
+                    val frac = (abs(dx) / (card.width.coerceAtLeast(1) * 0.65f)).coerceIn(0f, 1f)
+                    card.alpha = 1f - frac * 0.45f
+                    card.scaleX = 1f - frac * 0.04f
+                    card.scaleY = 1f - frac * 0.04f
+                    syncVisualMotionState()
+                }
+                return true
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                velocityTracker?.addMovement(ev)
+                velocityTracker?.computeCurrentVelocity(1000)
+                val vx = velocityTracker?.xVelocity ?: 0f
+                val vy = velocityTracker?.yVelocity ?: 0f
+                velocityTracker?.recycle()
+                velocityTracker = null
+
+                val canceled = ev.actionMasked == MotionEvent.ACTION_CANCEL
+                val dx = ev.rawX - downRawX
+                val dy = ev.rawY - downRawY
+                val wasDragging = dragging
+                val mode = dragMode
+                dragging = false
+                dragMode = 0
+
+                if (!canceled && !wasDragging && abs(dx) <= touchSlop && abs(dy) <= touchSlop) {
+                    val tapped = activeItem
+                    card.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    dismiss(animated = true, clearedByUser = false)
+                    if (tapped != null) onOpen(tapped)
+                    return true
+                }
+
+                if (!canceled && mode == 1 && (dy < -dp(26f) || vy < -600f * d)) {
+                    dismiss(animated = true, clearedByUser = false)
+                    return true
+                }
+                if (!canceled && mode == 2 && (abs(dx) > card.width * 0.30f || abs(vx) > 850f * d)) {
+                    dismiss(animated = true, clearedByUser = true, horizontalDir = if (dx >= 0f) 1f else -1f)
+                    return true
+                }
+
+                // Elastic snap back to full resting banner.
+                card.animate().alpha(1f).setDuration(140L).start()
+                launchSpring(card, DynamicAnimation.TRANSLATION_X, 0f, 360f, 0.68f, startVelocity = vx * 0.25f)
+                launchSpring(card, DynamicAnimation.TRANSLATION_Y, 0f, 380f, 0.66f, startVelocity = vy * 0.25f)
+                launchSpring(card, DynamicAnimation.SCALE_X, 1f, 310f, 0.68f)
+                launchSpring(card, DynamicAnimation.SCALE_Y, 1f, 390f, 0.70f)
+                scheduleAutoHide(if (expanded) EXPANDED_HIDE_MS else AUTO_HIDE_MS)
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun launchSpring(
+        target: View,
+        prop: DynamicAnimation.ViewProperty,
+        finalPos: Float,
+        stiffness: Float,
+        damping: Float,
+        startVelocity: Float = 0f
+    ): SpringAnimation {
+        val spring = SpringAnimation(target, prop).apply {
+            spring = SpringForce(finalPos).apply {
+                this.stiffness = stiffness
+                this.dampingRatio = damping
+            }
+            if (startVelocity != 0f) setStartVelocity(startVelocity)
+        }
+        activeSprings.add(spring)
+        spring.addUpdateListener { _, _, _ -> syncVisualMotionState() }
+        spring.addEndListener { _, _, _, _ ->
+            activeSprings.remove(spring)
+            if (activeSprings.isEmpty()) syncVisualMotionState()
+        }
+        spring.animateToFinalPosition(finalPos)
+        return spring
+    }
+
+    private fun cancelSprings() {
+        val copy = ArrayList(activeSprings)
+        activeSprings.clear()
+        copy.forEach { it.cancel() }
+    }
+
+    private fun scheduleAutoHide(delayMs: Long) {
+        cancelAutoHide()
+        val r = Runnable { dismiss(animated = true, clearedByUser = false) }
+        autoHideRunnable = r
+        mainHandler.postDelayed(r, delayMs)
+    }
+
+    private fun cancelAutoHide() {
+        autoHideRunnable?.let { mainHandler.removeCallbacks(it) }
+        autoHideRunnable = null
+    }
+
+    override fun onDetachedFromWindow() {
+        cancelAutoHide()
+        cancelSprings()
+        clearContentMotionBlur()
+        velocityTracker?.recycle()
+        velocityTracker = null
+        super.onDetachedFromWindow()
+    }
+
+    companion object {
+        const val ORIGIN_SCALE_X = 0.11f
+        const val ORIGIN_SCALE_Y = 0.15f
+        const val AUTO_HIDE_MS = 4_800L
+        const val EXPANDED_HIDE_MS = 7_500L
+    }
+}
+
+/**
+ * Floating WindowManager host displaying the exact same iOS 27 beta Liquid Glass notification
+ * banner at the top of the screen while ANY third-party app is open (requires SYSTEM_ALERT_WINDOW).
+ * Automatically detaches its overlay window immediately after the elastic exit completes so
+ * zero idle overlay window remains on screen.
+ */
+internal object IosNotificationBannerOverlay {
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var attachedView: IosNotificationBannerView? = null
+    private var attachedWm: WindowManager? = null
+
+    fun show(context: Context, item: LockNotification, iconBmp: Bitmap? = null, forcePreview: Boolean = false): Boolean {
+        val appCtx = context.applicationContext
+        if (!IosNotificationBannerPolicy.canDrawOverlays(appCtx)) return false
+        if (!forcePreview && !isScreenUnlockedAndInteractive(appCtx)) return false
+
+        val run: () -> Unit = {
+            try {
+                val wm = appCtx.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
+                if (wm != null) {
+                    val view = ensureAttached(appCtx, wm)
+                    if (view != null) {
+                        view.applyTopInset(resolveStatusBarTopInset(appCtx, wm))
+                        val icon = iconBmp ?: NotificationHub.loadPackageIcon(
+                            appCtx,
+                            item.packageName,
+                            (IosNotificationBannerPolicy.ICON_SIZE_DP * appCtx.resources.displayMetrics.density).roundToInt()
+                        )
+                        view.show(item, icon)
+                    }
+                }
+            } catch (_: Throwable) {
+                detachImmediate()
+            }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) run() else mainHandler.post(run)
+        return true
+    }
+
+    fun dismissIfShowing(id: String) {
+        val run: () -> Unit = {
+            attachedView?.dismissIfMatches(id, animated = true)
+            Unit
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) run() else mainHandler.post(run)
+    }
+
+    fun hideAll(animated: Boolean = false) {
+        val run: () -> Unit = {
+            val v = attachedView
+            if (v != null) {
+                v.dismiss(animated = animated, clearedByUser = false)
+                if (!animated) detachImmediate()
+            }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) run() else mainHandler.post(run)
+    }
+
+    private fun ensureAttached(appCtx: Context, wm: WindowManager): IosNotificationBannerView? {
+        attachedView?.let { if (it.isAttachedToWindow) return it }
+        detachImmediate()
+        val view = IosNotificationBannerView(
+            context = appCtx,
+            backdrop = null,
+            shell = null,
+            snapshotProvider = null,
+            onOpen = { item ->
+                OClockNotificationListenerService.sendContentIntent(appCtx, item.id, item.packageName)
+            },
+            onDismissed = { item, cleared ->
+                if (cleared && item.isSystem && item.isDismissible) {
+                    OClockNotificationListenerService.cancelById(item.id)
+                }
+            },
+            onFullyHidden = {
+                detachImmediate()
+            }
+        )
+        val lp = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            x = 0
+            y = 0
+            title = "OClockIosNotificationBanner"
+            if (Build.VERSION.SDK_INT >= 30) {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            } else if (Build.VERSION.SDK_INT >= 28) {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
+        return try {
+            wm.addView(view, lp)
+            attachedView = view
+            attachedWm = wm
+            view
+        } catch (_: Throwable) {
+            attachedView = null
+            attachedWm = null
+            null
+        }
+    }
+
+    private fun detachImmediate() {
+        val v = attachedView
+        val wm = attachedWm
+        attachedView = null
+        attachedWm = null
+        if (v != null && wm != null) {
+            try {
+                if (v.isAttachedToWindow) wm.removeViewImmediate(v)
+            } catch (_: Throwable) {
+                try { wm.removeView(v) } catch (_: Throwable) {}
+            }
+        }
+    }
+
+    private fun isScreenUnlockedAndInteractive(context: Context): Boolean {
+        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        if (pm != null && !pm.isInteractive) return false
+        val km = context.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+        if (km != null && km.isKeyguardLocked) return false
+        return true
+    }
+
+    @SuppressLint("DiscouragedApi", "InternalInsetResource")
+    private fun resolveStatusBarTopInset(context: Context, wm: WindowManager): Int {
+        if (Build.VERSION.SDK_INT >= 30) {
+            try {
+                val ins = wm.currentWindowMetrics.windowInsets.getInsetsIgnoringVisibility(
+                    WindowInsets.Type.statusBars() or WindowInsets.Type.displayCutout()
+                )
+                if (ins.top > 0) return ins.top
+            } catch (_: Throwable) {}
+        }
+        val resId = context.resources.getIdentifier("status_bar_height", "dimen", "android")
+        val fallback = (28f * context.resources.displayMetrics.density).roundToInt()
+        return if (resId > 0) context.resources.getDimensionPixelSize(resId).coerceAtLeast(fallback) else fallback
+    }
+}

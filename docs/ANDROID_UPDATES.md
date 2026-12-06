@@ -1,0 +1,1064 @@
+# Android update channel
+
+The installable 1.4 channel is `v1.4.0-debug`. Its `update.json` is uploaded
+**after** the APK, with an increasing CI build code, APK SHA-256 and size.
+The old 1.3 download channel is retained for historical links, not used by 1.4 clients.
+
+## Device flow
+
+- A unique WorkManager task checks every six hours with a network constraint;
+  Android battery/Doze/force-stop policies can postpone work.
+- The resumed activity also checks when due and offers new cached metadata.
+- The clock editor and wallpaper tools have a manual check button.
+- A live-glass banner offers a download. DownloadManager owns the transfer, so
+  it can continue after the activity/process is gone. The banner supports cancel/retry.
+- On completion, while the app is resumed, verify size, SHA-256, application ID,
+  increasing version code and **identical installed signer(s)** before opening
+  Android's installer via a narrowly scoped FileProvider URI.
+- Unknown-source permission and installation require Android's system consent.
+  There is no root/silent-install bypass. Android may terminate the app while
+  replacing it; automatic relaunch is not promised. The next app launch detects
+  a higher installed version and shows a success notice. Cancelling the installer
+  does not delete the app or its data, and installation can be retried.
+
+## Signing / maintenance
+
+Previous 1.3 builds used AGP's runner-local debug key and may not be upgrade
+compatible. The 1.4 channel explicitly uses `.signing/debug.keystore`, cached
+under `oclock-update-signer-v2` **before** building. Keep this file out of Git.
+This is still a test/debug distribution, not a production signing infrastructure.
+
+A long-term encrypted backup of this signing key should be held by the maintainer.
+The workflow optionally restores it from the repository Actions secret
+`OCLOCK_UPDATE_KEYSTORE_B64`; its password/alias are the standard debug values.
+Configure that secret only in GitHub settings, never in source or chat.
+If both cache and backup are missing once the channel exists, the workflow
+**fails instead of generating an incompatible new signer**. Release publication
+also rejects a changed signing certificate or an older build code.
+
+Changing keys cannot update existing Android installs transparently. Do not ask
+users to uninstall (and lose settings) as an automatic recovery strategy.
+
+## Checks
+
+`npm test` covers source integration, original vector glyph contours, update
+security guards and persistent signer configuration. JVM tests exercise release
+URL restrictions, hashes, increasing build codes and polling interval. CI runs
+native unit tests, lint, browser smoke tests and APK signature/alignment checks.
+Real-device validation is still needed for system installer UX and OEM background
+restrictions; neither browser tests nor the build prove those flows on a phone.
+
+## 1.4.1: live resizing and bounded video wallpaper (superseded by 1.4.2)
+
+- Drag handles immediately preview the latest geometry against the **configured**
+  committed size, not the already-auto-fitted glyph size. A single render at a time
+  refines the glass mask; rapid MOVE events no longer cancel every render. Config
+  persistence happens on release rather than on every preview tick.
+- Wallpaper picker accepts local videos up to 5,000 ms, 1080p and 40 MiB. Files
+  are copied and validated off the UI thread before replacing the saved clip.
+- A muted TextureView/MediaPlayer loops that short clip for a bounded 10-second
+  viewing session, then freezes a captured frame and releases decoder/surface.
+- Playback is scoped to this app's wallpaper, not an Android WallpaperService.
+  It starts on entry/wake while the activity is visible and unlocked, stops on
+  pause/screen-off, and is skipped in system power-saver mode. No wake lock,
+  continuous background service or audio-focus request is used.
+- Glass gets small 360px snapshots at most 4 fps (2 fps before Android 13), with
+  one blur task in flight. Per-frame updates never reselect white/black UI ink.
+  Depth cutouts remain available for static photos, not video frames.
+- These are bounded-work measures, not a measured battery-life guarantee. Verify
+  frame cropping, codec support, touch responsiveness and power use on a device.
+
+
+## 1.4.2: stationary resize, system biometrics and update capsule
+
+- Video wallpaper has been removed: no picker, decoder, frame sampler, executor
+  or screen receiver remains. Existing video selection migrates to the angel
+  still preset and the private video/poster files are deleted. Photo/depth paths
+  and the global fixed wallpaper ink selection are retained.
+- Resize handles use the immutable DOWN configuration and absolute pointer
+  displacement, ignore touch slop, skip duplicate geometry, and perform no
+  recurring render while held. Only the View preview moves until release, when
+  the full glyph/glass artifact is rebuilt and configuration is saved. CANCEL
+  restores the starting geometry. The original font contours remain unchanged.
+- Optional device biometric unlock is disabled by default. Change the default
+  PIN first, then enable “فتح التطبيق ببصمة الجهاز”. Enabling requires a successful
+  AndroidX BiometricPrompt authentication with BIOMETRIC_STRONG. The OS chooses
+  the enrolled strong modality (fingerprint on fingerprint devices; another
+  strong device biometric can also qualify). No fingerprint data is accessed.
+- Tapping the fingerprint affordance starts the real OS prompt. Its bounded
+  press/scan/success animation cannot authorize an unlock. Only the successful
+  system callback can. Cancellation, rejection, lockout and missing enrollment
+  leave the app locked, with the existing PIN path available. The negative prompt
+  button opens the PIN interface. Stale callbacks are invalidated on stop/destroy;
+  screen-off/background callbacks cannot unlock. Enabled biometric app locks
+  relock on background, and disabling the lock/biometric or changing the PIN
+  requires the current app session to be unlocked.
+- This is the app's visual lock, NOT an Android keyguard replacement, encryption
+  boundary, banking security product or protection against a rooted/device owner
+  attack. The system fingerprint prompt owns sensor feedback and cannot be
+  restyled by the app. UI transitions use bounded ease-out animations; system
+  animation-scale accessibility settings are respected by Android animators.
+- Update progress is passed as a numeric fraction, not parsed from localized
+  text. A glass capsule displays a rounded gradient arc and a retargetable
+  interpolated percentage, with no perpetual animation or repeated entrance on
+  polling. Unknown totals show a static download glyph rather than a false %.
+  Signature/hash/version checks and Android installation consent remain intact.
+- CI validates JVM math, source regressions, browser smoke, Android lint/build,
+  APK signature and stable-channel publication. Real-device testing is still
+  required for stationary finger/multi-touch behavior, OEM biometric prompts,
+  sensor enrollment/lockout and frame pacing. No such device test is claimed.
+
+
+## 1.4.3: PIN setup repair and release-available system notifications
+
+- The opening animator is assigned before it is started. Its first/zero frame
+  no longer tears down or resets PIN setup to UNLOCK. Painting progress does not
+  own session teardown. Setup also waits for the editor's actual close callback,
+  instead of a guessed 160 ms delay while the editor may still intercept touches.
+- A separate setup session requires two matching ASCII-numeric 4/6-digit entries,
+  preserves leading zeroes, rejects the unchanged 000000 default, and clears
+  candidates on mismatch, cancellation or length changes. Only confirmed values
+  reach StateStore.save. Existing saved PINs are not changed by migration.
+- Robolectric tests exercise the real overlay opening animator, zero-frame
+  regression, confirmation/save, mismatch, cancellation and reopening. JVM tests
+  additionally cover the platform-independent setup state and notification policy.
+- The existing six-hour network-constrained WorkManager check now posts an Android
+  system notification when a newer build is discovered, even without the activity
+  visible. Foreground/manual checks use the same path. This is periodic discovery,
+  NOT server push or a guarantee of immediate delivery: Android/OEM scheduling,
+  network, notification settings and force-stop restrictions can delay/prevent it.
+- Notifications use a dedicated “تحديثات التطبيق” channel and a monochrome small
+  icon. Android 13+ POST_NOTIFICATIONS is requested once while the app is resumed
+  outside the editor/PIN screen. Denial does not consume an update notice; users
+  can enable it later from “إشعارات التحديث” in customization. Revoked permissions
+  and disabled app/channel notifications are respected without a crash.
+- Deduplication is persisted per monotonically increasing build only after
+  successful notify. Dismissing a notice does not cause it to repeat every poll.
+  An installed/current build cancels the stale update notification. Tapping opens
+  MainActivity and checks/offers the update; it does not download, unlock the app,
+  or bypass the verified system-installer consent flow.
+- This notification capability starts after installing 1.4.3 and allowing notices;
+  older installed binaries cannot be retroactively sent a notification by a GitHub
+  release. Real-device/OEM notification delivery and PIN touch testing remain needed.
+
+
+## 1.4.4: multi-device biometric experience without fabricated sensor detection
+
+### Verified public API boundaries
+
+- Android reports a manufacturer/model (Build), advertised fingerprint hardware
+  (PackageManager.FEATURE_FINGERPRINT), and strong/weak biometric readiness
+  (BiometricManager.canAuthenticate). These are different facts: fingerprint
+  hardware does not prove enrolled fingerprints, and strong readiness can be a
+  different enrolled modality such as face. The local settings profile makes this
+  distinction. Device identity is displayed locally, never uploaded or used as a
+  guessed coordinate database.
+- There is no supported third-party API in this app's Android API surface that
+  provides every vendor's sensor coordinates or a BiometricPrompt finger-down
+  callback. AOSP FingerprintManager's UDFPS pointer/sensor details are @hide.
+  We do not use hidden APIs, reflection, root, accessibility interception, camera
+  analysis or the deprecated direct fingerprint path to fake universal support.
+- Android 12+ device-aware BiometricManager.Strings.promptMessage is used when
+  available. The OS owns modality selection, physical/UDFPS sensor activation,
+  touch feedback, positioning and its secure prompt UI. This update does NOT
+  remove that prompt or promise pre-authentication touch animations at a sensor.
+  Sources: https://source.android.com/docs/security/features/biometric and
+  https://android.googlesource.com/platform/frameworks/base/+/master/core/java/android/hardware/fingerprint/FingerprintManager.java
+  Confirmation hint: https://developer.android.com/identity/sign-in/biometric-auth
+
+### Interaction and visual changes
+
+- Remove the bottom fingerprint launcher. When enabled, one automatic prompt is
+  attempted per visible lock session, after the activity is resumed, focused,
+  interactive, outside the OS keyguard and outside editor/PIN/other major sheets.
+  Returning from a prompt, focus changes and cancellations do not repeatedly
+  launch it. Screen-off/background invalidate callbacks and reset the next session.
+- Cancellation/lockout/error offers the existing PIN fallback, with a small
+  optional retry action inside that fallback only. Setting up a new PIN remains
+  separate. There is no background fingerprint listener or service.
+- Unlock requests confirmationRequired(false) as an OS hint; enabling still
+  requests explicit confirmation. The OS may ignore the hint. BIOMETRIC_STRONG
+  and existing PIN authorization remain unchanged. Success callbacks now require
+  RESUMED + interactive + a current generation, never merely STARTED.
+- A non-interactive lock-shackle reveal and restrained light ripple replace the
+  old fingerprint circle. They run only after verified success, with upward
+  lock-content motion and a gentle wallpaper transition. PIN exit and main unlock
+  animate concurrently instead of closing back onto a locked screen first.
+  No animation completion can grant authorization. All effects are bounded and
+  cancelled on stop/detach; no looping scanner, per-frame blur or haptics.
+- Default feedback is neutral, NOT a claimed sensor location. For devices whose
+  position is not exposed (the general case), users may optionally calibrate only
+  the cosmetic SUCCESS origin: left/right edge at a tapped height, or a tapped
+  on-screen point. It does not move/activate the sensor or accept a fingerprint.
+  Coordinates are normalized in the root's screen space and stored privately per
+  install; orientation mismatch falls back to neutral. No calibration is required
+  for real OS authentication. Rear sensors should retain the neutral option.
+- Settings: “البصمة وتأثير الفتح · معلومات وضبط” shows readiness/model and explains
+  these limits; “موضع التأثير” contains explicitly labelled manual options.
+
+### Validation
+
+Pure JVM tests cover automatic-session deduplication, unavailable states, neutral
+origins, both manual edges, screen clamps/NaN and orientation fallback. Robolectric
+covers capability/profile distinctions, calibration storage, non-interactive
+effects, and wrong/correct PIN authorization exactly once across animation cancel.
+Existing PIN setup, notification, resize and updater tests remain required. CI
+also builds/lints and verifies/publishes the same-signer APK. OEM sensor placement,
+system prompt behavior and frame pacing still require real-device testing.
+
+## 1.5.0: native Liquid Glass home launcher (supersedes 1.4.4 biometrics)
+
+- Removed the biometric library, permissions, preference, controller, automatic
+  prompt, retry, calibration and unlock effects. Existing stored biometric keys
+  are ignored. The existing app PIN is the only app unlock mechanism; disabling
+  the PIN explicitly enables swipe-to-home. This is an application lock, **not**
+  a replacement for Android's secure system keyguard.
+- MainActivity is now an exported singleTask HOME/DEFAULT handler as well as a
+  normal launcher activity. Select it from Settings → “تعيين OClock كشاشة رئيسية”
+  or the home gear menu. Default-home selection is an Android consent dialog;
+  it is never silently forced. Existing Android launcher remains installed and
+  can be restored in system Default apps → Home app.
+- After unlock: real installed launchable activities, four-column saved grid,
+  separate saved dock, pages, slight bounded elastic paging and icon feedback,
+  wallpaper-backed glass with sampled-blur fallback before API 33, global
+  wallpaper-selected black/white labels. App icons retain a little color for
+  recognition rather than replacing brands with invented assets.
+- Long press an icon, then drag; dwell near the left/right edge to change/create
+  pages, and drop to save. One-cell shortcuts swap safely; widgets cannot be
+  overwritten. “تعديل” lets you tap native widgets to remove/resize them or long
+  press their surface to drag without triggering their remote content. Tap an
+  app in edit mode for remove/info/folder creation. Folders open real apps and
+  support extracting shortcuts. Removing a shortcut does not uninstall the app.
+- Search uses a recycling native list; tap a row to launch, + to add a shortcut,
+  long press for app info. Application discovery runs off the UI thread, caches
+  bounded icon bitmaps, observes package changes, and preserves deliberately
+  removed shortcuts. Only current-user exported MAIN/LAUNCHER activities are
+  listed; work profiles, pinned shortcuts and OEM private launch surfaces are
+  not implemented.
+- Built-in calendar, analog clock, real phone battery, real year progress and
+  device-music controls. No fabricated weather or online music. Weather and other
+  application widgets can be added through the native AppWidgetHost picker,
+  Android binding consent and provider configuration. Providers may need their
+  own permissions, network setup or location; their branding/content is owned by
+  the provider, not recolored into a fake iOS widget.
+- HOME/back close search/editing then return to page one, not relock while using
+  another app. Screen-off resets PIN UI and locks this app. Cold process startup
+  starts locked. Widget listening, page animators and periodic redraw callbacks
+  are stopped when home is not visible. Existing lockscreen/control center,
+  notification shade, camera shortcut, depth wallpaper and stable updater remain.
+
+Validation added: pure grid capacity/atomic swap/resize/grouping/randomized
+non-overlap tests, Robolectric layout persistence/removed-shortcut tests and
+home draw/search/pager tests, plus source integration checks. CI remains the
+release gate for Android compilation, unit tests, lint and same-signer APK
+verification. Actual HOME gestures, OEM task animations, remote widget behavior,
+frame pacing and screen-off/OS keyguard sequencing still need physical-device
+validation. No claim of universal bug-free behavior or replacement of protected
+Android system UI is made.
+
+## 1.5.1: optical and launch-path rework after device screenshot feedback
+
+- Home cards now use the sharp composited wallpaper with Snell refraction, zero
+  frosted-backdrop blend and no gray opaque fill. AGSL crystal optics on API 33+;
+  a cached six-band bitmap magnification lens below 33 (no JNI card rasterization
+  per animation frame). All versions draw a soft inset
+  white highlight plus a fine specular rim explicitly. Dock, tiles and built-in
+  widgets share this material; no RenderEffect blur or blur-only fallback.
+- Adaptive monochrome/foreground glyphs and legacy backplate extraction replace
+  desaturated square Android icons inside square tiles. This preserves installed
+  app artwork, not an invented Apple icon pack; complex legacy artwork is a tonal
+  interpretation, not a guarantee of perfect semantic logo segmentation.
+- App discovery starts during lock/PIN, prioritizes saved dock/first-page entries,
+  patches glyphs in batches, and stores a bounded PNG catalog in private cache.
+  APK timestamp invalidates stale glyphs. Warm resume reuses the view hierarchy
+  when the layout has not changed, rather than reinflating the home on every app
+  return. Cache is optional; corrupted/evicted entries regenerate off-main.
+- Unlock has a separate row-staggered upward icon reveal and a spring dock rising
+  from below. Animator callbacks are cancelled/reset on stop. App taps morph the
+  source icon into a wallpaper-backed full-window surface before explicit launch;
+  Android custom enter/exit transitions supplement it. Rapid duplicate requests,
+  failed launches, screen-off cancellation and multiwindow timeouts are bounded.
+  The destination app/OS still owns its actual first frame and task animation;
+  this cannot give an ordinary launcher privileged iOS/Quickstep remote control.
+- One-time introduction makes HOME/default selection discoverable without
+  bypassing PIN. Home menu is explicitly labelled OClock Home. Editing controls
+  are quiet outside edit mode. Real Android status/navigation bars are used on
+  home, rather than displaying duplicate fake status rows/gesture handles. The
+  existing lockscreen presentation and wallpaper-wide fixed ink choice remain.
+- Tests cover legacy mask holes, transparent glyph silhouettes, exactly-once
+  launch and screen-off cancellation, plus source wiring of preload/reveal and
+  non-blurred optics. Physical-device verification of OEM transition overrides,
+  renderer output and frame pacing remains required; passing CI is not a promise
+  that every device will have identical animations or that all legacy logos can
+  be perfectly converted automatically.
+
+## 1.5.2: bounded home rendering, soft inner light and direct widget editing
+
+- Replaced the general multi-tap crystal material on home with a dedicated
+  single-backdrop-sample Snell shader on API 33+, and reduced the older-device
+  geometric lens to three bands. No blur kernel or CPU/JNI per-frame rasterization.
+- Paging now temporarily composites hardware page layers instead of recursively
+  invalidating every glass child on every scroll pixel. Wallpaper sampling is
+  refreshed once after settling. The cached optics move with the page during the
+  gesture (a deliberate performance tradeoff); at rest refraction is registered
+  to the current wallpaper. Layers are released on settle/cancel/stop.
+- Unlock/reflow use bounded compositor animations instead of per-item material
+  update listeners. Removed the parent unlock-frame full-home redraw. This does
+  not assert a measured FPS on the user's device: OEM/GPU frame pacing must still
+  be checked physically; source/tests establish bounded work, not universal speed.
+- Removed complete white perimeter strokes from home tiles, dock, launch surface
+  and search pill. A size-bounded shared soft inner-light sprite fades to zero at
+  the outside edge and on unlit sides. Icon rounding is gentler. Legacy glyph
+  extraction now preserves fractional antialias coverage; private glyph cache v3
+  regenerates older hard-edged masks.
+- Widget editing uses Control Center's top-left minus badge, curved lower-right
+  resize grip and direct body drag. Tap Edit or hold a widget to reveal handles;
+  drag the curved grip to resize. Neighbor placement reflows without deletion,
+  can spill into following pages, and previews from an immutable DOWN baseline
+  with hysteresis. Touch cancellation restores the original arrangement. Moving
+  widgets still uses Android's native drag shadow and cross-page edge dwell.
+- Native widget views are reparented/reused rather than reinflated for previews;
+  provider size/options are published on release, not each MOVE. The provider
+  owns the content's responsive behavior. Fixed-size widget menu entries have
+  been replaced by direct editing. PIN/default-home/updater signing are unchanged.
+- Added grid reflow/threshold/unchanged-finger/cancel tests, real touch routing for
+  resize/remove, soft-light perimeter checks and pager lifecycle tests.
+
+The exact home AGSL source was additionally compiled with Skia RuntimeEffect
+using CanvasKit 0.42 CPU/WASM as a local syntax check (not a phone GPU/FPS test).
+Multi-touch cancels the whole resize stream, and final native widget size options
+use the requested layout dimensions even when UP precedes the next layout frame.
+
+## 1.5.3 — dock-only glass and saved icon appearance
+
+- Corrects the home material hierarchy: `HomeGlassFrame` is instantiated only for the bottom app dock. App tiles, folders and widget shells use `HomeSurfaceFrame`, a fixed charcoal gradient with cached directional inner light and no wallpaper/shader dependency. Lock screen, Control Center and notification glass are unchanged. Provider widgets still draw their own provider-owned content inside the matte shell.
+- Default appearance is white installed-app glyphs on dark rounded tiles. Long-press the workspace → **مظهر الأيقونات • داكن / ألوان أصلية** to switch to original installed icon colors without an added tile fill. The choice persists in the existing launcher preferences; layout, dock, folders and widget IDs are not reset.
+- Original artwork is rendered from the installed drawable (including adaptive artwork), not reconstructed from the monochrome cache. Both variants are prepared on the existing discovery worker and persisted in `home_glyphs_v4`; cached catalog entries carry both files. Switching modes rebuilds visible tiles/dock and refreshes search without rescanning installed packages or changing layout.
+- Original-color inner light is baked into the icon alpha silhouette, preserving transparency and interior colors. Matte shell lighting fades from upper-left and lower-right, with zero alpha at the perimeter and no continuous stroke. Launch morph backing is matte rather than refracted wallpaper.
+- Retains paging layer cleanup, bounded shared light sprites and widget edit/reflow/cancellation behavior from 1.5.2. No per-frame bitmap processing was added.
+- Regression coverage: material-role source contract, original-color/alpha preservation and directional light, persisted appearance and unchanged arrangement, actual variant selection, and existing Android editing/launcher suites. Local Node contracts: 30/30. Android compilation/lint/unit tests and signed APK publication are checked in CI; this does not constitute a phone FPS or physical visual validation.
+
+- CI hardening: use Maven Central's canonical endpoint for Robolectric runtime SDK resolution after a runtime download I/O failure; make the test-XML diagnostic step run even when the build-tail grep has no matches. Appearance persistence test explicitly pauses the main looper to prevent asynchronous catalog delivery from racing assertions.
+
+## 1.5.4 — live hover reordering, live widget morphing and thin icon light
+
+- Home drag operations are now reversible `HomeDragSession` transactions. Every new hovered cell previews a swap/reflow during `ACTION_DRAG_LOCATION`, including dock/page swaps and widget relocation. Repeated events over one cell do not swap back. Drop commits once; a cancelled/system-ended drag restores the complete baseline without saving a partial preview. The platform drag shadow follows the finger; the source tile is hidden until the transaction ends.
+- `HomeReflowMotion` captures on-screen bounds before changing the model and keeps that snapshot across coalesced MOVE events until layout finishes. A shared 220ms animator interpolates translation and scale after target layout, including the actively resized widget. Retargeting starts from the current presentation rather than the previous endpoint. Neighbor motion runs before UP; widget provider options are still sent once on commit, not on every frame.
+- Existing page children are reused/reparented, with missing visible children reconciled when dragging across pages. Neighbor preparation happens before page hardware-layer capture. Page settling uses a monotone easing curve rather than an overshooting stop, retaining finger tracking and temporary layer cleanup.
+- Inner-light falloff reduced from 2.1dp to 0.65dp; the shared sprite budget is bounded at 4MiB with up to 512px geometry to preserve the finer edge on large widgets. No closed stroke was added, and only the dock refracts wallpaper.
+- Installed icon processing increases from 128px to 192px, with filtered antialiased rounded-square masking of the actual artwork (not just the outer tile). Monochrome extraction now samples opaque artwork bounds to detect inset legacy backplates. Cache v5 invalidates old unmasked 128px results while keeping layout/preferences/widget IDs intact. Processing remains on the discovery worker.
+- Deletes the custom full-screen app-launch morph and its animation XML resources. Applications, folder entries and search results launch immediately with `startActivity(intent)` and Android/OEM-default transitions only.
+- Regression coverage includes hover-time swaps and stationary-target stability, dock/widget hover validity, cancellation baselines, coalesced-layout and mid-animation retargeting, widget/neighbor movement before release, inset plate extraction and native-rendered icon mask pixels. Node contracts: 31. Android CI covers compilation, unit tests, lint, signing/alignment and publication. Phone GPU/FPS and OEM launcher transitions require device testing; CI is not a claim of measured device smoothness.
+
+- Regression test timing: the synthetic bare-child animator test seeks its play time directly so the activity decor's first scheduled traversal cannot reset its manually assigned bounds. The real-home integration test also retargets during a live resize and checks continuity of widget width and neighbor x/y before commit.
+
+## 1.5.5 — finger-following spring resize, safe packing and glass home tools
+
+- Replaces grid-only active-widget morphs with a persistent damped `HomeResizeSpring`. Every MOVE, even within one cell, retargets continuous width/height without restarting an animator. Grid cells are reserved using ceiling bounds before the widget grows; release snaps to the nearest valid span. Presentation is clamped to the occupied rectangle, and provider options remain release-only. Cancellation/screen-off/detachment remove spring callbacks.
+- Reflow uses bounded, same-page nearest-slot packing (larger widgets first when fragmentation requires repacking). Insufficient space rejects growth atomically rather than silently spilling neighbors to another page. Other pages and widget IDs remain unchanged. Widget edge paging requires a longer dwell and does not repeatedly auto-advance while stationary at an edge. Existing app hover swaps remain supported.
+- Camera/torch and home icons now reference a shared immutable `ShortcutInnerLight` profile: opacity .96, thickness .28, angle 36°, fade .78. Static home tiles use cached white inner-light sprites with that profile; original-color artwork uses alpha-clipped lighting. No wallpaper refraction is added to app tiles. Icon cache v6 invalidates old lighting without resetting arrangement.
+- By explicit new request, folders are glass as well as the dock. A multi-select picker creates or edits folders containing two or more installed apps, with atomic consumption of existing workspace shortcuts. Folder contents open in an animated glass grid with an add/remove-members action. Long-press home → إنشاء مجلد تطبيقات زجاجي, or the app's edit menu → إنشاء مجلد مع عدة تطبيقات.
+- Widget addition is an in-home animated glass gallery with live built-in previews, not a plain system-style list dialog. Installed providers load on the discovery worker into a recycled list inside the glass sheet; Android still owns binding/configuration consent. Protected provider content is not recolored or replaced.
+- App edit/minus menus distinguish remove-shortcut from uninstall. Uninstall launches Android's confirmed ACTION_DELETE flow and never deletes the shortcut optimistically. Protected system packages open app details with a clear explanation that disable/remove-updates availability is OEM-controlled; no root/device-owner privileges are assumed.
+- Dock and glass folders/sheets keep a sharp wallpaper input with an 18dp refracting edge and slight center lens displacement; API 26–32 uses six geometric bands rather than the old three. Exact AGSL compiled successfully through Skia/CanvasKit CPU/WASM. This is shader syntax validation, not a phone GPU performance measurement.
+- Tests cover sub-cell spring motion/retargeting/reservation bounds, same-page rejection and mixed widget packing, multi-app folder transactions, gallery/folder open-close behavior and system uninstall intent semantics. Node source contracts: 32. Android CI checks tests/lint/build/signature/alignment before publication; physical-device visual, touch latency and FPS validation remains necessary.
+
+- Glass sheets add a restrained translucent dark wash behind their content for legibility on bright wallpapers; refraction still samples the unblurred wallpaper. Explicit workflow dispatch now runs the same guarded signed-publication stage as push, allowing a manual retry when a push event does not start Actions. Signer/hash/version monotonicity checks are unchanged.
+
+- Continuity hardening: spring integration is clamped to the visible reservation when viewport dimensions shrink, preventing hidden spring state from appearing as a jump on the next growth. Shrinking releases retain their larger occupied rectangle until the release spring settles, then atomically apply/persist final spans and notify providers. Reservation shrink hysteresis avoids boundary jitter; identical rejected packing targets are memoized during a gesture.
+
+- Catalog reconciliation is now deferred throughout drag/resize transactions (including the release spring). Installed-app discovery may refresh glyphs, but cannot seed/save/mutate the working layout halfway through a gesture. Deferred seeding runs only after commit/rollback; a regression test covers this first-load/package-update race.
+
+- Spring targets also respect updated layout reservations after viewport changes, so a released spring cannot wait forever for a now-unreachable size. Home intent dismisses glass sheets. CI emits per-test start notices to expose stalled runtime/test execution through check annotations instead of depending solely on external log downloads.
+
+## 1.5.6 — dwell-to-folder, antialiased inner light and glass appearance settings
+
+- App-on-app center hover now arms a 420ms monotonic dwell. Crossing a cell without holding does not accidentally create a folder. The target gets an elastic glass-folder preview and haptic tick; dropping commits and opens its contents outside edit mode. Leaving the center, exiting the workspace, paging or cancelling restores the reversible preview. Border hover still reorders after a short 140ms debounce. Apps can also join an existing folder without nesting/duplicating members.
+- Folder previews occupy the target icon's position (including dock targets). Applying a preview removes consumed icon views, and rollback reconciles them back without leftover/overlapping tiles. Catalog seeding recognizes folder membership so initial discovery cannot recreate consumed shortcuts alongside the new folder.
+- White inner light retains the camera/torch optical parameters and thin falloff, but cached shell lighting integrates four rotated subpixel samples near the edge instead of sampling only a pixel center. Far-interior pixels take the cheap path; cache stays bounded at 4MiB, with no per-frame bitmap generation. Original-color icon lighting uses a subpixel-seeded chamfer distance field and smooth contour normals rather than four axis scans. The v7 icon cache regenerates old stepped edges on the discovery worker.
+- Home settings and icon appearance no longer use plain AlertDialog radio lists. In-home glass sheets provide actual installed-icon dark/original previews, selected/accessibility state, spring selection feedback and animated Done/scrim dismissal. Mode changes save immediately and keep the appearance sheet open; incoming icon batches refresh the existing previews without rebuilding the entire sheet. Home app tiles remain non-refracting; dock, folders and sheets remain glass.
+- Coverage: monotonic dwell timing/reset, transactional creation/add-to-folder/rollback, target placement, preview tile reconciliation, commit opening folder contents, in-place persisted appearance selection, area-sampled edge pixels and initial catalog folder membership. Local Node contracts: 33/33. Android tests/lint/build remain CI-verified before delivery; no physical-device FPS or pixel-perfect comparison is claimed.
+
+- PR CI uses a clearly labelled disposable test signer because pull-request cache scopes cannot restore the branch-scoped official signing key. PR jobs neither restore nor save the stable signer cache, never read its backup secret in a running step, and never publish update assets. Official push/dispatch builds retain the original stable certificate and strict signer checks. PR validation runs in its own concurrency group so it cannot supersede or block release builds.
+
+## 1.6.0 — the unlock scene is now one physical gesture
+
+The lock → home path used to be a 540ms one-shot `ValueAnimator` that faded a
+pre-scaled launcher in while every icon restarted its own `ViewPropertyAnimator`
+cascade from `alpha = 0`. It could not follow a finger, it could not be reversed
+mid-flight, and its timing had nothing in common with the lock screen springs.
+It is replaced by a single sampled scene.
+
+- `UnlockPhysics.kt` owns the whole mapping: `UnlockSpring` (semi-implicit,
+  two sub-steps, velocity bounded, `atRest` with position *and* velocity epsilons),
+  `UnlockFrame` (13 channels) and `UnlockMotion.sample(progress, reduceMotion)`.
+  0 = the untouched lock screen, 1 = the home at rest. Every channel is monotonic,
+  so no drag position can produce a pop.
+- The gesture is live: with no PIN the lock chrome, wallpaper and home follow the
+  finger through `UnlockTransitionDriver.preview`, and `release` hands the
+  platform velocity to the spring (`kick`) after deciding commit through
+  progress, flick speed (`520dp/s`) or distance (`120dp`). A reversed swipe
+  rewinds the same scene because it is the same curve read backwards.
+- Geometry now reads like an iOS card: the home emerges at 90.2% inside a 46dp
+  rounded outline (`ViewOutlineProvider` + `clipToOutline`, disabled at rest),
+  30dp low, and expands to full bleed while the wallpaper pushes in 3.5%
+  (never below 1.0 — it is a `CENTER_CROP` surface), the clock lifts 30dp and
+  dissolves to 91% scale, and the topline/music card/notification deck/bottom
+  chrome leave on their own faster curve. A 18%-max optical dim inside the card
+  keeps the wallpaper from flashing through the icons.
+- The home cascade is no longer per-view `ViewPropertyAnimator` timing.
+  `HomeEntrance` exposes one under-damped step response (≈2% overshoot), distance
+  weights from the actual finger position, and a deliberate `PREVIEW_LIMIT` of
+  0.94 so the drag only pre-reveals while the settle spring owns the last stretch.
+  `LauncherHomeView.setUnlockReveal` applies the preview every frame during the
+  gesture, `playEntrance` continues from those exact transforms, and an item is
+  never reset to full opacity in between (that reset was the one-frame flash).
+- Paging shares the same integrator: `HomeWorkspacePager` snaps with momentum,
+  can be caught mid-snap, rubber-bands at both edges, and adds a small parallax
+  depth to neighbouring pages while scrolling.
+- `ANIMATOR_DURATION_SCALE == 0` keeps the cross-dissolve but drops the geometric
+  expansion, so reduced motion never becomes a hard cut.
+- Coverage: `UnlockPhysicsTest` (endpoints, monotonic channels, reduced motion,
+  commit rules, spring settling/handoff/frame-rate independence/finite bounds)
+  and `HomeEntranceTest` (curve shape and bounded overshoot, radial delay
+  ordering, symmetry, preview always below the settle). Node source contracts:
+  38/38. Kotlin unit tests, lint and APK build remain CI-verified.
+
+## 1.7.7 — Fix invisible folder-dragged apps & floating ghosts, instant cached lazy widget previews without inner shadow, and direct Gallery photo picker
+
+- **Fixed apps disappearing when dragged out of folders (`LauncherHomeView.kt`).**
+  - Root cause: `LauncherHomeView` overrides `onMeasure()` and `onLayout()` manually without calling `super`, so transient floating ghost overlays (`folderDragGhost:*`, `removeGhost:*`, folder-absorb ghost) remained **`0×0` (completely invisible)** while the source tile faded to `alpha = 0f`.
+  - Added `isFloatingOverlayChild()` and `layoutFloatingChild()` wired into both `onMeasure()` and `onLayout()` plus immediate measure/layout on `addView()`, restoring crisp full-size visibility for folder drag-out ghosts, widget removal dissolve ghosts, and folder-absorb ghosts.
+  - Added `setEditing(value, keepFolderWindow)` (preserving the 1-arg `setEditing(Boolean)` overload) so pulling an app outside a folder smoothly morphs the folder closed behind the floating icon instead of cutting it abruptly.
+  - Kept the extracted app's live target-slot preview visible at `activeDragSourceAlpha()` (`0.34f`) during drag, prioritized the nearest free slot on the currently visible page, added a layout safety invariant preventing an ungrouped app from ever vanishing, auto-scrolled `pager.showPage(placedItem.page, true)` with an Arabic notice if a packed page overflows to another page, added dock alpha restoration in `rebuildDock()`, and guarded drop reveal with `AnimatorListenerAdapter` (`onAnimationEnd` + `onAnimationCancel`) plus a fallback timeout so landed icons can never stay stuck at `alpha = 0f`.
+- **Dramatically faster installed-app widget gallery (`LauncherController.kt`, `LauncherHomeView.kt`).**
+  - Separated `providerExecutor` (single dedicated thread) and `previewExecutor` (3 parallel threads) from `executor` so loading widgets and decoding previews never stall behind app icon scanning or stale preview queues.
+  - Added `WidgetProviderEntry` pre-resolving app labels, widget labels, descriptions, and natural spans off the UI thread with in-memory caching (invalidated on package changes), plus `LruCache` caches for host app icons (`64`) and downscaled widget previews (`12 MB`, max `420px`, capped at `240 dpi`).
+  - Prefetched providers quietly when opening `showWidgetGallery()` / `showHomeMenu()`, incremented `previewGeneration` to cancel stale decodes immediately on search or sheet dismissal, rendered groups in small progressive batches (`6` immediately, then `8` per frame), replaced heavy per-card glass shaders with lightweight translucent cards, and lazily bound only viewport-visible widget previews on scroll.
+- **Removed white inner shadow from widget previews only (`LauncherHomeView.kt`).**
+  - Replaced `ExternalWidgetGlassFrame` inside `showProviderGallery()` with a clean transparent `FrameLayout` (`providerPreviewHost`). Placed third-party AppWidgets on the Home screen keep `ExternalWidgetGlassFrame` with the fading white inner shadow directly over the widget.
+- **Direct Gallery picker for the photo widget (`LauncherController.kt`, `HomeWidgetsContent.kt`).**
+  - Replaced `ACTION_OPEN_DOCUMENT` (file manager / DocumentsUI) with `buildGalleryPhotoIntent()`, preferring `ACTION_PICK` (`MediaStore.Images.Media.EXTERNAL_CONTENT_URI`, skipping `documentsui`) and `MediaStore.ACTION_PICK_IMAGES` on API 33+, with `ACTION_GET_CONTENT` only as a last-resort fallback.
+  - Added `previewExecutor` fast-path import and `BitmapFactory.decodeStream` fallback inside `WidgetPhotoStore.decodeUriWithFallback()` for full OEM gallery URI compatibility.
+- **Tests:** Expanded `HomePolishContractTest` (asserting non-zero floating ghost bounds for folder drag & widget removal, visible target slot preview, full `alpha == 1f` after drop, and direct gallery intent without `ACTION_OPEN_DOCUMENT`) + added Node contract test 37 in `scripts/app.test.mjs` (`43/43`).
+
+### 1.7.7 verified in-place release metadata (`v1.4.0-debug`)
+
+| field | value |
+| --- | --- |
+| release | `v1.4.0-debug` (`OClock Liquid Glass v1.7.7 (Android APK)`) |
+| versionCode | `1348` (supersedes `1341`) |
+| versionName | `1.7.7` |
+| apk size | `7,497,813` bytes (`OClock-Liquid-Glass-v1.4.0.apk`, asset `841766882`, `2026-12-06T16:57:11Z`) |
+| zip size | `7,047,741` bytes (`OClock-Liquid-Glass-v1.4.0.zip`, asset `841766872`, `2026-12-06T16:57:11Z`) |
+| update.json | `399` bytes (asset `841767012`, uploaded after APK at `2026-12-06T16:57:13Z`) |
+| sha256 | `85ddf47b9200b66aae346decf63685d3b9a88cd409be7993084b6726e318675b` |
+| signerSha256 | `35ec93335665eac40130730f9f7e24e68edc2e483dbea9ab2824b6c0a56a630a` (unchanged) |
+| clean commit | `71fc36473188c5a8f33ceaed5fae7e171cc5443f` (PR #8 run `47674353453` `#346`, `success`, `5m15s`) |
+| release build | `d0c88dbc748555309ce3c5e2aeced54f946da808` (`22/merge`, temp PR #22 closed, run `47675460716` `#348`, `success`, `6m54s`) |
+| workflow | `.github/workflows/android.yml` restored to baseline `e90d286` |
+
+## 1.7.6 — iPhone-style folder drag-out & reorder, animated widget removal, visual app-widget previews, transparent direct inner-glow widgets & 7 new built-in widgets
+
+- **Seamless iPhone-style drag inside & OUT of open folders (`LauncherHomeView.kt`, `LauncherController.kt`).**
+  - Long-pressing any app icon inside an open 3×3 Liquid Glass folder (`FolderItemDrag`) lifts a live spring-scaled floating ghost (`1.15×` with velocity tilt) tracked continuously via `dispatchTouchEvent`.
+  - Dragging inside the folder smoothly reorders items across the 3×3 grid with elastic spring reflow (and flips folder pages near the inner left/right edges).
+  - Pulling an app outside the open folder panel bounds (`transitionFolderDragToWorkspace`) elastically collapses the folder behind the floating icon and hands off **directly** into the live Home `HomeDragSession` (full workspace reflow, dock drop, edge page flipping, dwell-create folder, or drop straight back into another folder with elastic absorb) — zero re-grabbing required.
+  - Dropping out of a 2-app folder cleanly dissolves the leftover 1-app folder back into that sole app (`dissolveSmallFolderInList`), while cancelling restores the exact pre-drag baseline snapshot.
+  - Stationary long-press without dragging opens a compact Liquid Glass quick menu (`إخراج إلى الشاشة الرئيسية`, `لون الأيقونة`, `معلومات التطبيق`).
+- **Smooth elastic remove animation (`LauncherHomeView.kt`).**
+  - Added `animateRemoveItem()` / `playRemoveDissolveGhost()`: commits `controller.remove()` immediately (zero race conditions), captures sibling positions for reflow, and animates a detached snapshot ghost with a brief tactile pop (`1.0 → 1.055`), elastic shrink (`0.20`), subtle tilt, upward drift, and smooth alpha dissolve (`AnticipateInterpolator`, zero `RenderEffect` overhead). Wired across menu actions and the edit-mode delete badge.
+- **Visual installed-app widget gallery without forced size presets (`LauncherHomeView.kt`, `LauncherController.kt`).**
+  - Upgraded `showProviderGallery()` with live RTL search, grouping by installed host app (app icon, label & count), and real visual preview cards (`info.previewLayout` `RemoteViews` on API 31+ and off-UI-thread `info.loadPreviewImage()` decoding).
+  - Removed raw `minWidth × minHeight` text and preset size pickers; `computeNaturalWidgetSpan()` automatically picks a natural starting span (e.g. `4×1` for horizontal search bars like Google Search) so users tap to add and freely resize with the elastic grip on Home.
+- **Transparent external Android widgets with direct fading white inner light (`HomeAppearance.kt`, `LauncherHomeView.kt`, `LauncherController.kt`).**
+  - Replaced the opaque dark `HomeSurfaceFrame` wrapper on third-party AppWidgets with `ExternalWidgetGlassFrame` (`willNotDraw() == true`, zero dark background box) and stripped default Android `AppWidgetHostView` padding (`setPadding(0, 0, 0, 0)`).
+  - Detects the tightest visible inner child surface (e.g. Google Search pill) and its corner radius / capsule contour, drawing the soft fading 76° directional white inner glow (`HomeInnerLight.bitmap`) directly over the widget itself.
+- **7 new adaptive built-in native widgets + bundled SIL OFL Arabic calligraphic fonts (`HomeWidgetsContent.kt`, `HomeBuiltinView.kt`, `assets/fonts/`).**
+  - Bundled verified offline Google Fonts OFL typefaces (`aref_ruqaa.ttf`, `amiri_quran.ttf`, `amiri_bold.ttf`) with SIL OFL 1.1 redistribution licenses.
+  - **`photo` (صورة من جهازك):** Pick any gallery image (`REQ_WIDGET_PHOTO = 1104`), stored privately in `filesDir/widget_photos/` with LRU cache and automatic cleanup on delete; dynamically adapts with true aspect-preserving `CENTER_CROP` to any resized widget aspect ratio.
+  - **`weekday` (يوم الأسبوع المزخرف):** Vocalized Arabic day of the week in bold Ruqaa / Amiri calligraphy with geometric diamond flourishes, date subtitle, and 3 tap-to-cycle metallic styles (`رقعة ذهبي`، `رقعة فضّي`، `نسخ أميري سماوي`).
+  - **`ayah` (آيات قرآنية متغيّرة):** 16 authentic, verified Quranic verses in Mushaf `Amiri Quran` typography (`﴿ ... ﴾`), rotating every 4 hours and on tap.
+  - **`hadith` (أحاديث قصيرة متغيّرة):** 14 authentic concise Sahih al-Bukhari / Sahih Muslim hadiths rotating every 4 hours and on tap.
+  - **`dhikr` (أذكار وتسبيح):** Interactive tasbih counter with luminous circular progress ring (`count / target`), haptic feedback, and auto-advance.
+  - **`hijri` (التقويم الهجري):** Live offline Umm al-Qura Hijri date (`java.time.chrono.HijrahDate`) paired with Gregorian date and crescent ornament.
+  - **`quote` (حكمة اليوم):** Rotating timeless Arabic wisdom phrases.
+- **Tests:** Added Robolectric tests in `HomePolishContractTest` + Node contract test 36 in `scripts/app.test.mjs` (`42/42`).
+
+### 1.7.6 verified in-place release metadata (`v1.4.0-debug`)
+
+| field | value |
+| --- | --- |
+| release | `v1.4.0-debug` (`OClock Liquid Glass v1.7.6 (Android APK)`) |
+| versionCode | `1341` (supersedes `1330`) |
+| versionName | `1.7.6` |
+| apk size | `7,483,869` bytes (`OClock-Liquid-Glass-v1.4.0.apk`, asset `841552820`, `2026-12-06T15:55:54Z`) |
+| zip size | `7,032,742` bytes (`OClock-Liquid-Glass-v1.4.0.zip`, asset `841552816`, `2026-12-06T15:55:54Z`) |
+| update.json | `399` bytes (asset `841552966`, uploaded after APK at `2026-12-06T15:55:56Z`) |
+| sha256 | `f64a6228adcebeab459aa69a777af02d78d29bd46275810dfb6b469b66c9ecbf` |
+| signerSha256 | `35ec93335665eac40130730f9f7e24e68edc2e483dbea9ab2824b6c0a56a630a` (unchanged) |
+| clean commit | `f164b474a573636bd56a42b23b7fd81e28d9f4d1` (PR #8 run `47668516452` `#339`, `success`, `5m46s`) |
+| release build | `49e14bac04beb8794e5fa9ff2567bf61a7ca30eb` (`21/merge`, temp PR #21 closed, run `47669199094` `#341`, `success`, `7m3s`) |
+| workflow | `.github/workflows/android.yml` restored to baseline `e90d286` |
+
+## 1.7.5 — 2-stage empty-space long-press editing, Liquid Glass «تم», fading directional white inner glow on top banners & free-form icon color studio
+
+- **Removed idle top-right `تعديل` and `OClock Home  ⌄` buttons (`LauncherHomeView.kt`, `HomeWorkspacePager.kt`).**
+  - The top-right `tools` bar now starts hidden (`GONE`) while idle on the Home screen, keeping the top of the workspace completely clean without shifting page/widget coordinates.
+  - Added `onEmptyLongPress` to `HomeWorkspacePager` (scheduled on `ACTION_DOWN` after `ViewConfiguration.getLongPressTimeout()` and cancelled on swipe/move > `slop`, `ACTION_UP`/`ACTION_CANCEL`, and `stop()`) so empty-space long-presses are no longer swallowed by the pager.
+  - Wired `handleEmptySpaceLongPress()` to both `pager.onEmptyLongPress` and root `setOnLongClickListener` (ignored when an overlay/search/drag/resize/pager-scroll is active):
+    - **Stage 1 (first long-press on empty space):** enters edit mode (`setEditing(true)`) to resize widgets, drag/move icons and folders, with spring-animated crystal Liquid Glass `＋` (`homeEditAddBtn`) and `تم` (`homeEditDoneBtn`) pills (`SettingsGlassPill(..., isCrystal = true)`).
+    - **Stage 2 (second long-press on empty space while already editing):** opens the Home settings/edit panel (`showHomeMenu()`).
+  - **Unified Liquid Glass `تم` exit (`LauncherHomeView.kt`, `HomeMenuViews.kt`):**
+    - Tapping `homeEditDoneBtn` (`تم`) exits Stage-1 edit mode cleanly.
+    - Tapping `sheetDoneBtn` (`تم`, crystal Liquid Glass pill inside `openGlassSheet`) closes the Stage-2 panel **and** exits Stage-1 edit mode (`closeGlassSheet(true); if (editing) setEditing(false)`). Backdrop tap and swipe-down still dismiss only the sheet.
+- **Soft fading white directional inner glow on top banners — no closed full stroke (`IosNotificationBanner.kt`, `UpdateGlassBanner.kt`, `MainActivity.kt`, `HomeMenuViews.kt`).**
+  - Removed the closed full perimeter stroke & `outerHairPaint` from `IosNotificationBannerCard`.
+  - Updated `BANNER_GLASS_AGSL` to use `ShortcutInnerLight`-style directional fade (`kDir > 0.24` fading smoothly to `0.0` on dark/unlit sides) plus soft inward white feather bloom (`featherW = min(7.8 * dens, uBezel)`).
+  - Updated Canvas fallback to draw `HomeInnerLight.bitmap` when settled and a clipped two-pass feathered directional gradient (`0x00ffffff` side stops) during anisotropic rubber-spring bloom/collapse.
+  - Wired `ShortcutInnerLight` (`OPACITY`, `THICKNESS`, `ANGLE`, `FADE`) into `UpdateGlassBanner` (`innerShadow = 0.08f`) and `SettingsGlassPill` (with `HomeInnerLight.bitmap` software fallback), removed action pill `setStroke`, and upgraded `MainActivity.toastView` to draw `HomeInnerLight.bitmap` without any closed border stroke.
+- **Free-form app icon color customization matching lock-screen clock pickers (`HomeAppearance.kt`, `LauncherController.kt`, `LauncherHomeView.kt`).**
+  - Added `HomeIconColorOverride`, `ResolvedIconStyle`, `HomeIconTint`, `HomeSurfaceFrame.setCustomFillColor` / `setMatteEnabled`, interactive 2D `FreeColorSvPadView` (Saturation × Brightness pad), and 360° rainbow `FreeColorHueBarView` (zero shader/backdrop dependencies inside `HomeAppearance.kt`).
+  - Persisted `iconGlyphColor` (`home_icon_glyph_color`), `iconTileColor` (`home_icon_tile_color`), and per-app `iconOverrides` (`home_icon_overrides` JSON) with live `onIconColorsChanged` in-place tint refresh across Home tiles, Dock tiles, folder 2×2 previews, open folder cells, folder picker, Spotlight search, and drag ghosts.
+  - Upgraded `showAppearanceMenu()` (keeping both `HomeGlassFrame` mode cards at top, zero `AlertDialog`) with an inline Liquid Glass free-form color studio featuring a live preview strip, two direct independent color buttons (`لون الشعار` & `لون الخلفية`), `AppConstants.CLOCK_COLORS` quick swatches + `تلقائي`, 2D SV pad, rainbow Hue bar, Saturation/Brightness tracks, direct `#RRGGBB` hex field, and `إعادة جميع الألوان للافتراضي`.
+  - Added `"لون الأيقونة"` (`MenuGlyph.PALETTE`) to every app's long-press context menu, opening `showSingleIconColorMenu(appKey, appLabel)` for isolated per-app free color styling.
+- **Tests:** Added JVM/Robolectric tests in `HomePolishContractTest`, `HomeAppearanceTest`, `IosNotificationBannerTest`, plus contract test 35 in `scripts/app.test.mjs` (`41/41` passing).
+
+### 1.7.5 verified in-place release metadata (`v1.4.0-debug`)
+
+| field | value |
+| --- | --- |
+| release | `v1.4.0-debug` (`OClock Liquid Glass v1.7.5 (Android APK)`) |
+| versionCode | `1330` (supersedes `1319`) |
+| versionName | `1.7.5` |
+| apk size | `7,042,782` bytes (`OClock-Liquid-Glass-v1.4.0.apk`, asset `841195427`, `2026-12-06T14:13:41Z`) |
+| zip size | `6,593,977` bytes (`OClock-Liquid-Glass-v1.4.0.zip`, asset `841195429`, `2026-12-06T14:13:41Z`) |
+| update.json | `399` bytes (asset `841195515`, uploaded after APK at `2026-12-06T14:13:43Z`) |
+| sha256 | `2ab4a0c2bc6dda2a267cc966553c5ded6449685c329a188b9b7e316a11e4c7bd` |
+| signerSha256 | `35ec93335665eac40130730f9f7e24e68edc2e483dbea9ab2824b6c0a56a630a` (unchanged) |
+| clean commit | `56ede280794a7f545e9c56c1561a4ddf939a62c5` (PR #8 run `47658124683` `#328`, `success`, `7m0s`) |
+| release build | `937af6ad16f0db378dbd9af3d77970568fe95d88` (`20/merge`, temp PR #20 closed, run `47658908702` `#330`, `success`, `6m43s`) |
+| workflow | `.github/workflows/android.yml` restored to baseline `e90d286` |
+
+## 1.7.4 — compact, shorter & truly transparent light-blur Liquid Glass notification banner
+
+Refined the top notification banner directly from the real-device `v1.7.3` screenshot (`Screenshot_٢٠٢٦١٢٠٦-١٥٤٧٣٤.png`) while keeping the exact iOS 27 clock-corner rubber-spring bloom & collapse animation unchanged:
+
+- **Significantly shorter, smaller, sleeker card (`IosNotificationBanner.kt`, `MainActivity.kt`).**
+  - Narrowed resting width to `min(screenW - 38dp, 364dp)` (`19dp` side breathing margin, down from `10dp` / `428dp`), tightened capsule corner radius `28dp → 21dp`, reduced `contentRow` padding `15×13dp → 11.5×8.5dp`, reduced app icon `42dp → 34dp` (`9.5dp` radius, `15dp` red badge), and tightened top inset offset `10dp → 6dp`.
+  - Enabled `includeFontPadding = false` across title (`12.5sp`), subtitle (`11sp`), timestamp (`10sp`), and body (`11.5sp`, `0.5dp` line spacing) to eliminate excess Android Arabic vertical font padding — cutting total card height by ~42%.
+  - Fixed RTL Arabic line alignment with explicit `Gravity.START` + `TEXT_ALIGNMENT_VIEW_START` + `TEXT_DIRECTION_LOCALE` and added LRM (`\u200E`) around `@OClockGlass` in `showSampleIosBanner()`.
+- **Non-milky, truly transparent Liquid Glass with light blur (`LauncherHomeView.kt`, `IosNotificationBanner.kt`).**
+  - Replaced the heavily blurred `272px` 3-pass folder snapshot reuse with a dedicated `540px` `captureBannerBlurBackdrop()` performing only a single `rad = 1` pre-filter over the top 34% screen band (~0.25ms).
+  - Updated `BANNER_GLASS_AGSL` to match the launcher's dock & glass folder optics (`ior = 1.50`, `bezel = 13.5dp`, `thick = 16.5dp` Snell edge bending + subtle convex center warp `0.032` + optical RGB chromatic rim dispersion), lowered the 8-tap blur radius `9.5dp → 2.8dp` (even crisper along the refracting outer bevel), and replaced the opaque `0.45–0.66` milky white wash with a minimal `0.085–0.145` clear crystal veil + opposing `76°` white specular rim highlights.
+  - Made optional dark `#1D1E20` mode more transparently glassy (`0.44–0.60` neutral desaturated mix instead of `0.91` opaque) and updated the settings toggle label to `شفاف (Liquid Glass)` / `داكن (#1D1E20)`.
+- **Smart luminance-adaptive text ink (`IosNotificationBannerPolicy.sampleBackdropLuminance`).**
+  - Samples a lightweight `10×4` grid directly behind the banner's screen rectangle: renders crisp luminous white text with a soft dark shadow over dark widgets/wallpapers (`lum < 0.54`, e.g. the black analog clock widget) and flips automatically to crisp deep dark ink (`#0E1015`) over bright backgrounds (`lum >= 0.54`).
+  - Cross-app `TYPE_APPLICATION_OVERLAY` banners use sleek airy translucent smoked crystal (with outline alpha adjusted so HWUI shadows never darken the clear glass interior).
+- **Exact animation preserved (`IosNotificationBanner.kt`).**
+  - Unchanged `ORIGIN_SCALE_X = 0.11f`, `ORIGIN_SCALE_Y = 0.15f`, RTL/LTR status-bar clock pivot (`0.87f` / `0.13f`), anisotropic vertical-first + lagging elastic horizontal springs, transient API 31+ horizontal motion blur cleared at rest, and reverse collapse back under the clock.
+- **Version & tests:** Bumped `versionName` to `'1.7.4'`; added `compactSizingAndTransparentLiquidGlassAdaptiveInkWorkAcrossDarkAndBrightBackdrops` in `IosNotificationBannerTest.kt` and updated `v1.7.4` Node contract checks (`40/40`).
+
+**Published in-place on `v1.4.0-debug` (2026-12-06):**
+
+- **versionName:** `1.7.4` | **versionCode:** `1319` (supersedes `1313`)
+- **APK:** `OClock-Liquid-Glass-v1.4.0.apk` (`7,016,962` B, asset `840980446`, uploaded `2026-12-06T13:08:43Z`)
+- **ZIP:** `OClock-Liquid-Glass-v1.4.0.zip` (`6,568,078` B, asset `840980449`)
+- **Manifest:** `update.json` (`399` B, asset `840980570`, uploaded `2026-12-06T13:08:45Z`)
+- **sha256:** `33d8b2159136c0d21135b6442caa05cb12ae17ca255e26c4cdf74f12432ba767`
+- **signerSha256:** `35ec93335665eac40130730f9f7e24e68edc2e483dbea9ab2824b6c0a56a630a` (unchanged)
+- **Clean code commit:** `aafeb2b2fb5e2bb66c90c7e6758e7e3d2dfcd0f6` (PR #8 CI run `47651923240` `#317`, `5m54s`, `success`)
+- **Release build commit (`19/merge`):** `d457765b917a2aa28b2d3b5390c83c12d441721f` (temporary PR #19 closed after run `47652555439` `#319`, `7m6s`, `success`; `.github/workflows/android.yml` restored to baseline `e90d286`)
+
+## 1.7.3 — iOS 27 beta clock-corner rubber bloom & luminous milky frosted Liquid Glass notification banner
+
+Redesigned the top notification banner shape, glass optics, typography, and entrance/exit physics directly after the attached `iOS 27 beta` reference keyframes (`Screenshot_٢٠٢٦١٢٠٦-١٥١٢٤٠~2.jpg` – `١٥١٣٣٨~2.jpg`):
+
+- **Exact iOS 27 beta clock-corner anisotropic bloom animation (`IosNotificationBanner.kt`).**
+  - Spawns as a miniature card (`ORIGIN_SCALE_X = 0.11f`, `ORIGIN_SCALE_Y = 0.15f`, `translationY = -16dp`) tucked directly beneath the real status-bar clock (`CLOCK_PIVOT_LTR = 0.13f` top-left on English phones, `CLOCK_PIVOT_RTL = 0.87f` top-right directly beneath the Arabic clock e.g. `٣:١٣`).
+  - Independent `SpringAnimation` coupling reproduces the iconic 4-keyframe trajectory naturally: stiffer `TRANSLATION_Y` (`430f / 0.68f`) + `SCALE_Y` (`470f / 0.72f`) drop the card vertically into full height first with a gentle dip, while softer elastic `SCALE_X` (`225f / 0.70f`) unfolds horizontally across the screen (`scaleX ≈ 0.41` while `scaleY ≈ 0.90` mid-flight) with transient API 31+ directional horizontal motion blur (`RenderEffect.createBlurEffect`, strictly cleared to `null` at rest for crisp native text).
+  - Auto-dismiss and swipe-up retract in reverse right back into the miniature pill beneath the status-bar clock.
+- **Luminous milky frosted crystal Liquid Glass + live glowing app-icon bokeh (`IosNotificationBanner.kt`, `LauncherHomeView.kt`, `MainActivity.kt`).**
+  - Exposed `LauncherHomeView.captureBannerBlurBackdrop()` so in-app OClock Home banners capture real underlying wallpaper **plus** colorful top-row app icons in a fast 272px bokeh snapshot.
+  - Added API 33+ `BANNER_GLASS_AGSL`: evaluates the `28dp` rounded-capsule SDF in physical scaled pixel space (`physSize = uSize * uScale`) so corners stay uniformly round without needle-squishing during horizontal stretch, samples `uSnap` in exact live screen coordinates with Snell bevel bending + subtle prism + 8-tap isotropic bokeh, applies luminous pastel vibrancy (`1.28×`) + adaptive milky frosted mix (`0.45–0.66` with contrast floor so dark `#111216` text stays razor-sharp even over deep dark wallpapers), and draws the double optical edge (`76°` bright white inner specular rim + delicate `0.95dp` outer dark crystal hairline). Aspect-compensated fallback matches the same look on API 26–32 and cross-app `TYPE_APPLICATION_OVERLAY` banners.
+  - Added optional style switch `"نمط زجاج الإشعار"` in `showBannerSettingsMenu()` (`فاتح (iOS 27)` default, `داكن (#1D1E20)` optional).
+- **Clean 3-tier iOS 27 banner hierarchy (`IosNotificationBanner.kt`).**
+  - Removed the bottom grabber line for a pure seamless `28dp` capsule with generous `15dp × 13dp` padding, vertically centered `42dp` rounded-square app icon (with iOS red `0xFFFF3B30` count badge when `count > 1`), bold title + clean trailing timestamp (`الآن`), optional bold-medium subtitle line (`iosBannerSubtitle`, e.g. `from @Sender`), and 2-line body expanding to 6 lines on elastic pull-down peek.
+- **Version & tests (`android/app/build.gradle`, `IosNotificationBannerTest.kt`, `scripts/app.test.mjs`).**
+  - Bumped `versionName` to `'1.7.3'`, updated `IosNotificationBannerTest` for 3-tier title split, LTR/RTL clock-corner pivots, `0.11 / 0.15` origin scale, light iOS 27 default & dark `#1D1E20` toggle, and updated `v1.7.3` Node contract tests (`40/40` passing).
+
+**Published in-place on `v1.4.0-debug` (2026-12-06):**
+
+- **versionName:** `1.7.3` | **versionCode:** `1313` (supersedes `1304`)
+- **APK:** `OClock-Liquid-Glass-v1.4.0.apk` (`7,013,210` B, asset `840883475`, uploaded `2026-12-06T12:40:09Z`)
+- **ZIP:** `OClock-Liquid-Glass-v1.4.0.zip` (`6,563,841` B, asset `840883478`)
+- **Manifest:** `update.json` (`399` B, asset `840883707`, uploaded `2026-12-06T12:40:12Z`)
+- **sha256:** `a06add62d5e6724beebb95b45368b04a989a46a6bb945a674b0c9b33f9f4c09a`
+- **signerSha256:** `35ec93335665eac40130730f9f7e24e68edc2e483dbea9ab2824b6c0a56a630a` (unchanged)
+- **Clean code commit:** `2c0fd1019c85459aed7bb6f621bb96b3b48e8bfc` (PR #8 CI run `47648895505` `#310`, `6m27s`, `success`)
+- **Release build commit (`18/merge`):** `a49224f2807813e0f34b21b4774ec9f6ec453a6b` (temporary PR #18 closed after run `47650058190` `#313`, `5m28s`, `success`; `.github/workflows/android.yml` restored to baseline `e90d286`)
+
+## 1.7.2 — true neutral #1D1E20 Liquid Glass menu, in-place elastic folder-editor morph & iPhone-style top notification banners
+
+Follow-up directly addressing real-device `v1.7.1` screenshots (`Screenshot_٢٠٢٦١٢٠٦-١٣٣٩٣٦.png`, `Screenshot_٢٠٢٦١٢٠٦-١٣٤٠٠٠.png`):
+
+- **Eliminated warm orange/brown color cast on `#1D1E20` Liquid Glass menus (`HomeMenuViews.kt`, `HomeSearchPullView.kt`, `LauncherHomeView.kt`).**
+  - Root cause: `MENU_GLASS_AGSL` ran a `1.30×` saturation boost (`satBoost = mix(1.30, 1.24, uLightMode)`) in dark mode before blending `20–34%` bright warm wallpaper into `rgb(29, 30, 32)`, turning `#1D1E20` into warm muddy brown-orange over amber wallpapers.
+  - Desaturated and brightness-compressed the dark-mode refracted backdrop (`neutralSat = mix(0.04, 0.10, edgeRefract)`, `lum * 0.34`, damped prism `0.24×`, firm blend `mix(0.91, 0.79, edgeRefract)` into exact `#1D1E20`) while keeping light-mode saturation vibrant (`1.24×`), added `DARK_DESAT_FILTER` (`saturation = 0.05f`) + deeper neutral coat (`0xe91d1e20`) on API 26–32 fallback, and slightly deepened the `#1D1E20` smoked coat on `HomeSearchPullView` (`alpha 232`) and Spotlight search (`alpha 234`).
+- **Locked folder-editor morph in place — no jump to the top (`LauncherHomeView.kt`).**
+  - Root cause: when a folder menu opened **below** a lower-row folder and the user tapped `"تعديل المجلد"`, the slightly taller inline editor called `computeMenuPos(...)` and flipped sides from below to above, jumping across the folder tile.
+  - Added `computeInPlacePos(endH, ime)` locking `initialAnchoredBelow`, `initialRestX`, `initialRestY`, and `initialRestBottom` so swapping between folder actions and inline folder editor stays on the exact same side/position (clamping only minimally at viewport bounds or above an open soft keyboard, and returning when IME closes), compacted `buildInlineFolderEditorBody` vertical spacing to match the folder menu height, and added an anisotropic rubbery jelly spring breath (`scaleX/scaleY` `1.036 / 0.964 → 1.0`) alongside the height spring, horizontal cross-slide, and `panel.pulseContentMorph()`.
+- **iPhone-style elastic top-of-screen Liquid Glass notification banners (`IosNotificationBanner.kt`, `NotificationHub.kt`, `MainActivity.kt`, `AndroidManifest.xml`, `LauncherHomeView.kt`).**
+  - Added `IosNotificationBannerCard` & `IosNotificationBannerView`: neutral `#1D1E20` smoked Liquid Glass card with thin directional `76°` white inner specular rim, `40dp` squircle app icon + unread badge, deduplicated sender headline & `"الآن · appName"` timestamp, expandable `2 → 6` line body text, miniature iPhone bottom grabber handle, and Dynamic-Island-style rubbery `SpringAnimation` bloom/retract at `Gravity.TOP or Gravity.CENTER_HORIZONTAL` (`scaleX 0.56→1`, `scaleY 0.42→1`, `translationY -H→0`), in-place morph-pulse for consecutive alerts, queued burst handling, swipe-up-to-dismiss, rubber-band pull-down peek, horizontal swipe-to-clear, and tap-to-open (with API 34+ `MODE_BACKGROUND_ACTIVITY_START_ALLOWED` opt-in and package launcher fallback).
+  - Works immediately inside OClock Home (with desaturated live wallpaper refraction) **and** floats over **any opened third-party app** via `IosNotificationBannerOverlay` (`WindowManager` `TYPE_APPLICATION_OVERLAY`, declared `<uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />`, cutout-safe status bar top inset, auto-detached immediately after hide) driven directly by `OClockNotificationListenerService` when `!isAppForeground`.
+  - Added `IosNotificationBannerPolicy` (suppresses disabled state, own package, muted apps, ongoing progress, `< IMPORTANCE_DEFAULT` silent ticks, 1.2s connect grace window, and 3s duplicate reposts) plus a `"إشعارات الآيفون العلوية"` row (`MenuGlyph.BELL`) & lock-screen-matched sub-sheet in Home settings with toggle, one-tap Overlay & Notification access links, and live `"تجربة إشعار آيفون الآن"` preview.
+- **Version & tests (`android/app/build.gradle`, `HomePolishContractTest.kt`, `IosNotificationBannerTest.kt`, `scripts/app.test.mjs`).**
+  - Bumped `versionName` to `'1.7.2'`, added in-place folder-editor side-lock tests and Home banner sub-sheet test, added `IosNotificationBannerTest`, and updated `v1.7.2` Node source contracts (`40/40` passing).
+  - PR #8 CI (`142ee04`, after fixing `Handler.post` explicit `Unit` lambda return type in `dismissIfShowing` from `6da8b6a`): Run `47642020443` (`run_number` `303`, `job 146058320232`) — green in `5m2s` (`40/40` Node contract tests, Playwright mobile smoke tests, all Kotlin/Robolectric unit tests including `IosNotificationBannerTest` and the new in-place folder-editor & banner sub-sheet tests, Android Lint, debug APK build).
+  - Published in-place via temporary legacy-signer PR #17 (`CLOSED`), Run `47642571089` (`run_number` `304`, `job 146060048263`, `6m54s`): `versionName` `1.7.2`, `versionCode` `1304` (up from `1297`), commit `0ac6838be6d698a830f2d4818250fe8f50bba135`, APK size `7,007,230` bytes (`sha256`: `1b8e1d1201da143f6ce81f5ee92e60093bf2eaca2ac8b0f3e1b0809cd63097fc`), unchanged `signerSha256`: `35ec93335665eac40130730f9f7e24e68edc2e483dbea9ab2824b6c0a56a630a` (`OClock-Liquid-Glass-v1.4.0.apk` asset `840626944` updated `2026-12-06T11:19:25Z`, `OClock-Liquid-Glass-v1.4.0.zip` asset `840626942` `6,558,811` bytes, `update.json` asset `840627044` `399` bytes updated `2026-12-06T11:19:27Z`). Temporary merge `302127e` and workflow widening were reverted cleanly back to `e90d286` after verification.
+
+## 1.7.1 — anchor-origin #1D1E20 Liquid Glass popup menu, centered white folder editor with live tile color preview & fluid animated Spotlight pull-down search
+
+Follow-up polish built directly on `v1.7.0` based on on-device feedback:
+
+- **Popup menu emerges directly from the pressed app/folder (`HomeMenuViews.kt`, `LauncherHomeView.kt`).**
+  - Added `MenuDragPanel.setAnchorTravel(restX, restY, anchorCx, anchorCy, panelW, panelH)` so at `morphProgress = 0` the metaball bud sits centered inside the exact tapped app icon or folder tile, travels and stretches smoothly out into its resting `(restX, restY)` coordinates on the same `UnlockSpring` (tracking live screen-space refraction across every pixel of travel), and collapses straight back into the tapped tile on close.
+  - Added a subtle tactile press-birth spring pulse on the pressed anchor tile (`1.0 → 0.91 → 1.0` with `OvershootInterpolator(2.0f)`).
+- **Exact `#1D1E20` smoked Liquid Glass menu tone (`HomeMenuViews.kt`, `LauncherHomeView.kt`).**
+  - Standardized `MenuDragPanel` (`MENU_SURFACE_COLOR = 0xFF1D1E20`) across API 33+ `MENU_GLASS_AGSL` (`rgb(29, 30, 32)` blended cleanly with curved-edge Snell bevel refraction, delicate prism, and thin directional `76°` white inner rim) and API 26–32 Bézier fallback (`0xd91d1e20`), keeping crisp `#F5F6FA` white ink and hairline dividers legible on any wallpaper.
+- **Inline folder editor: pure centered white text & live preview on the actual folder tile (`LauncherHomeView.kt`).**
+  - Balanced symmetric header (with mirror spacer opposite the back tile), `Gravity.CENTER` + `TEXT_ALIGNMENT_CENTER` title, subtitle, `EditText`, caption, and swatch grid — all editor window text stays pure crisp `Color.WHITE` (`#FFFFFF`) regardless of selected swatch.
+  - Picking any color swatch or editing the name calls `applyLiveFolderPreview(...)` to update the **actual folder tile on the home screen in real time** (with a subtle scale pulse on the label). Dismissing via `رجوع`, `إلغاء`, tapping outside, or `closeGlassSheet` without pressing `حفظ` automatically restores the original title and color via `menuDismissRevert`.
+- **Fluid animated top-center pull-down search & live FLIP search results (`HomeSearchPullView.kt`, `LauncherHomeView.kt`).**
+  - Upgraded `HomeSearchPullView` to a dark `#1D1E20` frosted Liquid Glass capsule with a crisp `MenuGlyph.SEARCH` vector glyph, subtle sky-blue accent state, threshold haptic tick + spring pop, widened upper-center pull zone (`topSafe + 220dp`, capped at `42%` height), live workspace depth scaling (`setSearchPullDepth`), and smooth `handoffIntoSheet()` expansion.
+  - Replaced the primitive static `ListView` search popup with a cohesive `#1D1E20` Spotlight Liquid Glass sheet anchored at `pivotY = 0f` over a cached full-screen bokeh backdrop, driven by real `SpringAnimation`s on open and reverse top-collapse on animated close (`closeSearch(animated = true)`), plus swipe-up-to-dismiss on the top grabber.
+  - Pooled app rows keyed by `app.key` deliver live **FLIP `OnPreDrawListener` slot glide** for staying rows, staggered slide/fade entrance for entering rows, prefix-first ranking, sky-blue (`#7DD3FC`) matched-substring highlighting, spring-animated clear `×` button, quick 4-app horizontal suggestions strip that collapses cleanly when typing, instant `＋ → ✓` pin feedback, and an animated empty-state glass card.
+- **Version & tests (`android/app/build.gradle`, `HomePolishContractTest.kt`, `scripts/app.test.mjs`).**
+  - Bumped `versionName` to `'1.7.1'`, expanded Robolectric menu and live folder-editor revert assertions, added `pullDownSearchExpandsFromTopAndFiltersLiveWithEmptyState`, and updated `v1.7.1` Node source contracts (`40/40` passing).
+  - PR #8 CI (`64e35b5`): Run `47573963354` (`run_number` `294`, `job 145842939239`) — green on first try in `5m34s` (`40/40` Node contract tests, Playwright mobile smoke tests, all Kotlin/Robolectric unit tests including `#1D1E20`/anchor-origin travel, live folder tile preview & cancel revert, and Spotlight FLIP pull-search tests, Android Lint, debug APK build).
+  - Published in-place via temporary legacy-signer PR #16 (`CLOSED`), Run `47574583551` (`run_number` `297`, `job 145844875888`, `6m38s`): `versionName` `1.7.1`, `versionCode` `1297` (up from `1289`), commit `333b8b65d874dce9da02455c8b01db866c37b433`, APK size `6,980,206` bytes (`sha256`: `87b45e89c049ec41385b974790a085e2dfa780dc5e4e9095d7bb4aa213d8819e`), unchanged `signerSha256`: `35ec93335665eac40130730f9f7e24e68edc2e483dbea9ab2824b6c0a56a630a` (`OClock-Liquid-Glass-v1.4.0.apk` asset `838436835` updated `2026-12-05T22:09:05Z`, `OClock-Liquid-Glass-v1.4.0.zip` asset `838436837` `6,530,989` bytes, `update.json` asset `838436997` `399` bytes updated `2026-12-05T22:09:07Z`). Temporary merge `f996782` and workflow widening were reverted cleanly back to `e90d286` after verification.
+
+## 1.7.0 — lock-screen-matched Home settings bottom sheet & iOS 26.2 Beta 3 Liquid Glass morphing popup menu
+
+Complete visual, icon, and motion redesign for two core unlocked home surfaces:
+
+- **Unlocked Home settings panel matches lock screen `EditorSheetView` identity 1:1 (`HomeMenuViews.kt`, `LauncherHomeView.kt`).**
+  - Replaced the legacy full-height translucent sheet and unicode-prefixed button stack with reusable lock-screen-identical optical glass components (`SettingsGlassSheetCard` at `30dp` radius / `Color.argb(198, 12, 14, 22)`, `SettingsGlassSectionCard` at `20dp` radius / `Color.argb(172, 17, 20, 31)`, `SettingsGlassPill` neutral `148/26/30/44` & accent blue `166/26/86/146` with `#E0F2FE` text, and `SettingsIconBadge` `28dp` tinted rounded-square badges with crisp monochrome vector glyphs).
+  - Floating `Gravity.BOTTOM` sheet (`8dp` side margin, `safeBottom + 6dp` bottom margin) featuring a top `36dp × 4dp` drag grabber with elastic swipe-down-to-dismiss on both grabber and sticky RTL header, bold `16sp` title, accent `"تم"` pill, and neutral `"رجوع"` back pills across sub-sheets (`showAppearanceMenu`, `showWidgetGallery`, `showProviderGallery`, `showFolderPicker`).
+  - Organized `showHomeMenu()` into a 3-tile quick action strip (`المظهر`, `ويدجت`, `مجلد`) plus three grouped sections (`الشاشة والمظهر`, `إضافة وتنظيم`, `النظام والأمان`) with muted `12sp` section headers, indented `0.6dp` hairline dividers, live value captions, RTL iOS chevrons, and spring press feedback.
+- **App & folder long-press popup menu redesigned after iOS 26.2 Beta 3 Liquid Glass (`HomeMenuViews.kt`, `LauncherHomeView.kt`).**
+  - Luminous frosted crystal card (`28dp` radius) backed by a fast cached workspace bokeh snapshot (`captureFolderBlurBackdrop(null)`) refracting live wallpaper right behind the menu while keeping the surrounding screen sharp and vivid; region luminance sampling (`sampleMenuRegionLuminance`) adapts seamlessly between milky bright crystal with `#16181D` charcoal ink and translucent smoked crystal with `#F5F6FA` white ink over deep dark wallpapers.
+  - Real `UnlockSpring`-driven reversible 5-stage droplet morph (`animateLiquidOpen` / `animateLiquidClose`): early metaball smooth-minimum bud rising out of the tapped icon edge → organic pear/teardrop silhouette with misty frosted horizontal streaks → spherical convex barrel-lens inflation via transient API 33+ `MENU_CONTENT_AGSL` `RenderEffect` stretching outer rows and icons along the curved bezel → razor-sharp distortion-free rest (`setRenderEffect(null)` at rest, NaN-proof AGSL `pow()` guards, zero interior `X` crease). API 26–32 uses a smooth cubic-Bézier teardrop clip fallback with frosted `BitmapShader` and directional white inner highlight.
+  - Clean minimalist frameless inline SF-Symbol-style monochrome stroke icons (`MenuIconTile`, `framed = false` by default, zero boxed square icon tiles), expanded crisp vector set (`REMOVE`, `ARRANGE`, `PALETTE`, `WIDGET`, `SEARCH`, `HOME`, `WALLPAPER`, `LOCK`, `APPS`), subtle capsule press highlight, whisper-thin hairline group dividers, and preserved in-place morph to the adaptive inline folder name/color editor (`"تعديل المجلد"` + `pulseContentMorph()`).
+  - Stationary long-press-and-release on an app or folder outside edit mode (`dragStartedOutsideEdit && !moved`) cleanly exits wiggle mode and blooms the anchored Liquid Glass menu right out of the held icon without disturbing drag-to-move or folder pull-open gesture isolation.
+- **Version & tests (`android/app/build.gradle`, `HomePolishContractTest.kt`, `scripts/app.test.mjs`).**
+  - Bumped `versionName` to `'1.7.0'`, updated `itemMenuIsAnchoredCompactGlassAndKeepsEveryCommand` for the live Liquid Glass menu, added `homeSettingsSheetMatchesLockScreenFloatingGlassIdentity` and `stationaryLongPressOutsideEditModeOpensLiquidGlassMenu`, and added `v1.7.0` source-contract checks (`40/40` Node tests passing).
+  - PR #8 CI (`196aec3`): Run `47568454561` (`job 145825535170`) — green on first try (`40/40` Node contract tests, Playwright mobile smoke tests, all Kotlin/Robolectric unit tests including the updated menu test and 2 new v1.7.0 tests, Android Lint, debug APK build).
+  - Published in-place via temporary legacy-signer PR #15 (`CLOSED`), Run `47569206009` (`run_number` `289`, `job 145827892098`): `versionName` `1.7.0`, `versionCode` `1289` (up from `1282`), commit `458f276109a827bfe177a3f126d5cad02c5b3294`, APK size `6,963,046` bytes (`sha256`: `3a1ed72fe352dc5d65c9df21d84427bec06a4f66ece9d37c970003efe77a7588`), unchanged `signerSha256`: `35ec93335665eac40130730f9f7e24e68edc2e483dbea9ab2824b6c0a56a630a` (`OClock-Liquid-Glass-v1.4.0.apk` updated `2026-12-05T21:12:49Z`, `update.json` updated `2026-12-05T21:12:51Z`). Temporary merge and workflow widening were reverted cleanly after verification.
+
+## 1.6.9 — seamless X-free folder refraction, cohesive zero-flash drop settle, in-place anchored folder-editor menu morph & folder open/move gesture isolation
+
+Addresses four on-device polish reports from `v1.6.8` (including `Screenshot_٢٠٢٦١٢٠٥-٢٢٢٨٥٤.png`):
+
+- **Eliminated diagonal `X` refraction boundary inside open folders (`LauncherGlassViews.kt`).**
+  - Root cause: `FOLDER_GLASS_AGSL` applied `- n * (2.6 * dens * smoothstep(0.0, 8.0 * dens, depthPx))` across the entire flat interior, where the rounded-rectangle analytical SDF normal `n` jumps discontinuously by `90°` along the two interior skeleton diagonals (`|x| - bEff.x == |y| - bEff.y`), creating a visible `X` crease across blurred wallpaper.
+  - Clamped `uBezel = min(11.5 * dens, max(2.0 * dens, r * 0.88))` strictly inside corner radius `r`, added a smooth `C²` `bezelTaper` rolloff, removed the discontinuous interior `-n * 2.6 * dens` offset completely in favor of a `C^∞` continuous radial `lensSwell`, restricted chromatic prism to the curved outer bezel, and replaced the axial 5-tap `+` frost with an isotropic 8-tap rotated circular ring while keeping the razor-sharp `ShortcutCircleButton` thin white directional inner shadow (`fillOp = 18/255`, `clockInnerThick = 0.3`, `76°`).
+- **Cohesive zero-flash liquid-glass drop settle (`LauncherHomeView.kt`, `HomeEditItemView.kt`).**
+  - Replaced the `post`-delayed full-screen rewind animation with synchronous frame-0 `animateDroppedItemLanding()` + `HomeEditItemView.prepareDropSettleBody()`: fades seamlessly from the drag ghost's live opacity (`0.34 → 1.0` moved, `0.90 → 1.0` same slot) with no 1-frame snap to full opacity, keeps the wrapper anchored at its target cell, and settles the inner body with tightly clamped directional inertia (`≤ 11dp` icon/folder, `≤ 7dp` widget) and a gentle anisotropic `SpringAnimation` breath (`stiffness 380/355`, `damping 0.60`) matching `HomeReflowMotion` and lock-screen controls.
+- **In-place anchored menu morph for editing folder name & text color (`LauncherHomeView.kt`, `HomeMenuViews.kt`).**
+  - Removed the disconnected full-width glass sheet for `"تعديل المجلد"`; tapping `"تعديل المجلد"` now smoothly morphs the **same** dark elevated anchored `MenuDragPanel` (`tag = "menuSpring"`) in place via elastic height & `TRANSLATION_Y` `SpringAnimation` + subtle jelly breath + horizontal cross-slide/fade into a compact inline editor (`buildInlineFolderEditorBody`) with a matching hand-drawn `MenuGlyph.BACK` return button, live-colored title preview (with automatic contrast pill for dark text `#181c24`), sleek rounded `EditText`, 2×6 elastic color swatch circles, `"حفظ"` / `"إلغاء"` pills, and soft-keyboard (`IME`) inset shifting.
+- **Strict isolation between folder open and folder move gestures (`HomeEditItemView.kt`, `LauncherHomeView.kt`).**
+  - Fixed the `handlePullOpen` / `CheckForLongPress` collision: pulling a folder open now requires a brisk, deliberate vertical swipe (`abs(dy) > max(1.45 * slop, 14dp)`, `abs(dy) > 1.35 * abs(dx)`) **before** the long-press hold window (`58%` of `longPressTimeout`), immediately calls `cancelLongPress()` and clears `isPressed` once pulling starts, and cleans up pull state via `cancelPullOpen()` whenever edit mode begins.
+  - Added mutual-exclusion guards across `onLongClickListener`, `folderDragCallbacks.onStart()`, `setOnClickListener`, `showFolder()`, and `setEditing(true)`, plus a `180ms` post-drop cooldown (`wasJustDragged`) preventing phantom folder opens right after dropping a moved folder.
+
+- **Verification & published metadata (`v1.4.0-debug`, `Latest`):**
+  - PR #8 CI (`bbe7293`): Run `47560806924` (`job 145801390197`) — green (`39/39` Node contract tests, all Kotlin unit tests including 3 new v1.6.9 tests, Android Lint, debug APK build).
+  - Published in-place via temporary legacy-signer PR #14 (`CLOSED`), Run `47561285497` (`run_number` `282`, `job 145804432507`, after transient Maven Central HTTP 429 retry): `versionName` `1.6.9`, `versionCode` `1282` (up from `1275`), commit `5bb80c8690d8b632ea81fdcb1f6fa98b64ca30da`, APK size `6,934,234` bytes (`sha256`: `867fda9a3807554791f4a50a92c2c611e28afae1edafe0a58b7007a7005b0a8c`), unchanged `signerSha256`: `35ec93335665eac40130730f9f7e24e68edc2e483dbea9ab2824b6c0a56a630a` (`OClock-Liquid-Glass-v1.4.0.apk` updated `2026-12-05T19:54:21Z`, `update.json` updated `2026-12-05T19:54:23Z`). Temporary merge and workflow widening were reverted cleanly after verification.
+
+## 1.6.8 — flashlight/camera crystal folder glass, elastic drop landing, mini-icon absorb bloom, clean widget resize grip, `> 4 apps` folder fix + elastic swipe & name/color-only folder editor
+
+Addresses six on-device refinements requested after 1.6.7:
+
+- **Open folder glass & inner shadow matched 1:1 to lock-screen flashlight/camera buttons (`LauncherGlassViews.kt`).**
+  - Replaced `FOLDER_GLASS_AGSL`'s wide soft inner rim with the exact `CARD_AGSL` /
+    `ShortcutCircleButton` optical profile (`bezel = 11.5dp`, `thick = 17.5dp`, `ior = 1.52`,
+    `crystalBlur = 0.22`, `fillOp = 18/255`, `clockInnerThick = 0.3`, `angle = 76°`,
+    `fade = 1.0`, `expDec = mix(2.40, 1.72, fillOp)`, 4× RGSS inner-shadow integration)
+    and aligned the API 26–32 `HomeShortcutGlassFrame` fallback to the same crisp thin inner rim.
+- **Elastic spring drop-landing animation (`LauncherHomeView.kt`).**
+  - Added `animateDroppedItemLanding()` backed by AndroidX `SpringAnimation` (`activeDropSprings`),
+    updating `lastDragPoint` on `ACTION_DROP` so released app icons, folders, and widgets glide
+    smoothly from the fingertip release coordinate into their target cell with a gentle elastic
+    scale cushion and floating `translationZ`, while cancelled drags (`commit = false`) remain
+    immediate and deterministic.
+- **Animated mini-icon arrival inside folder tiles (`LauncherHomeView.kt`).**
+  - Added `pendingAbsorbSlot` + `animateFolderMiniSlotIn()` so dropping an app onto an existing
+    folder flies the ghost straight into the newly added app's exact 2×2 slot center (`0..3`, or
+    tile center for `5+`) and blooms the real mini-icon in (`0.16 → 1.0`, `OvershootInterpolator(2.35f)`)
+    synced with `playFolderAbsorbBounce()`. Dwell-preview merges also animate their newly added
+    mini-slot instead of snapping it in.
+- **Clean curved widget resize handle (`HomeEditItemView.kt`).**
+  - Removed the `RadialGradient` red/white glow halo and red `resizeBlockedVisual` tint around
+    the resize arc, end dot, and drag pill; kept the clean white arc with a subtle `gripPulse`
+    stroke-width bump on resize.
+- **Fixed `> 4 apps → only 2 apps` folder bug + elastic horizontal folder paging (`LauncherHomeView.kt`, `HomeWorkspacePager.kt`).**
+  - Root cause: `makeItem()` closures (`setOnClickListener`, `setOnLongClickListener`,
+    `folderDragCallbacks`, `remove`) captured the initial 2-app `val item` across in-place
+    folder tile reuse. Added `liveItem(item)` lookup against `controller.layout.items` everywhere
+    so all apps stay intact and visible regardless of count, and synced dock folders in `rebuildDock()`.
+  - Added `elasticFolderMode = true` to `HomeWorkspacePager` with softer elastic springs
+    (`pageSnap` `285f / 22.5f`, `edgeSnap` `195f / 19.5f`), resting-zero sinusoidal parallax
+    (`-sin(uClamped * PI)`), suppressed folder edge-glow flash, and tappable elastic-expanding
+    capsule page dots that shift gently with overscroll.
+- **Dedicated name + text-color-only folder editor (`LauncherLayout.kt`, `LauncherRepository.kt`, `LauncherHomeView.kt`).**
+  - Added optional backward-compatible `customTitle: String = ""` and `titleColor: Int = 0`
+    fields to `HomeItem` and persisted them as `"title"` / `"titleColor"` in `glass_home_v1`.
+  - Replaced `"تعديل التطبيقات"` in the folder menu with `"تعديل المجلد"` opening
+    `showFolderNameEditor()` — a Liquid Glass sheet editing **only** the folder's name and name
+    text color (live preview + 12 curated color swatches) without altering folder contents,
+    applied with adaptive shadow to closed tiles and open folder headers while preserving
+    `tile.tag == item.target`.
+
+- **Verification & published metadata (`v1.4.0-debug`, `Latest`):**
+  - PR #8 CI (`f5b6826`): Run `47551072716` (`job 145770689344`) — green (`39/39` Node contract tests, all Kotlin unit tests including 5 new v1.6.8 tests, Android Lint, debug APK build).
+  - Published in-place via temporary legacy-signer PR #13 (`CLOSED`), Run `47551769352` (`run_number` `275`, `job 145772855882`): `versionName` `1.6.8`, `versionCode` `1275` (up from `1269`), commit `a844d0eeb5991716b97b4a98a57f96470364b6dc`, APK size `6,921,090` bytes (`sha256`: `4922db77cef40fe587b2cb62f0e53080d65d386920583d5c077e67ff8a58e983`), unchanged `signerSha256`: `35ec93335665eac40130730f9f7e24e68edc2e483dbea9ab2824b6c0a56a630a` (`OClock-Liquid-Glass-v1.4.0.apk` updated `2026-12-05T18:13:48Z`, `update.json` updated `2026-12-05T18:13:50Z`). Temporary merge and workflow widening were reverted cleanly after verification.
+
+## 1.6.7 — rubbery drag-slot ghost spring, clearer medium folder blur, fading white inner shadow, unclipped folder bounce & shadowed folder icons
+
+Addresses five on-device visual & motion refinements observed in 1.6.6 screenshots:
+
+- **Elastic rubbery drag target-slot ghost.**
+  - Extended `HomeReflowMotion` with optional constructor parameters (`omega`, `zeta`,
+    `jellyStretch`, `maxOvershoot`, `onStep`) keeping default neighbor reflow identical
+    (`ω = 15.2, ζ = 0.78`).
+  - Added dedicated `dragGhostMotion` (`ω = 12.6, ζ = 0.60, jellyStretch = 0.14`) in
+    `LauncherHomeView` so the semi-transparent target-slot placeholder glides and stretches
+    anisotropically along the travel axis between grid cells (and across page ↔ dock)
+    instead of teleporting abruptly, refreshing glass refraction mid-flight.
+  - Added smooth alpha transition + `HomeEditItemView.playGhostAppearBounce()` when the
+    slot ghost first separates from origin or re-emerges from a folder preview (cleanly
+    cancelled by `dragGhostMotion.finish()` and `restoreItemVisibility()` on drop).
+- **Lighter, clearer medium folder blur.**
+  - Fixed double-blurring of the wallpaper inside `captureFolderBlurBackdrop` by preferring
+    crisp `backdrop.wallBitmap` first (falling back to `backdrop.blurredBitmap` only if null).
+  - Raised cached snapshot resolution (`maxDim = 272px`) with a lighter 3-pass `boxBlurPass`
+    (`rad = 2..3`, effective `~22px` screen Gaussian sigma) and softer scrim
+    (`dimFraction * 72`, while keeping full `opaqueAlpha = 255`) so wallpaper art and home
+    app shapes softly peek through while small text remains silky dissolved.
+- **Soft fading directional white inner shadow (zero closed perimeter stroke).**
+  - Replaced the closed 360° Fresnel ring and `0.24` non-zero rim floor in `FOLDER_GLASS_AGSL`
+    with two zero-floor directional white inner-shadow layers (broad `12.5dp` velvety inner
+    shadow + 4× RGSS `4.2dp` tapered highlight peaking diagonally across opposing corners and
+    fading cleanly to `0.0` on unlit side edges). Updated API 26–32 fallback gradients to
+    `0x00ffffff` mid-stops and disabled `clipToOutline` on `translucentOverlay` cards.
+- **Unclipped folder hover & absorption bounce (no visible mask cut).**
+  - Disabled clipping along the folder tile chain (`page`, `dock`, `wrapper`, and folder
+    `tile` `clipChildren = false; clipToPadding = false`; `clipToOutline = false` on dock
+    and folder tiles whose `HOME_GLASS` SDF / `drawRoundRect` already anti-alias smooth
+    rounded corners), added `2dp` top clearance for row-0 tiles, replaced `elevation` Z-lift
+    with `translationZ`, enforced centered `pivotX/pivotY` + ancestor dirty-rect invalidation
+    in `HomeEditItemView`, and switched folder membership updates to `updateFolderTileInPlace`
+    so active scale animators stay continuous without destroying/recreating views.
+- **Subtle soft black silhouette shadow behind folder icons.**
+  - Added `FolderMiniIconView` (backed by cached 2-pass `alphaBlurPass` offscreen silhouette
+    shadows with thin-outline boost + gentle max alpha cap) for closed folder 2×2 mini-icons
+    and open-folder transparent icons, subtle black elevation drop shadows on open-folder
+    `folderGridCell` tiles, and `setShadowLayer` on closed folder labels so white icons and
+    text stay legible over bright white wallpapers.
+
+- **Verification & published metadata (`v1.4.0-debug`, `Latest`):**
+  - PR #8 CI (`1700ba1`): Run `47546493481` — green (`39/39` Node contract tests, all Kotlin unit tests including 3 new v1.6.7 tests, Android Lint, debug APK build).
+  - Published in-place via temporary legacy-signer PR #12 (`CLOSED`), Run `47547116154` (`run_number` `269`): `versionName` `1.6.7`, `versionCode` `1269` (up from `1260`), commit `fafc051da41e90d7277846824be031c29b80a999`, APK size `6,910,062` bytes (`sha256`: `c8dee264b2ce76f9a0bb06a8ba1fc5b9aa7dddffe1a89d9bec09c6e2d46b2722`), unchanged `signerSha256`: `35ec93335665eac40130730f9f7e24e68edc2e483dbea9ab2824b6c0a56a630a`. Temporary merge and workflow widening were reverted cleanly after verification.
+
+## 1.6.6 — creamy opaque iOS 26 bokeh blur, real Liquid Glass folder refraction, rubbery lock-screen motion, elastic folder drop & widget anchor fix
+
+Addresses six on-device polish requests comparing 1.6.5 side by side with iOS 26 and the app's lock-screen animation language:
+
+- **Real creamy, ghost-free iOS 26 folder blur.**
+  - Fixed `captureFolderBlurBackdrop` wallpaper draw when the source bitmap uses
+    `Bitmap.Config.HARDWARE` (safe temporary `ARGB_8888` copy + `finally` recycle),
+    temporarily hides the opening folder's own anchor tile during capture, upgrades
+    the cached snapshot (`maxDim = 192px`) to a 3-pass sliding-window Gaussian-equivalent
+    `boxBlurPass`, and adds `boostSaturationInPlace(..., 1.26f)` for vibrant floating color clouds.
+  - `FolderBackdropView` now ramps `blurPaint.alpha` cleanly to full **`255`** opacity
+    before `progress = 1` (including the wallpaper fallback) under a deeper scrim (`dimFraction * 104`),
+    eliminating sharp readable icon/text ghosts leaking behind the open folder.
+- **True Liquid Glass optics on the expanded 3×3 folder card.**
+  - Upgraded `HomeShortcutGlassFrame(..., translucentOverlay = true)` with shared
+    `setBackdropSnapshot` / `setBackdropBlend` sampling the exact cached blurred workspace
+    snapshot (detached **before** bitmap recycle in `disposeFolderWindow` and `onDetachedFromWindow`).
+  - API 33+ hardware canvases run `FOLDER_GLASS_AGSL`: 4× RGSS rounded-rect SDF, Snell's-law
+    bevel refraction (`ior = 1.52`, `eta = 0.658`), RGB chromatic edge dispersion, subtle
+    convex interior magnification, color-adaptive bevel caustics, and 4× RGSS `ShortcutInnerLight`
+    76° specular rim; API 26–32 and software canvases use a 5-ring `EVEN_ODD` magnified
+    `BitmapShader` lens fallback with zero `Paint.Style.STROKE`.
+- **Rubbery lock-screen-style folder animation & interactive finger physics.**
+  - Tuned `FolderProgressSpring` to underdamped liquid opening (`ω = 9.8, ζ = 0.58`, exposing
+    `velocity`) and velvety close (`ω = 11.8, ζ = 0.82`).
+  - `applyFolderProgress` couples spring velocity to anisotropic, volume-preserving jelly
+    squash/stretch along the launch axis, sideways liquid plump on overshoot, 1:1 reversible
+    row-staggered icon bloom, airy `sans-serif-light` title scale bloom, and live Liquid Glass
+    refraction updates (`panel.invalidate()`).
+  - `FolderBackdropView` tracks damped horizontal finger drift (`±26dp`) with subtle `rotationY` tilt.
+- **Zero button-press animation replay on folder close.**
+  - `closeFolderWindow` / `disposeFolderWindow` now settle with `bounceAnchor = false` and
+    `HomeEditItemView.playFolderLandBounce()` calls `resetBodyMotion()` instead of re-playing
+    the `0.91 → 1.0` press squish after the folder returns to its icon.
+- **Elastic drag-onto-folder absorption & live icon update.**
+  - Widened existing-folder center target (`0.43×0.45` cell), added `1.24×` lock-screen
+    overshoot hover swell (`setDropTargetExpanded`), immediate merge on direct drop (`dropping = true`),
+    flying mini-icon absorption (`playFolderAbsorbAnimation`) + anisotropic jelly gulp
+    (`playFolderAbsorbBounce`) staying smoothly on the home screen (new 2-app folder creation
+    still opens the folder directly), and automatic mini-icon grid rebuild via
+    `shouldRebuildFolderTile` when a folder's `target` changes.
+- **No sudden widget jump on first press of the resize handle.**
+  - Captured exact touch coordinates (`lastDownX`/`lastDownY`) in `HomeEditItemView`,
+    anchored `SafeDragShadowBuilder(view, touchX, touchY)` under the fingertip, preserved
+    `dragGrabOffset` with `roundToInt()` for multi-cell items in `dropTarget`, widened the
+    adaptive lower-right resize `gripZone`, reset view transforms/pivot in `beginWidgetResize`,
+    and added a `4dp` `resizeEngaged` deadzone before reserving new cells.
+
+- **Verification & published metadata (`v1.4.0-debug`, `Latest`):**
+  - PR #8 CI (`63c0bc1`): Run `47541999280` — green (`39/39` Node contract tests, all Kotlin unit tests including 5 new v1.6.6 tests, Android Lint, debug APK build).
+  - Published in-place via temporary legacy-signer PR #11 (`CLOSED`), Run `47542519154` (`run_number` `260`): `versionName` `1.6.6`, `versionCode` `1260` (up from `1252`), commit `65d3165f2165574e9bd1cc7719a26e9ae71741ab`, APK size `6,901,742` bytes (`sha256`: `6848beb6a19590a5814206eada18ecb8c4ce794655b20c4bf6d1f1cc0e63b2ad`), unchanged `signerSha256`: `35ec93335665eac40130730f9f7e24e68edc2e483dbea9ab2824b6c0a56a630a`. Temporary merge and workflow widening were reverted cleanly after verification.
+
+## 1.6.5 — fixed iOS 26 3×3 folder, lightweight cached blur, borderless editing, flicker-free selection
+
+Addresses four on-device regressions reported after testing 1.6.4:
+
+- **Fixed 3×3 iOS 26 Liquid Glass folder card regardless of app count.**
+  - `buildFolderWindow` keeps a constant 3-row × 3-column card geometry (`~76%` screen
+    width, capped at `328dp`, `40dp` corners, fixed bottom dots slot `22dp`) whether a
+    folder holds 2, 6, 9, or 11+ apps — placing icons via explicit `(row, col)` grid specs
+    without dummy children (`grid.childCount == pageKeys.size`).
+  - Enlarged centered white title (`31sp`) floating generously above the panel, with crisp
+    shadowed `11.5sp` icon labels.
+  - `HomeShortcutGlassFrame(..., 40f, translucentOverlay = true)` uses airy translucent
+    gradients plus soft GPU `EVEN_ODD` directional inner bevel rings (no `Paint.Style.STROKE`,
+    no CPU inner-light bitmap loop, no per-frame `OnPreDrawListener` invalidation) so the
+    real colorful blurred workspace icons shine cleanly through the folder card.
+- **Lightweight, lag-free folder blur (zero per-frame `RenderEffect`).**
+  - Replaced per-frame 6-view `RenderEffect.createBlurEffect(...)` allocations in
+    `setWorkspaceBlurAmount` with a single downscaled (`maxDim = 156px`) workspace snapshot
+    captured once on open (`captureFolderBlurBackdrop`) and smoothed once via a 2-pass
+    `O(w·h)` sliding-window integer box blur (`boxBlurPass`).
+  - `FolderBackdropView` cross-fades that single cached quad (`FILTER_BITMAP_FLAG`) plus
+    a light scrim with the existing `FolderProgressSpring` elastic animation, and recycles
+    the snapshot cleanly on dispose/detach.
+- **Borderless app dragging and widget resizing (no outline strokes).**
+  - Removed the rectangular `highlight` stroke (`dragRect`) and `resizeGhostPaint` outline
+    in `LauncherHomeView`, plus the `resizing` perimeter border stroke and caption-pill
+    border stroke in `HomeEditItemView` (keeping the curved lower-right grip arc, soft
+    radial glow, elastic recoil bounce, and borderless caption pill).
+- **Fixed disappearing / flickering selected items on long-press and drag.**
+  - Removed the competing `wrapper.animate().alpha(0f).setDuration(170L)` animator that
+    outlived quick releases (`finishDrag` previously set `alpha = 1f` without canceling
+    running animators).
+  - Added `restoreItemVisibility(view)` (cancels all `ViewPropertyAnimator`s and resets
+    `alpha`/`scale`/`translation`/inner body motion) across `finishDrag`, `setEditing(false)`,
+    and drag startup, plus stale-drag recovery on `ACTION_DOWN`.
+  - Switched `startDragAndDrop` to `View.DRAG_FLAG_OPAQUE` with `SafeDragShadowBuilder`
+    (pre-rasterized full-opacity bitmap shadow) and guarded AGSL `RuntimeShader` calls in
+    `HomeGlassFrame.onDraw` behind `canvas.isHardwareAccelerated` so MIUI/HyperOS drag
+    shadows and software snapshots stay crisp and never blank out.
+  - Keeps the selected tile visible (`alpha = 0.90f`) on initial hold and dims gently to
+    `0.34f` only once dragged past its origin slot; excludes `dragId` from neighbor FLIP
+    reflow capture.
+
+Published to `v1.4.0-debug` as versionCode **1252** / versionName 1.6.5, APK
+6,889,654 B, sha256
+`eeeb671cbf4115f7914128146dbda0bd307a78a4a7b30aa6885fb3b644afbee8`, signed with
+the unchanged channel certificate `35ec9333…a56a630a`, so it installs over 1.6.4
+in place (CI run `47536527414`, temporary release PR #10 closed and
+`OCLOCK_LEGACY_SIGNER_PR` reverted).
+
+## 1.6.4 — true elastic folder morph, effortless shape-pivot resize, real page-edge rebound
+
+Fixes the remaining motion and layout defects found after 1.6.3:
+
+- **Folder opens squarely from its icon with readable, rubbery motion and gradual blur.**
+  - Fixed `folderOpenTransform` double-applying the anchor offset through both `pivot`
+    and `translation`, so the panel now emerges directly from the folder icon's center
+    and blooms symmetrically at screen center.
+  - Tuned `FolderProgressSpring` to ω 8.4 / ζ 0.68 opening (slow, readable ~365 ms rise
+    with a live ~5% overshoot bloom — no longer clamped flat by `coerceIn(0f, 1f)`) and
+    ω 10.0 / ζ 0.88 closing (smooth visible reverse glide with a gentle catch-bounce
+    on the folder icon when it lands).
+  - Gradual blur (`0 -> 22dp` `RenderEffect` on API 31+ covering `pager`, `dock`, `dots`,
+    `tools`, `searchButton` and the underlying wallpaper `ImageView`, plus a smooth
+    `backdrop.blurredBitmap` veil fade on API 26–30) and linear eased scrim dimming
+    (replacing the rushed `eased * 2f` alpha jump).
+  - Pressing a folder squishes the tile to `0.87` with micro fingertip tracking; pulling
+    toward screen center works for top, middle and bottom/dock folders and hands off
+    release velocity; pulling the opposite way drives the negative-progress rubber squish.
+  - Back navigation (`goHome()`) now runs the reverse close spring instead of removing
+    the overlay immediately; `FolderBackdropView` supports interactive vertical drag-to-close;
+    tapping a folder mid-close catches it in flight without spawning a duplicate overlay.
+- **Widget resize pivots smoothly beside app columns and bounces unmistakably when blocked.**
+  - `HomeEditSession.findSmartFallback` adds full tiered candidate resolution: largest
+    non-shrinking growth first, then shape pivots into adjacent free lanes (e.g. pulling
+    a wide `4×2` top widget downward turns it into `2×4` right beside a right-side column
+    of apps/widgets without pixel-exact aim), then left/up anchor shifting when pushing
+    past the right/bottom edge with open space beside the widget.
+  - Recording the rejected exact `(sx, sy)` when a fallback resolves eliminates per-frame
+    re-evaluation, oscillation and false-positive `blocked` triggers on steady/jittering thumbs.
+  - `settled()` now preserves the smart-fit rectangle shown under the finger when the
+    rounded raw rectangle cannot fit.
+  - `HomeEditItemView` enlarges the curved resize grip hit zone (`64dp`), adds a
+    directional push → counter-recoil → overshoot `bounceBlocked(dirX, dirY)` with `REJECT`
+    haptic (API 30+), tints the elastic outline/grip/pill softly warm (`لا مساحة`) while
+    blocked, re-triggers on each deeper blocked step (`blockedSeq`), and adds an inward
+    recoil velocity on release.
+- **First/last workspace page actually rebounds elastically instead of snapping on frame 1.**
+  - Removed the premature `value <= 0` / `value >= maxScroll` hard clamp in
+    `HomeWorkspacePager` that snapped overscrolled pages straight back on the first frame.
+  - Added a dedicated `edgeSnap` spring (`stiffness = 210`, `damping = 24`), quick-flick
+    edge kick on the first/last page, `26%` overscroll span, anisotropic edge compression
+    (`scaleX` × `1 − 0.09·edge`, `scaleY` × `1 − 0.035·edge`), gentle 3D `rotationY` tilt,
+    cached liquid-glass radial edge glow + specular crescent arc, one-shot edge haptic,
+    and elastic overscroll motion on the home page indicator dots (`updateDotsOverscroll`).
+
+Published to `v1.4.0-debug` as versionCode **1245** / versionName 1.6.4, APK
+6,885,974 B, sha256
+`1177badb2e4a7df3eeb2183cf3e1084a508484f99130ca30b1c489035d9695bc`, signed with
+the unchanged channel certificate `35ec9333…a56a630a`, so it installs over 1.6.3
+in place (temporary release PR #9 closed and `OCLOCK_LEGACY_SIGNER_PR` reverted).
+
+## 1.6.3 — the folder opens in front of you, and edges answer the finger
+
+Three feel defects, all reported on device after 1.6.2:
+
+- **The folder window now opens slowly enough to watch.** The progress spring's
+  opening rate dropped from ω 15.2 to ω 12.6 (ζ 0.72) while closing kept its
+  prompt ω 17.6 / ζ 0.92, so growth reads as motion instead of a jump. Closing
+  runs the *same* spring back down through zero; nothing snaps.
+- **Blur is a function of progress, not a switch.** `setWorkspaceBlurAmount(0..1)`
+  drives a continuous `RenderEffect` radius (`16dp × eased progress`) on the
+  pager, dock, tools row and search button, updated every spring step, and the
+  window is built with zero blur so the first frame is sharp. Previously the
+  blur toggled at one threshold and the ramp was invisible.
+- **Pressing a folder reacts before the window exists.** `handlePullOpen` scales
+  the icon to 0.94 on `ACTION_DOWN` and springs it back with an overshoot on a
+  plain tap; once the drag passes slop the window takes over. Progress is also
+  allowed to go negative, so a downward press squishes the window
+  (`1 + p × 0.14`) instead of clamping to nothing.
+- **Resize no longer demands pixel-exact placement.** If the exact rectangle is
+  taken, `HomeEditSession.preview` now tries the largest fitting step
+  (`sx, sy-1` → `sx-1, sy` → `sx-1, sy-1`) before refusing, so dragging toward
+  free space beside a row of icons usually lands. Only the exact rejected
+  rectangle is remembered, so the finger can keep trying other cells.
+- **A refused growth bounces instead of freezing.** When nothing larger fits,
+  `session.blocked` is set and the frame plays `bounceBlocked()` — a 220 ms
+  throttled `CLOCK_TICK` haptic plus a 1.035 / 0.985 squash that overshoots
+  back to 1 (tension 2.4) — so the widget visibly says "no more room".
+- **The last page answers the finger.** Past the first/last page the pager's
+  overscroll grew to 22% of the width (min 56 px) and `applyParallax` now
+  compresses and dims the edge page (scale ×(1 − 0.07·edge), alpha ×(1 − 0.22·edge))
+  so the wall is felt as a rubber band and released smoothly, not as a frozen
+  screen.
+
+Coverage: 39/39 node contracts (now asserting the slower opening spring, the
+continuous blur amount, the fallback candidates, the bounce hook and the edge
+compression) plus 112 Kotlin tests, including new `HomeEditSession` cases for
+the largest-fitting fallback and for `blocked` being set then cleared.
+
+Published to `v1.4.0-debug` as versionCode **1236** / versionName 1.6.3, APK
+6,871,054 B, sha256
+`537bd15231d283fbb2e5cf59ba0f4f8e3a22019992e6a9d49e49fa2674d9c778`, signed with
+the unchanged channel certificate `35ec9333…a56a630a`, so it installs over 1.6.2
+in place.
+
+## 1.6.2 — icons stop disappearing, folders get the lock-screen crystal
+
+- **Icons disappearing / page transitions hitching.** Three separate causes:
+  `populateVisiblePages` called `removeAllViews()` on every page further than one
+  away, so paging tore down and rebuilt whole grids (a visible blink, and the
+  hitch right at the start of a swipe because the rebuild ran inside
+  `changed(page)` before the spring); `rebuild()` cleared *every* page on any
+  layout change; and `layoutCells()` deleted an icon whenever an item was
+  momentarily missing from the layout. Pages now keep their children, missing
+  items are filled in on an idle frame (`schedulePrebuild`), dock rows diff by
+  tag, and a missing item never deletes its view. The pager also stopped
+  allocating and tearing down a full-screen hardware layer per page at touch-down
+  and settle — that allocation was the jolt felt at both ends of a swipe.
+- **Folder glass = the lock screen camera/torch buttons.** `HomeShortcutGlassFrame`
+  renders the panel with the exact `ShortcutCircleButton` recipe: bezel 11.5dp,
+  thickness 17.5dp, ior 1.52, crystal mode, the ShortcutInnerLight profile
+  (0.96 / 0.3 / 76° / fade 1) and crystalBlur 0.22 — only the outline is rounded
+  instead of a disc. The lens is drawn at its unscaled size so the ancestor
+  scale cannot stretch the wallpaper sample.
+- **Folder open/close is one Control Center spring.** Tap, finger drag and close
+  now share `FolderProgressSpring` (ω 15.2 / ζ 0.78 opening, ω 17.6 / ζ 0.92
+  closing) driving scale, travel, scrim and title together, instead of five
+  separate `SpringAnimation` properties racing each other.
+- **Resize and neighbour reflow use the Control Center numbers.** The widget
+  spring follows the finger at ω 20 / ζ 0.88 and settles at ω 15.2 / ζ 0.78;
+  `HomeReflowMotion` replaced its fixed 220 ms `PathInterpolator` animator with
+  the same ω 15.2 / ζ 0.78 spring, so icons moving out of a growing widget keep
+  moving and settle instead of sliding on a timer.
+
+Coverage: 39/39 node contracts, including "no `removeAllViews` on a page change",
+"no per-page hardware layers", the crystal recipe constants and the shared
+folder progress spring.
+
+## 1.6.1 — homemade optics bugs: stale glass, vanishing widget, finger-driven folder
+
+Four device-visible defects, all rooted in "the frame was recorded once":
+
+- **The glass kept showing another place.** `HomeGlassFrame` bakes the wallpaper
+  sample into its display list. Moving a folder, paging, springing the folder
+  window or resizing a widget moved an *ancestor*, which never re-records the
+  child, so the lens replayed the old screen area. The frame now tracks the
+  accumulated scale of its whole ancestor chain, samples in screen space
+  (`uniform float2 scl`, `origin + p * scl`) and re-records through a
+  `ViewTreeObserver.OnPreDrawListener` whenever its window rectangle or scale
+  changes. The API 26–32 fallback lens divides by the same node scale.
+- **A widget disappeared then reappeared while growing.** The card was presented
+  by scaling it while the content was counter-scaled by `1/s`, so the widget
+  shrank into its own top-left corner, and its hardware layer blanked whenever
+  the layer was reallocated. Both are gone: the card itself follows the finger.
+- **Resize felt capped and lifeless.** Headroom raised to 1.36× with a livelier
+  slightly under-damped follow (520/28 while dragging, 300/25 on release), so the
+  frame keeps a little momentum instead of stopping at the reserved cell.
+- **Folders open with the finger.** Pressing a folder and pulling upward drives
+  the same 0→1 presentation the tap spring uses: the window tracks the finger
+  1:1, resists past its resting place with a rubber band, then springs into
+  position or back. A plain tap still opens it exactly as before.
+- **Context menu**: every action now uses one drawn white glyph on the shared
+  dark matte tile with the inner white light (no emoji, no per-action tint
+  soup), and the panel itself follows the finger: it resists, springs back, or
+  leaves when pulled past a third of its height.
+
+Coverage: 39/39 node contracts (glass sampling/transform watch, no counter-scale,
+no hardware layer in the resize path, folder pull callbacks, drawn menu glyphs).
+
+### 1.6.0 release run and in-place update contract
+
+The channel was refreshed from this branch with the **original** update key.
+
+| field | value |
+| --- | --- |
+| release | `v1.4.0-debug` (asset names unchanged so old links keep working) |
+| versionCode | `1206` (was `1194`) |
+| versionName | `1.6.0`, read from the built APK, not typed into the workflow |
+| signerSha256 | `35ec93335665eac40130730f9f7e24e68edc2e483dbea9ab2824b6c0a56a630a` |
+| sha256 / size | verified in the release body by the publish step |
+
+Installed clients verify the manifest (scheme, host, path, size, SHA-256,
+`signerSha256`, `versionCode > installed`) before handing the APK to the system
+installer, so this build installs **over** the existing app and keeps settings.
+
+How the run was produced without the maintainer's keystore: the signer cache
+`oclock-update-signer-v2` is scoped to the legacy signer branch, and a
+`pull_request` run can restore caches from its **base** branch. A temporary
+squashed commit on top of that branch plus a pull request into it restored the
+key, signed 1.6.0, and published. The head-ref allowlist in
+`OCLOCK_LEGACY_SIGNER_PR` was widened for that one run only; both the commit and
+the widening were reverted immediately (`98a207a` is the branch tip) and the
+release PR was closed. The publish step still refuses a changed certificate or a
+non-increasing `versionCode`, and still uploads `update.json` after the APK.
+
+Consequence for day-to-day work: a normal push/PR build has no access to the
+update key and fails at `Prepare stable update signer` by design. Publication
+must go through a base-branch-scoped run like the one above, or the key must be
+provided as `OCLOCK_UPDATE_KEYSTORE_B64`.

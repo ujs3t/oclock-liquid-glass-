@@ -1,0 +1,1413 @@
+package com.oclock.liquidglass
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.graphics.*
+import android.os.Build
+import android.util.TypedValue
+import android.view.Choreographer
+import android.view.Gravity
+import android.view.HapticFeedbackConstants
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewConfiguration
+import android.view.ViewOutlineProvider
+import android.view.animation.OvershootInterpolator
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.TextView
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.pow
+import kotlin.math.roundToInt
+import kotlin.math.sin
+
+/**
+ * Shared minimalist SF-Symbol-inspired monochrome vector glyphs used across the
+ * iOS 26.2 Liquid Glass anchored context menu and the lock-screen-matched Home
+ * settings bottom sheet.
+ */
+internal enum class MenuGlyph {
+    FOLDER, PENCIL, TRASH, REMOVE, PAUSE, INFO, PLUS, SHIELD, RESIZE, CLOSE, BACK,
+    PALETTE, WIDGET, ARRANGE, SEARCH, HOME, WALLPAPER, LOCK, APPS, BELL
+}
+
+internal object MenuGlyphs {
+    /** Stroke-drawn outline inside a 24x24 design box with crisp round joins/caps. */
+    fun path(glyph: MenuGlyph): Path {
+        val p = Path()
+        when (glyph) {
+            MenuGlyph.FOLDER -> {
+                p.moveTo(3.2f, 8.2f)
+                p.quadTo(3.2f, 6.2f, 5.2f, 6.2f)
+                p.lineTo(9.1f, 6.2f)
+                p.lineTo(10.9f, 8.2f)
+                p.lineTo(18.8f, 8.2f)
+                p.quadTo(20.8f, 8.2f, 20.8f, 10.2f)
+                p.lineTo(20.8f, 16.8f)
+                p.quadTo(20.8f, 18.8f, 18.8f, 18.8f)
+                p.lineTo(5.2f, 18.8f)
+                p.quadTo(3.2f, 18.8f, 3.2f, 16.8f)
+                p.close()
+                p.moveTo(3.4f, 10.8f)
+                p.lineTo(20.6f, 10.8f)
+            }
+            MenuGlyph.PENCIL -> {
+                // Minimalist iOS square.and.pencil silhouette.
+                p.moveTo(12.2f, 5.2f)
+                p.lineTo(6.2f, 5.2f)
+                p.quadTo(4.2f, 5.2f, 4.2f, 7.2f)
+                p.lineTo(4.2f, 17.8f)
+                p.quadTo(4.2f, 19.8f, 6.2f, 19.8f)
+                p.lineTo(16.8f, 19.8f)
+                p.quadTo(18.8f, 19.8f, 18.8f, 17.8f)
+                p.lineTo(18.8f, 11.8f)
+                p.moveTo(10.0f, 14.0f)
+                p.lineTo(10.8f, 11.0f)
+                p.lineTo(17.7f, 4.1f)
+                p.quadTo(18.6f, 3.2f, 19.5f, 4.1f)
+                p.lineTo(19.9f, 4.5f)
+                p.quadTo(20.8f, 5.4f, 19.9f, 6.3f)
+                p.lineTo(13.0f, 13.2f)
+                p.close()
+            }
+            MenuGlyph.TRASH -> {
+                p.moveTo(4.2f, 6.8f)
+                p.lineTo(19.8f, 6.8f)
+                p.moveTo(9.0f, 6.8f)
+                p.lineTo(9.0f, 4.9f)
+                p.quadTo(9.0f, 3.9f, 10.0f, 3.9f)
+                p.lineTo(14.0f, 3.9f)
+                p.quadTo(15.0f, 3.9f, 15.0f, 4.9f)
+                p.lineTo(15.0f, 6.8f)
+                p.moveTo(6.4f, 6.8f)
+                p.lineTo(7.4f, 18.4f)
+                p.quadTo(7.6f, 20.0f, 9.2f, 20.0f)
+                p.lineTo(14.8f, 20.0f)
+                p.quadTo(16.4f, 20.0f, 16.6f, 18.4f)
+                p.lineTo(17.6f, 6.8f)
+                p.moveTo(10.2f, 10.4f)
+                p.lineTo(10.5f, 16.4f)
+                p.moveTo(13.8f, 10.4f)
+                p.lineTo(13.5f, 16.4f)
+            }
+            MenuGlyph.REMOVE -> {
+                p.addCircle(12f, 12f, 8.2f, Path.Direction.CW)
+                p.moveTo(8.3f, 12f)
+                p.lineTo(15.7f, 12f)
+            }
+            MenuGlyph.PAUSE -> {
+                p.addCircle(12f, 12f, 8.2f, Path.Direction.CW)
+                p.moveTo(9.8f, 8.8f)
+                p.lineTo(9.8f, 15.2f)
+                p.moveTo(14.2f, 8.8f)
+                p.lineTo(14.2f, 15.2f)
+            }
+            MenuGlyph.INFO -> {
+                p.addCircle(12f, 12f, 8.2f, Path.Direction.CW)
+                p.moveTo(12f, 10.8f)
+                p.lineTo(12f, 16.0f)
+                p.moveTo(12f, 7.9f)
+                p.lineTo(12.05f, 7.9f)
+            }
+            MenuGlyph.PLUS -> {
+                p.moveTo(3.2f, 8.2f)
+                p.quadTo(3.2f, 6.2f, 5.2f, 6.2f)
+                p.lineTo(9.0f, 6.2f)
+                p.lineTo(10.8f, 8.2f)
+                p.lineTo(18.8f, 8.2f)
+                p.quadTo(20.8f, 8.2f, 20.8f, 10.2f)
+                p.lineTo(20.8f, 16.8f)
+                p.quadTo(20.8f, 18.8f, 18.8f, 18.8f)
+                p.lineTo(5.2f, 18.8f)
+                p.quadTo(3.2f, 18.8f, 3.2f, 16.8f)
+                p.close()
+                p.moveTo(12f, 10.8f)
+                p.lineTo(12f, 16.2f)
+                p.moveTo(9.3f, 13.5f)
+                p.lineTo(14.7f, 13.5f)
+            }
+            MenuGlyph.SHIELD -> {
+                p.moveTo(12f, 3.6f)
+                p.lineTo(19.0f, 6.4f)
+                p.lineTo(19.0f, 11.8f)
+                p.quadTo(19.0f, 17.2f, 12f, 20.4f)
+                p.quadTo(5.0f, 17.2f, 5.0f, 11.8f)
+                p.lineTo(5.0f, 6.4f)
+                p.close()
+                p.moveTo(9.1f, 12.1f)
+                p.lineTo(11.1f, 14.1f)
+                p.lineTo(15.2f, 9.8f)
+            }
+            MenuGlyph.RESIZE -> {
+                p.moveTo(14.0f, 4.6f)
+                p.lineTo(19.4f, 4.6f)
+                p.lineTo(19.4f, 10.0f)
+                p.moveTo(19.2f, 4.8f)
+                p.lineTo(13.8f, 10.2f)
+                p.moveTo(10.0f, 19.4f)
+                p.lineTo(4.6f, 19.4f)
+                p.lineTo(4.6f, 14.0f)
+                p.moveTo(4.8f, 19.2f)
+                p.lineTo(10.2f, 13.8f)
+            }
+            MenuGlyph.CLOSE -> {
+                p.moveTo(6.6f, 6.6f)
+                p.lineTo(17.4f, 17.4f)
+                p.moveTo(17.4f, 6.6f)
+                p.lineTo(6.6f, 17.4f)
+            }
+            MenuGlyph.BACK -> {
+                p.moveTo(9.4f, 5.8f)
+                p.lineTo(15.6f, 12.0f)
+                p.lineTo(9.4f, 18.2f)
+            }
+            MenuGlyph.PALETTE -> {
+                p.addCircle(12f, 12f, 8.2f, Path.Direction.CW)
+                p.moveTo(12f, 3.8f)
+                p.lineTo(12f, 20.2f)
+                p.moveTo(12f, 8.2f)
+                p.lineTo(16.6f, 8.2f)
+                p.moveTo(12f, 12.0f)
+                p.lineTo(19.8f, 12.0f)
+                p.moveTo(12f, 15.8f)
+                p.lineTo(16.6f, 15.8f)
+            }
+            MenuGlyph.WIDGET -> {
+                p.addRoundRect(RectF(4.0f, 4.0f, 10.6f, 10.6f), 2.2f, 2.2f, Path.Direction.CW)
+                p.addRoundRect(RectF(13.4f, 4.0f, 20.0f, 10.6f), 2.2f, 2.2f, Path.Direction.CW)
+                p.addRoundRect(RectF(4.0f, 13.4f, 10.6f, 20.0f), 2.2f, 2.2f, Path.Direction.CW)
+                p.addRoundRect(RectF(13.4f, 13.4f, 20.0f, 20.0f), 2.2f, 2.2f, Path.Direction.CW)
+            }
+            MenuGlyph.ARRANGE -> {
+                p.moveTo(12f, 4.2f)
+                p.lineTo(12f, 19.8f)
+                p.moveTo(4.2f, 12f)
+                p.lineTo(19.8f, 12f)
+                p.moveTo(9.4f, 6.8f); p.lineTo(12f, 4.2f); p.lineTo(14.6f, 6.8f)
+                p.moveTo(9.4f, 17.2f); p.lineTo(12f, 19.8f); p.lineTo(14.6f, 17.2f)
+                p.moveTo(6.8f, 9.4f); p.lineTo(4.2f, 12f); p.lineTo(6.8f, 14.6f)
+                p.moveTo(17.2f, 9.4f); p.lineTo(19.8f, 12f); p.lineTo(17.2f, 14.6f)
+            }
+            MenuGlyph.SEARCH -> {
+                p.addCircle(10.6f, 10.6f, 6.2f, Path.Direction.CW)
+                p.moveTo(15.2f, 15.2f)
+                p.lineTo(19.8f, 19.8f)
+            }
+            MenuGlyph.HOME -> {
+                p.moveTo(4.0f, 11.4f)
+                p.lineTo(12.0f, 4.4f)
+                p.lineTo(20.0f, 11.4f)
+                p.moveTo(6.4f, 9.8f)
+                p.lineTo(6.4f, 18.2f)
+                p.quadTo(6.4f, 19.6f, 7.8f, 19.6f)
+                p.lineTo(16.2f, 19.6f)
+                p.quadTo(17.6f, 19.6f, 17.6f, 18.2f)
+                p.lineTo(17.6f, 9.8f)
+            }
+            MenuGlyph.WALLPAPER -> {
+                p.addRoundRect(RectF(3.6f, 4.8f, 20.4f, 19.2f), 2.8f, 2.8f, Path.Direction.CW)
+                p.addCircle(8.4f, 9.4f, 1.5f, Path.Direction.CW)
+                p.moveTo(4.2f, 17.2f)
+                p.lineTo(9.2f, 12.6f)
+                p.lineTo(12.6f, 15.6f)
+                p.lineTo(15.6f, 12.2f)
+                p.lineTo(20.0f, 16.8f)
+            }
+            MenuGlyph.LOCK -> {
+                p.addRoundRect(RectF(5.2f, 10.6f, 18.8f, 19.8f), 2.8f, 2.8f, Path.Direction.CW)
+                p.moveTo(8.2f, 10.6f)
+                p.lineTo(8.2f, 7.6f)
+                p.arcTo(RectF(8.2f, 4.0f, 15.8f, 11.4f), 180f, 180f, false)
+                p.lineTo(15.8f, 10.6f)
+                p.moveTo(12f, 14.2f)
+                p.lineTo(12f, 16.4f)
+            }
+            MenuGlyph.APPS -> {
+                p.addRoundRect(RectF(5.2f, 4.0f, 18.8f, 14.0f), 2.4f, 2.4f, Path.Direction.CW)
+                p.moveTo(7.4f, 17.0f)
+                p.lineTo(16.6f, 17.0f)
+                p.moveTo(9.2f, 20.0f)
+                p.lineTo(14.8f, 20.0f)
+            }
+            MenuGlyph.BELL -> {
+                p.moveTo(12f, 3.4f)
+                p.lineTo(12f, 4.8f)
+                p.moveTo(6.6f, 15.2f)
+                p.lineTo(6.6f, 10.6f)
+                p.arcTo(RectF(6.6f, 4.8f, 17.4f, 16.0f), 180f, 180f, false)
+                p.lineTo(17.4f, 15.2f)
+                p.lineTo(19.2f, 17.4f)
+                p.lineTo(4.8f, 17.4f)
+                p.close()
+                p.moveTo(9.8f, 19.2f)
+                p.quadTo(12f, 21.0f, 14.2f, 19.2f)
+            }
+        }
+        return p
+    }
+}
+
+/**
+ * Clean minimalist inline SF-Symbol vector icon (iOS 26.2 context menu style:
+ * frameless monochrome stroke directly on the frosted Liquid Glass card).
+ * Pass [framed] = true for compact pill-backed controls that reuse [HomeInnerLight].
+ */
+internal class MenuIconTile(
+    context: Context,
+    glyph: MenuGlyph,
+    private val framed: Boolean = false
+) : View(context) {
+    private val d = resources.displayMetrics.density
+    private val radius = 9f * d
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private var light: Bitmap? = null
+    private var badgeFillColor: Int = 0x1a000000
+    private val source = MenuGlyphs.path(glyph)
+    private val outline = Path()
+    private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+        color = 0xf4ffffff.toInt()
+    }
+    private val rect = RectF()
+    private val matrix = Matrix()
+
+    fun setGlyphTint(color: Int, badgeBg: Int = badgeFillColor) {
+        if (stroke.color == color && badgeFillColor == badgeBg) return
+        stroke.color = color
+        badgeFillColor = badgeBg
+        invalidate()
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        rect.set(0f, 0f, w.toFloat(), h.toFloat())
+        light = if (framed && w > 0 && h > 0) HomeInnerLight.bitmap(w, h, radius, d) else null
+        val scaleFactor = if (framed) 0.56f else 0.86f
+        val s = (min(w, h) * scaleFactor) / 24f
+        stroke.strokeWidth = (if (framed) 2.15f else 1.88f) * s
+        matrix.reset()
+        matrix.setScale(s, s)
+        matrix.postTranslate((w - 24f * s) * 0.5f, (h - 24f * s) * 0.5f)
+        outline.set(source)
+        outline.transform(matrix)
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        if (framed) {
+            paint.color = badgeFillColor
+            canvas.drawRoundRect(rect, radius, radius, paint)
+            light?.let { canvas.drawBitmap(it, null, rect, paint) }
+        }
+        canvas.drawPath(outline, stroke)
+    }
+}
+
+/**
+ * Exact 1:1 visual sibling of EditorSheetView.makeIconBadge: 28dp rounded-square
+ * tinted translucent badge with delicate colored rim and crisp monochrome vector glyph.
+ */
+internal class SettingsIconBadge(
+    context: Context,
+    glyph: MenuGlyph,
+    badgeTint: Int
+) : View(context) {
+    private val d = resources.displayMetrics.density
+    private val fillP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(62, Color.red(badgeTint), Color.green(badgeTint), Color.blue(badgeTint))
+    }
+    private val rimP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 0.8f * d
+        color = Color.argb(128, Color.red(badgeTint), Color.green(badgeTint), Color.blue(badgeTint))
+    }
+    private val glyphP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+        color = badgeTint
+    }
+    private val source = MenuGlyphs.path(glyph)
+    private val outline = Path()
+    private val matrix = Matrix()
+    private val rect = RectF()
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        rect.set(0.5f, 0.5f, w - 0.5f, h - 0.5f)
+        val s = (min(w, h) * 0.62f) / 24f
+        glyphP.strokeWidth = max(1.45f * d, 2.0f * s)
+        matrix.reset()
+        matrix.setScale(s, s)
+        matrix.postTranslate((w - 24f * s) * 0.5f, (h - 24f * s) * 0.5f)
+        outline.set(source)
+        outline.transform(matrix)
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val r = 8.5f * d
+        canvas.drawRoundRect(rect, r, r, fillP)
+        canvas.drawRoundRect(rect, r, r, rimP)
+        canvas.drawPath(outline, glyphP)
+    }
+}
+
+/** Shared helper mapping a view's top-left corner into the lock/home root shell coordinates. */
+private fun computeRelativeOrigin(view: View, shell: View, out: IntArray, shellOut: IntArray): Pair<Float, Float> {
+    view.getLocationInWindow(out)
+    shell.getLocationInWindow(shellOut)
+    return (out[0] - shellOut[0]).toFloat() to (out[1] - shellOut[1]).toFloat()
+}
+
+/**
+ * Lock-screen-identical floating bottom glass sheet (exact EditorSheetView.GlassSheetCard
+ * LiquidGlassCardHelper optics: radius 30dp, bezel 24dp, thick 16dp, IOR 1.44, tint 198/12/14/22).
+ */
+internal class SettingsGlassSheetCard(
+    context: Context,
+    backdrop: LiquidGlassShaders.BackdropState,
+    perf: PerfMonitor,
+    private val shell: View
+) : LinearLayout(context) {
+    private val d = resources.displayMetrics.density
+    private val glassHelper = LiquidGlassCardHelper(
+        backdrop, perf, 30f, 24f, 16f, 1.44f, 0.24f, innerShadow = 0.16f, useBlurredBackdrop = true
+    )
+    private val fallbackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(214, 12, 14, 22)
+    }
+    private val fallbackRim = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 0.85f * d
+        color = Color.argb(46, 255, 255, 255)
+    }
+    private val rect = RectF()
+    private val loc = IntArray(2)
+    private val shellLoc = IntArray(2)
+
+    init {
+        orientation = VERTICAL
+        setWillNotDraw(false)
+        clipToOutline = true
+        outlineProvider = object : ViewOutlineProvider() {
+            override fun getOutline(v: View, outline: Outline) {
+                outline.setRoundRect(0, 0, v.width, v.height, 30f * d)
+            }
+        }
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        if (!canvas.isHardwareAccelerated) {
+            rect.set(0.5f, 0.5f, width - 0.5f, height - 0.5f)
+            canvas.drawRoundRect(rect, 30f * d, 30f * d, fallbackPaint)
+            canvas.drawRoundRect(rect, 30f * d, 30f * d, fallbackRim)
+            return
+        }
+        val (ox, oy) = computeRelativeOrigin(this, shell, loc, shellLoc)
+        glassHelper.draw(this, canvas, Color.argb(198, 12, 14, 22), ox, oy)
+    }
+}
+
+/**
+ * Lock-screen-identical grouped section card (exact EditorSheetView.GlassSectionCard
+ * LiquidGlassCardHelper optics: radius 20dp, bezel 14dp, thick 9dp, IOR 1.38, tint 172/17/20/31).
+ */
+internal class SettingsGlassSectionCard(
+    context: Context,
+    backdrop: LiquidGlassShaders.BackdropState,
+    perf: PerfMonitor,
+    private val shell: View,
+    padHdp: Float = 12f,
+    padVdp: Float = 6f
+) : LinearLayout(context) {
+    private val d = resources.displayMetrics.density
+    private val glassHelper = LiquidGlassCardHelper(
+        backdrop, perf, 20f, 14f, 9f, 1.38f, 0.14f, innerShadow = 0.11f, useBlurredBackdrop = true
+    )
+    private val fallbackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(182, 17, 20, 31)
+    }
+    private val fallbackRim = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 0.7f * d
+        color = Color.argb(30, 255, 255, 255)
+    }
+    private val rect = RectF()
+    private val loc = IntArray(2)
+    private val shellLoc = IntArray(2)
+
+    init {
+        orientation = VERTICAL
+        setWillNotDraw(false)
+        setPadding(
+            (padHdp * d).roundToInt(),
+            (padVdp * d).roundToInt(),
+            (padHdp * d).roundToInt(),
+            (padVdp * d).roundToInt()
+        )
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        if (!canvas.isHardwareAccelerated) {
+            rect.set(0.5f, 0.5f, width - 0.5f, height - 0.5f)
+            canvas.drawRoundRect(rect, 20f * d, 20f * d, fallbackPaint)
+            canvas.drawRoundRect(rect, 20f * d, 20f * d, fallbackRim)
+            return
+        }
+        val (ox, oy) = computeRelativeOrigin(this, shell, loc, shellLoc)
+        glassHelper.draw(this, canvas, Color.argb(172, 17, 20, 31), ox, oy)
+    }
+}
+
+/**
+ * Lock-screen-identical capsule header/action button (exact EditorSheetView.GlassPillButton
+ * LiquidGlassCardHelper optics + accent blue tint & rubbery 0.92x press bounce).
+ */
+@SuppressLint("ClickableViewAccessibility")
+internal class SettingsGlassPill(
+    context: Context,
+    backdrop: LiquidGlassShaders.BackdropState,
+    perf: PerfMonitor,
+    private val shell: View,
+    label: String,
+    private val isAccent: Boolean = false,
+    minWidthDp: Float = 52f,
+    private val isCrystal: Boolean = false,
+    private val onClick: () -> Unit
+) : FrameLayout(context) {
+    private val d = resources.displayMetrics.density
+    private val glassHelper = LiquidGlassCardHelper(
+        backdrop = backdrop,
+        perf = perf,
+        radiusDp = 999f,
+        bezelDp = if (isCrystal) 11f else 12f,
+        thickDp = if (isCrystal) 15f else 10f,
+        ior = if (isCrystal) 1.50f else 1.44f,
+        shadowInt = if (isCrystal) 0.14f else 0.22f,
+        innerShadow = if (isCrystal) 0.06f else 0.14f,
+        useBlurredBackdrop = !isCrystal,
+        crystalGlassMode = isCrystal,
+        clockInnerOp = ShortcutInnerLight.OPACITY,
+        clockInnerThick = ShortcutInnerLight.THICKNESS,
+        clockInnerAngleDeg = ShortcutInnerLight.ANGLE,
+        clockInnerFade = ShortcutInnerLight.FADE
+    )
+    private val fallbackPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val rect = RectF()
+    private val loc = IntArray(2)
+    private val shellLoc = IntArray(2)
+    val tv: TextView
+
+    init {
+        setWillNotDraw(false)
+        isClickable = true
+        isFocusable = true
+        if (minWidthDp > 0f) minimumWidth = (minWidthDp * d).roundToInt()
+        tv = TextView(context).apply {
+            text = label
+            gravity = Gravity.CENTER
+            maxLines = 1
+            isSingleLine = true
+            setTextColor(when {
+                isCrystal -> Color.WHITE
+                isAccent -> 0xFFE0F2FE.toInt()
+                else -> Color.argb(240, 255, 255, 255)
+            })
+            if (isCrystal) setShadowLayer(2.4f * d, 0f, 0.8f * d, 0x80000000.toInt())
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            setPadding((14f * d).roundToInt(), (5f * d).roundToInt(), (14f * d).roundToInt(), (5f * d).roundToInt())
+            layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER)
+        }
+        addView(tv)
+        setOnTouchListener { _, ev ->
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    animate().cancel()
+                    animate().scaleX(0.92f).scaleY(0.92f).setDuration(80L).start()
+                    false
+                }
+                MotionEvent.ACTION_UP -> {
+                    animate().cancel()
+                    animate().scaleX(1f).scaleY(1f).setDuration(260L)
+                        .setInterpolator(OvershootInterpolator(1.7f)).start()
+                    false
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    animate().cancel()
+                    animate().scaleX(1f).scaleY(1f).setDuration(180L).start()
+                    false
+                }
+                else -> false
+            }
+        }
+        setOnClickListener {
+            performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+            onClick()
+        }
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val bg = when {
+            isCrystal -> Color.argb(56, 20, 24, 34)
+            isAccent -> Color.argb(166, 26, 86, 146)
+            else -> Color.argb(148, 26, 30, 44)
+        }
+        if (!canvas.isHardwareAccelerated) {
+            rect.set(0f, 0f, width.toFloat(), height.toFloat())
+            val r = height * 0.5f
+            fallbackPaint.color = bg
+            canvas.drawRoundRect(rect, r, r, fallbackPaint)
+            if (width > 2 && height > 2) {
+                HomeInnerLight.bitmap(width, height, r, d)?.let { canvas.drawBitmap(it, null, rect, null) }
+            }
+            return
+        }
+        val (ox, oy) = computeRelativeOrigin(this, shell, loc, shellLoc)
+        val sh = when {
+            isCrystal -> 0.14f
+            isAccent -> 0.34f
+            else -> 0.22f
+        }
+        val inn = when {
+            isCrystal -> 0.06f
+            isAccent -> 0.28f
+            else -> 0.17f
+        }
+        glassHelper.draw(this, canvas, bg, ox, oy, shadowOverride = sh, innerOverride = inn)
+    }
+}
+
+/**
+ * iOS 26.2 Beta 3 Liquid Glass anchored context menu panel:
+ * - Translucent frosted crystal card refracting the cached workspace bokeh snapshot directly
+ *   behind it (keeping the surrounding wallpaper sharp & vibrant).
+ * - Single-spring interruptible 5-stage droplet morph:
+ *   metaball bud -> organic pear/teardrop with misty blurred bands -> convex spherical
+ *   barrel-lens edge distortion bending top/bottom rows & icons -> crisp settled 28dp card.
+ * - API 33+ uses live AGSL [MENU_GLASS_AGSL] + transient [MENU_CONTENT_AGSL] RenderEffect
+ *   (cleared to null at rest for 100% native subpixel-sharp typography and zero idle cost);
+ *   API 26-32 draws a smooth cubic-Bezier teardrop clip with frosted BitmapShader & inner rim.
+ * - Supports rubbery vertical drag-to-dismiss when [allowDrag] is true.
+ */
+@SuppressLint("ClickableViewAccessibility")
+internal class MenuDragPanel(context: Context) : FrameLayout(context) {
+    var onDismiss: () -> Unit = {}
+    var allowDrag: Boolean = true
+    var isLightGlass: Boolean = false; private set
+    /** Exact base surface color requested for the anchored Liquid Glass popup menu (#1D1E20). */
+    val baseSurfaceColor: Int = MENU_SURFACE_COLOR
+    /** Current spring progress: 0 = collapsed bud inside tapped icon/folder, 1 = settled Liquid Glass menu. */
+    var morphProgress: Float = 1f; private set
+
+    private val d = resources.displayMetrics.density
+    private val cornerRadiusPx = 28f * d
+    private val slop = ViewConfiguration.get(context).scaledTouchSlop
+    private var startY = 0f
+    private var dragY = 0f
+    private var dragging = false
+    private var baseY = 0f
+
+    // Cached blurred workspace+wallpaper snapshot for live screen-space refraction.
+    private var snapBitmap: Bitmap? = null
+    private var snapShader: BitmapShader? = null
+    private var snapScreenW = 1f
+    private var snapScreenH = 1f
+    private val snapMatrix = Matrix()
+    private val localMatrix = Matrix()
+    private val glassPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val tintPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val panelRect = RectF()
+    private val dropPath = Path()
+
+    // Anchor metadata: +1 = anchor icon is below menu (grows upward), -1 = anchor is above menu.
+    private var anchorSide = 1f
+    private var anchorU = 0f
+    private var contentTarget: View? = null
+    // Physical icon/folder origin so the droplet emerges straight from the tapped tile (not midair).
+    private var hasAnchorTravel = false
+    private var travelActive = false
+    var restTranslationX: Float = 0f; private set
+    var restTranslationY: Float = 0f; private set
+    var anchorCenterX: Float = 0f; private set
+    var anchorCenterY: Float = 0f; private set
+    private var travelPanelW = 0
+    private var travelPanelH = 0
+
+    // API 33+ AGSL shaders (safely lazy-initialized with null fallback).
+    private val glassShader: RuntimeShader? by lazy {
+        if (Build.VERSION.SDK_INT >= 33) runCatching { RuntimeShader(MENU_GLASS_AGSL) }.getOrNull() else null
+    }
+    private val contentShader: RuntimeShader? by lazy {
+        if (Build.VERSION.SDK_INT >= 33) runCatching { RuntimeShader(MENU_CONTENT_AGSL) }.getOrNull() else null
+    }
+
+    // Real spring driving metaball -> teardrop -> barrel-lens -> settled menu (and reverse close).
+    private val openSpring = UnlockSpring(stiffness = 248f, damping = 20.4f, initialValue = 1f)
+    private val closeSpring = UnlockSpring(stiffness = 345f, damping = 27.5f, initialValue = 1f)
+    private var activeSpring: UnlockSpring = openSpring
+    private var closing = false
+    private var closeDone: (() -> Unit)? = null
+    private var springRunning = false
+    private var lastFrameNs = 0L
+
+    private val frameCallback = object : Choreographer.FrameCallback {
+        override fun doFrame(frameTimeNanos: Long) {
+            if (!springRunning) return
+            val dt = if (lastFrameNs == 0L) 0.016f
+            else ((frameTimeNanos - lastFrameNs) / 1_000_000_000f).coerceIn(0.002f, 0.032f)
+            lastFrameNs = frameTimeNanos
+            val v = activeSpring.step(dt)
+            applyMorphProgress(v)
+            if (closing && v <= 0.045f) {
+                stopMorphSpring()
+                applyMorphProgress(0f)
+                val cb = closeDone; closeDone = null
+                cb?.invoke()
+            } else if (!closing && activeSpring.atRest(0.0025f, 0.018f)) {
+                stopMorphSpring()
+                applyMorphProgress(1f)
+            } else {
+                Choreographer.getInstance().postFrameCallback(this)
+            }
+        }
+    }
+
+    init {
+        setWillNotDraw(false)
+        clipChildren = false
+        clipToPadding = false
+        outlineProvider = object : ViewOutlineProvider() {
+            override fun getOutline(v: View, outline: Outline) {
+                val p = morphProgress.coerceIn(0f, 1f)
+                if (p > 0.92f) {
+                    outline.setRoundRect(0, 0, v.width, v.height, min(cornerRadiusPx, min(v.width, v.height) * 0.5f))
+                } else {
+                    outline.setEmpty()
+                }
+            }
+        }
+        clipToOutline = false
+    }
+
+    fun setGlassBackdrop(bmp: Bitmap?, screenW: Int, screenH: Int, lightGlass: Boolean) {
+        isLightGlass = lightGlass
+        snapBitmap = bmp
+        snapScreenW = screenW.coerceAtLeast(1).toFloat()
+        snapScreenH = screenH.coerceAtLeast(1).toFloat()
+        if (bmp != null && !bmp.isRecycled && bmp.width > 0 && bmp.height > 0) {
+            snapShader = BitmapShader(bmp, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+            snapMatrix.setScale(snapScreenW / bmp.width.toFloat(), snapScreenH / bmp.height.toFloat())
+        } else {
+            snapShader = null
+        }
+        invalidate()
+    }
+
+    fun setMorphAnchor(anchorAbovePanel: Boolean, normalizedOffsetX: Float) {
+        anchorSide = if (anchorAbovePanel) -1f else 1f
+        anchorU = normalizedOffsetX.coerceIn(-1f, 1f)
+        invalidate()
+    }
+
+    /**
+     * Binds the physical center of the tapped app icon or folder tile so the popup
+     * literally emerges from (and collapses back into) that exact tile instead of thin air.
+     */
+    fun setAnchorTravel(
+        restX: Float,
+        restY: Float,
+        anchorCx: Float,
+        anchorCy: Float,
+        panelW: Int,
+        panelH: Int
+    ) {
+        restTranslationX = restX
+        restTranslationY = restY
+        anchorCenterX = anchorCx
+        anchorCenterY = anchorCy
+        travelPanelW = panelW
+        travelPanelH = panelH
+        hasAnchorTravel = true
+    }
+
+    fun updateRestPosition(restX: Float, restY: Float) {
+        restTranslationX = restX
+        restTranslationY = restY
+    }
+
+    fun setMorphContentTarget(view: View) {
+        contentTarget = view
+        syncContentRenderEffect()
+    }
+
+    /** Launch the elastic iOS 26.2 metaball -> teardrop -> barrel-lens spring straight out of the icon/folder. */
+    fun animateLiquidOpen() {
+        closing = false
+        closeDone = null
+        travelActive = hasAnchorTravel
+        activeSpring = openSpring
+        activeSpring.adopt(0.02f, 2.35f)
+        activeSpring.retarget(1f)
+        applyMorphProgress(0.02f)
+        startMorphSpring()
+    }
+
+    /** Interruptible reverse liquid spring collapsing back into the tapped icon/folder center. */
+    fun animateLiquidClose(onDone: () -> Unit) {
+        if (closing) return
+        closing = true
+        closeDone = onDone
+        if (hasAnchorTravel && abs(1f - morphProgress) < 0.08f) {
+            restTranslationX = translationX
+            restTranslationY = translationY
+        }
+        travelActive = hasAnchorTravel
+        activeSpring = closeSpring
+        val current = morphProgress.coerceIn(0.05f, 1.06f)
+        activeSpring.adopt(current, -2.1f)
+        activeSpring.retarget(0f)
+        startMorphSpring()
+    }
+
+    /** Gentle transient barrel-lens ripple when morphing inline between menu & folder editor. */
+    fun pulseContentMorph() {
+        if (closing) return
+        // Keep the card anchored cleanly at its live ySpring position during in-place height morph.
+        travelActive = false
+        activeSpring = openSpring
+        activeSpring.adopt(0.84f, 0.9f)
+        activeSpring.retarget(1f)
+        applyMorphProgress(0.84f)
+        startMorphSpring()
+    }
+
+    fun stopMorphSpring() {
+        springRunning = false
+        lastFrameNs = 0L
+        Choreographer.getInstance().removeFrameCallback(frameCallback)
+    }
+
+    private fun startMorphSpring() {
+        if (springRunning) return
+        springRunning = true
+        lastFrameNs = 0L
+        Choreographer.getInstance().postFrameCallback(frameCallback)
+    }
+
+    fun applyMorphProgress(raw: Float) {
+        morphProgress = raw.coerceIn(0f, 1.09f)
+        val settled = abs(1f - morphProgress) < 0.008f
+        if (travelActive && hasAnchorTravel && !dragging) {
+            val pw = (if (width > 0) width else travelPanelW).coerceAtLeast(1).toFloat()
+            val ph = (if (height > 0) height else travelPanelH).coerceAtLeast(1).toFloat()
+            val budX = pw * (0.5f + anchorU * 0.40f)
+            val minH = min(36f * d, ph * 0.20f)
+            val budY = if (anchorSide > 0f) ph - minH * 0.5f else minH * 0.5f
+            val startX = anchorCenterX - budX
+            val startY = anchorCenterY - budY
+            val p = morphProgress.coerceIn(0f, 1f)
+            val over = max(0f, morphProgress - 1f)
+            val travel = if (settled) 1f else (1f - (1f - p).pow(2.25f) + over * 0.06f)
+            super.setTranslationX(startX + (restTranslationX - startX) * travel)
+            super.setTranslationY(startY + (restTranslationY - startY) * travel)
+            if (settled) travelActive = false
+        }
+        elevation = if (settled) 24f * d else max(4f * d, 24f * d * smoothstep(0.45f, 1f, morphProgress))
+        if (settled != clipToOutline) {
+            clipToOutline = settled
+            invalidateOutline()
+        }
+        syncContentRenderEffect()
+        invalidate()
+    }
+
+    private fun syncContentRenderEffect() {
+        val target = contentTarget ?: return
+        val settled = abs(1f - morphProgress) < 0.008f
+        val wf = width.toFloat()
+        val hf = height.toFloat()
+        if (Build.VERSION.SDK_INT >= 33 && !settled && wf > 1f && hf > 1f && isHardwareAccelerated) {
+            val cs = contentShader
+            if (cs != null) {
+                cs.setFloatUniform("uSize", wf, hf)
+                cs.setFloatUniform("uRadius", min(cornerRadiusPx, min(wf, hf) * 0.5f))
+                cs.setFloatUniform("uDensity", d)
+                cs.setFloatUniform("uProgress", morphProgress)
+                cs.setFloatUniform("uAnchorSide", anchorSide)
+                cs.setFloatUniform("uAnchorU", anchorU)
+                target.setRenderEffect(RenderEffect.createRuntimeShaderEffect(cs, "uContent"))
+                target.alpha = 1f
+                target.scaleX = 1f
+                target.scaleY = 1f
+                target.translationY = 0f
+                return
+            }
+        }
+        if (Build.VERSION.SDK_INT >= 31) {
+            target.setRenderEffect(null)
+        }
+        if (settled) {
+            target.alpha = 1f
+            target.scaleX = 1f
+            target.scaleY = 1f
+            target.translationX = 0f
+            target.translationY = 0f
+        } else {
+            val p = morphProgress.coerceIn(0f, 1f)
+            val contentA = smoothstep(0.18f, 0.72f, p)
+            val s = 0.62f + 0.38f * smoothstep(0f, 1f, p)
+            target.alpha = contentA
+            target.pivotX = wf * (0.5f + anchorU * 0.25f * (1f - p))
+            target.pivotY = if (anchorSide > 0f) hf else 0f
+            target.scaleX = s
+            target.scaleY = s
+        }
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        panelRect.set(0f, 0f, w.toFloat(), h.toFloat())
+        syncContentRenderEffect()
+    }
+
+    override fun setTranslationX(translationX: Float) {
+        super.setTranslationX(translationX)
+        invalidate()
+    }
+
+    override fun setTranslationY(translationY: Float) {
+        super.setTranslationY(translationY)
+        invalidate()
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val wf = width.toFloat()
+        val hf = height.toFloat()
+        if (wf <= 1f || hf <= 1f || morphProgress <= 0.005f) return
+        val r = min(cornerRadiusPx, min(wf, hf) * 0.5f)
+        val bmp = snapBitmap?.takeIf { !it.isRecycled }
+        val sh = snapShader
+        val sx = if (scaleX > 0.02f) scaleX else 1f
+        val sy = if (scaleY > 0.02f) scaleY else 1f
+        val visLeft = left + translationX + pivotX * (1f - sx)
+        val visTop = top + translationY + pivotY * (1f - sy)
+
+        if (Build.VERSION.SDK_INT >= 33 && bmp != null && sh != null && canvas.isHardwareAccelerated) {
+            val mat = glassShader
+            if (mat != null) {
+                sh.setLocalMatrix(snapMatrix)
+                mat.setInputShader("uSnap", sh)
+                mat.setFloatUniform("uOrigin", visLeft, visTop)
+                mat.setFloatUniform("uSize", wf, hf)
+                mat.setFloatUniform("uScale", sx, sy)
+                mat.setFloatUniform("uRadius", r)
+                mat.setFloatUniform("uDensity", d)
+                mat.setFloatUniform("uProgress", morphProgress)
+                mat.setFloatUniform("uAnchorSide", anchorSide)
+                mat.setFloatUniform("uAnchorU", anchorU)
+                mat.setFloatUniform("uLightMode", if (isLightGlass) 1f else 0f)
+                val ang = Math.toRadians(ShortcutInnerLight.ANGLE.toDouble())
+                mat.setFloatUniform("uLightDir", cos(ang).toFloat(), sin(ang).toFloat())
+                glassPaint.shader = mat
+                glassPaint.alpha = 255
+                panelRect.set(0f, 0f, wf, hf)
+                canvas.drawRect(panelRect, glassPaint)
+                glassPaint.shader = null
+                return
+            }
+        }
+
+        // API 26-32 / software canvas fallback: organic cubic-Bezier teardrop morph + frosted shader.
+        buildTeardropPath(dropPath, wf, hf, r, morphProgress)
+        if (morphProgress < 0.94f) {
+            shadowPaint.color = Color.argb((34f * morphProgress.coerceIn(0f, 1f)).roundToInt(), 0, 0, 0)
+            canvas.save()
+            canvas.translate(0f, 4f * d)
+            canvas.drawPath(dropPath, shadowPaint)
+            canvas.restore()
+        }
+        val save = canvas.save()
+        canvas.clipPath(dropPath)
+        if (bmp != null && sh != null) {
+            val bx = snapScreenW / bmp.width.toFloat()
+            val by = snapScreenH / bmp.height.toFloat()
+            localMatrix.reset()
+            localMatrix.setScale(bx / sx, by / sy)
+            localMatrix.postTranslate(-visLeft / sx, -visTop / sy)
+            sh.setLocalMatrix(localMatrix)
+            glassPaint.shader = sh
+            glassPaint.alpha = 248
+            glassPaint.colorFilter = if (isLightGlass) null else DARK_DESAT_FILTER
+            canvas.drawRect(0f, 0f, wf, hf, glassPaint)
+            glassPaint.shader = null
+            glassPaint.colorFilter = null
+        }
+        tintPaint.shader = LinearGradient(
+            0f, 0f, 0f, hf,
+            if (isLightGlass) intArrayOf(0x9cfdfdff.toInt(), 0x8af6f7fb.toInt(), 0x94eef0f6.toInt())
+            else intArrayOf(0xeb222326.toInt(), 0xe91d1e20.toInt(), 0xee1a1b1d.toInt()),
+            floatArrayOf(0f, 0.5f, 1f),
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawRect(0f, 0f, wf, hf, tintPaint)
+        tintPaint.shader = null
+        canvas.restoreToCount(save)
+
+        // Thin sharp directional white specular inner rim.
+        rimPaint.strokeWidth = 1.15f * d
+        rimPaint.shader = LinearGradient(
+            wf * 0.32f, 0f, wf * 0.68f, hf,
+            if (isLightGlass) intArrayOf(0xf2ffffff.toInt(), 0x26ffffff, 0x22ffffff, 0xd8ffffff.toInt())
+            else intArrayOf(0x9effffff.toInt(), 0x10ffffff, 0x10ffffff, 0x7affffff),
+            floatArrayOf(0f, 0.24f, 0.76f, 1f),
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawPath(dropPath, rimPaint)
+        rimPaint.shader = null
+    }
+
+    override fun dispatchDraw(canvas: Canvas) {
+        val settled = abs(1f - morphProgress) < 0.008f
+        if (!settled && (Build.VERSION.SDK_INT < 33 || !isHardwareAccelerated || contentShader == null)) {
+            val wf = width.toFloat(); val hf = height.toFloat()
+            if (wf > 1f && hf > 1f) {
+                buildTeardropPath(dropPath, wf, hf, min(cornerRadiusPx, min(wf, hf) * 0.5f), morphProgress)
+                val save = canvas.save()
+                canvas.clipPath(dropPath)
+                super.dispatchDraw(canvas)
+                canvas.restoreToCount(save)
+                return
+            }
+        }
+        super.dispatchDraw(canvas)
+    }
+
+    /** Organic cubic-Bezier pear/teardrop outline matching the AGSL SDF on API 26-32. */
+    private fun buildTeardropPath(out: Path, wf: Float, hf: Float, baseR: Float, rawP: Float) {
+        out.reset()
+        val p = rawP.coerceIn(0f, 1f)
+        val over = max(0f, rawP - 1f)
+        if (abs(1f - rawP) < 0.008f) {
+            panelRect.set(0f, 0f, wf, hf)
+            out.addRoundRect(panelRect, baseR, baseR, Path.Direction.CW)
+            return
+        }
+        val easeH = 1f - (1f - p).pow(2.35f)
+        val easeW = 1f - (1f - p).pow(1.85f)
+        val curH = lerp(min(38f * d, hf * 0.22f), hf, easeH) * (1f + over * 0.30f)
+        val curW = lerp(min(46f * d, wf * 0.24f), wf, easeW) * (1f - over * 0.12f)
+        val anchorX = wf * (0.5f + anchorU * 0.42f)
+        val cx = lerp(anchorX, wf * 0.5f, smoothstep(0f, 0.72f, p))
+        val dropPhase = sin((p / 0.88f).coerceIn(0f, 1f) * PI).toFloat() * (1f - smoothstep(0.62f, 0.96f, p))
+        val baseHalfW = curW * 0.5f * lerp(1f, 0.48f, dropPhase * 0.88f)
+        val tipHalfW = curW * 0.5f * lerp(1f, 1.04f, dropPhase * 0.65f)
+        if (dropPhase < 0.06f) {
+            val yTop = if (anchorSide > 0f) hf - curH else 0f
+            val yBot = yTop + curH
+            val rr = lerp(min(curW, curH) * 0.5f, min(baseR, min(curW, curH) * 0.5f), smoothstep(0f, 1f, p))
+            panelRect.set(cx - curW * 0.5f, yTop, cx + curW * 0.5f, yBot)
+            out.addRoundRect(panelRect, rr, rr, Path.Direction.CW)
+            return
+        }
+        val yBase = if (anchorSide > 0f) hf else 0f
+        val yTip = if (anchorSide > 0f) hf - curH else curH
+        val yMid = lerp(yBase, yTip, 0.62f)
+        out.moveTo(cx, yTip)
+        out.cubicTo(cx + tipHalfW * 0.92f, yTip, cx + tipHalfW, lerp(yTip, yMid, 0.45f), cx + tipHalfW, yMid)
+        out.cubicTo(cx + tipHalfW, lerp(yMid, yBase, 0.65f), cx + baseHalfW * 0.92f, yBase, cx, yBase)
+        out.cubicTo(cx - baseHalfW * 0.92f, yBase, cx - tipHalfW, lerp(yMid, yBase, 0.65f), cx - tipHalfW, yMid)
+        out.cubicTo(cx - tipHalfW, lerp(yTip, yMid, 0.45f), cx - tipHalfW * 0.92f, yTip, cx, yTip)
+        out.close()
+    }
+
+    override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
+        if (!allowDrag || closing) { dragging = false; return false }
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                startY = ev.rawY; dragY = 0f; dragging = false; baseY = translationY
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (!dragging && abs(ev.rawY - startY) > slop) {
+                    dragging = true
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                }
+            }
+        }
+        return dragging
+    }
+
+    /** Sub-linear travel: the panel keeps following the finger, then resists. */
+    private fun rubber(raw: Float): Float {
+        val limit = height.coerceAtLeast(1) * 1.15f
+        return if (abs(raw) <= limit) raw else {
+            val over = abs(raw) - limit
+            val signed = if (raw < 0f) -1f else 1f
+            signed * (limit + over * 0.32f / (1f + over / (limit * 0.8f + 1f)))
+        }
+    }
+
+    private fun present(dy: Float) {
+        val e = (dy / height.coerceAtLeast(1)).coerceIn(-0.6f, 0.9f)
+        translationY = baseY + dy
+        val s = 1f - 0.045f * e.coerceAtLeast(0f)
+        scaleX = s; scaleY = s
+        alpha = (1f - 0.48f * e.coerceAtLeast(0f)).coerceIn(0.42f, 1f)
+        pivotX = width * 0.5f
+        pivotY = if (anchorSide > 0f) height.toFloat() else 0f
+        invalidate()
+    }
+
+    private fun settle(restore: Boolean) {
+        animate().cancel()
+        if (restore) {
+            animate().translationY(baseY).scaleX(1f).scaleY(1f).alpha(1f)
+                .setDuration(240L)
+                .setInterpolator(OvershootInterpolator(0.55f))
+                .setUpdateListener { invalidate() }
+                .withEndAction { animate().setUpdateListener(null); invalidate() }
+                .start()
+        } else {
+            onDismiss()
+        }
+    }
+
+    override fun onTouchEvent(ev: MotionEvent): Boolean {
+        if (closing) return true
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                startY = ev.rawY; dragY = 0f; baseY = translationY
+                return true
+            }
+            MotionEvent.ACTION_MOVE -> {
+                dragY = rubber(ev.rawY - startY)
+                present(dragY)
+                return true
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                val travelled = ev.rawY - startY
+                if (ev.actionMasked == MotionEvent.ACTION_UP && travelled > height * 0.32f) settle(false)
+                else settle(true)
+                dragging = false
+                parent?.requestDisallowInterceptTouchEvent(false)
+                return true
+            }
+        }
+        return true
+    }
+
+    override fun onDetachedFromWindow() {
+        stopMorphSpring()
+        if (Build.VERSION.SDK_INT >= 31) contentTarget?.setRenderEffect(null)
+        super.onDetachedFromWindow()
+    }
+
+    companion object {
+        const val MENU_SURFACE_COLOR: Int = 0xFF1D1E20.toInt()
+        private val DARK_DESAT_FILTER = ColorMatrixColorFilter(ColorMatrix().apply { setSaturation(0.05f) })
+        private fun lerp(a: Float, b: Float, t: Float): Float = a + (b - a) * t
+        private fun smoothstep(edge0: Float, edge1: Float, x: Float): Float {
+            val t = ((x - edge0) / (edge1 - edge0)).coerceIn(0f, 1f)
+            return t * t * (3f - 2f * t)
+        }
+
+        private const val SHARED_DROPLET_SDF = """
+            float sdRoundBox(float2 p, float2 b, float r) {
+                float2 q = abs(p) - b + r;
+                return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - r;
+            }
+
+            float4 dropletMetrics(float2 sz, float dens, float progress, float anchorU) {
+                float p = clamp(progress, 0.0, 1.0);
+                float invP = max(0.0001, 1.0 - p);
+                float over = max(0.0, progress - 1.0);
+                float easeH = (p >= 0.9995) ? 1.0 : (1.0 - pow(invP, 2.35));
+                float easeW = (p >= 0.9995) ? 1.0 : (1.0 - pow(invP, 1.85));
+                float minH = min(36.0 * dens, sz.y * 0.20);
+                float minW = min(44.0 * dens, sz.x * 0.22);
+                float curH = mix(minH, sz.y, easeH) * (1.0 + over * 0.30);
+                float curW = mix(minW, sz.x, easeW) * (1.0 - over * 0.12);
+                float anchorX = sz.x * (0.5 + anchorU * 0.40);
+                float cx = mix(anchorX, sz.x * 0.5, smoothstep(0.0, 0.72, p));
+                return float4(cx, curW, curH, anchorX);
+            }
+
+            float sdTeardropMorph(float2 fc, float2 sz, float baseR, float dens, float progress, float anchorSide, float anchorU) {
+                float p = clamp(progress, 0.0, 1.0);
+                float invP = max(0.0001, 1.0 - p);
+                float4 m = dropletMetrics(sz, dens, progress, anchorU);
+                float cx = m.x;
+                float curW = m.y;
+                float curH = m.z;
+                float anchorX = m.w;
+                float sY = (anchorSide > 0.0) ? (sz.y - fc.y) : fc.y;
+                // Pear / teardrop silhouette peaks mid-bloom (iOS 26.2 Beta 3 frame 3) and vanishes by p=0.92.
+                float dropPhase = sin(clamp(p / 0.88, 0.0, 1.0) * 3.14159265) * (1.0 - smoothstep(0.60, 0.94, p));
+                float t = clamp(sY / max(1.0, curH), 0.0, 1.0);
+                float pear = mix(0.46, 1.06, smoothstep(0.0, 0.68, t));
+                float halfW = max(7.0 * dens, curW * 0.5 * mix(1.0, pear, dropPhase * 0.90));
+                float halfH = max(7.0 * dens, curH * 0.5);
+                float rMax = min(halfW, halfH);
+                float rTarget = min(baseR, rMax);
+                float roundPow = (p >= 0.9995) ? 0.0 : pow(invP, 1.50);
+                float roundness = clamp(roundPow * 0.95 + dropPhase * 0.52, 0.0, 1.0);
+                float r = mix(rTarget, rMax, roundness);
+                float dDrop = sdRoundBox(float2(fc.x - cx, sY - halfH), float2(halfW, halfH), r);
+                // Early metaball smooth-minimum bud rising directly out of the anchor icon edge (frame 4).
+                float bud = 1.0 - smoothstep(0.08, 0.40, p);
+                if (bud > 0.001) {
+                    float pillW = mix(min(sz.x * 0.34, 62.0 * dens), curW * 0.24, smoothstep(0.0, 0.40, p));
+                    float pillH = 11.0 * dens;
+                    float dAnchor = sdRoundBox(float2(fc.x - anchorX, sY - pillH * 0.72), float2(pillW, pillH), pillH);
+                    float k = 18.0 * dens * bud;
+                    float h = clamp(0.5 + 0.5 * (dAnchor - dDrop) / max(0.001, k), 0.0, 1.0);
+                    dDrop = mix(dAnchor, dDrop, h) - k * h * (1.0 - h);
+                }
+                return dDrop;
+            }
+        """
+
+        /** Live translucent iOS 26.2 frosted Liquid Glass card + metaball teardrop refraction (X-free). */
+        private const val MENU_GLASS_AGSL = """
+            uniform shader uSnap;
+            uniform float2 uOrigin;
+            uniform float2 uSize;
+            uniform float2 uScale;
+            uniform float uRadius;
+            uniform float uDensity;
+            uniform float uProgress;
+            uniform float uAnchorSide;
+            uniform float uAnchorU;
+            uniform float uLightMode;
+            uniform float2 uLightDir;
+        """ + SHARED_DROPLET_SDF + """
+            half4 main(float2 fragCoord) {
+                float dens = max(1.0, uDensity);
+                float dd = sdTeardropMorph(fragCoord, uSize, uRadius, dens, uProgress, uAnchorSide, uAnchorU);
+                if (dd > 1.4) return half4(0.0);
+
+                // 4x RGSS smooth outer contour anti-aliasing.
+                float maskA = 1.0;
+                float mSum = 4.0;
+                float d0 = dd; float d1 = dd; float d2 = dd; float d3 = dd;
+                float m0 = 1.0; float m1 = 1.0; float m2 = 1.0; float m3 = 1.0;
+                bool nearEdge = dd > -2.6;
+                if (nearEdge) {
+                    d0 = sdTeardropMorph(fragCoord + float2( 0.375,  0.125), uSize, uRadius, dens, uProgress, uAnchorSide, uAnchorU);
+                    d1 = sdTeardropMorph(fragCoord + float2(-0.375, -0.125), uSize, uRadius, dens, uProgress, uAnchorSide, uAnchorU);
+                    d2 = sdTeardropMorph(fragCoord + float2( 0.125, -0.375), uSize, uRadius, dens, uProgress, uAnchorSide, uAnchorU);
+                    d3 = sdTeardropMorph(fragCoord + float2(-0.125,  0.375), uSize, uRadius, dens, uProgress, uAnchorSide, uAnchorU);
+                    m0 = smoothstep(0.65, -0.65, d0);
+                    m1 = smoothstep(0.65, -0.65, d1);
+                    m2 = smoothstep(0.65, -0.65, d2);
+                    m3 = smoothstep(0.65, -0.65, d3);
+                    mSum = m0 + m1 + m2 + m3;
+                    maskA = mSum * 0.25;
+                    if (maskA <= 0.0005) return half4(0.0);
+                }
+
+                float depthPx = max(0.0, -dd);
+                float p = clamp(uProgress, 0.0, 1.0);
+                float4 met = dropletMetrics(uSize, dens, uProgress, uAnchorU);
+                float rSafe = min(uRadius, min(met.y, met.z) * 0.5);
+                // Stronger bulbous crystal bezel mid-morph, calm thin optical bevel at rest.
+                float bezelDp = mix(20.0, 12.5, smoothstep(0.15, 1.0, p));
+                float uBezel = min(bezelDp * dens, max(3.0 * dens, rSafe * 0.85));
+                float2 n = float2(0.0, -1.0);
+                float disp = 0.0;
+                if (depthPx < uBezel + 1.5) {
+                    float e = 1.15;
+                    float gx = sdTeardropMorph(fragCoord + float2(e, 0.0), uSize, uRadius, dens, uProgress, uAnchorSide, uAnchorU)
+                             - sdTeardropMorph(fragCoord - float2(e, 0.0), uSize, uRadius, dens, uProgress, uAnchorSide, uAnchorU);
+                    float gy = sdTeardropMorph(fragCoord + float2(0.0, e), uSize, uRadius, dens, uProgress, uAnchorSide, uAnchorU)
+                             - sdTeardropMorph(fragCoord - float2(0.0, e), uSize, uRadius, dens, uProgress, uAnchorSide, uAnchorU);
+                    float gl = max(0.0001, length(float2(gx, gy)));
+                    n = float2(gx / gl, gy / gl);
+                }
+                if (depthPx < uBezel) {
+                    float u = clamp(depthPx / max(1.0, uBezel), 0.0, 0.996);
+                    float omU = 1.0 - u;
+                    float omU3 = omU * omU * omU;
+                    float base4 = max(0.0001, 1.0 - omU3 * omU);
+                    float uThick = mix(22.0, 15.5, p) * dens;
+                    float hVal = pow(base4, 0.25) * uThick;
+                    float slope = (omU3 / pow(base4, 0.75)) * uThick / max(1.0, uBezel);
+                    float sl = length(float2(-slope, 1.0));
+                    float snx = -slope / sl;
+                    float snz = 1.0 / sl;
+                    float eta = 1.0 / 1.50;
+                    float sin2 = eta * eta * (1.0 - snz * snz);
+                    if (sin2 <= 1.0) {
+                        float fac = eta * snz - sqrt(1.0 - sin2);
+                        float tx = fac * snx;
+                        float ty = -eta + fac * snz;
+                        if (abs(ty) > 0.0001) disp = (-hVal / ty) * tx;
+                    }
+                    disp *= (1.0 - smoothstep(uBezel * 0.54, uBezel, depthPx));
+                }
+
+                // C-infinity continuous radial interior magnification (zero X crease at any scale).
+                float centerY = (uAnchorSide > 0.0) ? (uSize.y - met.z * 0.5) : (met.z * 0.5);
+                float2 relP = fragCoord - float2(met.x, centerY);
+                float swellGain = mix(0.09, 0.018, smoothstep(0.0, 0.95, p));
+                float2 bevelVec = -n * (disp * mix(2.15, 1.45, p));
+                float2 samplePos = uOrigin + (fragCoord + bevelVec - relP * swellGain) * uScale;
+                float2 prism = bevelVec * mix(0.11, 0.055, p) * mix(0.24, 1.0, uLightMode) * uScale;
+                float3 sharpCol = float3(
+                    uSnap.eval(samplePos + prism).r,
+                    uSnap.eval(samplePos).g,
+                    uSnap.eval(samplePos - prism).b
+                );
+                // Creamy isotropic 8-tap rotated circular bokeh frost so optical glass depth stays alive.
+                float2 blurPos = uOrigin + (fragCoord + bevelVec * 0.42 - relP * (swellGain * 0.5)) * uScale;
+                float bRad = mix(11.0, 7.6, p) * dens * max(uScale.x, uScale.y);
+                float c1 = 0.9239 * bRad;
+                float s1 = 0.3827 * bRad;
+                float3 blurCol = uSnap.eval(blurPos).rgb * 0.24
+                    + (uSnap.eval(blurPos + float2( c1,  s1)).rgb
+                     + uSnap.eval(blurPos + float2(-c1, -s1)).rgb
+                     + uSnap.eval(blurPos + float2(-s1,  c1)).rgb
+                     + uSnap.eval(blurPos + float2( s1, -c1)).rgb
+                     + uSnap.eval(blurPos + float2( s1,  c1)).rgb
+                     + uSnap.eval(blurPos + float2(-s1, -c1)).rgb
+                     + uSnap.eval(blurPos + float2(-c1,  s1)).rgb
+                     + uSnap.eval(blurPos + float2( c1, -s1)).rgb) * 0.095;
+                float3 col = mix(sharpCol, blurCol, 0.58);
+
+                float lum = dot(col, float3(0.2126, 0.7152, 0.0722));
+                float uvY = clamp(fragCoord.y / max(1.0, uSize.y), 0.0, 1.0);
+                float topSheen = pow(max(0.0001, 1.0 - clamp(uvY * 1.25, 0.0, 1.0)), 1.65) * 0.11;
+                if (uLightMode > 0.5) {
+                    // Light milky-crystal Liquid Glass tone preserving vibrant wallpaper translucency.
+                    col = clamp(lum + (col - lum) * 1.24, 0.0, 1.0);
+                    col = mix(col, float3(0.985, 0.988, 0.996), 0.46 + topSheen * 0.55);
+                } else {
+                    // True neutral #1D1E20 (rgb 29, 30, 32) smoked Liquid Glass: desaturate refracted
+                    // wallpaper so warm/amber wallpapers never shift the panel orange or brown.
+                    float3 base1D = float3(29.0 / 255.0, 30.0 / 255.0, 32.0 / 255.0);
+                    float edgeRefract = smoothstep(uBezel * 1.15, 0.0, depthPx);
+                    float neutralSat = mix(0.04, 0.10, edgeRefract);
+                    float3 neutralCol = clamp(float3(lum * 0.34) + (col - float3(lum)) * neutralSat, 0.0, 0.36);
+                    float tintMix = mix(0.91, 0.79, edgeRefract);
+                    col = mix(neutralCol, base1D, tintMix);
+                    col = mix(col, float3(1.0), topSheen * 0.22);
+                }
+
+                // Thin sharp directional white specular inner rim matching lock-screen shortcuts.
+                float fallLimit = max(0.85 * dens, mix(3.2, 1.85, p) * dens);
+                if (depthPx < fallLimit + 0.8) {
+                    float expDec = mix(2.45, 1.75, uLightMode * 0.4);
+                    float decay;
+                    if (nearEdge) {
+                        float dec0 = pow(max(0.0001, 1.0 - clamp(max(0.0, -d0) / fallLimit, 0.0, 1.0)), expDec) * m0;
+                        float dec1 = pow(max(0.0001, 1.0 - clamp(max(0.0, -d1) / fallLimit, 0.0, 1.0)), expDec) * m1;
+                        float dec2 = pow(max(0.0001, 1.0 - clamp(max(0.0, -d2) / fallLimit, 0.0, 1.0)), expDec) * m2;
+                        float dec3 = pow(max(0.0001, 1.0 - clamp(max(0.0, -d3) / fallLimit, 0.0, 1.0)), expDec) * m3;
+                        decay = (dec0 + dec1 + dec2 + dec3) / max(0.001, mSum);
+                    } else {
+                        decay = pow(max(0.0001, 1.0 - clamp(depthPx / fallLimit, 0.0, 1.0)), expDec);
+                    }
+                    float k = abs(dot(n, uLightDir));
+                    float lit = mix(pow(max(0.0001, clamp((k - 0.16) / 0.84, 0.0, 1.0)), 1.55), 0.78 + 0.22 * k, 1.0 - p);
+                    float darkRimGain = mix(0.82, 0.56, p);
+                    float rimA = clamp(lit * decay * mix(darkRimGain, 0.96, uLightMode), 0.0, 0.94);
+                    col = mix(col, float3(1.0), rimA);
+                }
+
+                float fadeIn = smoothstep(0.0, 0.14, p);
+                float outA = maskA * fadeIn;
+                return half4(half3(col * outA), half(outA));
+            }
+        """
+
+        /**
+         * Transient iOS 26.2 Beta 3 content barrel-lens refraction + misty teardrop frost shader.
+         * Applied as a RenderEffect ONLY while morphing (cleared at rest for crisp native text).
+         */
+        private const val MENU_CONTENT_AGSL = """
+            uniform shader uContent;
+            uniform float2 uSize;
+            uniform float uRadius;
+            uniform float uDensity;
+            uniform float uProgress;
+            uniform float uAnchorSide;
+            uniform float uAnchorU;
+        """ + SHARED_DROPLET_SDF + """
+            half4 main(float2 fragCoord) {
+                float dens = max(1.0, uDensity);
+                float dd = sdTeardropMorph(fragCoord, uSize, uRadius, dens, uProgress, uAnchorSide, uAnchorU);
+                if (dd > 1.0) return half4(0.0);
+                float maskA = smoothstep(0.75, -0.75, dd);
+                float p = clamp(uProgress, 0.0, 1.0);
+                float contentVis = smoothstep(0.14, 0.50, p);
+                if (contentVis <= 0.001) return half4(0.0);
+
+                float4 met = dropletMetrics(uSize, dens, uProgress, uAnchorU);
+                float cx = met.x;
+                float curW = max(1.0, met.y);
+                float curH = max(1.0, met.z);
+                float centerY = (uAnchorSide > 0.0) ? (uSize.y - curH * 0.5) : (curH * 0.5);
+
+                // Normalized droplet position in [-1, 1], mapped smoothly back to full menu layout.
+                float2 norm = float2((fragCoord.x - cx) / (curW * 0.5), (fragCoord.y - centerY) / (curH * 0.5));
+                float r2 = dot(norm, norm);
+                float invP = max(0.0001, 1.0 - p);
+                float morphAmt = (p >= 0.9995) ? 0.0 : pow(invP, 1.08);
+                // Convex spherical barrel-lens pull along the curved droplet border (exact frame 2 warp).
+                float depthPx = max(0.0, -dd);
+                float rimSpan = mix(34.0, 14.0, p) * dens;
+                float edgeBand = smoothstep(rimSpan, 0.0, depthPx);
+                float2 edgePull = float2(0.0);
+                if (edgeBand > 0.001 && morphAmt > 0.002) {
+                    float e = 1.4;
+                    float gx = sdTeardropMorph(fragCoord + float2(e, 0.0), uSize, uRadius, dens, uProgress, uAnchorSide, uAnchorU)
+                             - sdTeardropMorph(fragCoord - float2(e, 0.0), uSize, uRadius, dens, uProgress, uAnchorSide, uAnchorU);
+                    float gy = sdTeardropMorph(fragCoord + float2(0.0, e), uSize, uRadius, dens, uProgress, uAnchorSide, uAnchorU)
+                             - sdTeardropMorph(fragCoord - float2(0.0, e), uSize, uRadius, dens, uProgress, uAnchorSide, uAnchorU);
+                    float gl = max(0.0001, length(float2(gx, gy)));
+                    float2 gN = float2(gx / gl, gy / gl);
+                    // Stretch top/bottom labels and outer icons radially as they emerge past the bevel.
+                    edgePull = -gN * (edgeBand * edgeBand * 22.0 * dens * morphAmt);
+                }
+                // Gentle spherical magnification in the center keeping middle rows legible early.
+                float barrel = 1.0 + morphAmt * (0.28 * clamp(r2, 0.0, 1.4));
+                float2 mappedNorm = norm * barrel;
+                float2 srcPos = float2(
+                    uSize.x * 0.5 + mappedNorm.x * (uSize.x * 0.5),
+                    uSize.y * 0.5 + mappedNorm.y * (uSize.y * 0.5)
+                ) + edgePull;
+
+                // Early misty frost blur turning text into soft horizontal streaks inside the teardrop (frame 3).
+                float blurPow = (p >= 0.9995) ? 0.0 : pow(invP, 1.55);
+                float blurPx = (10.5 * dens) * blurPow + edgeBand * (3.2 * dens) * morphAmt;
+                half4 acc;
+                if (blurPx > 0.45) {
+                    float c1 = 0.9239 * blurPx;
+                    float s1 = 0.3827 * blurPx;
+                    acc = uContent.eval(srcPos) * half(0.24)
+                        + (uContent.eval(srcPos + float2( c1,  s1))
+                         + uContent.eval(srcPos + float2(-c1, -s1))
+                         + uContent.eval(srcPos + float2(-s1,  c1))
+                         + uContent.eval(srcPos + float2( s1, -c1))
+                         + uContent.eval(srcPos + float2( s1,  c1))
+                         + uContent.eval(srcPos + float2(-s1, -c1))
+                         + uContent.eval(srcPos + float2(-c1,  s1))
+                         + uContent.eval(srcPos + float2( c1, -s1))) * half(0.095);
+                } else {
+                    acc = uContent.eval(srcPos);
+                }
+                float clipIn = step(0.0, srcPos.x) * step(srcPos.x, uSize.x)
+                             * step(0.0, srcPos.y) * step(srcPos.y, uSize.y);
+                float k = maskA * contentVis * clipIn;
+                return acc * half(k);
+            }
+        """
+    }
+}
