@@ -477,18 +477,27 @@ internal class SettingsGlassPill(
     label: String,
     private val isAccent: Boolean = false,
     minWidthDp: Float = 52f,
+    private val isCrystal: Boolean = false,
     private val onClick: () -> Unit
 ) : FrameLayout(context) {
     private val d = resources.displayMetrics.density
     private val glassHelper = LiquidGlassCardHelper(
-        backdrop, perf, 999f, 12f, 10f, 1.44f, 0.22f, innerShadow = 0.18f, useBlurredBackdrop = true
+        backdrop = backdrop,
+        perf = perf,
+        radiusDp = 999f,
+        bezelDp = if (isCrystal) 11f else 12f,
+        thickDp = if (isCrystal) 15f else 10f,
+        ior = if (isCrystal) 1.50f else 1.44f,
+        shadowInt = if (isCrystal) 0.14f else 0.22f,
+        innerShadow = if (isCrystal) 0.06f else 0.14f,
+        useBlurredBackdrop = !isCrystal,
+        crystalGlassMode = isCrystal,
+        clockInnerOp = ShortcutInnerLight.OPACITY,
+        clockInnerThick = ShortcutInnerLight.THICKNESS,
+        clockInnerAngleDeg = ShortcutInnerLight.ANGLE,
+        clockInnerFade = ShortcutInnerLight.FADE
     )
     private val fallbackPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val fallbackRim = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeWidth = 0.75f * d
-        color = Color.argb(if (isAccent) 88 else 46, 255, 255, 255)
-    }
     private val rect = RectF()
     private val loc = IntArray(2)
     private val shellLoc = IntArray(2)
@@ -504,7 +513,12 @@ internal class SettingsGlassPill(
             gravity = Gravity.CENTER
             maxLines = 1
             isSingleLine = true
-            setTextColor(if (isAccent) 0xFFE0F2FE.toInt() else Color.argb(240, 255, 255, 255))
+            setTextColor(when {
+                isCrystal -> Color.WHITE
+                isAccent -> 0xFFE0F2FE.toInt()
+                else -> Color.argb(240, 255, 255, 255)
+            })
+            if (isCrystal) setShadowLayer(2.4f * d, 0f, 0.8f * d, 0x80000000.toInt())
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
             setPadding((14f * d).roundToInt(), (5f * d).roundToInt(), (14f * d).roundToInt(), (5f * d).roundToInt())
@@ -539,18 +553,32 @@ internal class SettingsGlassPill(
     }
 
     override fun onDraw(canvas: Canvas) {
-        val bg = if (isAccent) Color.argb(166, 26, 86, 146) else Color.argb(148, 26, 30, 44)
+        val bg = when {
+            isCrystal -> Color.argb(56, 20, 24, 34)
+            isAccent -> Color.argb(166, 26, 86, 146)
+            else -> Color.argb(148, 26, 30, 44)
+        }
         if (!canvas.isHardwareAccelerated) {
-            rect.set(0.5f, 0.5f, width - 0.5f, height - 0.5f)
+            rect.set(0f, 0f, width.toFloat(), height.toFloat())
             val r = height * 0.5f
             fallbackPaint.color = bg
             canvas.drawRoundRect(rect, r, r, fallbackPaint)
-            canvas.drawRoundRect(rect, r, r, fallbackRim)
+            if (width > 2 && height > 2) {
+                HomeInnerLight.bitmap(width, height, r, d)?.let { canvas.drawBitmap(it, null, rect, null) }
+            }
             return
         }
         val (ox, oy) = computeRelativeOrigin(this, shell, loc, shellLoc)
-        val sh = if (isAccent) 0.34f else 0.22f
-        val inn = if (isAccent) 0.28f else 0.17f
+        val sh = when {
+            isCrystal -> 0.14f
+            isAccent -> 0.34f
+            else -> 0.22f
+        }
+        val inn = when {
+            isCrystal -> 0.06f
+            isAccent -> 0.28f
+            else -> 0.17f
+        }
         glassHelper.draw(this, canvas, bg, ox, oy, shadowOverride = sh, innerOverride = inn)
     }
 }

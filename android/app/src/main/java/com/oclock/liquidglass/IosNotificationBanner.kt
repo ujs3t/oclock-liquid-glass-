@@ -297,7 +297,6 @@ internal class IosNotificationBannerCard(
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val sheenPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
-    private val outerHairPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val snapMatrix = Matrix()
     private val localMatrix = Matrix()
@@ -541,36 +540,57 @@ internal class IosNotificationBannerCard(
 
         canvas.restoreToCount(save)
 
-        // Inner directional 76° bright opposing Liquid Glass specular rim (matches dock & folders).
-        val insetX = 0.72f * d / sx
-        val insetY = 0.72f * d / sy
-        rimRect.set(insetX, insetY, max(insetX + 1f, wf - insetX), max(insetY + 1f, hf - insetY))
-        val ang = Math.toRadians(ShortcutInnerLight.ANGLE.toDouble())
-        val lx = cos(ang).toFloat()
-        val ly = sin(ang).toFloat()
-        rimPaint.strokeWidth = 1.1f * d / sqrtScale(sx, sy)
-        rimPaint.shader = LinearGradient(
-            wf * (0.5f - lx * 0.55f), hf * (0.5f - ly * 0.55f),
-            wf * (0.5f + lx * 0.55f), hf * (0.5f + ly * 0.55f),
-            if (isLightGlass) {
-                intArrayOf(0xe8ffffff.toInt(), 0x42ffffff, 0x38ffffff, 0xc8ffffff.toInt())
-            } else {
-                intArrayOf(0xb0ffffff.toInt(), 0x1effffff, 0x18ffffff, 0x78ffffff)
-            },
-            floatArrayOf(0f, 0.24f, 0.76f, 1f),
-            Shader.TileMode.CLAMP
-        )
-        canvas.drawRoundRect(rimRect, max(1f, rx - insetX), max(1f, ry - insetY), rimPaint)
-        rimPaint.shader = null
-
-        // Subtle outer crystal hairline over bright skies so clear glass edges stay defined.
-        if (isLightGlass && isUsingDarkInk) {
-            val oX = 0.35f * d / sx
-            val oY = 0.35f * d / sy
-            rimRect.set(oX, oY, max(oX + 1f, wf - oX), max(oY + 1f, hf - oY))
-            outerHairPaint.strokeWidth = 0.65f * d / sqrtScale(sx, sy)
-            outerHairPaint.color = 0x2210141c
-            canvas.drawRoundRect(rimRect, max(1f, rx - oX), max(1f, ry - oY), outerHairPaint)
+        // Soft fading directional 76° white inner glow (ZERO closed perimeter stroke!).
+        // Matches ShortcutInnerLight / HomeInnerLight: fades completely to transparent 0x00 along unlit sides.
+        val settled = abs(sx - 1f) < 0.02f && abs(sy - 1f) < 0.02f
+        val innerBmp = if (settled) HomeInnerLight.bitmap(width, height, min(cornerPx, min(wf, hf) * 0.5f), d) else null
+        if (innerBmp != null) {
+            canvas.drawBitmap(innerBmp, null, rect, null)
+        } else {
+            val glowSave = canvas.save()
+            canvas.clipPath(clipPath)
+            val ang = Math.toRadians(ShortcutInnerLight.ANGLE.toDouble())
+            val lx = cos(ang).toFloat()
+            val ly = sin(ang).toFloat()
+            val x0 = wf * (0.5f - lx * 0.52f)
+            val y0 = hf * (0.5f - ly * 0.52f)
+            val x1 = wf * (0.5f + lx * 0.52f)
+            val y1 = hf * (0.5f + ly * 0.52f)
+            val sc = sqrtScale(sx, sy)
+            // Outer soft feathered white inner bloom fading smoothly to 0x00 on sides
+            rimPaint.strokeWidth = 4.2f * d / sc
+            rimPaint.shader = LinearGradient(
+                x0, y0, x1, y1,
+                if (isLightGlass) {
+                    intArrayOf(0x3affffff, 0x0cffffff, 0x00ffffff, 0x00ffffff, 0x0affffff, 0x30ffffff)
+                } else {
+                    intArrayOf(0x28ffffff, 0x08ffffff, 0x00ffffff, 0x00ffffff, 0x06ffffff, 0x20ffffff)
+                },
+                floatArrayOf(0f, 0.20f, 0.36f, 0.64f, 0.80f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            val fX = 1.6f * d / sx
+            val fY = 1.6f * d / sy
+            rimRect.set(fX, fY, max(fX + 1f, wf - fX), max(fY + 1f, hf - fY))
+            canvas.drawRoundRect(rimRect, max(1f, rx - fX), max(1f, ry - fY), rimPaint)
+            // Core directional white inner light arc fading completely to 0x00 along sides
+            rimPaint.strokeWidth = 1.45f * d / sc
+            rimPaint.shader = LinearGradient(
+                x0, y0, x1, y1,
+                if (isLightGlass) {
+                    intArrayOf(0xd6ffffff.toInt(), 0x2cffffff, 0x00ffffff, 0x00ffffff, 0x24ffffff, 0xb8ffffff.toInt())
+                } else {
+                    intArrayOf(0x9effffff.toInt(), 0x1effffff, 0x00ffffff, 0x00ffffff, 0x18ffffff, 0x7effffff)
+                },
+                floatArrayOf(0f, 0.17f, 0.34f, 0.66f, 0.83f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            val insetX = 0.65f * d / sx
+            val insetY = 0.65f * d / sy
+            rimRect.set(insetX, insetY, max(insetX + 1f, wf - insetX), max(insetY + 1f, hf - insetY))
+            canvas.drawRoundRect(rimRect, max(1f, rx - insetX), max(1f, ry - insetY), rimPaint)
+            rimPaint.shader = null
+            canvas.restoreToCount(glowSave)
         }
     }
 
@@ -729,21 +749,23 @@ internal class IosNotificationBannerCard(
                     col = mix(col, float3(1.0), topSheen * 0.55);
                 }
 
-                // Crisp opposing 76° directional Liquid Glass inner specular rim (dock/folder style)
-                // plus a whisper-thin continuous perimeter catchlight.
-                float rimW = 2.05 * dens;
-                if (depthPx < rimW) {
-                    float dirTerm = abs(dot(n, normalize(uLightDir)));
-                    float rimDecay = pow(max(0.0001, 1.0 - clamp(depthPx / rimW, 0.0, 1.0)), 2.25);
-                    float rimStr = rimDecay * mix(0.24, 0.90, pow(max(0.0001, dirTerm), 1.45))
-                                 * mix(0.68, 0.96, uLightMode);
-                    col = mix(col, float3(1.0), clamp(rimStr, 0.0, 0.92));
+                // Soft fading directional 76° white inner light & feather shadow (ZERO closed stroke!).
+                // Follows ShortcutInnerLight: fades completely to 0.0 along side edges (k <= 0.24).
+                float kDir = abs(dot(n, normalize(uLightDir)));
+                float litCore = pow(max(0.0001, clamp((kDir - 0.24) / 0.76, 0.0, 1.0)), 1.85)
+                              * step(0.2401, kDir);
+                float rimW = 3.2 * dens;
+                if (depthPx < rimW && litCore > 0.001) {
+                    float rimDecay = pow(max(0.0001, 1.0 - clamp(depthPx / rimW, 0.0, 1.0)), 2.55);
+                    float rimStr = litCore * rimDecay * mix(0.66, 0.90, uLightMode);
+                    col = mix(col, float3(1.0), clamp(rimStr, 0.0, 0.88));
                 }
-
-                // Ultra-delicate inner dark contrast hair only over very bright areas.
-                if (uLightMode > 0.5 && lum > 0.62 && depthPx < 0.75 * dens) {
-                    float hair = (1.0 - smoothstep(0.0, 0.75 * dens, depthPx)) * 0.11;
-                    col = mix(col, float3(0.06, 0.08, 0.12), hair);
+                // Soft inward white shadow/glow bloom dissolving smoothly into the transparent glass.
+                float featherW = min(7.8 * dens, uBezel);
+                if (depthPx < featherW && kDir > 0.32) {
+                    float litF = pow(max(0.0001, clamp((kDir - 0.32) / 0.68, 0.0, 1.0)), 2.1);
+                    float decF = pow(max(0.0001, 1.0 - clamp(depthPx / featherW, 0.0, 1.0)), 3.0);
+                    col = mix(col, float3(1.0), clamp(litF * decF * mix(0.14, 0.24, uLightMode), 0.0, 0.24));
                 }
 
                 return half4(half3(col * maskA), half(maskA));

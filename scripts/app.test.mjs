@@ -1456,7 +1456,7 @@ test('v1.7.4 compact transparent light-blur Liquid Glass notification banner & p
   const main = readFileSync(root + 'MainActivity.kt', 'utf8');
   const manifest = readFileSync('android/app/src/main/AndroidManifest.xml', 'utf8');
   const gradle = readFileSync('android/app/build.gradle', 'utf8');
-  assert.ok(gradle.includes("versionName '1.7.4'"), 'versionName must be bumped to 1.7.4');
+  assert.ok(gradle.includes("versionName '1.7.5'"), 'versionName must be bumped to 1.7.5');
   // Lock-screen EditorSheetView identity reused across Home settings sheets.
   assert.ok(menu.includes('class SettingsGlassSheetCard'));
   assert.ok(menu.includes('class SettingsGlassSectionCard'));
@@ -1537,6 +1537,45 @@ test('v1.7.4 compact transparent light-blur Liquid Glass notification banner & p
   assert.ok(main.includes('OClockNotificationListenerService.isAppForeground = false'));
   assert.ok(home.includes('"إشعارات الآيفون العلوية"'));
   assert.ok(home.includes('fun showBannerSettingsMenu()'));
+});
+
+test('v1.7.5 removes idle top-right chips, adds 2-stage empty long-press + Liquid Glass done, fading banner inner glow, and free-form icon color studio', () => {
+  const home = readFileSync('android/app/src/main/java/com/oclock/liquidglass/LauncherHomeView.kt', 'utf8');
+  const pager = readFileSync('android/app/src/main/java/com/oclock/liquidglass/HomeWorkspacePager.kt', 'utf8');
+  const appearance = readFileSync('android/app/src/main/java/com/oclock/liquidglass/HomeAppearance.kt', 'utf8');
+  const controller = readFileSync('android/app/src/main/java/com/oclock/liquidglass/LauncherController.kt', 'utf8');
+  const banner = readFileSync('android/app/src/main/java/com/oclock/liquidglass/IosNotificationBanner.kt', 'utf8');
+  const updateBanner = readFileSync('android/app/src/main/java/com/oclock/liquidglass/UpdateGlassBanner.kt', 'utf8');
+  const main = readFileSync('android/app/src/main/java/com/oclock/liquidglass/MainActivity.kt', 'utf8');
+  const gradle = readFileSync('android/app/build.gradle', 'utf8');
+
+  assert.match(gradle, /versionName '1\.7\.5'/);
+
+  // 1) Idle top-right "تعديل" & "OClock Home  ⌄" removed; 2-stage empty long-press + Liquid Glass "تم".
+  assert.ok(!home.includes('chip("OClock Home  ⌄")'), 'OClock Home chip must be removed');
+  assert.ok(!home.includes('chip("تعديل")'), 'تعديل chip must be removed');
+  assert.ok(home.includes('internal fun handleEmptySpaceLongPress()'));
+  assert.ok(home.includes('pager.onEmptyLongPress = { handleEmptySpaceLongPress() }'));
+  assert.ok(pager.includes('var onEmptyLongPress: (() -> Unit)? = null'));
+  assert.ok(home.includes('tag = "homeEditDoneBtn"') && home.includes('isCrystal = true'));
+  assert.ok(home.includes('tag="sheetDoneBtn"') && home.includes('if (editing) setEditing(false)'));
+
+  // 2) Top notification / update / toast banners use soft fading white inner glow (no closed full stroke).
+  assert.ok(!banner.includes('outerHairPaint'), 'closed outer hairline stroke removed from banner');
+  assert.ok(banner.includes('HomeInnerLight.bitmap('));
+  assert.ok(banner.includes('featherW = min(7.8 * dens, uBezel)'));
+  assert.ok(banner.includes('0x00ffffff'));
+  assert.ok(updateBanner.includes('ShortcutInnerLight.OPACITY') && updateBanner.includes('ShortcutInnerLight.FADE'));
+  assert.ok(main.includes('HomeInnerLight.bitmap(width, height, height * 0.5f, dens)'));
+
+  // 3) Free-form icon color studio (global + per-app) with lock-screen-clock fidelity.
+  assert.ok(appearance.includes('internal object HomeIconTint'));
+  assert.ok(appearance.includes('internal class FreeColorSvPadView'));
+  assert.ok(appearance.includes('internal class FreeColorHueBarView'));
+  assert.ok(controller.includes('home_icon_glyph_color') && controller.includes('home_icon_tile_color') && controller.includes('home_icon_overrides'));
+  assert.ok(home.includes('private fun buildFreeIconColorStudio('));
+  assert.ok(home.includes('private fun showSingleIconColorMenu('));
+  assert.ok(home.includes('"لون الشعار"') && home.includes('"لون الخلفية"') && home.includes('"لون الأيقونة"'));
 });
 
 test('PR validation cannot cache or publish its disposable signer over the stable update key', () => {

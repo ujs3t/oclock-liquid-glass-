@@ -224,11 +224,29 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         addView(pager)
         dots.gravity = Gravity.CENTER; dots.textSize = 12f; dots.contentDescription = "صفحات الشاشة الرئيسية"
         addView(dots)
-        tools.gravity = Gravity.CENTER; tools.orientation = LinearLayout.HORIZONTAL
-        tools.addView(chip("＋") { showAddMenu() })
-        tools.addView(chip("تعديل") { setEditing(!editing) })
-        tools.addView(chip("OClock Home  ⌄") { showHomeMenu() })
-        tools.getChildAt(0).visibility=GONE
+        tools.gravity = Gravity.CENTER_VERTICAL or Gravity.END
+        tools.orientation = LinearLayout.HORIZONTAL
+        tools.clipChildren = false
+        tools.clipToPadding = false
+        // Top-right "تعديل" and "OClock Home ⌄" buttons are removed in idle mode.
+        // Stage-1 edit mode surfaces clean Liquid Glass "＋" and "تم" pills here.
+        val editAddPill = SettingsGlassPill(
+            context, backdrop, perf, shell, "＋",
+            isAccent = false, minWidthDp = 38f, isCrystal = true
+        ) { showAddMenu() }.apply {
+            tag = "homeEditAddBtn"
+            contentDescription = "إضافة ويدجت أو اختصار"
+        }
+        val editDonePill = SettingsGlassPill(
+            context, backdrop, perf, shell, "تم",
+            isAccent = false, minWidthDp = 58f, isCrystal = true
+        ) { setEditing(false) }.apply {
+            tag = "homeEditDoneBtn"
+            contentDescription = "إنهاء وضع التعديل"
+        }
+        tools.addView(editAddPill, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, dp(34)).apply { marginEnd = dp(8) })
+        tools.addView(editDonePill, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, dp(34)))
+        tools.visibility = GONE
         addView(tools)
         searchButton = chip("⌕  بحث") { showSearch() }
         addView(searchButton)
@@ -236,7 +254,8 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         addView(dock)
         // Top-center pull-down lens; invisible until the deliberate gesture.
         addView(pullSearch, LayoutParams(dp(168),dp(54)))
-        setOnLongClickListener { showHomeMenu(); true }
+        setOnLongClickListener { handleEmptySpaceLongPress(); true }
+        pager.onEmptyLongPress = { handleEmptySpaceLongPress() }
         setOnDragListener { _, event -> handleDrag(event) }
         pager.onSettled = { removeCallbacks(settled); post(settled) }
         pager.onScrolled = { refreshLiveGlass(); updateDotsOverscroll(pager.overscrollFraction) }
@@ -250,6 +269,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         controller.onChanged = { if(resizeSession==null) rebuild(); refreshSearch?.invoke(); appearanceRefresh?.invoke() }
         controller.onChooseWidget={ showProviderGallery() }
         controller.onIconsChanged = { refreshAppIcons(); refreshSearch?.invoke(); appearanceRefresh?.invoke() }
+        controller.onIconColorsChanged = { refreshAppIcons(); refreshSearch?.invoke(); appearanceRefresh?.invoke() }
         controller.onAppearanceChanged = {
             finishWidgetResize(false); cancelReveal(); lastLayout=null; rebuild(); refreshSearch?.invoke(); appearanceRefresh?.invoke()
         }
@@ -269,8 +289,49 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
     fun applyInk(color: Int) {
         if (ink == color) return
         ink = color; dots.setTextColor(color); searchButton.setTextColor(color)
-        for (i in 0 until tools.childCount) (tools.getChildAt(i) as? TextView)?.setTextColor(color)
+        for (i in 0 until tools.childCount) {
+            val child = tools.getChildAt(i)
+            if (child is TextView) child.setTextColor(color)
+            else if (child is SettingsGlassPill) child.invalidate()
+        }
         lastLayout=null; rebuild()
+    }
+    /**
+     * Two-stage empty-space long-press gesture on the Home workspace:
+     * 1) First long-press (idle) enters Stage-1 edit mode (widget resize grips, drag/reorder,
+     *    Liquid Glass "تم" button at top-right).
+     * 2) Second long-press (already in edit mode) opens the Stage-2 Home settings/edit sheet.
+     */
+    internal fun handleEmptySpaceLongPress() {
+        if (glassOverlay != null || searchOverlay != null || dragId != null ||
+            resizeSession != null || folderDrag != null || pager.isMoving) return
+        performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        if (!editing) {
+            setEditing(true)
+        } else {
+            showHomeMenu()
+        }
+    }
+    private fun applyAppIconStyle(
+        app: LaunchableApp?,
+        appKey: String?,
+        image: ImageView,
+        tile: HomeSurfaceFrame? = null,
+        padDp: Int = 7
+    ) {
+        val style = controller.resolvedIconStyle(appKey ?: app?.key)
+        tile?.setMatteEnabled(controller.iconMode == HomeIconMode.DARK)
+        tile?.setCustomFillColor(style.tileColor)
+        val glyph = if (app == null) null else if (style.useMonochromeGlyph) app.icon else app.colorIcon
+        if (image.tag !== glyph) {
+            image.setImageDrawable(glyph?.constantState?.newDrawable()?.mutate() ?: glyph)
+            image.tag = glyph
+        }
+        val pad = if (style.useMatteTile) dp(padDp) else 0
+        if (image.paddingLeft != pad || image.paddingTop != pad) {
+            image.setPadding(pad, pad, pad, pad)
+        }
+        image.colorFilter = HomeIconTint.glyphFilterFor(style)
     }
     fun setActive(value: Boolean) {
         if (value == active) return
@@ -323,10 +384,9 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             val wrapper=view as? ViewGroup ?: continue
             if(item.kind=="app") {
                 val app=apps[item.target] ?: continue
-                val tile=wrapper.getChildAt(0) as? ViewGroup ?: continue
-                val image=tile.getChildAt(0) as? ImageView ?: continue
-                val glyph=app.iconFor(controller.iconMode)
-                if(image.tag!==glyph) { image.setImageDrawable(glyph.constantState?.newDrawable()?.mutate()); image.tag=glyph }
+                val tile=wrapper.getChildAt(0) as? HomeSurfaceFrame
+                val image=(wrapper.getChildAt(0) as? ViewGroup)?.getChildAt(0) as? ImageView ?: continue
+                applyAppIconStyle(app, item.target, image, tile, padDp = 7)
                 (wrapper.getChildAt(1) as? TextView)?.text=app.label
                 view.contentDescription=app.label+"؛ اضغط مطولًا للنقل"
             } else if(item.kind=="folder") {
@@ -373,12 +433,14 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             val image=grid.getChildAt(i) as? ImageView ?: continue
             (image as? FolderMiniIconView)?.setShadowStrength(shadowStrength)
             val key=previewKeys[i]
-            val icon=if(appsMap!=null) appsMap[key]?.iconFor(controller.iconMode)
-                else controller.apps.find { it.key==key }?.iconFor(controller.iconMode)
+            val appObj=if(appsMap!=null) appsMap[key] else controller.apps.find { it.key==key }
+            val style=controller.resolvedIconStyle(key)
+            val icon=if(appObj==null) null else if(style.useMonochromeGlyph) appObj.icon else appObj.colorIcon
             if(image.tag!==icon) {
                 image.setImageDrawable(icon?.constantState?.newDrawable()?.mutate())
                 image.tag=icon
             }
+            image.colorFilter=HomeIconTint.glyphFilterFor(style)
             if(hideKey!=null && key==hideKey) {
                 image.animate().cancel()
                 image.alpha=0f; image.scaleX=0.16f; image.scaleY=0.16f
@@ -601,7 +663,12 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         if(v is HomeGlassFrame || v is HomeBuiltinView) v.invalidate()
         if(v is ViewGroup) for(i in 0 until v.childCount) refreshMaterial(v.getChildAt(i))
     }
-    fun refreshGlass() { if(active && !pager.isMoving && resizeSession==null) { refreshMaterial(pager); refreshMaterial(dock) } }
+    fun refreshGlass() {
+        if(active && !pager.isMoving && resizeSession==null) {
+            refreshMaterial(pager); refreshMaterial(dock)
+            if(tools.visibility==VISIBLE) for(i in 0 until tools.childCount) tools.getChildAt(i).invalidate()
+        }
+    }
     /** Cancel any stale fade/squish animation and guarantee the item stays visible at rest. */
     private fun restoreItemVisibility(view: View) {
         view.animate().cancel()
@@ -621,8 +688,32 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                 workspaceItems().forEach { if(it.tag!=hiddenFolderId) restoreItemVisibility(it) }
             }
         }
-        editing=value; workspaceItems().forEach { it.invalidate() }; tools.getChildAt(0).visibility=if(value) VISIBLE else GONE
-        (tools.getChildAt(1) as TextView).text=if(value) "تم" else "تعديل"
+        val wasEditing = editing
+        editing=value; workspaceItems().forEach { it.invalidate() }
+        tools.animate().cancel()
+        if (value) {
+            tools.visibility = VISIBLE
+            if (!wasEditing) {
+                tools.alpha = 0f
+                tools.scaleX = 0.78f
+                tools.scaleY = 0.78f
+                tools.translationY = -dp(6).toFloat()
+                tools.animate()
+                    .alpha(1f).scaleX(1f).scaleY(1f).translationY(0f)
+                    .setDuration(260L)
+                    .setInterpolator(OvershootInterpolator(1.35f))
+                    .setUpdateListener {
+                        for (i in 0 until tools.childCount) tools.getChildAt(i).invalidate()
+                    }
+                    .start()
+            } else {
+                tools.alpha = 1f; tools.scaleX = 1f; tools.scaleY = 1f; tools.translationY = 0f
+            }
+            for (i in 0 until tools.childCount) tools.getChildAt(i).invalidate()
+        } else {
+            tools.visibility = GONE
+            tools.alpha = 1f; tools.scaleX = 1f; tools.scaleY = 1f; tools.translationY = 0f
+        }
         requestLayout()
     }
     private fun ensurePages(count: Int) {
@@ -742,14 +833,10 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             val icon = HomeSurfaceFrame(context,18f,matte=controller.iconMode==HomeIconMode.DARK)
             val image = ImageView(context).apply {
                 scaleType = ImageView.ScaleType.FIT_CENTER
-                val pad=if(controller.iconMode==HomeIconMode.DARK) dp(7) else 0
-                setPadding(pad,pad,pad,pad)
-                val glyph=app?.iconFor(controller.iconMode)
-                setImageDrawable(glyph?.constantState?.newDrawable()?.mutate())
-                tag=glyph
                 setLayerType(View.LAYER_TYPE_NONE, null)
                 importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
             }
+            applyAppIconStyle(app, item.target, image, icon, padDp = 7)
             icon.addView(image, LayoutParams(-1, -1)); wrapper.addView(icon, LayoutParams(dp(64), dp(64), Gravity.TOP or Gravity.CENTER_HORIZONTAL))
             val label = TextView(context).apply {
                 text = app?.label ?: item.target.substringBefore('/').substringAfterLast('.')
@@ -908,6 +995,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             latest.kind=="folder" -> listOf("فتح المجلد","تعديل المجلد")
             latest.kind=="app" -> listOf(
                 if(system) "تعطيل التطبيق أو إزالة تحديثاته" else "معلومات التطبيق",
+                "لون الأيقونة",
                 "إنشاء مجلد زجاجي مع عدة تطبيقات",
                 "تعديل الشاشة الرئيسية"
             )
@@ -1166,6 +1254,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             closeGlassSheet()
             when(label) {
                 "فتح المجلد" -> showFolder(latest)
+                "لون الأيقونة" -> showSingleIconColorMenu(latest.target, title)
                 "تعديل الشاشة الرئيسية" -> setEditing(true)
                 "إزالة المجلد من الرئيسية" -> controller.remove(latest)
                 "إزالة الاختصار من الرئيسية" -> controller.remove(latest)
@@ -1577,6 +1666,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
     private fun menuGlyphKind(label:String):MenuGlyph = when(label) {
         "فتح المجلد" -> MenuGlyph.FOLDER
         "تعديل المجلد" -> MenuGlyph.PENCIL
+        "لون الأيقونة" -> MenuGlyph.PALETTE
         "تعديل الشاشة الرئيسية" -> MenuGlyph.ARRANGE
         "إزالة المجلد من الرئيسية" -> MenuGlyph.TRASH
         "إزالة الاختصار من الرئيسية" -> MenuGlyph.REMOVE
@@ -1648,7 +1738,11 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             layoutDirection=LAYOUT_DIRECTION_RTL
             setPadding(0,dp(4),0,dp(6))
         }
-        val iconModeCaption=if(controller.iconMode==HomeIconMode.DARK) "داكن" else "أصلية"
+        val iconModeCaption=when {
+            controller.hasCustomIconColors() -> "ألوان مخصّصة"
+            controller.iconMode==HomeIconMode.DARK -> "داكن"
+            else -> "أصلية"
+        }
         val quickRow=LinearLayout(context).apply {
             orientation=LinearLayout.HORIZONTAL
             layoutDirection=LAYOUT_DIRECTION_RTL
@@ -1792,7 +1886,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         },LinearLayout.LayoutParams(-1,dp(44)))
     }
     private fun showAppearanceMenu() {
-        val body=openGlassSheet("مظهر الأيقونات", onBack = { showHomeMenu() }, maxHeightFraction = 0.68f)
+        val body=openGlassSheet("مظهر الأيقونات", onBack = { showHomeMenu() }, maxHeightFraction = 0.84f)
         body.addView(TextView(context).apply {
             text="معاينة مباشرة • يُحفظ اختيارك تلقائيًا • الدّوك والمجلدات زجاجية"
             setTextSize(TypedValue.COMPLEX_UNIT_SP,12f)
@@ -1843,6 +1937,24 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             }
             list.addView(card,LinearLayout.LayoutParams(-1,LayoutParams.WRAP_CONTENT).apply { bottomMargin=dp(12) })
         }
+
+        // Free-form custom icon color studio mirroring the lock-screen clock color pickers:
+        // two direct independent pickers ("لون الشعار" & "لون الخلفية"), live 2D SV pad,
+        // 360° rainbow Hue spectrum bar, Saturation/Brightness tracks, curated palette & hex input.
+        list.addView(settingsSectionHeader("تلوين الأيقونات بحرّية (مثل ساعة القفل)"))
+        val syncColorStudio = buildFreeIconColorStudio(
+            parentList = list,
+            appKey = null,
+            previewApps = { controller.apps.take(4) },
+            readColors = { controller.iconGlyphColor to controller.iconTileColor },
+            writeColors = { glyph, tile, persist -> controller.setGlobalIconColors(glyph, tile, persist) },
+            onReset = {
+                controller.resetAllIconColors()
+                notify("تمت استعادة ألوان الأيقونات الافتراضية")
+            },
+            resetLabel = "إعادة جميع الألوان للافتراضي"
+        )
+
         scroll.addView(list); body.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
         var shown:HomeIconMode?=null
         appearanceRefresh={
@@ -1869,15 +1981,405 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                     }
                 }
                 images.getValue(mode).forEachIndexed { index,image ->
-                    val icon=controller.apps.getOrNull(index)?.iconFor(mode)
-                    if(image.tag!==icon) { image.setImageDrawable(icon?.constantState?.newDrawable()); image.tag=icon }
+                    val appObj=controller.apps.getOrNull(index)
+                    val tileView=image.parent as? HomeSurfaceFrame
+                    val style=HomeIconTint.resolve(mode,controller.iconGlyphColor,controller.iconTileColor,null)
+                    tileView?.setCustomFillColor(style.tileColor)
+                    val icon=if(appObj==null) null else if(style.useMonochromeGlyph) appObj.icon else appObj.colorIcon
+                    if(image.tag!==icon) { image.setImageDrawable(icon?.constantState?.newDrawable()?.mutate()); image.tag=icon }
+                    val pad=if(style.useMatteTile) dp(7) else 0
+                    image.setPadding(pad,pad,pad,pad)
+                    image.colorFilter=HomeIconTint.glyphFilterFor(style)
                 }
             }
+            syncColorStudio()
             shown=controller.iconMode
         }
         appearanceRefresh?.invoke()
     }
     private fun showAddMenu() { showWidgetGallery() }
+
+    /** Opens the free-form Liquid Glass two-picker color studio for one specific app icon. */
+    private fun showSingleIconColorMenu(appKey: String, appLabel: String) {
+        val body = openGlassSheet("لون أيقونة $appLabel", onBack = null, maxHeightFraction = 0.78f)
+        body.addView(TextView(context).apply {
+            text = "خصّص لون الشعار والخلفية لهذه الأيقونة بحرّية • معاينة فورية"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTextColor(Color.argb(175, 255, 255, 255))
+            setPadding(dp(2), dp(2), dp(2), dp(10))
+        }, LinearLayout.LayoutParams(-1, LayoutParams.WRAP_CONTENT))
+        val scroll = ScrollView(context).apply { isVerticalScrollBarEnabled = false }
+        val list = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL; layoutDirection = LAYOUT_DIRECTION_RTL }
+        val syncStudio = buildFreeIconColorStudio(
+            parentList = list,
+            appKey = appKey,
+            previewApps = { listOfNotNull(controller.apps.find { it.key == appKey }) },
+            readColors = {
+                val ov = controller.appIconOverride(appKey)
+                ov.glyphColor to ov.tileColor
+            },
+            writeColors = { glyph, tile, persist -> controller.setAppIconColors(appKey, glyph, tile, persist) },
+            onReset = {
+                controller.clearAppIconColors(appKey)
+                notify("تمت استعادة اللون الافتراضي لـ $appLabel")
+            },
+            resetLabel = "استعادة لون هذه الأيقونة"
+        )
+        scroll.addView(list)
+        body.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+        appearanceRefresh = { syncStudio() }
+        syncStudio()
+    }
+
+    /**
+     * Reusable inline Liquid Glass color studio modeled after the lock-screen clock pickers:
+     * - Two direct independent pickers: "لون الشعار" (glyph) and "لون الخلفية" (tile)
+     * - Interactive 2D Saturation × Brightness pad ([FreeColorSvPadView])
+     * - 360° rainbow Hue spectrum bar ([FreeColorHueBarView])
+     * - Saturation & Brightness fine-tune sliders + direct `#RRGGBB` hex field
+     * - Curated [AppConstants.CLOCK_COLORS] swatches + instant auto/reset pill
+     */
+    private fun buildFreeIconColorStudio(
+        parentList: LinearLayout,
+        appKey: String?,
+        previewApps: () -> List<LaunchableApp>,
+        readColors: () -> Pair<Int, Int>,
+        writeColors: (glyph: Int, tile: Int, persist: Boolean) -> Unit,
+        onReset: () -> Unit,
+        resetLabel: String
+    ): () -> Unit {
+        val section = SettingsGlassSectionCard(context, backdrop, perf, shell, padHdp = 12f, padVdp = 12f).apply {
+            layoutDirection = LAYOUT_DIRECTION_RTL
+            tag = "iconFreeColorStudio"
+        }
+
+        // Live preview icon strip reflecting current colors at 60/120fps during drag.
+        val previewRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setPadding(0, dp(2), 0, dp(10))
+        }
+        val previewSlots = (0 until (if (appKey != null) 1 else 4)).map {
+            val sizeDp = if (appKey != null) 68 else 50
+            val tile = HomeSurfaceFrame(context, if (appKey != null) 19f else 15f, matte = controller.iconMode == HomeIconMode.DARK)
+            val img = ImageView(context).apply { scaleType = ImageView.ScaleType.FIT_CENTER }
+            tile.addView(img, LayoutParams(-1, -1))
+            previewRow.addView(tile, LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp)).apply {
+                setMargins(dp(6), dp(2), dp(6), dp(2))
+            })
+            tile to img
+        }
+        section.addView(previewRow, LinearLayout.LayoutParams(-1, LayoutParams.WRAP_CONTENT))
+
+        // Two direct independent color buttons ("لون الشعار" & "لون الخلفية") mirroring lock-screen clock.
+        var editingTile = false
+        val tabRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutDirection = LAYOUT_DIRECTION_RTL
+        }
+        class PickerTab(
+            val box: LinearLayout,
+            val bg: android.graphics.drawable.GradientDrawable,
+            val dot: android.graphics.drawable.GradientDrawable,
+            val sub: TextView
+        )
+        fun makePickerTab(titleText: String, tabTag: String): PickerTab {
+            val bg = android.graphics.drawable.GradientDrawable().apply { cornerRadius = 14f * d }
+            val dot = android.graphics.drawable.GradientDrawable().apply {
+                shape = android.graphics.drawable.GradientDrawable.OVAL
+                setStroke(maxOf(1, (1.2f * d).roundToInt()), Color.argb(150, 255, 255, 255))
+            }
+            val sub = TextView(context).apply {
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+                setTextColor(Color.argb(185, 226, 232, 240))
+                maxLines = 1
+                layoutDirection = LAYOUT_DIRECTION_LTR
+            }
+            val box = LinearLayout(context).apply {
+                tag = tabTag
+                orientation = LinearLayout.HORIZONTAL
+                layoutDirection = LAYOUT_DIRECTION_RTL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(10), dp(8), dp(10), dp(8))
+                background = bg
+                isClickable = true; isFocusable = true
+                addView(View(context).apply { background = dot }, LinearLayout.LayoutParams(dp(22), dp(22)).apply { marginEnd = dp(8) })
+                addView(LinearLayout(context).apply {
+                    orientation = LinearLayout.VERTICAL
+                    addView(TextView(context).apply {
+                        text = titleText
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                        typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                        setTextColor(Color.WHITE)
+                        maxLines = 1
+                    })
+                    addView(sub)
+                }, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+                contentDescription = titleText
+            }
+            return PickerTab(box, bg, dot, sub)
+        }
+        val glyphTab = makePickerTab("لون الشعار", "iconGlyphColorBtn")
+        val tileTab = makePickerTab("لون الخلفية", "iconTileColorBtn")
+        tabRow.addView(glyphTab.box, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(8) })
+        tabRow.addView(tileTab.box, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+        section.addView(tabRow, LinearLayout.LayoutParams(-1, LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(10) })
+
+        val hsv = floatArrayOf(210f, 0.78f, 0.96f)
+        var syncingUi = false
+
+        lateinit var svPad: FreeColorSvPadView
+        lateinit var hueBar: FreeColorHueBarView
+        lateinit var satSeek: SeekBar
+        lateinit var valSeek: SeekBar
+        lateinit var hexInput: EditText
+        lateinit var hexSwatch: android.graphics.drawable.GradientDrawable
+        lateinit var syncVisuals: (reloadHsv: Boolean) -> Unit
+
+        fun applyActiveColor(color: Int, persist: Boolean) {
+            val (curGlyph, curTile) = readColors()
+            if (editingTile) writeColors(curGlyph, color, persist)
+            else writeColors(color, curTile, persist)
+            syncVisuals(false)
+        }
+
+        // Curated quick palette swatches (same curated palette as lock-screen clock + "تلقائي").
+        val paletteScroll = HorizontalScrollView(context).apply { isHorizontalScrollBarEnabled = false }
+        val paletteRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(2), 0, dp(4))
+        }
+        paletteRow.addView(TextView(context).apply {
+            text = "تلقائي"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            setPadding(dp(11), 0, dp(11), 0)
+            background = android.graphics.drawable.GradientDrawable().apply {
+                cornerRadius = 11f * d
+                setColor(Color.argb(66, 255, 255, 255))
+                setStroke(maxOf(1, (0.9f * d).roundToInt()), Color.argb(95, 255, 255, 255))
+            }
+            setOnClickListener {
+                performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                applyActiveColor(0, persist = true)
+            }
+        }, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, dp(30)).apply { marginEnd = dp(6) })
+        AppConstants.CLOCK_COLORS.filter { it != "auto" }.forEach { hex ->
+            val swatchColor = AppConstants.parseHexColor(hex, Color.WHITE)
+            paletteRow.addView(View(context).apply {
+                contentDescription = hex
+                background = android.graphics.drawable.GradientDrawable().apply {
+                    cornerRadius = 11f * d
+                    setColor(swatchColor)
+                    setStroke(maxOf(1, (0.9f * d).roundToInt()), Color.argb(95, 255, 255, 255))
+                }
+                setOnClickListener {
+                    performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    Color.colorToHSV(swatchColor, hsv)
+                    applyActiveColor(swatchColor, persist = true)
+                    syncVisuals(true)
+                }
+            }, LinearLayout.LayoutParams(dp(30), dp(30)).apply { marginEnd = dp(6) })
+        }
+        paletteScroll.addView(paletteRow)
+        section.addView(paletteScroll, LinearLayout.LayoutParams(-1, LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(10) })
+
+        // 2D free-form Saturation × Brightness color pad.
+        svPad = FreeColorSvPadView(context) { s, v, committed ->
+            hsv[1] = s; hsv[2] = v
+            applyActiveColor(Color.HSVToColor(255, hsv), persist = committed)
+        }.apply {
+            tag = "iconFreeColorPad"
+            contentDescription = "لوحة اختيار درجة اللون بحرّية"
+        }
+        section.addView(svPad, LinearLayout.LayoutParams(-1, dp(122)).apply { bottomMargin = dp(8) })
+
+        // 360° rainbow Hue spectrum bar.
+        hueBar = FreeColorHueBarView(context) { h, committed ->
+            hsv[0] = h
+            svPad.setHsv(hsv[0], hsv[1], hsv[2])
+            applyActiveColor(Color.HSVToColor(255, hsv), persist = committed)
+        }.apply {
+            tag = "iconFreeHueBar"
+            contentDescription = "شريط طيف الألوان"
+        }
+        section.addView(hueBar, LinearLayout.LayoutParams(-1, dp(30)).apply { bottomMargin = dp(6) })
+
+        // Fine-tune Saturation & Brightness tracks matching openClockColorPicker.
+        fun makeSliderRow(title: String, onVal: (Int, Boolean) -> Unit): SeekBar {
+            val row = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutDirection = LAYOUT_DIRECTION_RTL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            row.addView(TextView(context).apply {
+                text = title
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                setTextColor(Color.argb(215, 255, 255, 255))
+            }, LinearLayout.LayoutParams(dp(50), LayoutParams.WRAP_CONTENT))
+            val seek = SeekBar(context).apply {
+                max = 100
+                layoutDirection = LAYOUT_DIRECTION_LTR
+                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(bar: SeekBar?, value: Int, fromUser: Boolean) {
+                        if (fromUser && !syncingUi) onVal(value, false)
+                    }
+                    override fun onStartTrackingTouch(bar: SeekBar?) {}
+                    override fun onStopTrackingTouch(bar: SeekBar?) {
+                        if (!syncingUi) onVal(progress, true)
+                    }
+                })
+            }
+            row.addView(seek, LinearLayout.LayoutParams(0, dp(30), 1f))
+            section.addView(row, LinearLayout.LayoutParams(-1, LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(2) })
+            return seek
+        }
+        satSeek = makeSliderRow("التشبع") { v, done ->
+            hsv[1] = v / 100f
+            svPad.setHsv(hsv[0], hsv[1], hsv[2])
+            applyActiveColor(Color.HSVToColor(255, hsv), persist = done)
+        }
+        valSeek = makeSliderRow("السطوع") { v, done ->
+            hsv[2] = v / 100f
+            svPad.setHsv(hsv[0], hsv[1], hsv[2])
+            applyActiveColor(Color.HSVToColor(255, hsv), persist = done)
+        }
+
+        // Direct #RRGGBB hex field + live color swatch preview.
+        hexSwatch = android.graphics.drawable.GradientDrawable().apply {
+            cornerRadius = 9f * d
+            setStroke(maxOf(1, (1f * d).roundToInt()), Color.argb(120, 255, 255, 255))
+        }
+        hexInput = EditText(context).apply {
+            tag = "iconColorHexInput"
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            setTextColor(Color.WHITE)
+            setHintTextColor(Color.argb(120, 255, 255, 255))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            typeface = Typeface.MONOSPACE
+            setSingleLine(true)
+            layoutDirection = LAYOUT_DIRECTION_LTR
+            gravity = Gravity.CENTER_VERTICAL or Gravity.START
+            hint = "#RRGGBB"
+            setPadding(dp(10), dp(4), dp(10), dp(4))
+            background = android.graphics.drawable.GradientDrawable().apply {
+                cornerRadius = 11f * d
+                setColor(Color.argb(60, 0, 0, 0))
+                setStroke(maxOf(1, (0.8f * d).roundToInt()), Color.argb(65, 255, 255, 255))
+            }
+            addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+                override fun afterTextChanged(s: Editable?) {
+                    if (syncingUi) return
+                    val clean = s?.toString()?.trim().orEmpty()
+                    if (clean.matches(Regex("^#?[0-9a-fA-F]{6}$"))) {
+                        val parsed = AppConstants.parseHexColor(if (clean.startsWith("#")) clean else "#$clean", 0)
+                        if (parsed != 0) {
+                            Color.colorToHSV(parsed, hsv)
+                            applyActiveColor(parsed, persist = true)
+                            syncingUi = true
+                            svPad.setHsv(hsv[0], hsv[1], hsv[2])
+                            hueBar.setHue(hsv[0])
+                            satSeek.progress = (hsv[1] * 100f).roundToInt()
+                            valSeek.progress = (hsv[2] * 100f).roundToInt()
+                            hexSwatch.setColor(parsed)
+                            syncingUi = false
+                        }
+                    }
+                }
+            })
+        }
+        val hexRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutDirection = LAYOUT_DIRECTION_RTL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(6), 0, dp(8))
+            addView(TextView(context).apply {
+                text = "كود اللون"
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                setTextColor(Color.argb(215, 255, 255, 255))
+            }, LinearLayout.LayoutParams(dp(56), LayoutParams.WRAP_CONTENT))
+            addView(hexInput, LinearLayout.LayoutParams(0, dp(34), 1f).apply { marginEnd = dp(8) })
+            addView(View(context).apply { background = hexSwatch }, LinearLayout.LayoutParams(dp(34), dp(34)))
+        }
+        section.addView(hexRow, LinearLayout.LayoutParams(-1, LayoutParams.WRAP_CONTENT))
+
+        // Reset button pill in Liquid Glass.
+        section.addView(
+            SettingsGlassPill(context, backdrop, perf, shell, resetLabel, isAccent = false) {
+                onReset()
+                syncVisuals(true)
+            }.apply { tag = "iconColorResetBtn" },
+            LinearLayout.LayoutParams(-1, dp(38))
+        )
+
+        syncVisuals = { reloadHsv ->
+            val (g, t) = readColors()
+            val gEff = if (g != 0) g else if (controller.iconMode == HomeIconMode.DARK) Color.WHITE else 0xFF38BDF8.toInt()
+            val tEff = if (t != 0) t else 0xFF1D1E20.toInt()
+            glyphTab.dot.setColor(gEff)
+            glyphTab.sub.text = if (g != 0) AppConstants.toHex(g) else "تلقائي"
+            tileTab.dot.setColor(tEff)
+            tileTab.sub.text = if (t != 0) AppConstants.toHex(t) else "تلقائي"
+
+            fun styleTab(tab: PickerTab, active: Boolean) {
+                tab.bg.setColor(if (active) Color.argb(115, 32, 82, 136) else Color.argb(56, 255, 255, 255))
+                tab.bg.setStroke(
+                    maxOf(1, ((if (active) 1.4f else 0.7f) * d).roundToInt()),
+                    if (active) Color.argb(190, 96, 185, 255) else Color.argb(38, 255, 255, 255)
+                )
+            }
+            styleTab(glyphTab, !editingTile)
+            styleTab(tileTab, editingTile)
+
+            val activeRaw = if (editingTile) t else g
+            val activeDisplay = if (editingTile) tEff else gEff
+            if (reloadHsv) {
+                Color.colorToHSV(activeDisplay, hsv)
+            }
+            syncingUi = true
+            svPad.setHsv(hsv[0], hsv[1], hsv[2])
+            hueBar.setHue(hsv[0])
+            satSeek.progress = (hsv[1] * 100f).roundToInt().coerceIn(0, 100)
+            valSeek.progress = (hsv[2] * 100f).roundToInt().coerceIn(0, 100)
+            hexSwatch.setColor(activeDisplay)
+            val hexText = if (activeRaw != 0) AppConstants.toHex(activeRaw) else ""
+            if (!hexInput.isFocused && hexInput.text.toString() != hexText) {
+                hexInput.setText(hexText)
+            }
+            syncingUi = false
+
+            val appsList = previewApps()
+            previewSlots.forEachIndexed { idx, (tile, img) ->
+                val a = appsList.getOrNull(idx)
+                if (a != null) {
+                    tile.visibility = VISIBLE
+                    applyAppIconStyle(a, a.key, img, tile, padDp = if (appKey != null) 8 else 6)
+                } else {
+                    tile.visibility = if (idx == 0) VISIBLE else GONE
+                    tile.setCustomFillColor(if (t != 0) t else 0)
+                }
+            }
+        }
+
+        glyphTab.box.setOnClickListener {
+            performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+            editingTile = false
+            syncVisuals(true)
+        }
+        tileTab.box.setOnClickListener {
+            performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+            editingTile = true
+            syncVisuals(true)
+        }
+
+        parentList.addView(section, LinearLayout.LayoutParams(-1, LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(10) })
+        return { syncVisuals(true) }
+    }
     private fun restoreFolderAnchor(window:FolderWindow, bounce:Boolean=false) {
         val anchor=window.anchor ?: return
         anchor.animate().cancel()
@@ -2178,7 +2680,13 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             gravity=Gravity.CENTER_VERTICAL or Gravity.START
         },LinearLayout.LayoutParams(0,LayoutParams.WRAP_CONTENT,1f).apply { marginEnd=dp(8) })
         header.addView(
-            SettingsGlassPill(context,backdrop,perf,shell,"تم",isAccent=true,minWidthDp=52f) { closeGlassSheet(true) },
+            SettingsGlassPill(context,backdrop,perf,shell,"تم",isAccent=false,minWidthDp=54f,isCrystal=true) {
+                closeGlassSheet(true)
+                if (editing) setEditing(false)
+            }.apply {
+                tag="sheetDoneBtn"
+                contentDescription="إغلاق والخروج من التعديل"
+            },
             LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT,dp(32))
         )
 
@@ -2417,11 +2925,11 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             gravity=Gravity.CENTER_VERTICAL
             layoutDirection=LAYOUT_DIRECTION_RTL
         }
-        val icon=ImageView(context).apply {
-            setImageDrawable(app.iconFor(controller.iconMode).constantState?.newDrawable()?.mutate())
-            scaleType=ImageView.ScaleType.FIT_CENTER
-        }
-        card.addView(icon,LinearLayout.LayoutParams(dp(40),dp(40)))
+        val iconTile=HomeSurfaceFrame(context,11f,matte=controller.iconMode==HomeIconMode.DARK)
+        val icon=ImageView(context).apply { scaleType=ImageView.ScaleType.FIT_CENTER }
+        applyAppIconStyle(app, app.key, icon, iconTile, padDp = 4)
+        iconTile.addView(icon,LayoutParams(-1,-1))
+        card.addView(iconTile,LinearLayout.LayoutParams(dp(40),dp(40)))
         card.addView(glassText(app.label,13.5f,true).apply {
             setPadding(dp(10),0,dp(10),0); maxLines=1; ellipsize=android.text.TextUtils.TruncateAt.END
             gravity=Gravity.CENTER_VERTICAL or Gravity.START
@@ -3153,11 +3661,9 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             }
         }
         val iconView: ImageView = if(isDark) ImageView(context) else FolderMiniIconView(context,0.34f)
-        tile.addView(iconView.apply {
-            setImageDrawable(app?.iconFor(controller.iconMode)?.constantState?.newDrawable()?.mutate())
-            scaleType=ImageView.ScaleType.FIT_CENTER
-            val pad=if(isDark) dp(6) else 0; setPadding(pad,pad,pad,pad)
-        },LayoutParams(-1,-1))
+        iconView.scaleType=ImageView.ScaleType.FIT_CENTER
+        applyAppIconStyle(app, key, iconView, tile, padDp = 6)
+        tile.addView(iconView,LayoutParams(-1,-1))
         cell.addView(tile,LinearLayout.LayoutParams(iconSize,iconSize))
         cell.addView(glassText(app?.label ?: "تطبيق غير متاح",11.5f).apply {
             gravity=Gravity.CENTER; maxLines=1; ellipsize=android.text.TextUtils.TruncateAt.END
@@ -3538,10 +4044,11 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                     gravity=Gravity.CENTER_HORIZONTAL
                     isClickable=true; isFocusable=true
                     setPadding(dp(4),dp(4),dp(4),dp(4))
-                    addView(ImageView(context).apply {
-                        setImageDrawable(app.iconFor(controller.iconMode).constantState?.newDrawable()?.mutate() ?: app.iconFor(controller.iconMode))
-                        scaleType=ImageView.ScaleType.FIT_CENTER
-                    },LinearLayout.LayoutParams(dp(44),dp(44)).apply { bottomMargin=dp(6) })
+                    val sTile=HomeSurfaceFrame(context,12f,matte=controller.iconMode==HomeIconMode.DARK)
+                    val sImg=ImageView(context).apply { scaleType=ImageView.ScaleType.FIT_CENTER }
+                    applyAppIconStyle(app, app.key, sImg, sTile, padDp = 5)
+                    sTile.addView(sImg,LayoutParams(-1,-1))
+                    addView(sTile,LinearLayout.LayoutParams(dp(44),dp(44)).apply { bottomMargin=dp(6) })
                     addView(TextView(context).apply {
                         text=app.label
                         setTextSize(TypedValue.COMPLEX_UNIT_SP,11f)
@@ -3703,11 +4210,13 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             val addBtn=line.getChildAt(2) as TextView
             val div=row.getChildAt(1)
 
-            val icon=app.iconFor(controller.iconMode)
+            val st=controller.resolvedIconStyle(app.key)
+            val icon=if(st.useMonochromeGlyph) app.icon else app.colorIcon
             if(iconView.tag!==icon) {
                 iconView.setImageDrawable(icon.constantState?.newDrawable()?.mutate() ?: icon)
                 iconView.tag=icon
             }
+            iconView.colorFilter=HomeIconTint.glyphFilterFor(st)
             titleView.text=highlightSearchMatch(app.label,query)
             val pkg=app.component.packageName
             if(query.isNotBlank() && pkg.contains(query.trim(),ignoreCase=true)) {
@@ -4118,14 +4627,17 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         val startCx=dropPoint?.first ?: endCx
         val startCy=dropPoint?.second ?: (endCy-dp(18))
         val targetScale=if(slotIdx in 0..3) (dp(20).toFloat()/iconSize.toFloat()).coerceIn(0.28f,0.44f) else 0.22f
+        val ghostStyle=controller.resolvedIconStyle(key)
         val ghost=HomeSurfaceFrame(context,16f,matte=controller.iconMode==HomeIconMode.DARK).apply {
             isClickable=false; isFocusable=false
             elevation=dp(16).toFloat()
+            setCustomFillColor(ghostStyle.tileColor)
             addView(ImageView(context).apply {
                 setImageDrawable(drawable)
                 scaleType=ImageView.ScaleType.FIT_CENTER
-                val pad=if(controller.iconMode==HomeIconMode.DARK) dp(6) else 0
+                val pad=if(ghostStyle.useMatteTile) dp(6) else 0
                 setPadding(pad,pad,pad,pad)
+                colorFilter=HomeIconTint.glyphFilterFor(ghostStyle)
             },LayoutParams(-1,-1))
         }
         addView(ghost,LayoutParams(iconSize,iconSize))

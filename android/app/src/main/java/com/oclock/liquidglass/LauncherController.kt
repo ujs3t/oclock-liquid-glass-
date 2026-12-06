@@ -27,11 +27,87 @@ internal class LauncherController(private val activity: Activity, private val no
     private val repository = LauncherRepository(activity)
     val layout = repository.load()
     var iconMode=HomeIconMode.restore(repository.prefs.getString("home_icon_mode",null)); private set
+    var iconGlyphColor: Int = repository.prefs.getInt("home_icon_glyph_color", 0); private set
+    var iconTileColor: Int = repository.prefs.getInt("home_icon_tile_color", 0); private set
+    private val _iconOverrides: MutableMap<String, HomeIconColorOverride> = loadIconOverrides()
+    val iconOverrides: Map<String, HomeIconColorOverride> get() = _iconOverrides
     var onAppearanceChanged: () -> Unit = {}
+    /** Fast in-place color refresh fired while dragging the free-form icon color pickers. */
+    var onIconColorsChanged: () -> Unit = {}
     fun setIconMode(mode: HomeIconMode) {
         if(mode==iconMode) return
         iconMode=mode; repository.prefs.edit().putString("home_icon_mode",mode.storage).apply()
         onAppearanceChanged()
+    }
+    fun resolvedIconStyle(appKey: String? = null): ResolvedIconStyle =
+        HomeIconTint.resolve(iconMode, iconGlyphColor, iconTileColor, appKey?.let { _iconOverrides[it] })
+    fun hasCustomIconColors(): Boolean =
+        iconGlyphColor != 0 || iconTileColor != 0 || _iconOverrides.isNotEmpty()
+    fun appIconOverride(appKey: String): HomeIconColorOverride =
+        _iconOverrides[appKey] ?: HomeIconColorOverride()
+    fun setGlobalIconColors(glyphColor: Int, tileColor: Int, persist: Boolean = true) {
+        val g = if (glyphColor != 0) (glyphColor or 0xFF000000.toInt()) else 0
+        val t = if (tileColor != 0) (tileColor or 0xFF000000.toInt()) else 0
+        val changed = g != iconGlyphColor || t != iconTileColor
+        iconGlyphColor = g
+        iconTileColor = t
+        if (persist) {
+            repository.prefs.edit()
+                .putInt("home_icon_glyph_color", g)
+                .putInt("home_icon_tile_color", t)
+                .apply()
+        }
+        if (changed) onIconColorsChanged()
+    }
+    fun setAppIconColors(appKey: String, glyphColor: Int, tileColor: Int, persist: Boolean = true) {
+        val g = if (glyphColor != 0) (glyphColor or 0xFF000000.toInt()) else 0
+        val t = if (tileColor != 0) (tileColor or 0xFF000000.toInt()) else 0
+        val entry = HomeIconColorOverride(g, t)
+        val prev = _iconOverrides[appKey]
+        val changed = if (entry.isEmpty) prev != null else prev != entry
+        if (entry.isEmpty) _iconOverrides.remove(appKey) else _iconOverrides[appKey] = entry
+        if (persist) saveIconOverrides()
+        if (changed) onIconColorsChanged()
+    }
+    fun clearAppIconColors(appKey: String) = setAppIconColors(appKey, 0, 0, persist = true)
+    fun resetAllIconColors() {
+        val changed = hasCustomIconColors()
+        iconGlyphColor = 0
+        iconTileColor = 0
+        _iconOverrides.clear()
+        repository.prefs.edit()
+            .remove("home_icon_glyph_color")
+            .remove("home_icon_tile_color")
+            .remove("home_icon_overrides")
+            .apply()
+        if (changed) onIconColorsChanged()
+    }
+    private fun loadIconOverrides(): MutableMap<String, HomeIconColorOverride> {
+        val out = LinkedHashMap<String, HomeIconColorOverride>()
+        val raw = repository.prefs.getString("home_icon_overrides", null) ?: return out
+        runCatching {
+            val obj = org.json.JSONObject(raw)
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val v = obj.optJSONObject(k) ?: continue
+                val e = HomeIconColorOverride(v.optInt("g", 0), v.optInt("t", 0))
+                if (!e.isEmpty) out[k] = e
+            }
+        }
+        return out
+    }
+    private fun saveIconOverrides() {
+        val obj = org.json.JSONObject()
+        _iconOverrides.forEach { (k, v) ->
+            if (!v.isEmpty) {
+                obj.put(k, org.json.JSONObject().apply {
+                    if (v.glyphColor != 0) put("g", v.glyphColor)
+                    if (v.tileColor != 0) put("t", v.tileColor)
+                })
+            }
+        }
+        repository.prefs.edit().putString("home_icon_overrides", obj.toString()).apply()
     }
     var apps: List<LaunchableApp> = emptyList(); private set
     var onChanged: () -> Unit = {}

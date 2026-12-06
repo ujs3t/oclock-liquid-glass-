@@ -16,6 +16,7 @@ import android.graphics.Color
 import android.graphics.ImageDecoder
 import android.graphics.Paint
 import android.graphics.RadialGradient
+import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -1172,7 +1173,18 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         }
         phoneShell.addView(volumeCapsule)
 
-        toastView = TextView(this).apply {
+        toastView = object : TextView(this) {
+            private val glowRect = RectF()
+            override fun dispatchDraw(canvas: Canvas) {
+                super.dispatchDraw(canvas)
+                if (width > 2 && height > 2) {
+                    glowRect.set(0f, 0f, width.toFloat(), height.toFloat())
+                    HomeInnerLight.bitmap(width, height, height * 0.5f, dens)?.let {
+                        canvas.drawBitmap(it, null, glowRect, null)
+                    }
+                }
+            }
+        }.apply {
             layoutDirection = View.LAYOUT_DIRECTION_RTL
             visibility = View.GONE
             alpha = 0f
@@ -1181,9 +1193,8 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
             setPadding((16f * dens).roundToInt(), (8f * dens).roundToInt(), (16f * dens).roundToInt(), (8f * dens).roundToInt())
             background = GradientDrawable().apply {
-                setColor(Color.argb(208, 18, 20, 26))
+                setColor(Color.argb(182, 18, 20, 26))
                 cornerRadius = 999f
-                setStroke((0.8f * dens).roundToInt(), Color.argb(46, 255, 255, 255))
             }
             layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.CENTER_HORIZONTAL)
         }

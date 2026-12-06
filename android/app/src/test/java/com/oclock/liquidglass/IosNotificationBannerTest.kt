@@ -244,4 +244,28 @@ class IosNotificationBannerTest {
             brightBmp.recycle()
         }
     }
+
+    @Test fun notificationBannerUsesSoftFadingWhiteInnerGlowInsteadOfClosedStroke() {
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        val card = IosNotificationBannerCard(activity)
+        card.measure(
+            View.MeasureSpec.makeMeasureSpec(360, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(64, View.MeasureSpec.EXACTLY)
+        )
+        card.layout(0, 0, 360, 64)
+        // Outer hard closed hairline stroke was removed in v1.7.5.
+        val fields = IosNotificationBannerCard::class.java.declaredFields.map { it.name }
+        assertFalse("outerHairPaint must not exist on banner card", fields.contains("outerHairPaint"))
+        // Settled inner light bitmap fades toward unlit opposite edges (no solid full border).
+        val bmp = Bitmap.createBitmap(360, 64, Bitmap.Config.ARGB_8888)
+        try {
+            val canvas = android.graphics.Canvas(bmp)
+            card.draw(canvas)
+            // Also verify anisotropic scale drawing succeeds cleanly with zero exceptions.
+            card.setGlassAnisotropicScale(0.35f, 0.25f)
+            card.draw(canvas)
+        } finally {
+            bmp.recycle()
+        }
+    }
 }

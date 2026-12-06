@@ -424,6 +424,29 @@ It is replaced by a single sampled scene.
   ordering, symmetry, preview always below the settle). Node source contracts:
   38/38. Kotlin unit tests, lint and APK build remain CI-verified.
 
+## 1.7.5 — 2-stage empty-space long-press editing, Liquid Glass «تم», fading directional white inner glow on top banners & free-form icon color studio
+
+- **Removed idle top-right `تعديل` and `OClock Home  ⌄` buttons (`LauncherHomeView.kt`, `HomeWorkspacePager.kt`).**
+  - The top-right `tools` bar now starts hidden (`GONE`) while idle on the Home screen, keeping the top of the workspace completely clean without shifting page/widget coordinates.
+  - Added `onEmptyLongPress` to `HomeWorkspacePager` (scheduled on `ACTION_DOWN` after `ViewConfiguration.getLongPressTimeout()` and cancelled on swipe/move > `slop`, `ACTION_UP`/`ACTION_CANCEL`, and `stop()`) so empty-space long-presses are no longer swallowed by the pager.
+  - Wired `handleEmptySpaceLongPress()` to both `pager.onEmptyLongPress` and root `setOnLongClickListener` (ignored when an overlay/search/drag/resize/pager-scroll is active):
+    - **Stage 1 (first long-press on empty space):** enters edit mode (`setEditing(true)`) to resize widgets, drag/move icons and folders, with spring-animated crystal Liquid Glass `＋` (`homeEditAddBtn`) and `تم` (`homeEditDoneBtn`) pills (`SettingsGlassPill(..., isCrystal = true)`).
+    - **Stage 2 (second long-press on empty space while already editing):** opens the Home settings/edit panel (`showHomeMenu()`).
+  - **Unified Liquid Glass `تم` exit (`LauncherHomeView.kt`, `HomeMenuViews.kt`):**
+    - Tapping `homeEditDoneBtn` (`تم`) exits Stage-1 edit mode cleanly.
+    - Tapping `sheetDoneBtn` (`تم`, crystal Liquid Glass pill inside `openGlassSheet`) closes the Stage-2 panel **and** exits Stage-1 edit mode (`closeGlassSheet(true); if (editing) setEditing(false)`). Backdrop tap and swipe-down still dismiss only the sheet.
+- **Soft fading white directional inner glow on top banners — no closed full stroke (`IosNotificationBanner.kt`, `UpdateGlassBanner.kt`, `MainActivity.kt`, `HomeMenuViews.kt`).**
+  - Removed the closed full perimeter stroke & `outerHairPaint` from `IosNotificationBannerCard`.
+  - Updated `BANNER_GLASS_AGSL` to use `ShortcutInnerLight`-style directional fade (`kDir > 0.24` fading smoothly to `0.0` on dark/unlit sides) plus soft inward white feather bloom (`featherW = min(7.8 * dens, uBezel)`).
+  - Updated Canvas fallback to draw `HomeInnerLight.bitmap` when settled and a clipped two-pass feathered directional gradient (`0x00ffffff` side stops) during anisotropic rubber-spring bloom/collapse.
+  - Wired `ShortcutInnerLight` (`OPACITY`, `THICKNESS`, `ANGLE`, `FADE`) into `UpdateGlassBanner` (`innerShadow = 0.08f`) and `SettingsGlassPill` (with `HomeInnerLight.bitmap` software fallback), removed action pill `setStroke`, and upgraded `MainActivity.toastView` to draw `HomeInnerLight.bitmap` without any closed border stroke.
+- **Free-form app icon color customization matching lock-screen clock pickers (`HomeAppearance.kt`, `LauncherController.kt`, `LauncherHomeView.kt`).**
+  - Added `HomeIconColorOverride`, `ResolvedIconStyle`, `HomeIconTint`, `HomeSurfaceFrame.setCustomFillColor` / `setMatteEnabled`, interactive 2D `FreeColorSvPadView` (Saturation × Brightness pad), and 360° rainbow `FreeColorHueBarView` (zero shader/backdrop dependencies inside `HomeAppearance.kt`).
+  - Persisted `iconGlyphColor` (`home_icon_glyph_color`), `iconTileColor` (`home_icon_tile_color`), and per-app `iconOverrides` (`home_icon_overrides` JSON) with live `onIconColorsChanged` in-place tint refresh across Home tiles, Dock tiles, folder 2×2 previews, open folder cells, folder picker, Spotlight search, and drag ghosts.
+  - Upgraded `showAppearanceMenu()` (keeping both `HomeGlassFrame` mode cards at top, zero `AlertDialog`) with an inline Liquid Glass free-form color studio featuring a live preview strip, two direct independent color buttons (`لون الشعار` & `لون الخلفية`), `AppConstants.CLOCK_COLORS` quick swatches + `تلقائي`, 2D SV pad, rainbow Hue bar, Saturation/Brightness tracks, direct `#RRGGBB` hex field, and `إعادة جميع الألوان للافتراضي`.
+  - Added `"لون الأيقونة"` (`MenuGlyph.PALETTE`) to every app's long-press context menu, opening `showSingleIconColorMenu(appKey, appLabel)` for isolated per-app free color styling.
+- **Tests:** Added JVM/Robolectric tests in `HomePolishContractTest`, `HomeAppearanceTest`, `IosNotificationBannerTest`, plus contract test 35 in `scripts/app.test.mjs`.
+
 ## 1.7.4 — compact, shorter & truly transparent light-blur Liquid Glass notification banner
 
 Refined the top notification banner directly from the real-device `v1.7.3` screenshot (`Screenshot_٢٠٢٦١٢٠٦-١٥٤٧٣٤.png`) while keeping the exact iOS 27 clock-corner rubber-spring bloom & collapse animation unchanged:

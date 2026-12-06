@@ -39,8 +39,19 @@ internal class HomeWorkspacePager(
     var onSettled: () -> Unit = {}
     /** Fired for every real scroll delta so live glass and page dots can follow the scroll. */
     var onScrolled: () -> Unit = {}
+    /** Fired when the user long-presses an empty area of a page without swiping. */
+    var onEmptyLongPress: (() -> Unit)? = null
     /** Pages with live glass must not be frozen into a hardware texture while swiping. */
     var shouldCachePage: (Int) -> Boolean = { true }
+
+    private var emptyLongPressFired = false
+    private val emptyLongPressRunnable = Runnable {
+        if (!swiping && !snapRunning && onEmptyLongPress != null) {
+            emptyLongPressFired = true
+            onEmptyLongPress?.invoke()
+        }
+    }
+    private fun cancelEmptyLongPress() { removeCallbacks(emptyLongPressRunnable) }
 
     private val density = resources.displayMetrics.density
     private val pageSnap = UnlockSpring(
@@ -337,13 +348,22 @@ internal class HomeWorkspacePager(
     override fun performClick(): Boolean { super.performClick(); return true }
 
     override fun onTouchEvent(ev: MotionEvent): Boolean {
-        if (velocity == null && ev.actionMasked == MotionEvent.ACTION_DOWN) {
+        if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
             downX = ev.x; downY = ev.y; startScroll = scrollX; swiping = false; edgeHapticFired = false
-            velocity = VelocityTracker.obtain()
+            emptyLongPressFired = false
+            if (velocity == null) velocity = VelocityTracker.obtain()
+            cancelEmptyLongPress()
+            if (onEmptyLongPress != null) {
+                postDelayed(emptyLongPressRunnable, ViewConfiguration.getLongPressTimeout().toLong())
+            }
         }
         velocity?.addMovement(ev)
         when (ev.actionMasked) {
             MotionEvent.ACTION_MOVE -> {
+                if (abs(ev.x - downX) > slop || abs(ev.y - downY) > slop) {
+                    cancelEmptyLongPress()
+                }
+                if (emptyLongPressFired) return true
                 if (!swiping && abs(ev.x - downX) > slop && abs(ev.x - downX) > abs(ev.y - downY) * 1.15f) {
                     swiping = true; beginMotion(); parent?.requestDisallowInterceptTouchEvent(true)
                 }
@@ -353,6 +373,15 @@ internal class HomeWorkspacePager(
                 }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                cancelEmptyLongPress()
+                if (emptyLongPressFired) {
+                    emptyLongPressFired = false
+                    swiping = false
+                    edgeHapticFired = false
+                    velocity?.recycle(); velocity = null
+                    parent?.requestDisallowInterceptTouchEvent(false)
+                    return true
+                }
                 velocity?.computeCurrentVelocity(1000)
                 val speed = velocity?.xVelocity ?: 0f
                 val maxIndex = (childCount - 1).coerceAtLeast(0)
@@ -384,6 +413,8 @@ internal class HomeWorkspacePager(
     // No recursive child invalidation while scrolling: cached page display lists
     // are translated by RenderThread. Refresh wallpaper coordinates once settled.
     fun stop() {
+        cancelEmptyLongPress()
+        emptyLongPressFired = false
         snapRunning = false
         snapLastNs = 0L
         Choreographer.getInstance().removeFrameCallback(snapCallback)

@@ -939,6 +939,81 @@ class HomePolishContractTest {
             assertEquals(1f,home.getChildAt(0).alpha,0.01f)
         }
     }
+    @Test fun twoStageEmptySpaceLongPressAndLiquidGlassDoneExitBothStages() {
+        fixture { home, _, _, traverse ->
+            val tools = field("tools").get(home) as ViewGroup
+            // Idle Home hides top-right "تعديل" and "OClock Home ⌄" buttons completely.
+            assertEquals(View.GONE, tools.visibility)
+            val allIdleLabels = descendants(home).filterIsInstance<TextView>().map { it.text.toString() }
+            assertFalse(allIdleLabels.any { it.contains("OClock Home") })
+            assertFalse(allIdleLabels.any { it.trim() == "تعديل" })
+
+            // Stage 1: first long-press on empty space enters edit mode with Liquid Glass "تم".
+            home.handleEmptySpaceLongPress(); traverse()
+            assertTrue(field("editing").getBoolean(home))
+            assertEquals(View.VISIBLE, tools.visibility)
+            val stage1Done = tools.findViewWithTag<View>("homeEditDoneBtn")
+            assertNotNull(stage1Done)
+            assertTrue(stage1Done is SettingsGlassPill)
+            assertNull(field("glassOverlay").get(home))
+
+            // Stage 2: second long-press while editing opens the Home settings/edit panel.
+            home.handleEmptySpaceLongPress(); traverse()
+            val overlay = field("glassOverlay").get(home) as? View
+            assertNotNull(overlay)
+            assertTrue(field("editing").getBoolean(home))
+            val stage2Done = overlay!!.findViewWithTag<View>("sheetDoneBtn")
+            assertNotNull(stage2Done)
+            assertTrue(stage2Done is SettingsGlassPill)
+
+            // Tapping Liquid Glass "تم" inside Stage-2 panel closes panel AND exits Stage-1 edit mode.
+            stage2Done.performClick(); traverse()
+            assertNull(field("glassOverlay").get(home))
+            assertFalse(field("editing").getBoolean(home))
+            assertEquals(View.GONE, tools.visibility)
+
+            // Re-entering Stage 1 and tapping top-right Liquid Glass "تم" exits edit mode cleanly.
+            home.handleEmptySpaceLongPress(); traverse()
+            assertTrue(field("editing").getBoolean(home))
+            stage1Done.performClick(); traverse()
+            assertFalse(field("editing").getBoolean(home))
+            assertEquals(View.GONE, tools.visibility)
+        }
+    }
+    @Test fun freeFormIconColorStudioUpdatesGlobalAndPerAppColorsLive() {
+        fixture { home, controller, apps, traverse ->
+            method("showAppearanceMenu").invoke(home); traverse()
+            val overlay = field("glassOverlay").get(home) as View
+            assertNotNull(overlay.findViewWithTag<View>("iconFreeColorStudio"))
+            assertNotNull(overlay.findViewWithTag<View>("iconFreeColorPad"))
+            assertNotNull(overlay.findViewWithTag<View>("iconFreeHueBar"))
+            val glyphBtn = overlay.findViewWithTag<View>("iconGlyphColorBtn")
+            val tileBtn = overlay.findViewWithTag<View>("iconTileColorBtn")
+            val hexInput = overlay.findViewWithTag<EditText>("iconColorHexInput")
+            val resetBtn = overlay.findViewWithTag<View>("iconColorResetBtn")
+            assertNotNull(glyphBtn); assertNotNull(tileBtn); assertNotNull(hexInput); assertNotNull(resetBtn)
+
+            hexInput.setText("#38BDF8")
+            assertEquals(Color.parseColor("#38BDF8"), controller.iconGlyphColor)
+            tileBtn.performClick()
+            hexInput.setText("#0F172A")
+            assertEquals(Color.parseColor("#0F172A"), controller.iconTileColor)
+            assertTrue(controller.hasCustomIconColors())
+
+            resetBtn.performClick()
+            assertEquals(0, controller.iconGlyphColor)
+            assertEquals(0, controller.iconTileColor)
+            assertFalse(controller.hasCustomIconColors())
+
+            // Per-app free color editor writes isolated override for one icon.
+            val single = method("showSingleIconColorMenu", String::class.java, String::class.java)
+            single.invoke(home, apps[0].key, apps[0].label); traverse()
+            val singleOverlay = field("glassOverlay").get(home) as View
+            singleOverlay.findViewWithTag<EditText>("iconColorHexInput").setText("#F43F5E")
+            assertEquals(Color.parseColor("#F43F5E"), controller.appIconOverride(apps[0].key).glyphColor)
+            assertEquals(0, controller.appIconOverride(apps[1].key).glyphColor)
+        }
+    }
     private fun field(name:String)=LauncherHomeView::class.java.getDeclaredField(name).apply { isAccessible=true }
     private fun method(name:String,vararg args:Class<*>)=LauncherHomeView::class.java.getDeclaredMethod(name,*args).apply { isAccessible=true }
     private fun fixture(test:(LauncherHomeView,LauncherController,List<LaunchableApp>,()->Unit)->Unit) = fixtureWithApps(listOf("A","B"),test)
