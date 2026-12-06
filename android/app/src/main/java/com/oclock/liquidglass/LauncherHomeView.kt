@@ -4395,7 +4395,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
     private fun showWidgetGallery() {
         val body=openGlassSheet("ويدجت OClock", onBack = { showHomeMenu() }, maxHeightFraction = 0.84f)
         body.addView(TextView(context).apply {
-            text="اضغط على أي ويدجت لإضافته، ثم غيّر مقاسه بحرّية على الشاشة"
+            text="ويدجت بسائل زجاجي — اضغط لإضافته ثم غيّر مقاسه بحرّية على الشاشة"
             setTextSize(TypedValue.COMPLEX_UNIT_SP,12f)
             setTextColor(Color.argb(175,255,255,255))
             setPadding(dp(4),dp(2),dp(4),dp(6))
