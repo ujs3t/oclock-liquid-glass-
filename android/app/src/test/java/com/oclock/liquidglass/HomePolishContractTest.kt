@@ -1014,6 +1014,149 @@ class HomePolishContractTest {
             assertEquals(0, controller.appIconOverride(apps[1].key).glyphColor)
         }
     }
+    @Test fun folderLongPressDragOutAndExtractionWorkForTwoAndThreeAppFolders() {
+        fixtureWithApps(listOf("A", "B", "C")) { home, controller, apps, traverse ->
+            home.setActive(true)
+            // 3-app folder: extracting A leaves B & C inside the folder cleanly.
+            controller.layout.items.clear()
+            val folder3 = HomeItem("f3", "folder", listOf(apps[0].key, apps[1].key, apps[2].key).joinToString("\n"), page = 0, cell = 0)
+            controller.layout.items.add(folder3)
+            controller.persist(); traverse()
+            assertTrue(home.extractFolderAppToWorkspace("f3", apps[0].key, 0))
+            val remaining3 = controller.layout.items.first { it.id == "f3" }.target.split('\n').filter { it.isNotBlank() }
+            assertEquals(listOf(apps[1].key, apps[2].key), remaining3)
+            assertTrue(controller.layout.items.any { it.kind == "app" && it.target == apps[0].key })
+
+            // 2-app folder: continuous long-press drag outside panel extracts & dissolves 1-app leftover.
+            method("showFolderContents", HomeItem::class.java).invoke(home, controller.layout.items.first { it.id == "f3" })
+            traverse()
+            val overlay = field("glassOverlay").get(home) as ViewGroup
+            val cellB = descendants(overlay).first { it.tag == apps[1].key }
+            assertTrue(cellB.performLongClick())
+            assertNotNull(field("activeFolderItemDrag").get(home))
+            val now = android.os.SystemClock.uptimeMillis()
+            val moveOut = android.view.MotionEvent.obtain(now, now + 50, android.view.MotionEvent.ACTION_MOVE, 390f, 820f, 0)
+            val dropOut = android.view.MotionEvent.obtain(now, now + 90, android.view.MotionEvent.ACTION_UP, 390f, 820f, 0)
+            try {
+                home.dispatchTouchEvent(moveOut)
+                assertTrue(field("editing").getBoolean(home))
+                home.dispatchTouchEvent(dropOut)
+            } finally {
+                moveOut.recycle(); dropOut.recycle()
+            }
+            assertNull(field("activeFolderItemDrag").get(home))
+            // Both B and C now exist on workspace as apps; single-item folder f3 dissolved cleanly.
+            assertTrue(controller.layout.items.none { it.id == "f3" })
+            assertTrue(controller.layout.items.any { it.kind == "app" && it.target == apps[1].key })
+            assertTrue(controller.layout.items.any { it.kind == "app" && it.target == apps[2].key })
+        }
+    }
+    @Test fun widgetRemovalSpawnsDissolveGhostAndCommitsImmediately() {
+        fixture { home, controller, _, traverse ->
+            home.setActive(true)
+            val created = controller.addBuiltin("ayah", 0)!!
+            traverse()
+            home.animateRemoveItem(created)
+            assertTrue(controller.layout.items.none { it.id == created.id })
+            val ghost = home.findViewWithTag<View>("removeGhost:${created.id}")
+            assertNotNull("remove dissolve ghost should animate above workspace", ghost)
+        }
+    }
+    @Test fun externalWidgetFrameHasTransparentBackgroundAndSnapsInnerGlowToPillChild() {
+        val ac = Robolectric.buildActivity(Activity::class.java).setup()
+        try {
+            val act = ac.get()
+            val d = act.resources.displayMetrics.density
+            val frame = ExternalWidgetGlassFrame(act)
+            assertTrue("external widget wrapper must not paint opaque dark matte box", frame.willNotDraw())
+            val fakeHost = FrameLayout(act)
+            val pill = View(act).apply {
+                background = android.graphics.drawable.GradientDrawable().apply {
+                    setColor(0xEEFFFFFF.toInt())
+                    cornerRadius = 24f * d
+                }
+            }
+            fakeHost.addView(pill, FrameLayout.LayoutParams((320f * d).toInt(), (48f * d).toInt(), Gravity.CENTER))
+            frame.addView(fakeHost, FrameLayout.LayoutParams(-1, -1))
+            frame.measure(
+                View.MeasureSpec.makeMeasureSpec((360f * d).toInt(), View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec((76f * d).toInt(), View.MeasureSpec.EXACTLY)
+            )
+            frame.layout(0, 0, (360f * d).toInt(), (76f * d).toInt())
+            val bounds = android.graphics.RectF()
+            val radius = frame.resolveVisualBounds(bounds)
+            assertEquals(48f * d, bounds.height(), 2f * d)
+            assertEquals(24f * d, radius, 2f * d)
+            val bmp = android.graphics.Bitmap.createBitmap(frame.width, frame.height, android.graphics.Bitmap.Config.ARGB_8888)
+            try {
+                frame.draw(android.graphics.Canvas(bmp))
+            } finally {
+                bmp.recycle()
+            }
+            // Google Search bar natural span (280dp x 48dp) should default to 4x1 without preset buttons.
+            assertEquals(4 to 1, LauncherController.computeNaturalWidgetSpan((280f * d).toInt(), (48f * d).toInt(), d))
+            assertEquals(2 to 2, LauncherController.computeNaturalWidgetSpan((140f * d).toInt(), (130f * d).toInt(), d))
+        } finally {
+            ac.pause().stop().destroy()
+        }
+    }
+    @Test fun newBuiltInWidgetsShowInGalleryRenderAcrossSizesAndPersistPhotoAndState() {
+        fixture { home, controller, _, traverse ->
+            method("showWidgetGallery").invoke(home); traverse()
+            val overlay = field("glassOverlay").get(home) as View
+            listOf("photo", "weekday", "ayah", "hadith", "dhikr", "hijri", "quote", "calendar", "clock", "battery", "year", "music").forEach { kind ->
+                assertNotNull("gallery missing built-in widget $kind", overlay.findViewWithTag<View>("builtinGalleryCard:$kind"))
+            }
+
+            val ctx = home.context
+            // Render each new widget cleanly across wide & compact sizes.
+            val sampleBmp = android.graphics.Bitmap.createBitmap(400, 200, android.graphics.Bitmap.Config.ARGB_8888).apply {
+                eraseColor(Color.rgb(60, 120, 200))
+            }
+            try {
+                val photoItem = controller.addBuiltin("photo", 0)!!
+                assertTrue(WidgetPhotoStore.saveBitmap(ctx, photoItem.id, sampleBmp))
+                assertTrue(WidgetPhotoStore.hasPhoto(ctx, photoItem.id))
+                val mat = android.graphics.Matrix()
+                HomeWidgetsContent.computeCenterCropMatrix(400, 200, 160f, 320f, mat)
+                val vals = FloatArray(9); mat.getValues(vals)
+                assertEquals(vals[android.graphics.Matrix.MSCALE_X], vals[android.graphics.Matrix.MSCALE_Y], 0.001f)
+
+                listOf("photo", "weekday", "ayah", "hadith", "dhikr", "hijri", "quote").forEach { kind ->
+                    val v = HomeBuiltinView(ctx, kind, { "Song" to false }, if (kind == "photo") photoItem.id else "test_$kind")
+                    listOf(160 to 160, 360 to 90, 360 to 180).forEach { (w, h) ->
+                        v.measure(View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY))
+                        v.layout(0, 0, w, h)
+                        val canvasBmp = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
+                        try { v.draw(android.graphics.Canvas(canvasBmp)) } finally { canvasBmp.recycle() }
+                    }
+                }
+
+                // Interactive rotation & tasbih counter persistence
+                val a0 = HomeWidgetsContent.currentAyah(ctx, "w_a", 0L)
+                HomeWidgetsContent.advanceAyah(ctx, "w_a")
+                assertNotEquals(a0, HomeWidgetsContent.currentAyah(ctx, "w_a", 0L))
+
+                val h0 = HomeWidgetsContent.currentHadith(ctx, "w_h", 0L)
+                HomeWidgetsContent.advanceHadith(ctx, "w_h")
+                assertNotEquals(h0, HomeWidgetsContent.currentHadith(ctx, "w_h", 0L))
+
+                assertEquals(1, HomeWidgetsContent.cycleWeekdayStyle(ctx, "w_d"))
+                assertFalse(HomeWidgetsContent.tapDhikr(ctx, "w_z"))
+                assertEquals(1, HomeWidgetsContent.currentDhikrState(ctx, "w_z").second)
+
+                // Deleting photo widget cleans up private stored photo file.
+                controller.remove(photoItem)
+                assertFalse(WidgetPhotoStore.hasPhoto(ctx, photoItem.id))
+                HomeWidgetsContent.clearWidgetState(ctx, "w_a")
+                HomeWidgetsContent.clearWidgetState(ctx, "w_h")
+                HomeWidgetsContent.clearWidgetState(ctx, "w_d")
+                HomeWidgetsContent.clearWidgetState(ctx, "w_z")
+            } finally {
+                sampleBmp.recycle()
+            }
+        }
+    }
     private fun field(name:String)=LauncherHomeView::class.java.getDeclaredField(name).apply { isAccessible=true }
     private fun method(name:String,vararg args:Class<*>)=LauncherHomeView::class.java.getDeclaredMethod(name,*args).apply { isAccessible=true }
     private fun fixture(test:(LauncherHomeView,LauncherController,List<LaunchableApp>,()->Unit)->Unit) = fixtureWithApps(listOf("A","B"),test)

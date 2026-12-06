@@ -180,6 +180,127 @@ internal class HomeSurfaceFrame(context: Context, radiusDp: Float = 22f, private
 }
 
 /**
+ * Transparent host wrapper for third-party Android AppWidgets (e.g. Google Search bar):
+ * deliberately draws NO opaque dark matte background behind the widget, strips excess
+ * default host padding, detects the tightest visible child pill/card bounds, and applies
+ * a soft fading directional 76° white inner light ([HomeInnerLight]) directly onto the widget.
+ * (No shader/backdrop dependencies so home material isolation remains intact.)
+ */
+internal class ExternalWidgetGlassFrame(context: Context) : FrameLayout(context) {
+    private val d = resources.displayMetrics.density
+    private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val contentRect = RectF()
+    private val tmpRect = Rect()
+
+    init {
+        setWillNotDraw(true)
+        clipChildren = false
+        clipToPadding = false
+        setBackgroundColor(Color.TRANSPARENT)
+    }
+
+    /** Detect tightest visible inner widget surface (e.g. pill bar inside AppWidgetHostView). */
+    internal fun resolveVisualBounds(out: RectF): Float {
+        out.set(0f, 0f, width.toFloat(), height.toFloat())
+        var detectedRadius = -1f
+        val root = getChildAt(0)
+        if (root is android.view.ViewGroup && root.width > 4 && root.height > 4) {
+            val surface = findPrimarySurfaceView(root)
+            if (surface != null && surface.width > 8 && surface.height > 8) {
+                tmpRect.set(0, 0, surface.width, surface.height)
+                runCatching { offsetDescendantRectToMyCoords(surface, tmpRect) }
+                val l = tmpRect.left.toFloat().coerceIn(0f, width.toFloat())
+                val t = tmpRect.top.toFloat().coerceIn(0f, height.toFloat())
+                val r = tmpRect.right.toFloat().coerceIn(l, width.toFloat())
+                val b = tmpRect.bottom.toFloat().coerceIn(t, height.toFloat())
+                if (r - l >= width * 0.45f && b - t >= 22f * d) {
+                    out.set(l, t, r, b)
+                    detectedRadius = extractCornerRadius(surface.background, r - l, b - t)
+                }
+            }
+        }
+        val bw = out.width().coerceAtLeast(1f)
+        val bh = out.height().coerceAtLeast(1f)
+        val maxR = min(bw, bh) * 0.5f
+        return when {
+            detectedRadius > 0.5f -> min(detectedRadius, maxR)
+            // Wide horizontal bars like Google Search default to a seamless pill contour.
+            bw > bh * 2.15f && bh <= 80f * d -> maxR
+            else -> min(24f * d, min(bw, bh) * 0.36f)
+        }
+    }
+
+    private fun findPrimarySurfaceView(group: android.view.ViewGroup): View? {
+        var best: View? = null
+        var bestScore = -1f
+        val queue = ArrayDeque<Pair<View, Int>>()
+        queue.add(group to 0)
+        while (queue.isNotEmpty()) {
+            val (v, depth) = queue.removeFirst()
+            if (v.visibility != VISIBLE || v.alpha <= 0.05f || v.width <= 4 || v.height <= 4) continue
+            val area = v.width.toFloat() * v.height.toFloat()
+            val hasDrawable = depth > 0 && v.background != null
+            val isFullImage = depth > 0 && v is android.widget.ImageView && v.drawable != null && v.width >= width * 0.6f
+            if (hasDrawable || isFullImage) {
+                // Prefer the outermost prominent background container (e.g. Google search pill).
+                val score = area - depth * 120f
+                if (score > bestScore && v.width >= width * 0.45f && v.height >= 22f * d) {
+                    bestScore = score
+                    best = v
+                }
+            }
+            if (v is android.view.ViewGroup && depth < 4) {
+                for (i in 0 until v.childCount) queue.add(v.getChildAt(i) to (depth + 1))
+            }
+        }
+        return best
+    }
+
+    private fun extractCornerRadius(bg: android.graphics.drawable.Drawable?, bw: Float, bh: Float): Float {
+        if (bg == null) return -1f
+        val gd = unwrapGradientDrawable(bg) ?: return -1f
+        val maxR = min(bw, bh) * 0.5f
+        if (gd.shape == android.graphics.drawable.GradientDrawable.OVAL) return maxR
+        if (android.os.Build.VERSION.SDK_INT >= 24) {
+            val r = runCatching { gd.cornerRadius }.getOrDefault(0f)
+            if (r > 0.5f) return min(r, maxR)
+            val radii = runCatching { gd.cornerRadii }.getOrNull()
+            if (radii != null && radii.size >= 8) {
+                val avg = (radii[0] + radii[2] + radii[4] + radii[6]) * 0.25f
+                if (avg > 0.5f) return min(avg, maxR)
+            }
+        }
+        return -1f
+    }
+
+    private fun unwrapGradientDrawable(dr: android.graphics.drawable.Drawable): android.graphics.drawable.GradientDrawable? {
+        if (dr is android.graphics.drawable.GradientDrawable) return dr
+        if (dr is android.graphics.drawable.LayerDrawable) {
+            for (i in 0 until dr.numberOfLayers) {
+                val found = unwrapGradientDrawable(dr.getDrawable(i) ?: continue)
+                if (found != null) return found
+            }
+        }
+        if (dr is android.graphics.drawable.DrawableWrapper) {
+            dr.drawable?.let { return unwrapGradientDrawable(it) }
+        }
+        return null
+    }
+
+    override fun dispatchDraw(canvas: Canvas) {
+        super.dispatchDraw(canvas)
+        if (width <= 4 || height <= 4) return
+        val radius = resolveVisualBounds(contentRect)
+        val bw = contentRect.width().toInt()
+        val bh = contentRect.height().toInt()
+        if (bw <= 4 || bh <= 4) return
+        val lightBmp = HomeInnerLight.bitmap(bw, bh, radius, d) ?: return
+        glowPaint.alpha = 235
+        canvas.drawBitmap(lightBmp, null, contentRect, glowPaint)
+    }
+}
+
+/**
  * Interactive 2D Saturation × Brightness (`SV`) color pad for free-form icon coloring,
  * letting the user drag smoothly anywhere across the full 16.7M color space with a
  * live floating Liquid Glass reticle.

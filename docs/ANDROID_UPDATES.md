@@ -424,6 +424,33 @@ It is replaced by a single sampled scene.
   ordering, symmetry, preview always below the settle). Node source contracts:
   38/38. Kotlin unit tests, lint and APK build remain CI-verified.
 
+## 1.7.6 — iPhone-style folder drag-out & reorder, animated widget removal, visual app-widget previews, transparent direct inner-glow widgets & 7 new built-in widgets
+
+- **Seamless iPhone-style drag inside & OUT of open folders (`LauncherHomeView.kt`, `LauncherController.kt`).**
+  - Long-pressing any app icon inside an open 3×3 Liquid Glass folder (`FolderItemDrag`) lifts a live spring-scaled floating ghost (`1.15×` with velocity tilt) tracked continuously via `dispatchTouchEvent`.
+  - Dragging inside the folder smoothly reorders items across the 3×3 grid with elastic spring reflow (and flips folder pages near the inner left/right edges).
+  - Pulling an app outside the open folder panel bounds (`transitionFolderDragToWorkspace`) elastically collapses the folder behind the floating icon and hands off **directly** into the live Home `HomeDragSession` (full workspace reflow, dock drop, edge page flipping, dwell-create folder, or drop straight back into another folder with elastic absorb) — zero re-grabbing required.
+  - Dropping out of a 2-app folder cleanly dissolves the leftover 1-app folder back into that sole app (`dissolveSmallFolderInList`), while cancelling restores the exact pre-drag baseline snapshot.
+  - Stationary long-press without dragging opens a compact Liquid Glass quick menu (`إخراج إلى الشاشة الرئيسية`, `لون الأيقونة`, `معلومات التطبيق`).
+- **Smooth elastic remove animation (`LauncherHomeView.kt`).**
+  - Added `animateRemoveItem()` / `playRemoveDissolveGhost()`: commits `controller.remove()` immediately (zero race conditions), captures sibling positions for reflow, and animates a detached snapshot ghost with a brief tactile pop (`1.0 → 1.055`), elastic shrink (`0.20`), subtle tilt, upward drift, and smooth alpha dissolve (`AnticipateInterpolator`, zero `RenderEffect` overhead). Wired across menu actions and the edit-mode delete badge.
+- **Visual installed-app widget gallery without forced size presets (`LauncherHomeView.kt`, `LauncherController.kt`).**
+  - Upgraded `showProviderGallery()` with live RTL search, grouping by installed host app (app icon, label & count), and real visual preview cards (`info.previewLayout` `RemoteViews` on API 31+ and off-UI-thread `info.loadPreviewImage()` decoding).
+  - Removed raw `minWidth × minHeight` text and preset size pickers; `computeNaturalWidgetSpan()` automatically picks a natural starting span (e.g. `4×1` for horizontal search bars like Google Search) so users tap to add and freely resize with the elastic grip on Home.
+- **Transparent external Android widgets with direct fading white inner light (`HomeAppearance.kt`, `LauncherHomeView.kt`, `LauncherController.kt`).**
+  - Replaced the opaque dark `HomeSurfaceFrame` wrapper on third-party AppWidgets with `ExternalWidgetGlassFrame` (`willNotDraw() == true`, zero dark background box) and stripped default Android `AppWidgetHostView` padding (`setPadding(0, 0, 0, 0)`).
+  - Detects the tightest visible inner child surface (e.g. Google Search pill) and its corner radius / capsule contour, drawing the soft fading 76° directional white inner glow (`HomeInnerLight.bitmap`) directly over the widget itself.
+- **7 new adaptive built-in native widgets + bundled SIL OFL Arabic calligraphic fonts (`HomeWidgetsContent.kt`, `HomeBuiltinView.kt`, `assets/fonts/`).**
+  - Bundled verified offline Google Fonts OFL typefaces (`aref_ruqaa.ttf`, `amiri_quran.ttf`, `amiri_bold.ttf`) with SIL OFL 1.1 redistribution licenses.
+  - **`photo` (صورة من جهازك):** Pick any gallery image (`REQ_WIDGET_PHOTO = 1104`), stored privately in `filesDir/widget_photos/` with LRU cache and automatic cleanup on delete; dynamically adapts with true aspect-preserving `CENTER_CROP` to any resized widget aspect ratio.
+  - **`weekday` (يوم الأسبوع المزخرف):** Vocalized Arabic day of the week in bold Ruqaa / Amiri calligraphy with geometric diamond flourishes, date subtitle, and 3 tap-to-cycle metallic styles (`رقعة ذهبي`، `رقعة فضّي`، `نسخ أميري سماوي`).
+  - **`ayah` (آيات قرآنية متغيّرة):** 16 authentic, verified Quranic verses in Mushaf `Amiri Quran` typography (`﴿ ... ﴾`), rotating every 4 hours and on tap.
+  - **`hadith` (أحاديث قصيرة متغيّرة):** 14 authentic concise Sahih al-Bukhari / Sahih Muslim hadiths rotating every 4 hours and on tap.
+  - **`dhikr` (أذكار وتسبيح):** Interactive tasbih counter with luminous circular progress ring (`count / target`), haptic feedback, and auto-advance.
+  - **`hijri` (التقويم الهجري):** Live offline Umm al-Qura Hijri date (`IslamicUmmAlQuraCalendar`) paired with Gregorian date and crescent ornament.
+  - **`quote` (حكمة اليوم):** Rotating timeless Arabic wisdom phrases.
+- **Tests:** Added Robolectric tests in `HomePolishContractTest` + Node contract test 36 in `scripts/app.test.mjs` (`42/42`).
+
 ## 1.7.5 — 2-stage empty-space long-press editing, Liquid Glass «تم», fading directional white inner glow on top banners & free-form icon color studio
 
 - **Removed idle top-right `تعديل` and `OClock Home  ⌄` buttons (`LauncherHomeView.kt`, `HomeWorkspacePager.kt`).**

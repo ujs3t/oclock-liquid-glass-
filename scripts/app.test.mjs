@@ -1456,7 +1456,7 @@ test('v1.7.4 compact transparent light-blur Liquid Glass notification banner & p
   const main = readFileSync(root + 'MainActivity.kt', 'utf8');
   const manifest = readFileSync('android/app/src/main/AndroidManifest.xml', 'utf8');
   const gradle = readFileSync('android/app/build.gradle', 'utf8');
-  assert.ok(gradle.includes("versionName '1.7.5'"), 'versionName must be bumped to 1.7.5');
+  assert.ok(gradle.includes("versionName '1.7.6'"), 'versionName must be bumped to 1.7.6');
   // Lock-screen EditorSheetView identity reused across Home settings sheets.
   assert.ok(menu.includes('class SettingsGlassSheetCard'));
   assert.ok(menu.includes('class SettingsGlassSectionCard'));
@@ -1549,7 +1549,7 @@ test('v1.7.5 removes idle top-right chips, adds 2-stage empty long-press + Liqui
   const main = readFileSync('android/app/src/main/java/com/oclock/liquidglass/MainActivity.kt', 'utf8');
   const gradle = readFileSync('android/app/build.gradle', 'utf8');
 
-  assert.match(gradle, /versionName '1\.7\.5'/);
+  assert.match(gradle, /versionName '1\.7\.6'/);
 
   // 1) Idle top-right "تعديل" & "OClock Home  ⌄" removed; 2-stage empty long-press + Liquid Glass "تم".
   assert.ok(!home.includes('chip("OClock Home  ⌄")'), 'OClock Home chip must be removed');
@@ -1576,6 +1576,57 @@ test('v1.7.5 removes idle top-right chips, adds 2-stage empty long-press + Liqui
   assert.ok(home.includes('private fun buildFreeIconColorStudio('));
   assert.ok(home.includes('private fun showSingleIconColorMenu('));
   assert.ok(home.includes('"لون الشعار"') && home.includes('"لون الخلفية"') && home.includes('"لون الأيقونة"'));
+});
+
+test('v1.7.6 adds iPhone folder drag-out/reorder, widget remove dissolve, visual app-widget previews, transparent direct inner-glow widgets, rich built-in widgets & OFL Arabic calligraphic fonts', () => {
+  const root = 'android/app/src/main/java/com/oclock/liquidglass/';
+  const home = readFileSync(root + 'LauncherHomeView.kt', 'utf8');
+  const appearance = readFileSync(root + 'HomeAppearance.kt', 'utf8');
+  const controller = readFileSync(root + 'LauncherController.kt', 'utf8');
+  const builtin = readFileSync(root + 'HomeBuiltinView.kt', 'utf8');
+  const content = readFileSync(root + 'HomeWidgetsContent.kt', 'utf8');
+
+  // 1) Seamless iPhone drag inside & out of open folders + dissolve of 1-app leftover.
+  assert.ok(home.includes('private class FolderItemDrag('));
+  assert.ok(home.includes('private fun beginFolderItemDrag('));
+  assert.ok(home.includes('private fun updateInFolderReorder('));
+  assert.ok(home.includes('private fun transitionFolderDragToWorkspace('));
+  assert.ok(home.includes('internal fun extractFolderAppToWorkspace('));
+  assert.ok(controller.includes('fun reorderFolder(') && controller.includes('fun dissolveSmallFolderInList('));
+
+  // 2) Smooth elastic pop/shrink/blur-dissolve ghost animation on widget/item removal.
+  assert.ok(home.includes('internal fun animateRemoveItem('));
+  assert.ok(home.includes('private fun playRemoveDissolveGhost('));
+  assert.ok(home.includes('"إزالة الويدجت" -> animateRemoveItem(latest)'));
+
+  // 3) Visual AppWidget gallery with live previews & NO rigid size numbers/presets.
+  assert.ok(home.includes('tag="providerGallerySearch"') && home.includes('tag="providerPreviewCard"'));
+  assert.ok(home.includes('controller.loadWidgetPreview(info)'));
+  assert.ok(home.includes('info.previewLayout!=0'));
+  assert.ok(!home.includes('text="${info.minWidth} × ${info.minHeight}"'));
+  assert.ok(controller.includes('fun computeNaturalWidgetSpan('));
+
+  // 4) Third-party AppWidgets have transparent host + fading white inner light directly on widget.
+  assert.ok(appearance.includes('internal class ExternalWidgetGlassFrame('));
+  assert.ok(home.includes('val hostFrame = ExternalWidgetGlassFrame(context)'));
+  assert.ok(controller.includes('setPadding(0, 0, 0, 0)'));
+
+  // 5) New adaptive built-in widgets + private photo store + bundled OFL calligraphic fonts.
+  for (const kind of ['"photo"', '"weekday"', '"ayah"', '"hadith"', '"dhikr"', '"hijri"', '"quote"']) {
+    assert.ok(builtin.includes(kind + ' ->'), `HomeBuiltinView missing ${kind}`);
+  }
+  assert.ok(content.includes('internal object WidgetPhotoStore'));
+  assert.ok(content.includes('IslamicUmmAlQuraCalendar'));
+  assert.ok(controller.includes('const val REQ_WIDGET_PHOTO = 1104'));
+  for (const font of ['aref_ruqaa', 'amiri_bold', 'amiri_quran']) {
+    const ttf = readFileSync(`android/app/src/main/assets/fonts/${font}.ttf`);
+    assert.ok(ttf.length > 50000, `${font}.ttf must be a real bundled typeface`);
+    assert.equal(ttf.readUInt32BE(0), 0x00010000);
+    assert.ok(
+      readFileSync(`android/app/src/main/assets/fonts/licenses/${font}-OFL.txt`, 'utf8').includes('SIL OPEN FONT LICENSE'),
+      `missing OFL license for ${font}`
+    );
+  }
 });
 
 test('PR validation cannot cache or publish its disposable signer over the stable update key', () => {

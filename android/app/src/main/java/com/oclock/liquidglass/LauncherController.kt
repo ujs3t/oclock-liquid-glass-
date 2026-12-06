@@ -23,7 +23,42 @@ import java.util.UUID
 import java.util.concurrent.Executors
 
 internal class LauncherController(private val activity: Activity, private val notify: (String) -> Unit) {
-    companion object { const val REQ_BIND = 1101; const val REQ_CONFIGURE = 1102; const val REQ_HOME = 1103 }
+    companion object {
+        const val REQ_BIND = 1101
+        const val REQ_CONFIGURE = 1102
+        const val REQ_HOME = 1103
+        const val REQ_WIDGET_PHOTO = 1104
+
+        /** Natural initial grid span for a third-party AppWidget without forcing manual size presets. */
+        fun computeNaturalWidgetSpan(
+            minWidthPx: Int,
+            minHeightPx: Int,
+            density: Float,
+            targetCellW: Int = 0,
+            targetCellH: Int = 0
+        ): Pair<Int, Int> {
+            val d = density.coerceAtLeast(1f)
+            val sx = if (targetCellW > 0) targetCellW.coerceIn(1, 4) else {
+                val wDp = minWidthPx / d
+                when {
+                    wDp >= 225f -> 4
+                    wDp >= 165f -> 3
+                    wDp >= 95f -> 2
+                    else -> 1
+                }
+            }
+            val sy = if (targetCellH > 0) targetCellH.coerceIn(1, 4) else {
+                val hDp = minHeightPx / d
+                when {
+                    hDp >= 245f -> 4
+                    hDp >= 175f -> 3
+                    hDp >= 88f -> 2
+                    else -> 1
+                }
+            }
+            return sx to sy
+        }
+    }
     private val repository = LauncherRepository(activity)
     val layout = repository.load()
     var iconMode=HomeIconMode.restore(repository.prefs.getString("home_icon_mode",null)); private set
@@ -211,12 +246,83 @@ internal class LauncherController(private val activity: Activity, private val no
     fun remove(item: HomeItem) {
         layout.items.removeAll { it.id == item.id }
         if (item.kind == "widget") try { host.deleteAppWidgetId(item.widgetId) } catch (_: Exception) {}
+        if (item.kind in HomeWidgetsContent.ALL_BUILTIN_KINDS) {
+            HomeWidgetsContent.clearWidgetState(activity, item.id)
+        }
         persist()
     }
-    fun addBuiltin(kind: String, page: Int) {
-        val sx = if (kind in listOf("year", "music")) 4 else 2
-        if (layout.add(HomeItem(UUID.randomUUID().toString(), kind, spanX = sx, spanY = if (kind == "year") 1 else 2), page)) persist()
-        else notify("لا توجد مساحة للويدجت")
+    var onWidgetPhotoUpdated: (String) -> Unit = {}
+    fun pickWidgetPhoto(itemId: String) {
+        if (closed) return
+        repository.prefs.edit().putString("pending_photo_widget", itemId).apply()
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "image/*"
+        }
+        try {
+            @Suppress("DEPRECATION")
+            activity.startActivityForResult(intent, REQ_WIDGET_PHOTO)
+        } catch (_: Exception) {
+            try {
+                @Suppress("DEPRECATION")
+                activity.startActivityForResult(
+                    Intent(Intent.ACTION_GET_CONTENT).apply { type = "image/*" },
+                    REQ_WIDGET_PHOTO
+                )
+            } catch (_: Exception) {
+                repository.prefs.edit().remove("pending_photo_widget").apply()
+                notify("تعذّر فتح معرض الصور")
+            }
+        }
+    }
+    fun clearWidgetPhoto(itemId: String) {
+        WidgetPhotoStore.delete(activity, itemId)
+        onWidgetPhotoUpdated(itemId)
+        notify("تمت إزالة الصورة")
+    }
+    /** Reorder apps inside an open folder while preserving custom title & color. */
+    fun reorderFolder(folderId: String, newKeys: List<String>, persistNow: Boolean = true): Boolean {
+        val idx = layout.items.indexOfFirst { it.id == folderId && it.kind == "folder" }
+        if (idx < 0) return false
+        val cleaned = newKeys.filter { it.isNotBlank() }.distinct()
+        if (cleaned.isEmpty()) return false
+        val current = layout.items[idx]
+        val joined = cleaned.joinToString("\n")
+        if (current.target == joined) return false
+        layout.items[idx] = current.copy(target = joined)
+        if (persistNow) persist()
+        return true
+    }
+    /** Dissolve a folder with 0 or 1 remaining apps after dragging an app out (iPhone style). */
+    fun dissolveSmallFolderInList(items: MutableList<HomeItem>, folderId: String): Boolean {
+        val idx = items.indexOfFirst { it.id == folderId && it.kind == "folder" }
+        if (idx < 0) return false
+        val folder = items[idx]
+        val remaining = folder.target.split('\n').filter { it.isNotBlank() }.distinct()
+        return when {
+            remaining.isEmpty() -> { items.removeAt(idx); true }
+            remaining.size == 1 -> {
+                val sole = remaining[0]
+                if (items.any { it.id == sole }) {
+                    items.removeAt(idx)
+                } else {
+                    items[idx] = HomeItem(sole, "app", sole, folder.page, folder.cell)
+                }
+                true
+            }
+            else -> false
+        }
+    }
+    fun addBuiltin(kind: String, page: Int): HomeItem? {
+        val (sx, sy) = HomeWidgetsContent.defaultSpanFor(kind)
+        val created = HomeItem(UUID.randomUUID().toString(), kind, spanX = sx, spanY = sy)
+        return if (layout.add(created, page)) {
+            persist()
+            created
+        } else {
+            notify("لا توجد مساحة للويدجت")
+            null
+        }
     }
     var onChooseWidget: () -> Unit = {}
     fun chooseWidget() { onChooseWidget() }
@@ -225,6 +331,15 @@ internal class LauncherController(private val activity: Activity, private val no
         executor.execute {
             val providers=runCatching { widgets.installedProviders.sortedBy { it.loadLabel(activity.packageManager).toString().lowercase() } }.getOrDefault(emptyList())
             main.post { if(!closed) result(providers) }
+        }
+    }
+    /** Decode an AppWidget's preview graphic off the UI thread so the visual gallery stays smooth. */
+    fun loadWidgetPreview(info: AppWidgetProviderInfo, onLoaded: (android.graphics.drawable.Drawable?) -> Unit) {
+        if (closed) return
+        val dpi = activity.resources.displayMetrics.densityDpi
+        executor.execute {
+            val preview = runCatching { info.loadPreviewImage(activity, dpi) }.getOrNull()
+            main.post { if (!closed) onLoaded(preview) }
         }
     }
     fun beginWidget(info: AppWidgetProviderInfo) {
@@ -248,13 +363,24 @@ internal class LauncherController(private val activity: Activity, private val no
             catch (_: Exception) { cancelPendingWidget(); notify("تعذّر فتح إعدادات الويدجت") }
         } else finishWidget(id)
     }
+    fun naturalSpanFor(info: AppWidgetProviderInfo): Pair<Int, Int> {
+        val tW = if (Build.VERSION.SDK_INT >= 31) info.targetCellWidth else 0
+        val tH = if (Build.VERSION.SDK_INT >= 31) info.targetCellHeight else 0
+        return computeNaturalWidgetSpan(
+            info.minWidth,
+            info.minHeight,
+            activity.resources.displayMetrics.density,
+            tW,
+            tH
+        )
+    }
     private fun finishWidget(id: Int) {
         val info = widgets.getAppWidgetInfo(id) ?: run { cancelPendingWidget(); return }
-        val density = activity.resources.displayMetrics.density
-        val sx = if (info.minWidth / density > 200) 4 else 2
-        val sy = if (info.minHeight / density > 220) 3 else 2
+        val (sx, sy) = naturalSpanFor(info)
         if (layout.add(HomeItem("widget:$id", "widget", info.provider.flattenToString(), spanX = sx, spanY = sy, widgetId = id))) {
-            repository.prefs.edit().remove("pending_widget").apply(); persist()
+            repository.prefs.edit().remove("pending_widget").apply()
+            persist()
+            notify("تمت إضافة الويدجت • اضغط مطولًا لتغيير مقاسه بحرّية")
         } else { cancelPendingWidget(); notify("لا توجد مساحة للويدجت") }
     }
     private fun cancelPendingWidget() {
@@ -264,6 +390,28 @@ internal class LauncherController(private val activity: Activity, private val no
     }
     fun handleResult(request: Int, result: Int, data: Intent?): Boolean {
         if (request == REQ_HOME) { notify(if (isDefaultHome()) "تم تعيين OClock كشاشة رئيسية" else "لم يتم تغيير الشاشة الرئيسية"); return true }
+        if (request == REQ_WIDGET_PHOTO) {
+            val targetId = repository.prefs.getString("pending_photo_widget", null)
+            repository.prefs.edit().remove("pending_photo_widget").apply()
+            val uri = data?.data
+            if (result == Activity.RESULT_OK && !targetId.isNullOrBlank() && uri != null && !closed) {
+                val appCtx = activity.applicationContext
+                executor.execute {
+                    val ok = WidgetPhotoStore.importFromUri(appCtx, targetId, uri)
+                    main.post {
+                        if (!closed) {
+                            if (ok) {
+                                onWidgetPhotoUpdated(targetId)
+                                notify("تم تحديث صورة الويدجت")
+                            } else {
+                                notify("تعذّر قراءة الصورة المختارة")
+                            }
+                        }
+                    }
+                }
+            }
+            return true
+        }
         if (request != REQ_BIND && request != REQ_CONFIGURE) return false
         val id = repository.prefs.getInt("pending_widget", -1)
         val returned = data?.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id) ?: id
@@ -273,7 +421,11 @@ internal class LauncherController(private val activity: Activity, private val no
     }
     fun widgetView(item: HomeItem): AppWidgetHostView? = try {
         val info = widgets.getAppWidgetInfo(item.widgetId)
-        if (info != null) host.createView(activity, item.widgetId, info).apply { setAppWidget(item.widgetId, info) } else null
+        if (info != null) host.createView(activity, item.widgetId, info).apply {
+            setAppWidget(item.widgetId, info)
+            // Remove Android's legacy host inset so pill widgets (e.g. Google Search) render cleanly.
+            setPadding(0, 0, 0, 0)
+        } else null
     } catch (_: Exception) { null }
     fun isDefaultHome(): Boolean = if (Build.VERSION.SDK_INT >= 29) {
         activity.getSystemService(RoleManager::class.java).isRoleHeld(RoleManager.ROLE_HOME)
