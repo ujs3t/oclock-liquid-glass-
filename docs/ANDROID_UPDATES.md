@@ -443,6 +443,17 @@ Refined the top notification banner directly from the real-device `v1.7.3` scree
   - Unchanged `ORIGIN_SCALE_X = 0.11f`, `ORIGIN_SCALE_Y = 0.15f`, RTL/LTR status-bar clock pivot (`0.87f` / `0.13f`), anisotropic vertical-first + lagging elastic horizontal springs, transient API 31+ horizontal motion blur cleared at rest, and reverse collapse back under the clock.
 - **Version & tests:** Bumped `versionName` to `'1.7.4'`; added `compactSizingAndTransparentLiquidGlassAdaptiveInkWorkAcrossDarkAndBrightBackdrops` in `IosNotificationBannerTest.kt` and updated `v1.7.4` Node contract checks (`40/40`).
 
+**Published in-place on `v1.4.0-debug` (2026-12-06):**
+
+- **versionName:** `1.7.4` | **versionCode:** `1319` (supersedes `1313`)
+- **APK:** `OClock-Liquid-Glass-v1.4.0.apk` (`7,016,962` B, asset `840980446`, uploaded `2026-12-06T13:08:43Z`)
+- **ZIP:** `OClock-Liquid-Glass-v1.4.0.zip` (`6,568,078` B, asset `840980449`)
+- **Manifest:** `update.json` (`399` B, asset `840980570`, uploaded `2026-12-06T13:08:45Z`)
+- **sha256:** `33d8b2159136c0d21135b6442caa05cb12ae17ca255e26c4cdf74f12432ba767`
+- **signerSha256:** `35ec93335665eac40130730f9f7e24e68edc2e483dbea9ab2824b6c0a56a630a` (unchanged)
+- **Clean code commit:** `aafeb2b2fb5e2bb66c90c7e6758e7e3d2dfcd0f6` (PR #8 CI run `47651923240` `#317`, `5m54s`, `success`)
+- **Release build commit (`19/merge`):** `d457765b917a2aa28b2d3b5390c83c12d441721f` (temporary PR #19 closed after run `47652555439` `#319`, `7m6s`, `success`; `.github/workflows/android.yml` restored to baseline `e90d286`)
+
 ## 1.7.3 — iOS 27 beta clock-corner rubber bloom & luminous milky frosted Liquid Glass notification banner
 
 Redesigned the top notification banner shape, glass optics, typography, and entrance/exit physics directly after the attached `iOS 27 beta` reference keyframes (`Screenshot_٢٠٢٦١٢٠٦-١٥١٢٤٠~2.jpg` – `١٥١٣٣٨~2.jpg`):
