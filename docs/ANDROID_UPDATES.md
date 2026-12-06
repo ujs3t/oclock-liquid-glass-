@@ -424,6 +424,38 @@ It is replaced by a single sampled scene.
   ordering, symmetry, preview always below the settle). Node source contracts:
   38/38. Kotlin unit tests, lint and APK build remain CI-verified.
 
+## 1.8.2 — Crisp lock-screen Liquid Glass for Home notification banner & ultra-smooth GPU frame pacing
+
+- **Replaced pixelated software-captured Home notification banner glass with exact lock-screen notification Liquid Glass (`IosNotificationBanner.kt`, `MainActivity.kt`).**
+  - Enabled `useLockScreenGlass = (backdrop != null)` on in-app `IosNotificationBannerView`, rendering through `LiquidGlassCardHelper` with the exact `NotificationCenterView.NotificationCardRow` parameters (`radiusDp = 24f`, `bezelDp = 20f`, `thickDp = 16f`, `ior = 1.48f`, `shadowInt = 0f`, `innerShadow = 0f`, `useBlurredBackdrop = false`, `crystalGlassMode = false`, sharp directional white inner highlight `clockInnerOp = 1f`, `clockInnerThick = 0.3f`, `clockInnerAngleDeg = 76f`, `clockInnerFade = 1f`, `clockInnerColor = Color.WHITE`) sampled directly from the full-resolution GPU `backdrop` shader — zero pixelation, zero distortion.
+  - Preserved 100% of the iOS clock-corner rubber `bloom` animation, spring physics, transient directional content motion blur, expand/collapse, and swipe gestures; during non-unit `scaleX`/`scaleY` animation frames, applies `canvas.scale(1f / sx, 1f / sy)` and draws in physical pixel dimensions (`physW × physH`) so corners, bevel, and backdrop refraction remain 1:1 sharp without horizontal stretch.
+  - Added `applyLockScreenTheme(uiInk, uiDim, glassBg)` wired from `MainActivity.kt` right alongside `notificationCenter.applyTheme(...)` so light `"شفاف (Liquid Glass)"` inherits exact lock-screen glass tint & ink polarity while `"داكن (#1D1E20)"` renders clean dark-tinted `#1D1E20` Liquid Glass.
+  - Bypassed `snapshotProvider` / `liveSnapshotProvider` in lock-screen glass mode (`show()`, `notifyBackdropChanged()`, `refreshGlass()`), eliminating all `185` software `home.bannerLiveCapture` calls (`1,554.9ms` total, `28.5ms` `banner_show` spike in the `v1.8.1` device trace) while keeping the snapshot path intact for external overlay mode (`backdrop == null`) and contract tests.
+- **Eliminated remaining real-device GPU drops from `v1.8.1` trace (`94` drops / `2.13%` → targeting 60 FPS locked) (`LauncherHomeView.kt`, `LauncherGlassViews.kt`, `HomeMenuViews.kt`).**
+  - Removed the redundant full-pager `refreshGlass()` call in `pager.onSettled` (which previously invalidated all 7 pages at once, causing `home.glassDraw#n: 9` and `50–66.7ms` drops during `home_drag_resize`) and scoped `refreshGlass()` to the active visible page + `dock` + `tools`.
+  - Added `backdrop` shader/offset change tracking (`curShader !== lastShaderRef`, `wallLeft/Top/ScaleX`) to `HomeGlassFrame` so off-screen pages self-refresh seamlessly upon entering the viewport, plus an early `isOnOffscreenPagerPage()` exit in `OnPreDrawListener` (slashing idle/scroll `preDrawChecks`).
+  - Short-circuited `HomeSurfaceFrame` (matte app icon discs) inside `refreshGlassFramesOnly()` to skip ~92% of child views on every swipe frame.
+  - Added horizontal viewport culling (`[-16px..pw+16px]`) and visible-tile stride staggering (`stride = 2` for `15..24` items, `stride = 3` for `>24`, `minRotDelta = 0.14f`) **strictly during active paging** inside `applyJiggleFrame()`, cutting rotated glyph-shadow GPU cost on single-core Mali GPUs while keeping scrolling and settled/light jiggle at full `60Hz`.
+  - Replaced `workspaceItems()` list allocation and 30–60 concurrent `ViewPropertyAnimator` instances in `stopJiggleLoop()` with a single shared `ValueAnimator` (`jiggleStopAnim`) over the visible page + `dock` (off-screen pages reset immediately via `jiggleRotatedPageMask`), and pre-warmed `HomeEditItemView.sharedDeleteBadge(d)` in `prepareUnlockReveal()`.
+  - Tuned `SettingsGlassOriginTracker` with shell-bounds viewport culling and `moveThresholdPx = 1.0f` for pre-blurred cards (`0.25f` preserved for sharp `isCrystal` buttons) to trim redundant blurred-sheet shader redraws while keeping refraction smooth and live on every scroll/slide frame.
+- **Tests:** Added `v182_homeBannerUsesLockScreenGlassWithoutSoftwareSnapshotCaptures` in `HomePolishContractTest` and contract test 42 in `scripts/app.test.mjs` (`48/48`).
+
+### 1.8.2 verified in-place release metadata (`v1.4.0-debug`)
+
+| field | value |
+| --- | --- |
+| release | `v1.4.0-debug` (`OClock Liquid Glass v1.8.2 (Android APK)`) |
+| versionCode | `1387` (supersedes `1381`) |
+| versionName | `1.8.2` |
+| apk size | `7,577,029` bytes (`OClock-Liquid-Glass-v1.4.0.apk`, asset `842722610`, `2026-12-06T21:57:58Z`) |
+| zip size | `7,126,687` bytes (`OClock-Liquid-Glass-v1.4.0.zip`, asset `842722604`, `2026-12-06T21:57:57Z`) |
+| update.json | `399` bytes (asset `842722732`, uploaded after APK at `2026-12-06T21:58:00Z`) |
+| sha256 | `47ba7a08bcd1c0202679399a1adf7d47c2d3b09747b4e78e2ef0f086b2e67818` |
+| signerSha256 | `35ec93335665eac40130730f9f7e24e68edc2e483dbea9ab2824b6c0a56a630a` (unchanged) |
+| clean commit | `22d4828099dfece29852b368951c3e7565f27401` (PR #8 run `47705852827` `#385`, `success`) |
+| release build | `f3107b78df711553222cc012f314b44bb78f1206` (`27/merge`, temp PR #27 closed, run `47706476267` `#387`, `success`) |
+| workflow | `.github/workflows/android.yml` restored to baseline `e90d286` |
+
 ## 1.8.1 — Live sub-pixel Home settings glass refraction & real-device frame-drop fixes (from `v1.8.0` perf trace)
 
 - **Fixed frozen, un-updated, and lagging Liquid Glass refraction in the Home screen settings sheet (`HomeMenuViews.kt`, `LauncherHomeView.kt`).**
