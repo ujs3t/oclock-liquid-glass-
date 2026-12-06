@@ -451,6 +451,22 @@ It is replaced by a single sampled scene.
   - **`quote` (حكمة اليوم):** Rotating timeless Arabic wisdom phrases.
 - **Tests:** Added Robolectric tests in `HomePolishContractTest` + Node contract test 36 in `scripts/app.test.mjs` (`42/42`).
 
+### 1.7.6 verified in-place release metadata (`v1.4.0-debug`)
+
+| field | value |
+| --- | --- |
+| release | `v1.4.0-debug` (`OClock Liquid Glass v1.7.6 (Android APK)`) |
+| versionCode | `1341` (supersedes `1330`) |
+| versionName | `1.7.6` |
+| apk size | `7,483,869` bytes (`OClock-Liquid-Glass-v1.4.0.apk`, asset `841552820`, `2026-12-06T15:55:54Z`) |
+| zip size | `7,032,742` bytes (`OClock-Liquid-Glass-v1.4.0.zip`, asset `841552816`, `2026-12-06T15:55:54Z`) |
+| update.json | `399` bytes (asset `841552966`, uploaded after APK at `2026-12-06T15:55:56Z`) |
+| sha256 | `f64a6228adcebeab459aa69a777af02d78d29bd46275810dfb6b469b66c9ecbf` |
+| signerSha256 | `35ec93335665eac40130730f9f7e24e68edc2e483dbea9ab2824b6c0a56a630a` (unchanged) |
+| clean commit | `f164b474a573636bd56a42b23b7fd81e28d9f4d1` (PR #8 run `47668516452` `#339`, `success`, `5m46s`) |
+| release build | `49e14bac04beb8794e5fa9ff2567bf61a7ca30eb` (`21/merge`, temp PR #21 closed, run `47669199094` `#341`, `success`, `7m3s`) |
+| workflow | `.github/workflows/android.yml` restored to baseline `e90d286` |
+
 ## 1.7.5 — 2-stage empty-space long-press editing, Liquid Glass «تم», fading directional white inner glow on top banners & free-form icon color studio
 
 - **Removed idle top-right `تعديل` and `OClock Home  ⌄` buttons (`LauncherHomeView.kt`, `HomeWorkspacePager.kt`).**
