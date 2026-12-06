@@ -439,11 +439,16 @@ internal object WidgetPhotoStore {
         }.getOrDefault(false)
     }
 
-    /** Decode a picked document/gallery [Uri] safely off the UI thread and save to private storage. */
+    /** Decode a picked gallery/photo [Uri] safely off the UI thread and save to private storage. */
     fun importFromUri(context: Context, itemId: String, uri: Uri): Boolean {
         if (itemId.isEmpty()) return false
-        val bmp = runCatching {
-            if (Build.VERSION.SDK_INT >= 28) {
+        val bmp = decodeUriWithFallback(context, uri) ?: return false
+        return saveBitmap(context, itemId, bmp)
+    }
+
+    private fun decodeUriWithFallback(context: Context, uri: Uri): Bitmap? {
+        if (Build.VERSION.SDK_INT >= 28) {
+            val decoded = runCatching {
                 val src = android.graphics.ImageDecoder.createSource(context.contentResolver, uri)
                 android.graphics.ImageDecoder.decodeBitmap(src) { decoder, info, _ ->
                     decoder.allocator = android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE
@@ -454,18 +459,24 @@ internal object WidgetPhotoStore {
                         decoder.setTargetSize(max(1, (w * s).toInt()), max(1, (h * s).toInt()))
                     }
                 }
-            } else {
-                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
-                var sample = 1
-                val longest = max(bounds.outWidth, bounds.outHeight)
+            }.getOrNull()
+            if (decoded != null) return decoded
+        }
+        return runCatching {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+            var sample = 1
+            val longest = max(bounds.outWidth, bounds.outHeight)
+            if (longest > 0) {
                 while (longest / sample > MAX_SIDE_PX) sample *= 2
-                context.contentResolver.openInputStream(uri)?.use {
-                    BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample })
-                }
             }
-        }.getOrNull() ?: return false
-        return saveBitmap(context, itemId, bmp)
+            context.contentResolver.openInputStream(uri)?.use {
+                BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply {
+                    inSampleSize = sample
+                    inPreferredConfig = Bitmap.Config.ARGB_8888
+                })
+            }
+        }.getOrNull()
     }
 
     fun delete(context: Context, itemId: String) {

@@ -379,6 +379,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             elevation = dp(12).toFloat()
         }
         addView(ghost, LayoutParams(w, h))
+        layoutFloatingChild(ghost, w, h)
         var cleaned = false
         val cleanup = {
             if (!cleaned) {
@@ -772,9 +773,10 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         (view as? HomeEditItemView)?.resetBodyMotion()
     }
     private fun activeDragSourceAlpha(): Float = if(dragMovedFromOrigin) 0.34f else 0.90f
-    private fun setEditing(value: Boolean) {
+    private fun setEditing(value: Boolean) = setEditing(value, keepFolderWindow = false)
+    private fun setEditing(value: Boolean, keepFolderWindow: Boolean) {
         if(value) {
-            if(folderDrag!=null || folderWindow!=null) closeGlassSheet(false)
+            if(!keepFolderWindow && (folderDrag!=null || folderWindow!=null)) closeGlassSheet(false)
             workspaceItems().forEach { (it as? HomeEditItemView)?.cancelPullOpen() }
         } else {
             finishWidgetResize(false)
@@ -908,6 +910,15 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             val existing=(0 until dock.childCount).map { dock.getChildAt(it) }.firstOrNull { it.tag==item.id }
             if(existing==null) dock.addView(makeItem(item),FrameLayout.LayoutParams(1,1))
             else if(shouldRebuildFolderTile(existing,item) && existing is ViewGroup) updateFolderTileInPlace(existing,item)
+        }
+        if(dragId==null && !revealApplied && !entranceRunning && activeDropSprings.isEmpty()) {
+            val hiddenFolderId=folderWindow?.item?.id
+            for(i in 0 until dock.childCount) {
+                val child=dock.getChildAt(i)
+                if(child.tag!=hiddenFolderId && child.alpha<0.99f) {
+                    child.animate().cancel(); child.alpha=1f
+                }
+            }
         }
     }
     private fun updateDots() {
@@ -1914,6 +1925,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
      * hairline dividers, and RTL iOS chevrons).
      */
     private fun showHomeMenu() {
+        controller.prefetchWidgetProviders()
         val body=openGlassSheet("إعدادات الشاشة الرئيسية", maxHeightFraction = 0.72f)
         val scroll=ScrollView(context).apply {
             isVerticalScrollBarEnabled=false
@@ -2577,6 +2589,9 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         window.spring.cancel()
         window.closing=false
         restoreFolderAnchor(window,bounceAnchor)
+        if(window.anchor?.parent==null && dragId!=window.item.id) {
+            workspaceItems().firstOrNull { it.tag==window.item.id }?.let { restoreItemVisibility(it) }
+        }
         (window.panel as? HomeShortcutGlassFrame)?.setBackdropSnapshot(null,0,0)
         val overlay=window.overlay
         if(glassOverlay===overlay) glassOverlay=null
@@ -2589,6 +2604,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
     }
     private fun closeGlassSheet(animated:Boolean=false) {
         appearanceRefresh=null
+        controller.cancelWidgetPreviewLoads()
         val overlay=glassOverlay
         if(overlay==null) {
             // If a folder is still playing its reverse close animation and an
@@ -3932,12 +3948,11 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         val hLoc = IntArray(2); getLocationInWindow(hLoc)
         val cLoc = IntArray(2); cell.getLocationInWindow(cLoc)
         val pLoc = IntArray(2); window.panel.getLocationInWindow(pLoc)
-        val panelRect = RectF(
-            (pLoc[0] - hLoc[0]).toFloat(),
-            (pLoc[1] - hLoc[1]).toFloat(),
-            (pLoc[0] - hLoc[0] + window.panel.width).toFloat(),
-            (pLoc[1] - hLoc[1] + window.panel.height).toFloat()
-        )
+        val pw = if (window.panel.width > 0) window.panel.width else window.panel.measuredWidth
+        val ph = if (window.panel.height > 0) window.panel.height else window.panel.measuredHeight
+        val pLeft = if (window.panel.width > 0) (pLoc[0] - hLoc[0]).toFloat() else (width - pw) * 0.5f
+        val pTop = if (window.panel.height > 0) (pLoc[1] - hLoc[1]).toFloat() else (height - ph) * 0.5f
+        val panelRect = RectF(pLeft, pTop, pLeft + pw, pTop + ph)
         val cx = if (cell.width > 0) (cLoc[0] - hLoc[0] + cell.width * 0.5f) else lastTouchInHomeX
         val cy = if (cell.height > 0) (cLoc[1] - hLoc[1] + dp(4) + iconSize * 0.5f) else lastTouchInHomeY
         val startX = if (lastTouchInHomeX > 0f) lastTouchInHomeX else cx
@@ -3962,6 +3977,8 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             translationY = cy - iconSize * 0.5f
         }
         addView(ghostTile, LayoutParams(iconSize, iconSize))
+        // Immediately measure & lay out the floating ghost (LauncherHomeView overrides onLayout manually).
+        layoutFloatingChild(ghostTile, iconSize, iconSize)
         ghostTile.bringToFront()
         ghostTile.animate()
             .scaleX(1.16f).scaleY(1.16f)
@@ -3971,6 +3988,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             .setInterpolator(OvershootInterpolator(1.85f))
             .start()
 
+        cell.isPressed = false
         cell.animate().cancel()
         cell.alpha = 0f
 
@@ -4050,7 +4068,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                     }
                     if (!pager.isMoving) {
                         previewDrag(x, y)
-                        workspaceItems().firstOrNull { it.tag == state.key }?.alpha = 0f
+                        workspaceItems().firstOrNull { it.tag == state.key }?.alpha = activeDragSourceAlpha()
                     }
                 }
                 return true
@@ -4158,15 +4176,33 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             controller.layout.items[fIdx] = folder.copy(target = remaining.joinToString("\n"))
         }
 
-        // Remove any duplicate shortcut if present and insert the extracted app near the finger.
+        // Remove any duplicate shortcut if present and insert the extracted app near the finger on the visible page.
         controller.layout.items.removeAll { it.id == state.key && it.kind == "app" }
-        val extracted = HomeItem(state.key, "app", state.key, pager.currentPage, 0)
+        val curPage = pager.currentPage.coerceIn(0, (controller.layout.pageCount - 1).coerceAtLeast(0))
+        val extracted = HomeItem(state.key, "app", state.key, curPage, 0)
         val probeTarget = dropTarget(extracted, x, y)
-        if (controller.layout.fits(extracted, probeTarget.first, probeTarget.second)) {
+        val placedOnCurrent = if (controller.layout.fits(extracted, probeTarget.first, probeTarget.second)) {
             extracted.page = probeTarget.first; extracted.cell = probeTarget.second
             controller.layout.items.add(extracted)
-        } else if (!controller.layout.add(extracted, pager.currentPage)) {
-            // Fall back to next page if current page is completely packed.
+            true
+        } else {
+            // Prefer the nearest free slot on the currently visible page before overflowing to another page.
+            val targetCol = if (probeTarget.first == curPage) probeTarget.second % LauncherLayout.COLUMNS else 1
+            val targetRow = if (probeTarget.first == curPage) probeTarget.second / LauncherLayout.COLUMNS else 2
+            val freeCell = (0 until LauncherLayout.COLUMNS * LauncherLayout.ROWS)
+                .filter { controller.layout.fits(extracted, curPage, it) }
+                .minByOrNull { c ->
+                    val dc = (c % LauncherLayout.COLUMNS) - targetCol
+                    val dr = (c / LauncherLayout.COLUMNS) - targetRow
+                    dc * dc + dr * dr
+                }
+            if (freeCell != null) {
+                extracted.page = curPage; extracted.cell = freeCell
+                controller.layout.items.add(extracted)
+                true
+            } else false
+        }
+        if (!placedOnCurrent && !controller.layout.add(extracted, curPage)) {
             val newPage = (controller.layout.pageCount).coerceAtMost(LauncherLayout.MAX_PAGES - 1)
             extracted.page = newPage; extracted.cell = 0
             controller.layout.items.add(extracted)
@@ -4174,7 +4210,8 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
 
         lastLayout = null
         rebuild()
-        setEditing(true)
+        // Keep the open folder window alive so closeFolderWindow() can morph it closed elastically behind the ghost.
+        setEditing(true, keepFolderWindow = true)
 
         // Bind directly into the existing HomeDragSession engine so reflow, dock & folder drops all work.
         cancelDropSprings(); reflowMotion.finish(); dragGhostMotion.finish(); cancelReveal()
@@ -4186,7 +4223,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         dragOriginSlot = (if (extracted.inDock) -1 else extracted.page) to extracted.cell
         dragGrabOffset = (state.iconSize * 0.5f) to (state.iconSize * 0.5f)
         lastDragPoint = x to y
-        workspaceItems().firstOrNull { it.tag == state.key }?.alpha = 0f
+        workspaceItems().firstOrNull { it.tag == state.key }?.alpha = activeDragSourceAlpha()
 
         // Smoothly collapse the open Liquid Glass folder behind the floating icon!
         val updatedFolder = controller.layout.items.firstOrNull { it.id == state.folderId }
@@ -4195,8 +4232,9 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         closeFolderWindow(state.window, from = state.window.spring.current.coerceAtLeast(0.85f), initialVelocity = -0.9f)
 
         state.ghost.bringToFront()
+        layoutFloatingChild(state.ghost, state.iconSize, state.iconSize)
         previewDrag(x, y)
-        workspaceItems().firstOrNull { it.tag == state.key }?.alpha = 0f
+        workspaceItems().firstOrNull { it.tag == state.key }?.alpha = activeDragSourceAlpha()
     }
 
     /** Directly pops one app out of a folder onto the nearest free Home cell (used by quick menu & tests). */
@@ -4246,20 +4284,29 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             val destX = if (cell.width > 0) (cLoc[0] - hLoc[0] + (cell.width - state.iconSize) * 0.5f) else state.ghost.translationX
             val destY = if (cell.height > 0) (cLoc[1] - hLoc[1] + dp(4).toFloat()) else state.ghost.translationY
             val showQuickMenu = commit && !state.moved && !state.reorderedInside && active
-            state.ghost.animate().cancel()
-            state.ghost.animate()
-                .translationX(destX).translationY(destY)
-                .scaleX(1f).scaleY(1f).rotation(0f)
-                .setDuration(190L)
-                .setInterpolator(OvershootInterpolator(0.75f))
-                .withEndAction {
+            var insideDone = false
+            val finishInside = {
+                if (!insideDone) {
+                    insideDone = true
                     cell.alpha = 1f
                     removeView(state.ghost)
                     if (showQuickMenu && folderWindow?.item?.id == state.folderId) {
                         showFolderItemQuickActions(state.folderId, state.key)
                     }
                 }
+            }
+            state.ghost.animate().cancel()
+            state.ghost.animate()
+                .translationX(destX).translationY(destY)
+                .scaleX(1f).scaleY(1f).rotation(0f)
+                .setDuration(190L)
+                .setInterpolator(OvershootInterpolator(0.75f))
+                .setListener(object : android.animation.AnimatorListenerAdapter() {
+                    override fun onAnimationEnd(animation: android.animation.Animator) { finishInside() }
+                    override fun onAnimationCancel(animation: android.animation.Animator) { finishInside() }
+                })
                 .start()
+            postDelayed({ finishInside() }, 320L)
             return
         }
 
@@ -4281,14 +4328,39 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             if (groupedFolderId != state.folderId) {
                 controller.dissolveSmallFolderInList(controller.layout.items, state.folderId)
             }
+            // Safety invariant: an extracted app not grouped into a folder can NEVER vanish from layout.
+            if (groupedFolderId == null && controller.layout.items.none { it.id == state.key }) {
+                val rescued = HomeItem(state.key, "app", state.key)
+                if (!controller.layout.add(rescued, pager.currentPage)) {
+                    rescued.page = controller.layout.pageCount.coerceAtMost(LauncherLayout.MAX_PAGES - 1)
+                    rescued.cell = 0
+                    controller.layout.items.add(rescued)
+                }
+            }
         }
+        val placedItem = if (commit && groupedFolderId == null) {
+            controller.layout.items.firstOrNull { it.id == state.key }
+        } else null
+        val movedToOtherPage = placedItem != null && !placedItem.inDock && placedItem.page != pager.currentPage
+
         dragId = null; dragSession = null; lastDragPoint = null; dragCommitted = false
         dragMovedFromOrigin = false; dragStartedOutsideEdit = false; dragOriginSlot = null; dragGrabOffset = null
         queuedDrop = null; queuedDragEnd = null
         lastLayout = null
         controller.endWorkspaceEdit()
         if (commit) controller.persist() else rebuild()
-        populateVisiblePages(); requestLayout(); invalidate()
+        if (movedToOtherPage && placedItem != null) {
+            ensurePages(controller.layout.pageCount)
+            pager.showPage(placedItem.page, true)
+            updateDots()
+            notify("تم نقل التطبيق إلى الصفحة ${placedItem.page + 1}")
+        }
+        populateVisiblePages(); rebuildDock(); requestLayout(); invalidate()
+        // Always ensure no workspace or dock tile remains stuck invisible after folder drag-out.
+        val hiddenFolderId = folderWindow?.item?.id
+        workspaceItems().forEach { v ->
+            if (v.tag != hiddenFolderId) restoreItemVisibility(v)
+        }
 
         if (!commit) {
             state.ghost.animate().cancel()
@@ -4303,12 +4375,10 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                 getLocationInWindow(hLoc); destFolderView.getLocationInWindow(dLoc)
                 val tx = (dLoc[0] - hLoc[0] + (destFolderView.width - state.iconSize) * 0.5f)
                 val ty = (dLoc[1] - hLoc[1] + dp(2).toFloat())
-                state.ghost.animate().cancel()
-                state.ghost.animate()
-                    .translationX(tx).translationY(ty).scaleX(0.36f).scaleY(0.36f).alpha(0f).rotation(0f)
-                    .setDuration(220L)
-                    .setInterpolator(android.view.animation.DecelerateInterpolator(1.6f))
-                    .withEndAction {
+                var done = false
+                val finishGroup = {
+                    if (!done) {
+                        done = true
                         removeView(state.ghost)
                         if (groupedExisting) {
                             playFolderAbsorbAnimation(groupedFolderId, absorbedKey, dropX to dropY)
@@ -4317,42 +4387,74 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                             controller.layout.items.firstOrNull { it.id == groupedFolderId }?.let { showFolder(it) }
                         }
                     }
+                }
+                state.ghost.animate().cancel()
+                state.ghost.animate()
+                    .translationX(tx).translationY(ty).scaleX(0.36f).scaleY(0.36f).alpha(0f).rotation(0f)
+                    .setDuration(220L)
+                    .setInterpolator(android.view.animation.DecelerateInterpolator(1.6f))
+                    .setListener(object : android.animation.AnimatorListenerAdapter() {
+                        override fun onAnimationEnd(animation: android.animation.Animator) { finishGroup() }
+                        override fun onAnimationCancel(animation: android.animation.Animator) { finishGroup() }
+                    })
                     .start()
+                postDelayed({ finishGroup() }, 360L)
             } else {
                 removeView(state.ghost)
             }
             return
         }
 
-        // Land floating ghost directly onto the newly placed Home / Dock tile with elastic spring settle!
+        // Land floating ghost smoothly onto the placed Home / Dock tile; guaranteed reveal on end, cancel or timeout.
+        var landedDone = false
+        val revealLanded = {
+            if (!landedDone) {
+                landedDone = true
+                workspaceItems().firstOrNull { it.tag == state.key }?.let { restoreItemVisibility(it) }
+                removeView(state.ghost)
+            }
+        }
+        if (movedToOtherPage) {
+            state.ghost.animate().cancel()
+            state.ghost.animate().scaleX(0.72f).scaleY(0.72f).alpha(0f).setDuration(180L)
+                .setListener(object : android.animation.AnimatorListenerAdapter() {
+                    override fun onAnimationEnd(animation: android.animation.Animator) { revealLanded() }
+                    override fun onAnimationCancel(animation: android.animation.Animator) { revealLanded() }
+                }).start()
+            postDelayed({ revealLanded() }, 320L)
+            return
+        }
         val landedView = workspaceItems().firstOrNull { it.tag == state.key }
-        if (landedView != null) {
+        if (landedView != null && width > 0 && height > 0) {
             landedView.alpha = 0f
             post {
+                if (landedDone) return@post
                 val live = workspaceItems().firstOrNull { it.tag == state.key }
-                if (live == null || live.width <= 0) {
-                    live?.alpha = 1f
-                    removeView(state.ghost)
+                if (live == null || live.width <= 0 || live.height <= 0) {
+                    revealLanded()
                     return@post
                 }
                 val hLoc = IntArray(2); val dLoc = IntArray(2)
                 getLocationInWindow(hLoc); live.getLocationInWindow(dLoc)
                 val destX = (dLoc[0] - hLoc[0] + (live.width - state.iconSize) * 0.5f)
                 val destY = (dLoc[1] - hLoc[1]).toFloat()
+                layoutFloatingChild(state.ghost, state.iconSize, state.iconSize)
+                state.ghost.bringToFront()
                 state.ghost.animate().cancel()
                 state.ghost.animate()
                     .translationX(destX).translationY(destY)
                     .scaleX(1f).scaleY(1f).rotation(0f)
-                    .setDuration(235L)
+                    .setDuration(220L)
                     .setInterpolator(OvershootInterpolator(0.85f))
-                    .withEndAction {
-                        live.alpha = 1f
-                        removeView(state.ghost)
-                    }
+                    .setListener(object : android.animation.AnimatorListenerAdapter() {
+                        override fun onAnimationEnd(animation: android.animation.Animator) { revealLanded() }
+                        override fun onAnimationCancel(animation: android.animation.Animator) { revealLanded() }
+                    })
                     .start()
             }
+            postDelayed({ revealLanded() }, 380L)
         } else {
-            removeView(state.ghost)
+            revealLanded()
         }
     }
 
@@ -4393,6 +4495,8 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         return if(keys.size==2) "$first و${controller.apps.find { it.key==keys[1] }?.label ?: "تطبيق"}" else "$first +${keys.size-1}"
     }
     private fun showWidgetGallery() {
+        // Warm installed AppWidget metadata off the UI thread so opening phone widgets is instant.
+        controller.prefetchWidgetProviders()
         val body=openGlassSheet("ويدجت OClock", onBack = { showHomeMenu() }, maxHeightFraction = 0.84f)
         body.addView(TextView(context).apply {
             text="ويدجت بسائل زجاجي — اضغط لإضافته ثم غيّر مقاسه بحرّية على الشاشة"
@@ -4496,10 +4600,11 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
     }
 
     /**
-     * Visual AppWidget gallery matching OClock's launcher widget sheet:
-     * groups installed apps neatly, renders live preview graphics (`loadPreviewImage` off-UI thread
-     * or API 31+ `previewLayout` RemoteViews), and removes rigid preset size selectors so the user
-     * simply adds a widget and resizes it freely with the elastic Home grip.
+     * Fast visual AppWidget gallery:
+     * pre-resolves provider labels off the UI thread with memory caching, renders groups in tiny
+     * progressive batches, and lazily binds only viewport-visible previews on a parallel pool.
+     * Previews stay clean without white inner shadow (the inner shadow is applied only once a
+     * widget is placed on the Home screen via [ExternalWidgetGlassFrame]).
      */
     private fun showProviderGallery() {
         val body=openGlassSheet("ويدجت التطبيقات", onBack = { showWidgetGallery() }, maxHeightFraction = 0.86f)
@@ -4523,13 +4628,13 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             setPadding(dp(14),dp(8),dp(14),dp(8))
             background=android.graphics.drawable.GradientDrawable().apply {
                 cornerRadius=15f*d
-                setColor(Color.argb(72,255,255,255))
+                setColor(Color.argb(54,255,255,255))
             }
         }
         body.addView(searchBox,LinearLayout.LayoutParams(-1,dp(40)).apply { bottomMargin=dp(8) })
 
         val status=TextView(context).apply {
-            text="جارٍ تحميل معاينات الويدجت…"
+            text="جارٍ التحميل…"
             setTextSize(TypedValue.COMPLEX_UNIT_SP,12.5f)
             setTextColor(Color.argb(175,255,255,255))
             gravity=Gravity.CENTER
@@ -4545,164 +4650,249 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         scroll.addView(container)
         body.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
 
-        controller.loadWidgetProviders { providers ->
-            if(glassOverlay!==owner) return@loadWidgetProviders
-            val pm=context.packageManager
-            val appNameCache=HashMap<String,String>()
-            val appIconCache=HashMap<String,android.graphics.drawable.Drawable?>()
-            fun appNameOf(pkg:String)=appNameCache.getOrPut(pkg) {
-                runCatching { pm.getApplicationLabel(pm.getApplicationInfo(pkg,0)).toString() }.getOrElse { pkg }
-            }
-            fun appIconOf(pkg:String)=appIconCache.getOrPut(pkg) {
-                runCatching { pm.getApplicationIcon(pkg) }.getOrNull()
-            }
+        class LazyPreviewSlot(val card: View, val bind: () -> Unit, var bound: Boolean = false)
+        val lazySlots=ArrayList<LazyPreviewSlot>()
+        var pendingBatch: Runnable? = null
+        var pendingSearch: Runnable? = null
 
-            fun renderGroups(query:String) {
-                container.removeAllViews()
-                val q=query.trim().lowercase(Locale.getDefault())
-                val filtered=if(q.isEmpty()) providers else providers.filter { info ->
-                    val wLabel=runCatching { info.loadLabel(pm).toString() }.getOrDefault("")
-                    val aLabel=appNameOf(info.provider.packageName)
-                    wLabel.lowercase(Locale.getDefault()).contains(q) || aLabel.lowercase(Locale.getDefault()).contains(q)
+        fun bindVisiblePreviews(forceCount: Int = 0) {
+            if(glassOverlay!==owner || lazySlots.isEmpty()) return
+            val viewH=if(scroll.height>0) scroll.height else (height*0.65f).roundToInt().coerceAtLeast(dp(460))
+            val minY=scroll.scrollY-dp(240)
+            val maxY=scroll.scrollY+viewH+dp(380)
+            var remainingForce=forceCount
+            for(slot in lazySlots) {
+                if(slot.bound) continue
+                val top=slot.card.top
+                val bottom=slot.card.bottom
+                val laidOut=bottom>top
+                val inViewport=if(laidOut) (bottom>=minY && top<=maxY) else (remainingForce>0)
+                if(inViewport || remainingForce>0) {
+                    slot.bound=true
+                    if(remainingForce>0) remainingForce--
+                    slot.bind()
                 }
-                if(filtered.isEmpty()) {
-                    status.visibility=VISIBLE
-                    status.text=if(providers.isEmpty()) "لا توجد ويدجت متاحة على هذا الجهاز" else "لا توجد نتائج مطابقة لـ «$query»"
-                    return
-                }
-                status.visibility=GONE
-                val grouped=filtered.groupBy { it.provider.packageName }
-                    .entries.sortedBy { appNameOf(it.key).lowercase(Locale.getDefault()) }
+            }
+        }
+        scroll.setOnScrollChangeListener { _, _, _, _, _ -> bindVisiblePreviews() }
 
-                grouped.forEach { (pkg, items) ->
-                    val appName=appNameOf(pkg)
-                    val header=LinearLayout(context).apply {
+        controller.loadWidgetProviderEntries { entries ->
+            if(glassOverlay!==owner) return@loadWidgetProviderEntries
+            val locale=Locale.getDefault()
+
+            fun buildGroupViews(pkg: String, items: List<WidgetProviderEntry>, gen: Int) {
+                val appName=items.first().appLabel
+                val header=LinearLayout(context).apply {
+                    orientation=LinearLayout.HORIZONTAL
+                    layoutDirection=LAYOUT_DIRECTION_RTL
+                    gravity=Gravity.CENTER_VERTICAL
+                    setPadding(dp(4),dp(10),dp(4),dp(6))
+                }
+                val appIconView=ImageView(context).apply { scaleType=ImageView.ScaleType.FIT_CENTER }
+                header.addView(appIconView,LinearLayout.LayoutParams(dp(22),dp(22)).apply { marginEnd=dp(8) })
+                controller.loadAppIcon(pkg, gen) { dr ->
+                    if(glassOverlay===owner && controller.currentPreviewGeneration()==gen && dr!=null) {
+                        appIconView.setImageDrawable(dr)
+                    }
+                }
+                header.addView(glassText(appName,13.5f,true).apply {
+                    maxLines=1; ellipsize=android.text.TextUtils.TruncateAt.END
+                },LinearLayout.LayoutParams(0,LayoutParams.WRAP_CONTENT,1f))
+                header.addView(TextView(context).apply {
+                    text="${items.size}"
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP,11f)
+                    setTextColor(Color.argb(165,255,255,255))
+                    setPadding(dp(8),dp(2),dp(8),dp(2))
+                    background=android.graphics.drawable.GradientDrawable().apply {
+                        cornerRadius=999f; setColor(Color.argb(40,255,255,255))
+                    }
+                })
+                container.addView(header,LinearLayout.LayoutParams(-1,LayoutParams.WRAP_CONTENT))
+
+                items.forEach { entry ->
+                    val info=entry.info
+                    val isBar=entry.natSpanY==1 && entry.natSpanX>=3
+                    val previewH=when {
+                        isBar -> dp(72)
+                        entry.natSpanY>=3 -> dp(142)
+                        else -> dp(112)
+                    }
+                    // Lightweight translucent card without inner white shadow or per-card glass shaders.
+                    val card=LinearLayout(context).apply {
+                        tag="providerPreviewCard"
+                        orientation=LinearLayout.VERTICAL
+                        layoutDirection=LAYOUT_DIRECTION_RTL
+                        isClickable=true; isFocusable=true
+                        setPadding(dp(10),dp(10),dp(10),dp(10))
+                        background=android.graphics.drawable.GradientDrawable().apply {
+                            cornerRadius=22f*d
+                            setColor(Color.argb(34,255,255,255))
+                        }
+                    }
+                    // Clean preview stage with NO white inner shadow (inner shadow is added only on Home).
+                    val stage=FrameLayout(context).apply {
+                        setPadding(dp(10),dp(8),dp(10),dp(8))
+                        clipChildren=true; clipToPadding=true; clipToOutline=true
+                        outlineProvider=object: ViewOutlineProvider() {
+                            override fun getOutline(v: View, o: Outline) { o.setRoundRect(0,0,v.width,v.height,16f*d) }
+                        }
+                        background=android.graphics.drawable.GradientDrawable().apply {
+                            cornerRadius=16f*d
+                            setColor(Color.argb(26,255,255,255))
+                        }
+                    }
+                    val previewHost=FrameLayout(context).apply {
+                        tag="providerPreviewHost"
+                        clipChildren=false; clipToPadding=false
+                    }
+                    val previewImg=ImageView(context).apply {
+                        scaleType=ImageView.ScaleType.FIT_CENTER
+                        adjustViewBounds=true
+                    }
+                    val cached=controller.cachedWidgetPreview(info)
+                    if(cached!=null) {
+                        previewImg.setImageDrawable(cached)
+                    }
+                    previewHost.addView(previewImg,LayoutParams(-1,-1,Gravity.CENTER))
+                    stage.addView(previewHost,LayoutParams(
+                        LayoutParams.MATCH_PARENT,
+                        if(isBar) dp(52) else LayoutParams.MATCH_PARENT,
+                        Gravity.CENTER
+                    ))
+
+                    val open={
+                        performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                        closeGlassSheet()
+                        controller.beginWidget(info)
+                    }
+                    // Transparent click-catcher so interactive RemoteViews previews never steal the add tap.
+                    stage.addView(View(context).apply { isClickable=true; setOnClickListener { open() } },LayoutParams(-1,-1))
+                    card.addView(stage,LinearLayout.LayoutParams(-1,previewH).apply { bottomMargin=dp(8) })
+
+                    if(cached==null) {
+                        lazySlots.add(LazyPreviewSlot(card, {
+                            if(glassOverlay!==owner || controller.currentPreviewGeneration()!=gen) return@LazyPreviewSlot
+                            var inflatedLayout=false
+                            if(android.os.Build.VERSION.SDK_INT>=31 && info.previewLayout!=0) {
+                                val remoteView=runCatching {
+                                    RemoteViews(info.provider.packageName,info.previewLayout).apply(context,previewHost)
+                                }.getOrNull()
+                                if(remoteView!=null) {
+                                    previewHost.removeAllViews()
+                                    previewHost.addView(remoteView,LayoutParams(-1,-1,Gravity.CENTER))
+                                    inflatedLayout=true
+                                }
+                            }
+                            if(!inflatedLayout) {
+                                controller.loadWidgetPreview(info) { dr ->
+                                    if(glassOverlay===owner && controller.currentPreviewGeneration()==gen) {
+                                        if(dr!=null) {
+                                            previewImg.setImageDrawable(dr)
+                                            previewImg.alpha=0f
+                                            previewImg.animate().alpha(1f).setDuration(140L).start()
+                                        } else {
+                                            controller.loadAppIcon(pkg, gen) { fallbackIcon ->
+                                                if(glassOverlay===owner && controller.currentPreviewGeneration()==gen && previewImg.drawable==null && fallbackIcon!=null) {
+                                                    previewImg.setImageDrawable(fallbackIcon)
+                                                    previewImg.alpha=0.82f
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }))
+                    }
+
+                    val footer=LinearLayout(context).apply {
                         orientation=LinearLayout.HORIZONTAL
                         layoutDirection=LAYOUT_DIRECTION_RTL
                         gravity=Gravity.CENTER_VERTICAL
-                        setPadding(dp(4),dp(10),dp(4),dp(6))
                     }
-                    header.addView(ImageView(context).apply {
-                        setImageDrawable(appIconOf(pkg))
-                        scaleType=ImageView.ScaleType.FIT_CENTER
-                    },LinearLayout.LayoutParams(dp(22),dp(22)).apply { marginEnd=dp(8) })
-                    header.addView(glassText(appName,13.5f,true).apply {
+                    val infoCol=LinearLayout(context).apply { orientation=LinearLayout.VERTICAL }
+                    infoCol.addView(glassText(entry.widgetLabel,13.5f,true).apply {
                         maxLines=1; ellipsize=android.text.TextUtils.TruncateAt.END
-                    },LinearLayout.LayoutParams(0,LayoutParams.WRAP_CONTENT,1f))
-                    header.addView(TextView(context).apply {
-                        text="${items.size}"
-                        setTextSize(TypedValue.COMPLEX_UNIT_SP,11f)
-                        setTextColor(Color.argb(165,255,255,255))
-                        setPadding(dp(8),dp(2),dp(8),dp(2))
-                        background=android.graphics.drawable.GradientDrawable().apply {
-                            cornerRadius=999f; setColor(Color.argb(46,255,255,255))
-                        }
                     })
-                    container.addView(header,LinearLayout.LayoutParams(-1,LayoutParams.WRAP_CONTENT))
+                    infoCol.addView(TextView(context).apply {
+                        text=if(entry.description.isNotEmpty()) entry.description else "مقاس حر • عدّله بعد الإضافة"
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP,11f)
+                        setTextColor(Color.argb(158,255,255,255))
+                        maxLines=1; ellipsize=android.text.TextUtils.TruncateAt.END
+                    })
+                    footer.addView(infoCol,LinearLayout.LayoutParams(0,LayoutParams.WRAP_CONTENT,1f).apply { marginEnd=dp(8) })
+                    footer.addView(TextView(context).apply {
+                        text="＋  إضافة"
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP,12.2f)
+                        typeface=Typeface.create(Typeface.SANS_SERIF,Typeface.BOLD)
+                        setTextColor(Color.WHITE)
+                        gravity=Gravity.CENTER
+                        minWidth=dp(76)
+                        setPadding(dp(12),0,dp(12),0)
+                        background=android.graphics.drawable.GradientDrawable().apply {
+                            cornerRadius=999f
+                            setColor(0xD90A84FF.toInt())
+                        }
+                        setOnClickListener { open() }
+                    },LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT,dp(32)))
+                    card.addView(footer,LinearLayout.LayoutParams(-1,LayoutParams.WRAP_CONTENT))
+                    card.setOnClickListener { open() }
+                    container.addView(card,LinearLayout.LayoutParams(-1,LayoutParams.WRAP_CONTENT).apply { bottomMargin=dp(8) })
+                }
+            }
 
-                    items.forEach { info ->
-                        val wLabel=runCatching { info.loadLabel(pm).toString() }.getOrElse { appName }
-                        val (natX, natY)=controller.naturalSpanFor(info)
-                        val isBar = natY == 1 && natX >= 3
-                        val previewH = when {
-                            isBar -> dp(74)
-                            natY >= 3 -> dp(148)
-                            else -> dp(116)
-                        }
-                        val card=SettingsGlassSectionCard(context,backdrop,perf,shell,padHdp=10f,padVdp=10f).apply {
-                            tag="providerPreviewCard"
-                            orientation=LinearLayout.VERTICAL
-                            layoutDirection=LAYOUT_DIRECTION_RTL
-                            isClickable=true; isFocusable=true
-                        }
-                        // Real visual preview stage styled with fading directional white inner glow.
-                        val stage=FrameLayout(context).apply {
-                            setPadding(dp(10),dp(10),dp(10),dp(10))
-                            clipChildren=true; clipToPadding=true; clipToOutline=true
-                            outlineProvider=object: ViewOutlineProvider() {
-                                override fun getOutline(v: View, o: Outline) { o.setRoundRect(0,0,v.width,v.height,18f*d) }
-                            }
-                            background=android.graphics.drawable.GradientDrawable().apply {
-                                cornerRadius=18f*d
-                                setColor(Color.argb(56,255,255,255))
-                            }
-                        }
-                        val previewHost=ExternalWidgetGlassFrame(context)
-                        var inflatedLayout=false
-                        if(android.os.Build.VERSION.SDK_INT>=31 && info.previewLayout!=0) {
-                            val remoteView=runCatching {
-                                RemoteViews(info.provider.packageName,info.previewLayout).apply(context,previewHost)
-                            }.getOrNull()
-                            if(remoteView!=null) {
-                                previewHost.addView(remoteView,LayoutParams(-1,-1,Gravity.CENTER))
-                                inflatedLayout=true
-                            }
-                        }
-                        if(!inflatedLayout) {
-                            val previewImg=ImageView(context).apply {
-                                scaleType=ImageView.ScaleType.FIT_CENTER
-                                adjustViewBounds=true
-                                setImageDrawable(runCatching { info.loadIcon(context,resources.displayMetrics.densityDpi) }.getOrNull() ?: appIconOf(pkg))
-                                alpha=0.88f
-                            }
-                            previewHost.addView(previewImg,LayoutParams(-1,-1,Gravity.CENTER))
-                            controller.loadWidgetPreview(info) { dr ->
-                                if(glassOverlay===owner && dr!=null) {
-                                    previewImg.setImageDrawable(dr)
-                                    previewImg.alpha=0f
-                                    previewImg.animate().alpha(1f).setDuration(180L).start()
-                                }
-                            }
-                        }
-                        stage.addView(previewHost,LayoutParams(
-                            if(isBar) LayoutParams.MATCH_PARENT else LayoutParams.MATCH_PARENT,
-                            if(isBar) dp(52) else LayoutParams.MATCH_PARENT,
-                            Gravity.CENTER
-                        ))
-                        // Transparent click-catcher so interactive RemoteViews previews never steal the add tap.
-                        val open={
-                            performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                            closeGlassSheet()
-                            controller.beginWidget(info)
-                        }
-                        stage.addView(View(context).apply { isClickable=true; setOnClickListener { open() } },LayoutParams(-1,-1))
-                        card.addView(stage,LinearLayout.LayoutParams(-1,previewH).apply { bottomMargin=dp(8) })
+            fun renderGroups(query:String) {
+                pendingBatch?.let { removeCallbacks(it) }; pendingBatch=null
+                val gen=controller.cancelWidgetPreviewLoads()
+                lazySlots.clear()
+                container.removeAllViews()
+                scroll.scrollTo(0,0)
 
-                        val footer=LinearLayout(context).apply {
-                            orientation=LinearLayout.HORIZONTAL
-                            layoutDirection=LAYOUT_DIRECTION_RTL
-                            gravity=Gravity.CENTER_VERTICAL
-                        }
-                        val infoCol=LinearLayout(context).apply { orientation=LinearLayout.VERTICAL }
-                        infoCol.addView(glassText(wLabel,13.5f,true).apply {
-                            maxLines=1; ellipsize=android.text.TextUtils.TruncateAt.END
-                        })
-                        val desc=if(android.os.Build.VERSION.SDK_INT>=31) {
-                            runCatching { info.loadDescription(context)?.toString()?.trim() }.getOrNull().orEmpty()
-                        } else ""
-                        infoCol.addView(TextView(context).apply {
-                            text=if(desc.isNotEmpty()) desc else "مقاس حر • عدّله بعد الإضافة"
-                            setTextSize(TypedValue.COMPLEX_UNIT_SP,11f)
-                            setTextColor(Color.argb(158,255,255,255))
-                            maxLines=1; ellipsize=android.text.TextUtils.TruncateAt.END
-                        })
-                        footer.addView(infoCol,LinearLayout.LayoutParams(0,LayoutParams.WRAP_CONTENT,1f).apply { marginEnd=dp(8) })
-                        footer.addView(
-                            SettingsGlassPill(context,backdrop,perf,shell,"＋  إضافة",isAccent=true,minWidthDp=78f) { open() },
-                            LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT,dp(32))
-                        )
-                        card.addView(footer,LinearLayout.LayoutParams(-1,LayoutParams.WRAP_CONTENT))
-                        card.setOnClickListener { open() }
-                        container.addView(card,LinearLayout.LayoutParams(-1,LayoutParams.WRAP_CONTENT).apply { bottomMargin=dp(8) })
+                val q=query.trim().lowercase(locale)
+                val filtered=if(q.isEmpty()) entries else entries.filter { e ->
+                    e.widgetLabel.lowercase(locale).contains(q) || e.appLabel.lowercase(locale).contains(q)
+                }
+                if(filtered.isEmpty()) {
+                    status.visibility=VISIBLE
+                    status.text=if(entries.isEmpty()) "لا توجد ويدجت متاحة على هذا الجهاز" else "لا توجد نتائج مطابقة لـ «$query»"
+                    return
+                }
+                status.visibility=GONE
+                val groups=filtered.groupBy { it.packageName }.entries.toList()
+                var cursor=0
+
+                fun appendBatch(count: Int, isFirst: Boolean) {
+                    if(glassOverlay!==owner || controller.currentPreviewGeneration()!=gen) return
+                    val end=(cursor+count).coerceAtMost(groups.size)
+                    while(cursor<end) {
+                        val (pkg, items)=groups[cursor++]
+                        buildGroupViews(pkg, items, gen)
+                    }
+                    if(isFirst) {
+                        bindVisiblePreviews(forceCount=6)
+                        post { if(glassOverlay===owner && controller.currentPreviewGeneration()==gen) bindVisiblePreviews() }
+                    }
+                    if(cursor<groups.size) {
+                        val next=Runnable { appendBatch(8, false) }
+                        pendingBatch=next
+                        post(next)
+                    } else {
+                        pendingBatch=null
                     }
                 }
+                appendBatch(6, true)
             }
 
             renderGroups("")
             searchBox.addTextChangedListener(object: TextWatcher {
                 override fun beforeTextChanged(s:CharSequence?,start:Int,count:Int,after:Int) {}
                 override fun onTextChanged(s:CharSequence?,start:Int,before:Int,count:Int) {}
-                override fun afterTextChanged(s:Editable?) { renderGroups(s?.toString().orEmpty()) }
+                override fun afterTextChanged(s:Editable?) {
+                    pendingSearch?.let { removeCallbacks(it) }
+                    val q=s?.toString().orEmpty()
+                    val task=Runnable { if(glassOverlay===owner) renderGroups(q) }
+                    pendingSearch=task
+                    postDelayed(task, if(q.isEmpty()) 0L else 90L)
+                }
             })
             requestLayout()
         }
@@ -5548,6 +5738,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             },LayoutParams(-1,-1))
         }
         addView(ghost,LayoutParams(iconSize,iconSize))
+        layoutFloatingChild(ghost,iconSize,iconSize)
         ghost.translationX=startCx-iconSize*0.5f
         ghost.translationY=startCy-iconSize*0.5f
         ghost.scaleX=1.06f; ghost.scaleY=1.06f; ghost.alpha=0.98f
@@ -6052,6 +6243,25 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         pullSearch.measure(MeasureSpec.makeMeasureSpec(dp(168), MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(dp(54), MeasureSpec.EXACTLY))
         glassOverlay?.measure(MeasureSpec.makeMeasureSpec(width,MeasureSpec.EXACTLY),MeasureSpec.makeMeasureSpec(height,MeasureSpec.EXACTLY))
         searchOverlay?.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY))
+        for (i in 0 until childCount) {
+            val child = getChildAt(i)
+            if (!isFloatingOverlayChild(child)) continue
+            val lp = child.layoutParams
+            val cw = if (lp != null && lp.width > 0) lp.width else width
+            val ch = if (lp != null && lp.height > 0) lp.height else height
+            child.measure(MeasureSpec.makeMeasureSpec(cw, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(ch, MeasureSpec.EXACTLY))
+        }
+    }
+    private fun isFloatingOverlayChild(v: View): Boolean =
+        v !== pager && v !== dock && v !== tools && v !== dots &&
+            v !== searchButton && v !== pullSearch && v !== glassOverlay && v !== searchOverlay
+
+    /** Measure and lay out a transient floating ghost positioned via translationX/translationY. */
+    private fun layoutFloatingChild(child: View, w: Int, h: Int) {
+        val sw = w.coerceAtLeast(1)
+        val sh = h.coerceAtLeast(1)
+        child.measure(MeasureSpec.makeMeasureSpec(sw, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(sh, MeasureSpec.EXACTLY))
+        child.layout(0, 0, sw, sh)
     }
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
         pager.layout(dp(12), topSafe + dp(56), width - dp(12), topSafe + dp(56) + pager.measuredHeight)
@@ -6069,6 +6279,17 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         layoutCells(); searchOverlay?.layout(0,0,width,height)
         reflowMotion.afterLayout(); dragGhostMotion.afterLayout(); resizeSpring?.apply()
         glassOverlay?.layout(0,0,width,height)
+        for (i in 0 until childCount) {
+            val child = getChildAt(i)
+            if (!isFloatingOverlayChild(child)) continue
+            val lp = child.layoutParams
+            val mw = child.measuredWidth.takeIf { it > 0 } ?: (lp?.width?.takeIf { it > 0 } ?: 1)
+            val mh = child.measuredHeight.takeIf { it > 0 } ?: (lp?.height?.takeIf { it > 0 } ?: 1)
+            if (child.measuredWidth <= 0 || child.measuredHeight <= 0) {
+                child.measure(MeasureSpec.makeMeasureSpec(mw, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(mh, MeasureSpec.EXACTLY))
+            }
+            child.layout(0, 0, mw, mh)
+        }
         if(prewarmed) prewarmTree(this)
     }
     override fun onInterceptTouchEvent(event: MotionEvent): Boolean {

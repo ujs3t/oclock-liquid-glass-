@@ -1456,7 +1456,7 @@ test('v1.7.4 compact transparent light-blur Liquid Glass notification banner & p
   const main = readFileSync(root + 'MainActivity.kt', 'utf8');
   const manifest = readFileSync('android/app/src/main/AndroidManifest.xml', 'utf8');
   const gradle = readFileSync('android/app/build.gradle', 'utf8');
-  assert.ok(gradle.includes("versionName '1.7.6'"), 'versionName must be bumped to 1.7.6');
+  assert.ok(gradle.includes("versionName '1.7.7'"), 'versionName must be bumped to 1.7.7');
   // Lock-screen EditorSheetView identity reused across Home settings sheets.
   assert.ok(menu.includes('class SettingsGlassSheetCard'));
   assert.ok(menu.includes('class SettingsGlassSectionCard'));
@@ -1549,7 +1549,7 @@ test('v1.7.5 removes idle top-right chips, adds 2-stage empty long-press + Liqui
   const main = readFileSync('android/app/src/main/java/com/oclock/liquidglass/MainActivity.kt', 'utf8');
   const gradle = readFileSync('android/app/build.gradle', 'utf8');
 
-  assert.match(gradle, /versionName '1\.7\.6'/);
+  assert.match(gradle, /versionName '1\.7\.7'/);
 
   // 1) Idle top-right "تعديل" & "OClock Home  ⌄" removed; 2-stage empty long-press + Liquid Glass "تم".
   assert.ok(!home.includes('chip("OClock Home  ⌄")'), 'OClock Home chip must be removed');
@@ -1627,6 +1627,47 @@ test('v1.7.6 adds iPhone folder drag-out/reorder, widget remove dissolve, visual
       `missing OFL license for ${font}`
     );
   }
+});
+
+test('v1.7.7 fixes invisible floating folder/remove ghosts, speeds up cached lazy widget gallery without preview inner shadow, and opens Gallery directly for photo widget', () => {
+  const root = 'android/app/src/main/java/com/oclock/liquidglass/';
+  const home = readFileSync(root + 'LauncherHomeView.kt', 'utf8');
+  const controller = readFileSync(root + 'LauncherController.kt', 'utf8');
+  const content = readFileSync(root + 'HomeWidgetsContent.kt', 'utf8');
+  const gradle = readFileSync('android/app/build.gradle', 'utf8');
+  assert.ok(gradle.includes("versionName '1.7.7'"));
+
+  // 1) Floating overlay ghosts measured & laid out explicitly in onMeasure/onLayout + safe landing reveal.
+  assert.ok(home.includes('private fun isFloatingOverlayChild('));
+  assert.ok(home.includes('private fun layoutFloatingChild('));
+  assert.ok(home.includes('setEditing(true, keepFolderWindow = true)'));
+  assert.ok(home.includes('val revealLanded = {'));
+  assert.ok(home.includes('pager.showPage(placedItem.page, true)'));
+
+  // 2) Fast cached parallel provider & viewport-lazy preview gallery.
+  assert.ok(controller.includes('private val providerExecutor = Executors.newSingleThreadExecutor()'));
+  assert.ok(controller.includes('private val previewExecutor = Executors.newFixedThreadPool(3)'));
+  assert.ok(controller.includes('fun prefetchWidgetProviders()'));
+  assert.ok(controller.includes('fun loadWidgetProviderEntries('));
+  assert.ok(controller.includes('fun cancelWidgetPreviewLoads()'));
+  assert.ok(home.includes('controller.prefetchWidgetProviders()'));
+  assert.ok(home.includes('fun bindVisiblePreviews('));
+
+  // 3) No white inner shadow (ExternalWidgetGlassFrame) inside the provider preview gallery; kept only on Home.
+  const galleryStart = home.indexOf('private fun showProviderGallery()');
+  const galleryEnd = home.indexOf('private fun setSearchPullDepth(');
+  assert.ok(galleryStart > 0 && galleryEnd > galleryStart);
+  const gallerySlice = home.slice(galleryStart, galleryEnd);
+  assert.ok(!gallerySlice.includes('ExternalWidgetGlassFrame'), 'provider preview gallery must NOT apply white inner shadow');
+  assert.ok(!gallerySlice.includes('SettingsGlassSectionCard'), 'provider preview cards must stay lightweight without per-card glass shaders');
+  assert.ok(home.includes('val hostFrame = ExternalWidgetGlassFrame(context)'), 'placed Home AppWidgets must keep direct white inner shadow');
+
+  // 4) Direct Gallery picker (ACTION_PICK / ACTION_PICK_IMAGES) — never ACTION_OPEN_DOCUMENT file manager.
+  assert.ok(controller.includes('internal fun buildGalleryPhotoIntent(): Intent'));
+  assert.ok(controller.includes('MediaStore.Images.Media.EXTERNAL_CONTENT_URI'));
+  assert.ok(controller.includes('MediaStore.ACTION_PICK_IMAGES'));
+  assert.ok(!controller.includes('ACTION_OPEN_DOCUMENT'), 'photo widget picker must open Gallery, not DocumentsUI file manager');
+  assert.ok(content.includes('private fun decodeUriWithFallback('));
 });
 
 test('PR validation cannot cache or publish its disposable signer over the stable update key', () => {

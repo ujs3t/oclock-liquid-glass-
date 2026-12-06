@@ -11,16 +11,38 @@ import android.appwidget.AppWidgetProviderInfo
 import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.LauncherApps
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.drawable.BitmapDrawable
+import android.graphics.drawable.Drawable
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.Process
 import android.os.UserHandle
+import android.provider.MediaStore
 import android.provider.Settings
+import android.util.LruCache
 import android.view.View
+import java.util.Collections
+import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
+
+/** Pre-resolved third-party AppWidget catalog entry computed off the UI thread for instant gallery opening. */
+internal data class WidgetProviderEntry(
+    val info: AppWidgetProviderInfo,
+    val packageName: String,
+    val appLabel: String,
+    val widgetLabel: String,
+    val description: String,
+    val natSpanX: Int,
+    val natSpanY: Int
+) {
+    val cacheKey: String get() = info.provider.flattenToShortString()
+}
 
 internal class LauncherController(private val activity: Activity, private val notify: (String) -> Unit) {
     companion object {
@@ -155,6 +177,19 @@ internal class LauncherController(private val activity: Activity, private val no
     }
     var onIconsChanged: () -> Unit = {}
     private val executor = Executors.newSingleThreadExecutor()
+    /** Dedicated thread so opening the widget gallery never queues behind app scanning or image decoding. */
+    private val providerExecutor = Executors.newSingleThreadExecutor()
+    /** Bounded parallel pool for fast viewport-lazy widget preview decoding & immediate photo imports. */
+    private val previewExecutor = Executors.newFixedThreadPool(3)
+    private val previewGeneration = AtomicInteger(0)
+    @Volatile private var cachedProviderEntries: List<WidgetProviderEntry>? = null
+    @Volatile private var providerLoading = false
+    private val providerWaiters = mutableListOf<(List<WidgetProviderEntry>) -> Unit>()
+    private val providerAppIconCache = LruCache<String, Drawable>(64)
+    private val widgetPreviewCache = object : LruCache<String, Bitmap>(12 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount.coerceAtLeast(1)
+    }
+    private val widgetPreviewMissing = Collections.synchronizedSet(HashSet<String>())
     private val main = Handler(Looper.getMainLooper())
     private val widgets = AppWidgetManager.getInstance(activity)
     private val host = AppWidgetHost(activity, 1490)
@@ -174,7 +209,13 @@ internal class LauncherController(private val activity: Activity, private val no
         // Start while the lock/PIN is still visible, not after the unlock animation.
         refreshApps()
     }
-    private fun invalidateApps() { dirty = true; if (listening) refreshApps() }
+    private fun invalidateApps() {
+        dirty = true
+        cachedProviderEntries = null
+        providerAppIconCache.evictAll()
+        widgetPreviewMissing.clear()
+        if (listening) refreshApps()
+    }
     fun refreshApps() {
         if (closed || loading || !dirty) return
         dirty = false; loading = true
@@ -252,28 +293,62 @@ internal class LauncherController(private val activity: Activity, private val no
         persist()
     }
     var onWidgetPhotoUpdated: (String) -> Unit = {}
+
+    /**
+     * Build a direct gallery / photo-picker intent (never DocumentsUI file manager first) so users
+     * pick widget photos directly from their Gallery / Photos app.
+     */
+    internal fun buildGalleryPhotoIntent(): Intent {
+        val pm = activity.packageManager
+        val galleryPick = Intent(Intent.ACTION_PICK).apply {
+            setDataAndType(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, "image/*")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        val resolvedPick = runCatching { galleryPick.resolveActivity(pm) }.getOrNull()
+        val isFileManager = resolvedPick?.packageName?.contains("documentsui", ignoreCase = true) == true
+        if (resolvedPick != null && !isFileManager) {
+            return galleryPick
+        }
+        if (Build.VERSION.SDK_INT >= 33) {
+            return Intent(MediaStore.ACTION_PICK_IMAGES).apply {
+                type = "image/*"
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+        }
+        return galleryPick
+    }
+
     fun pickWidgetPhoto(itemId: String) {
         if (closed) return
         repository.prefs.edit().putString("pending_photo_widget", itemId).apply()
-        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-            addCategory(Intent.CATEGORY_OPENABLE)
-            type = "image/*"
+        val candidates = buildList {
+            add(buildGalleryPhotoIntent())
+            if (Build.VERSION.SDK_INT >= 33) {
+                add(Intent(MediaStore.ACTION_PICK_IMAGES).apply {
+                    type = "image/*"
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                })
+            }
+            add(Intent(Intent.ACTION_PICK, MediaStore.Images.Media.EXTERNAL_CONTENT_URI).apply {
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            })
+            add(Intent(Intent.ACTION_GET_CONTENT).apply {
+                type = "image/*"
+                addCategory(Intent.CATEGORY_OPENABLE)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            })
         }
-        try {
-            @Suppress("DEPRECATION")
-            activity.startActivityForResult(intent, REQ_WIDGET_PHOTO)
-        } catch (_: Exception) {
+        for (intent in candidates) {
             try {
                 @Suppress("DEPRECATION")
-                activity.startActivityForResult(
-                    Intent(Intent.ACTION_GET_CONTENT).apply { type = "image/*" },
-                    REQ_WIDGET_PHOTO
-                )
+                activity.startActivityForResult(intent, REQ_WIDGET_PHOTO)
+                return
             } catch (_: Exception) {
-                repository.prefs.edit().remove("pending_photo_widget").apply()
-                notify("تعذّر فتح معرض الصور")
+                // Try the next gallery picker candidate cleanly.
             }
         }
+        repository.prefs.edit().remove("pending_photo_widget").apply()
+        notify("تعذّر فتح معرض الصور")
     }
     fun clearWidgetPhoto(itemId: String) {
         WidgetPhotoStore.delete(activity, itemId)
@@ -326,22 +401,156 @@ internal class LauncherController(private val activity: Activity, private val no
     }
     var onChooseWidget: () -> Unit = {}
     fun chooseWidget() { onChooseWidget() }
-    fun loadWidgetProviders(result:(List<AppWidgetProviderInfo>)->Unit) {
-        if(closed) return
-        executor.execute {
-            val providers=runCatching { widgets.installedProviders.sortedBy { it.loadLabel(activity.packageManager).toString().lowercase() } }.getOrDefault(emptyList())
-            main.post { if(!closed) result(providers) }
-        }
+
+    /** Warm the installed AppWidget metadata cache quietly before the user taps into the provider gallery. */
+    fun prefetchWidgetProviders() {
+        if (closed || cachedProviderEntries != null || providerLoading) return
+        loadWidgetProviderEntries {}
     }
-    /** Decode an AppWidget's preview graphic off the UI thread so the visual gallery stays smooth. */
-    fun loadWidgetPreview(info: AppWidgetProviderInfo, onLoaded: (android.graphics.drawable.Drawable?) -> Unit) {
+
+    /** Fast cached third-party widget catalog with labels & natural spans pre-resolved off the UI thread. */
+    fun loadWidgetProviderEntries(result: (List<WidgetProviderEntry>) -> Unit) {
         if (closed) return
-        val dpi = activity.resources.displayMetrics.densityDpi
-        executor.execute {
-            val preview = runCatching { info.loadPreviewImage(activity, dpi) }.getOrNull()
-            main.post { if (!closed) onLoaded(preview) }
+        cachedProviderEntries?.let { cached ->
+            result(cached)
+            return
+        }
+        synchronized(providerWaiters) {
+            providerWaiters.add(result)
+            if (providerLoading) return
+            providerLoading = true
+        }
+        val pm = activity.packageManager
+        val density = activity.resources.displayMetrics.density
+        val locale = Locale.getDefault()
+        providerExecutor.execute {
+            val entries = runCatching {
+                val appLabels = HashMap<String, String>()
+                val raw = widgets.installedProviders
+                raw.map { info ->
+                    val pkg = info.provider.packageName
+                    val appLabel = appLabels.getOrPut(pkg) {
+                        runCatching { pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString() }.getOrElse { pkg }
+                    }
+                    val widgetLabel = runCatching { info.loadLabel(pm).toString().trim() }
+                        .getOrNull()?.takeIf { it.isNotEmpty() } ?: appLabel
+                    val desc = if (Build.VERSION.SDK_INT >= 31) {
+                        runCatching { info.loadDescription(activity)?.toString()?.trim() }.getOrNull().orEmpty()
+                    } else ""
+                    val tW = if (Build.VERSION.SDK_INT >= 31) info.targetCellWidth else 0
+                    val tH = if (Build.VERSION.SDK_INT >= 31) info.targetCellHeight else 0
+                    val (sx, sy) = computeNaturalWidgetSpan(info.minWidth, info.minHeight, density, tW, tH)
+                    WidgetProviderEntry(info, pkg, appLabel, widgetLabel, desc, sx, sy)
+                }.sortedWith(
+                    compareBy<WidgetProviderEntry> { it.appLabel.lowercase(locale) }
+                        .thenBy { it.widgetLabel.lowercase(locale) }
+                )
+            }.getOrDefault(emptyList())
+            cachedProviderEntries = entries
+            val callbacks = synchronized(providerWaiters) {
+                providerLoading = false
+                providerWaiters.toList().also { providerWaiters.clear() }
+            }
+            main.post {
+                if (!closed) callbacks.forEach { it(entries) }
+            }
         }
     }
+
+    fun loadWidgetProviders(result: (List<AppWidgetProviderInfo>) -> Unit) {
+        loadWidgetProviderEntries { entries -> result(entries.map { it.info }) }
+    }
+
+    /** Advance preview generation so queued decodes from a closed gallery or old search exit immediately. */
+    fun cancelWidgetPreviewLoads(): Int = previewGeneration.incrementAndGet()
+    fun currentPreviewGeneration(): Int = previewGeneration.get()
+
+    /** Fast cached host-app icon (decoded on background pool when absent). */
+    fun loadAppIcon(pkg: String, generation: Int = previewGeneration.get(), onLoaded: (Drawable?) -> Unit) {
+        if (closed) return
+        providerAppIconCache.get(pkg)?.let { onLoaded(it); return }
+        previewExecutor.execute {
+            if (closed || previewGeneration.get() != generation) return@execute
+            val icon = runCatching { activity.packageManager.getApplicationIcon(pkg) }.getOrNull()
+            if (icon != null) providerAppIconCache.put(pkg, icon)
+            main.post {
+                if (!closed && previewGeneration.get() == generation) onLoaded(icon)
+            }
+        }
+    }
+
+    /** Return already-cached widget preview synchronously so scrolled/reopened cards render in 0ms. */
+    fun cachedWidgetPreview(info: AppWidgetProviderInfo): Drawable? {
+        val bmp = widgetPreviewCache.get(info.provider.flattenToShortString()) ?: return null
+        return if (!bmp.isRecycled) BitmapDrawable(activity.resources, bmp) else null
+    }
+
+    fun loadWidgetPreview(info: AppWidgetProviderInfo, onLoaded: (Drawable?) -> Unit) =
+        loadWidgetPreview(info, previewGeneration.get(), onLoaded)
+
+    /** Decode & downscale an AppWidget preview image off the UI thread on the parallel preview pool. */
+    fun loadWidgetPreview(
+        info: AppWidgetProviderInfo,
+        generation: Int,
+        onLoaded: (Drawable?) -> Unit
+    ) {
+        if (closed) return
+        val key = info.provider.flattenToShortString()
+        widgetPreviewCache.get(key)?.takeIf { !it.isRecycled }?.let { cached ->
+            onLoaded(BitmapDrawable(activity.resources, cached))
+            return
+        }
+        if (widgetPreviewMissing.contains(key)) {
+            onLoaded(null)
+            return
+        }
+        val previewDpi = activity.resources.displayMetrics.densityDpi.coerceAtMost(240)
+        previewExecutor.execute {
+            if (closed || previewGeneration.get() != generation) return@execute
+            val raw = runCatching { info.loadPreviewImage(activity, previewDpi) }.getOrNull()
+                ?: runCatching { info.loadIcon(activity, previewDpi) }.getOrNull()
+            if (raw == null) {
+                widgetPreviewMissing.add(key)
+                main.post { if (!closed && previewGeneration.get() == generation) onLoaded(null) }
+                return@execute
+            }
+            val bmp = rasterizeBoundedPreview(raw, 420)
+            if (bmp != null) {
+                widgetPreviewCache.put(key, bmp)
+                val out = BitmapDrawable(activity.resources, bmp)
+                main.post { if (!closed && previewGeneration.get() == generation) onLoaded(out) }
+            } else {
+                main.post { if (!closed && previewGeneration.get() == generation) onLoaded(raw) }
+            }
+        }
+    }
+
+    private fun rasterizeBoundedPreview(drawable: Drawable, maxSidePx: Int): Bitmap? = runCatching {
+        if (drawable is BitmapDrawable && drawable.bitmap != null && !drawable.bitmap.isRecycled) {
+            val src = drawable.bitmap
+            val longest = maxOf(src.width, src.height)
+            if (longest <= 0) return@runCatching null
+            if (longest <= maxSidePx) return@runCatching src
+            val s = maxSidePx.toFloat() / longest.toFloat()
+            return@runCatching Bitmap.createScaledBitmap(
+                src,
+                (src.width * s).toInt().coerceAtLeast(1),
+                (src.height * s).toInt().coerceAtLeast(1),
+                true
+            )
+        }
+        val iw = drawable.intrinsicWidth.takeIf { it > 0 } ?: 160
+        val ih = drawable.intrinsicHeight.takeIf { it > 0 } ?: 160
+        val longest = maxOf(iw, ih)
+        val s = if (longest > maxSidePx) maxSidePx.toFloat() / longest.toFloat() else 1f
+        val tw = (iw * s).toInt().coerceAtLeast(1)
+        val th = (ih * s).toInt().coerceAtLeast(1)
+        Bitmap.createBitmap(tw, th, Bitmap.Config.ARGB_8888).also { bmp ->
+            val c = Canvas(bmp)
+            drawable.setBounds(0, 0, tw, th)
+            drawable.draw(c)
+        }
+    }.getOrNull()
     fun beginWidget(info: AppWidgetProviderInfo) {
         cancelPendingWidget()
         val id = try { host.allocateAppWidgetId() } catch (_: Exception) { notify("تعذّر تهيئة الويدجت على هذا الجهاز"); return }
@@ -395,9 +604,8 @@ internal class LauncherController(private val activity: Activity, private val no
             repository.prefs.edit().remove("pending_photo_widget").apply()
             val uri = data?.data
             if (result == Activity.RESULT_OK && !targetId.isNullOrBlank() && uri != null && !closed) {
-                val appCtx = activity.applicationContext
-                executor.execute {
-                    val ok = WidgetPhotoStore.importFromUri(appCtx, targetId, uri)
+                previewExecutor.execute {
+                    val ok = WidgetPhotoStore.importFromUri(activity, targetId, uri)
                     main.post {
                         if (!closed) {
                             if (ok) {
@@ -453,8 +661,10 @@ internal class LauncherController(private val activity: Activity, private val no
             .setNegativeButton("معاينة بعد فتح القفل", null).show()
     }
     fun close() {
-        closed = true; visible = false; try { host.stopListening() } catch (_: Exception) {}
+        closed = true; visible = false; previewGeneration.incrementAndGet()
+        try { host.stopListening() } catch (_: Exception) {}
         try { launcherApps.unregisterCallback(packageCallback) } catch (_: Exception) {}
-        executor.shutdownNow(); main.removeCallbacksAndMessages(null)
+        executor.shutdownNow(); providerExecutor.shutdownNow(); previewExecutor.shutdownNow()
+        main.removeCallbacksAndMessages(null)
     }
 }

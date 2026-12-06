@@ -424,6 +424,24 @@ It is replaced by a single sampled scene.
   ordering, symmetry, preview always below the settle). Node source contracts:
   38/38. Kotlin unit tests, lint and APK build remain CI-verified.
 
+## 1.7.7 — Fix invisible folder-dragged apps & floating ghosts, instant cached lazy widget previews without inner shadow, and direct Gallery photo picker
+
+- **Fixed apps disappearing when dragged out of folders (`LauncherHomeView.kt`).**
+  - Root cause: `LauncherHomeView` overrides `onMeasure()` and `onLayout()` manually without calling `super`, so transient floating ghost overlays (`folderDragGhost:*`, `removeGhost:*`, folder-absorb ghost) remained **`0×0` (completely invisible)** while the source tile faded to `alpha = 0f`.
+  - Added `isFloatingOverlayChild()` and `layoutFloatingChild()` wired into both `onMeasure()` and `onLayout()` plus immediate measure/layout on `addView()`, restoring crisp full-size visibility for folder drag-out ghosts, widget removal dissolve ghosts, and folder-absorb ghosts.
+  - Added `setEditing(value, keepFolderWindow)` (preserving the 1-arg `setEditing(Boolean)` overload) so pulling an app outside a folder smoothly morphs the folder closed behind the floating icon instead of cutting it abruptly.
+  - Kept the extracted app's live target-slot preview visible at `activeDragSourceAlpha()` (`0.34f`) during drag, prioritized the nearest free slot on the currently visible page, added a layout safety invariant preventing an ungrouped app from ever vanishing, auto-scrolled `pager.showPage(placedItem.page, true)` with an Arabic notice if a packed page overflows to another page, added dock alpha restoration in `rebuildDock()`, and guarded drop reveal with `AnimatorListenerAdapter` (`onAnimationEnd` + `onAnimationCancel`) plus a fallback timeout so landed icons can never stay stuck at `alpha = 0f`.
+- **Dramatically faster installed-app widget gallery (`LauncherController.kt`, `LauncherHomeView.kt`).**
+  - Separated `providerExecutor` (single dedicated thread) and `previewExecutor` (3 parallel threads) from `executor` so loading widgets and decoding previews never stall behind app icon scanning or stale preview queues.
+  - Added `WidgetProviderEntry` pre-resolving app labels, widget labels, descriptions, and natural spans off the UI thread with in-memory caching (invalidated on package changes), plus `LruCache` caches for host app icons (`64`) and downscaled widget previews (`12 MB`, max `420px`, capped at `240 dpi`).
+  - Prefetched providers quietly when opening `showWidgetGallery()` / `showHomeMenu()`, incremented `previewGeneration` to cancel stale decodes immediately on search or sheet dismissal, rendered groups in small progressive batches (`6` immediately, then `8` per frame), replaced heavy per-card glass shaders with lightweight translucent cards, and lazily bound only viewport-visible widget previews on scroll.
+- **Removed white inner shadow from widget previews only (`LauncherHomeView.kt`).**
+  - Replaced `ExternalWidgetGlassFrame` inside `showProviderGallery()` with a clean transparent `FrameLayout` (`providerPreviewHost`). Placed third-party AppWidgets on the Home screen keep `ExternalWidgetGlassFrame` with the fading white inner shadow directly over the widget.
+- **Direct Gallery picker for the photo widget (`LauncherController.kt`, `HomeWidgetsContent.kt`).**
+  - Replaced `ACTION_OPEN_DOCUMENT` (file manager / DocumentsUI) with `buildGalleryPhotoIntent()`, preferring `ACTION_PICK` (`MediaStore.Images.Media.EXTERNAL_CONTENT_URI`, skipping `documentsui`) and `MediaStore.ACTION_PICK_IMAGES` on API 33+, with `ACTION_GET_CONTENT` only as a last-resort fallback.
+  - Added `previewExecutor` fast-path import and `BitmapFactory.decodeStream` fallback inside `WidgetPhotoStore.decodeUriWithFallback()` for full OEM gallery URI compatibility.
+- **Tests:** Expanded `HomePolishContractTest` (asserting non-zero floating ghost bounds for folder drag & widget removal, visible target slot preview, full `alpha == 1f` after drop, and direct gallery intent without `ACTION_OPEN_DOCUMENT`) + added Node contract test 37 in `scripts/app.test.mjs` (`43/43`).
+
 ## 1.7.6 — iPhone-style folder drag-out & reorder, animated widget removal, visual app-widget previews, transparent direct inner-glow widgets & 7 new built-in widgets
 
 - **Seamless iPhone-style drag inside & OUT of open folders (`LauncherHomeView.kt`, `LauncherController.kt`).**

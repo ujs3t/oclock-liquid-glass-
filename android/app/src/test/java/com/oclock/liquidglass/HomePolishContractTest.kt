@@ -1034,12 +1034,23 @@ class HomePolishContractTest {
             val cellB = descendants(overlay).first { it.tag == apps[1].key }
             assertTrue(cellB.performLongClick())
             assertNotNull(field("activeFolderItemDrag").get(home))
+            // Floating drag ghost MUST be measured & laid out with non-zero dimensions (never 0x0 invisible!).
+            val dragGhost = home.findViewWithTag<View>("folderDragGhost:${apps[1].key}")
+            assertNotNull(dragGhost)
+            assertTrue("folder drag ghost width must be > 0", dragGhost.width > 0)
+            assertTrue("folder drag ghost height must be > 0", dragGhost.height > 0)
             val now = android.os.SystemClock.uptimeMillis()
             val moveOut = android.view.MotionEvent.obtain(now, now + 50, android.view.MotionEvent.ACTION_MOVE, 390f, 820f, 0)
             val dropOut = android.view.MotionEvent.obtain(now, now + 90, android.view.MotionEvent.ACTION_UP, 390f, 820f, 0)
             try {
                 home.dispatchTouchEvent(moveOut)
                 assertTrue(field("editing").getBoolean(home))
+                // Re-layout while dragging must keep floating ghost visible & target cell ghost non-zero alpha.
+                traverse()
+                assertTrue("folder drag ghost must keep size after onLayout", dragGhost.width > 0 && dragGhost.height > 0)
+                val targetGhost = descendants(home).firstOrNull { it.tag == apps[1].key && it !== cellB }
+                assertNotNull("extracted app target slot should exist on workspace during drag", targetGhost)
+                assertTrue("extracted target slot preview should be visible (>0 alpha)", (targetGhost?.alpha ?: 0f) > 0.1f)
                 home.dispatchTouchEvent(dropOut)
             } finally {
                 moveOut.recycle(); dropOut.recycle()
@@ -1049,6 +1060,12 @@ class HomePolishContractTest {
             assertTrue(controller.layout.items.none { it.id == "f3" })
             assertTrue(controller.layout.items.any { it.kind == "app" && it.target == apps[1].key })
             assertTrue(controller.layout.items.any { it.kind == "app" && it.target == apps[2].key })
+            // Drain scheduled reveal timeout so landed view is guaranteed visible (alpha == 1f).
+            org.robolectric.shadows.ShadowLooper.idleMainLooper(500, java.util.concurrent.TimeUnit.MILLISECONDS)
+            traverse()
+            val landedB = descendants(home).firstOrNull { it.tag == apps[1].key }
+            assertNotNull("dropped app B view must be present on workspace", landedB)
+            assertEquals("dropped app B must be fully opaque", 1f, landedB!!.alpha, 0.01f)
         }
     }
     @Test fun widgetRemovalSpawnsDissolveGhostAndCommitsImmediately() {
@@ -1060,6 +1077,23 @@ class HomePolishContractTest {
             assertTrue(controller.layout.items.none { it.id == created.id })
             val ghost = home.findViewWithTag<View>("removeGhost:${created.id}")
             assertNotNull("remove dissolve ghost should animate above workspace", ghost)
+            assertTrue("remove ghost must be measured & laid out (>0px)", ghost.width > 0 && ghost.height > 0)
+        }
+    }
+    @Test fun photoWidgetUsesDirectGalleryPickerAndNeverDocumentsUiFirst() {
+        fixture { _, controller, _, _ ->
+            val intent = controller.buildGalleryPhotoIntent()
+            assertNotEquals(
+                "widget photo picker must not open DocumentsUI file manager",
+                android.content.Intent.ACTION_OPEN_DOCUMENT,
+                intent.action
+            )
+            assertTrue(
+                "expected direct gallery ACTION_PICK or ACTION_PICK_IMAGES, got ${intent.action}",
+                intent.action == android.content.Intent.ACTION_PICK ||
+                    intent.action == android.provider.MediaStore.ACTION_PICK_IMAGES
+            )
+            assertEquals("image/*", intent.type)
         }
     }
     @Test fun externalWidgetFrameHasTransparentBackgroundAndSnapsInnerGlowToPillChild() {
