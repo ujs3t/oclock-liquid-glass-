@@ -1446,13 +1446,17 @@ test('Arabic launcher polish keeps shared optics, elastic resize and stable page
   assert.ok(home.includes('تطبيق نظام محمي'));
 });
 
-test('v1.7.1 lock-screen-matched Home settings sheet, #1D1E20 anchor-emerging menu & animated pull search contracts', () => {
+test('v1.7.2 neutral #1D1E20 Liquid Glass menu, in-place folder editor morph & elastic iPhone top notification banners', () => {
   const root = 'android/app/src/main/java/com/oclock/liquidglass/';
   const menu = readFileSync(root + 'HomeMenuViews.kt', 'utf8');
   const pull = readFileSync(root + 'HomeSearchPullView.kt', 'utf8');
   const home = readFileSync(root + 'LauncherHomeView.kt', 'utf8');
+  const banner = readFileSync(root + 'IosNotificationBanner.kt', 'utf8');
+  const hub = readFileSync(root + 'NotificationHub.kt', 'utf8');
+  const main = readFileSync(root + 'MainActivity.kt', 'utf8');
+  const manifest = readFileSync('android/app/src/main/AndroidManifest.xml', 'utf8');
   const gradle = readFileSync('android/app/build.gradle', 'utf8');
-  assert.ok(gradle.includes("versionName '1.7.1'"), 'versionName must be bumped to 1.7.1');
+  assert.ok(gradle.includes("versionName '1.7.2'"), 'versionName must be bumped to 1.7.2');
   // Lock-screen EditorSheetView identity reused across Home settings sheets.
   assert.ok(menu.includes('class SettingsGlassSheetCard'));
   assert.ok(menu.includes('class SettingsGlassSectionCard'));
@@ -1467,7 +1471,7 @@ test('v1.7.1 lock-screen-matched Home settings sheet, #1D1E20 anchor-emerging me
   assert.ok(home.includes('settingsSectionHeader("إضافة وتنظيم")'));
   assert.ok(home.includes('settingsSectionHeader("النظام والأمان")'));
   assert.ok(!home.includes('"◐  مظهر الأيقونات"'), 'legacy unicode symbol menu rows must stay removed');
-  // iOS 26.2 Beta 3 Liquid Glass #1D1E20 teardrop + barrel-lens menu emerging from exact icon/folder center.
+  // True neutral desaturated #1D1E20 Liquid Glass teardrop menu (zero orange cast on warm wallpapers).
   assert.ok(menu.includes('MENU_GLASS_AGSL'));
   assert.ok(menu.includes('MENU_CONTENT_AGSL'));
   assert.ok(menu.includes('sdTeardropMorph'));
@@ -1475,12 +1479,16 @@ test('v1.7.1 lock-screen-matched Home settings sheet, #1D1E20 anchor-emerging me
   assert.ok(menu.includes('target.setRenderEffect(null)'), 'RenderEffect must clear at rest for sharp native text');
   assert.ok(menu.includes('MENU_SURFACE_COLOR: Int = 0xFF1D1E20.toInt()'));
   assert.ok(menu.includes('float3(29.0 / 255.0, 30.0 / 255.0, 32.0 / 255.0)'));
+  assert.ok(menu.includes('neutralSat = mix(0.04, 0.10, edgeRefract)'), 'dark #1D1E20 AGSL must desaturate wallpaper');
+  assert.ok(!menu.includes('mix(1.30, 1.24, uLightMode)'), 'old dark saturation boost must stay removed');
+  assert.ok(menu.includes('DARK_DESAT_FILTER'), 'API 26-32 fallback must desaturate dark menu backdrop');
   assert.ok(menu.includes('fun setAnchorTravel('));
   assert.ok(menu.includes('fun animateLiquidOpen()'));
   assert.ok(menu.includes('fun animateLiquidClose('));
   assert.ok(menu.includes('fun pulseContentMorph()'));
   assert.ok(!menu.includes('pow(1.0 - p,'), 'AGSL must guard against pow(0.0, y) NaN when p == 1.0');
   assert.ok(home.includes('panel.setAnchorTravel('));
+  assert.ok(home.includes('fun computeInPlacePos('), 'folder editor morph must lock anchored side and stay in place');
   assert.ok(home.includes('sampleMenuRegionLuminance'));
   assert.ok(home.includes('menuHairline('));
   assert.ok(home.includes('dragStartedOutsideEdit'));
@@ -1498,6 +1506,21 @@ test('v1.7.1 lock-screen-matched Home settings sheet, #1D1E20 anchor-emerging me
   assert.ok(home.includes('addOnPreDrawListener'));
   assert.ok(home.includes('tag="searchResultsContainer"'));
   assert.ok(home.includes('tag="searchEmptyState"'));
+  // iPhone-style elastic top-of-screen Liquid Glass notification banners (in-app + over opened apps).
+  assert.ok(manifest.includes('android.permission.SYSTEM_ALERT_WINDOW'));
+  assert.ok(banner.includes('object IosNotificationBannerPolicy'));
+  assert.ok(banner.includes('class IosNotificationBannerView'));
+  assert.ok(banner.includes('object IosNotificationBannerOverlay'));
+  assert.ok(banner.includes('TYPE_APPLICATION_OVERLAY'));
+  assert.ok(banner.includes('ShortcutInnerLight.ANGLE'));
+  assert.ok(hub.includes('var isAppForeground: Boolean'));
+  assert.ok(hub.includes('IosNotificationBannerOverlay.show('));
+  assert.ok(hub.includes('fun sendContentIntent('));
+  assert.ok(main.includes('iosNotifBanner = IosNotificationBannerView('));
+  assert.ok(main.includes('OClockNotificationListenerService.isAppForeground = true'));
+  assert.ok(main.includes('OClockNotificationListenerService.isAppForeground = false'));
+  assert.ok(home.includes('"إشعارات الآيفون العلوية"'));
+  assert.ok(home.includes('fun showBannerSettingsMenu()'));
 });
 
 test('PR validation cannot cache or publish its disposable signer over the stable update key', () => {

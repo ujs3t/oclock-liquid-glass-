@@ -25,7 +25,8 @@ import kotlin.math.roundToInt
 internal class LauncherHomeView(context: Context, private val controller: LauncherController,
     private val backdrop: LiquidGlassShaders.BackdropState, private val perf: PerfMonitor, private val shell: View,
     private val customize: () -> Unit, private val lock: () -> Unit, private val music: () -> Pair<String, Boolean>,
-    private val toggleMusic: () -> Unit, private val notify: (String) -> Unit) : FrameLayout(context) {
+    private val toggleMusic: () -> Unit, private val notify: (String) -> Unit,
+    private val previewBanner: (() -> Unit)? = null) : FrameLayout(context) {
     private val d = resources.displayMetrics.density
     private fun dp(n: Int) = (n * d).roundToInt()
     private var topSafe = 0; private var bottomSafe = 0; private var ink = Color.WHITE
@@ -968,6 +969,29 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             panel.setMorphAnchor(anchorAbovePanel=pivotY<1f, normalizedOffsetX=normX)
         }
 
+        var anchoredBelowInitialized=false
+        var initialAnchoredBelow=true
+        var initialRestX=estX
+        var initialRestY=estY
+        var initialRestBottom=estY+estH
+
+        /**
+         * Keep the anchored card in its EXACT initial side & place when morphing between
+         * folder actions and inline folder editor (never flipping across the folder to the top!).
+         * Only nudges by the minimum delta needed to stay inside the viewport or above an open IME.
+         */
+        fun computeInPlacePos(endH: Int, ime: Int): Triple<Float,Float,Float> {
+            if(!anchoredBelowInitialized) return computeMenuPos(menuW,endH,anchor,ime)
+            val margin=dp(10).toFloat()
+            val minY=topSafe+margin
+            val safeBot=maxOf(bottomSafe,ime)
+            val maxY=(height-safeBot-endH-margin).coerceAtLeast(minY)
+            val desiredY=if(initialAnchoredBelow) initialRestY else (initialRestBottom-endH)
+            val clampedY=desiredY.coerceIn(minY,maxY)
+            val pivotY=if(initialAnchoredBelow) 0f else endH.toFloat()
+            return Triple(initialRestX,clampedY,pivotY)
+        }
+
         fun morphTo(nextBody: View, forward: Boolean, dragEnabled: Boolean) {
             val prev=currentBody ?: run {
                 stage.removeAllViews()
@@ -987,7 +1011,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                 View.MeasureSpec.makeMeasureSpec(0,View.MeasureSpec.UNSPECIFIED)
             )
             val endH=nextBody.measuredHeight.coerceAtLeast(dp(120))
-            val (targetX, targetY, targetPivotY)=computeMenuPos(menuW,endH,anchor,imeBottom)
+            val (targetX, targetY, targetPivotY)=computeInPlacePos(endH,imeBottom)
             updateAnchorMetrics(menuW,targetX,targetPivotY)
             panel.allowDrag=false
             // Drop any previously fading third body when toggling rapidly back and forth.
@@ -1014,8 +1038,8 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
 
             nextBody.animate()
                 .alpha(1f).scaleX(1f).scaleY(1f).translationX(0f)
-                .setStartDelay(50L)
-                .setDuration(235L)
+                .setStartDelay(48L)
+                .setDuration(240L)
                 .setInterpolator(android.view.animation.DecelerateInterpolator(1.75f))
                 .start()
 
@@ -1030,7 +1054,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                         if(lp.height!=next) { lp.height=next; v.layoutParams=lp; v.invalidate() }
                     }
                 }
-                val hSpring=springFor(panel,heightProp,360f,0.74f)
+                val hSpring=springFor(panel,heightProp,335f,0.68f)
                 activeMenuSprings.add(hSpring)
                 hSpring.addEndListener { _, canceled, _, _ ->
                     activeMenuSprings.remove(hSpring)
@@ -1048,12 +1072,28 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             }
             panel.pivotX=menuW/2f; panel.pivotY=targetPivotY
             panel.updateRestPosition(targetX,targetY)
-            val ySpring=springFor(panel,DynamicAnimation.TRANSLATION_Y,360f,0.78f)
-            activeMenuSprings.add(ySpring)
-            ySpring.addEndListener { _, _, _, _ -> activeMenuSprings.remove(ySpring) }
-            ySpring.animateToFinalPosition(targetY)
+            if(kotlin.math.abs(panel.translationY-targetY)>0.5f) {
+                val ySpring=springFor(panel,DynamicAnimation.TRANSLATION_Y,340f,0.72f)
+                activeMenuSprings.add(ySpring)
+                ySpring.addEndListener { _, _, _, _ -> activeMenuSprings.remove(ySpring) }
+                ySpring.animateToFinalPosition(targetY)
+            } else {
+                panel.translationY=targetY
+            }
+            // Elastic jelly breath right in place so swapping views stays rubbery even when height matches.
+            panel.scaleX=if(forward) 1.036f else 0.968f
+            panel.scaleY=if(forward) 0.964f else 1.032f
+            val sxSpring=springFor(panel,DynamicAnimation.SCALE_X,330f,0.60f)
+            val sySpring=springFor(panel,DynamicAnimation.SCALE_Y,350f,0.62f)
+            activeMenuSprings.add(sxSpring); activeMenuSprings.add(sySpring)
+            sxSpring.addUpdateListener { _, _, _ -> panel.invalidate() }
+            sySpring.addUpdateListener { _, _, _ -> panel.invalidate() }
+            sxSpring.addEndListener { _, _, _, _ -> activeMenuSprings.remove(sxSpring) }
+            sySpring.addEndListener { _, _, _, _ -> activeMenuSprings.remove(sySpring) }
+            sxSpring.animateToFinalPosition(1f)
+            sySpring.animateToFinalPosition(1f)
 
-            // Subtle liquid-lens pulse while morphing between actions and folder editor.
+            // Live liquid-lens ripple across content during the in-place morph.
             panel.pulseContentMorph()
         }
 
@@ -1174,10 +1214,10 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                 imeBottom=newIme
                 val h=panel.height.takeIf { it>0 } ?: panel.measuredHeight
                 if(h>0) {
-                    val (tx, targetY, pivY)=computeMenuPos(menuW,h,anchor,imeBottom)
+                    val (tx, targetY, pivY)=computeInPlacePos(h,imeBottom)
                     updateAnchorMetrics(menuW,tx,pivY)
                     panel.updateRestPosition(tx,targetY)
-                    springFor(panel,DynamicAnimation.TRANSLATION_Y,340f,0.82f).animateToFinalPosition(targetY)
+                    springFor(panel,DynamicAnimation.TRANSLATION_Y,340f,0.78f).animateToFinalPosition(targetY)
                 }
             }
             insets
@@ -1188,6 +1228,11 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         val restX=panel.translationX
         val restY=panel.translationY
         val measuredH=panel.measuredHeight.coerceAtLeast(dp(120))
+        initialAnchoredBelow=panel.pivotY<1f
+        initialRestX=restX
+        initialRestY=restY
+        initialRestBottom=restY+measuredH
+        anchoredBelowInitialized=true
         val (acx, acy)=anchorCenter()
         updateAnchorMetrics(menuW,restX,panel.pivotY)
         // Bind exact tapped app/folder center so the popup literally emerges from & collapses into it.
@@ -1253,14 +1298,14 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             orientation=LinearLayout.VERTICAL
             gravity=Gravity.CENTER_HORIZONTAL
             layoutDirection=LAYOUT_DIRECTION_RTL
-            setPadding(dp(12),dp(12),dp(12),dp(12))
+            setPadding(dp(12),dp(10),dp(12),dp(10))
             clipChildren=false; clipToPadding=false
             tag="folderInlineEditor"
         }
         // Balanced symmetric header so title & subtitle sit dead-center inside the popup window.
         val header=LinearLayout(context).apply {
             gravity=Gravity.CENTER_VERTICAL
-            setPadding(dp(2),0,dp(2),dp(8))
+            setPadding(dp(2),0,dp(2),dp(6))
         }
         val sideSize=dp(30)
         if(showBack) {
@@ -1325,7 +1370,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                 setStroke(dp(1),0x30ffffff)
             }
         }
-        box.addView(input,LinearLayout.LayoutParams(-1,dp(42)).apply { topMargin=dp(2); bottomMargin=dp(10) })
+        box.addView(input,LinearLayout.LayoutParams(-1,dp(38)).apply { topMargin=dp(1); bottomMargin=dp(7) })
 
         box.addView(TextView(context).apply {
             text="لون نص اسم المجلد"; textSize=11f
@@ -1333,7 +1378,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             textAlignment=View.TEXT_ALIGNMENT_CENTER
             setTextColor(0xd8ffffff.toInt())
             setPadding(dp(4),0,dp(4),0)
-        },LinearLayout.LayoutParams(-1,LayoutParams.WRAP_CONTENT).apply { bottomMargin=dp(6) })
+        },LinearLayout.LayoutParams(-1,LayoutParams.WRAP_CONTENT).apply { bottomMargin=dp(4) })
 
         // First swatch (0) restores default adaptive white/ink; next 11 are curated text colors.
         val swatches=listOf(
@@ -1389,7 +1434,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                 cornerRadius=dp(14).toFloat()
                 setColor(0x12ffffff)
             }
-            setPadding(dp(4),dp(7),dp(4),dp(7))
+            setPadding(dp(4),dp(5),dp(4),dp(5))
         }
         swatches.chunked(6).forEachIndexed { rowIdx, rowItems ->
             val row=LinearLayout(context).apply {
@@ -1412,15 +1457,15 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                     }
                 }
                 swatchViews.add(stored to dot)
-                row.addView(dot,LinearLayout.LayoutParams(dp(27),dp(27)).apply {
-                    leftMargin=dp(4); rightMargin=dp(4); topMargin=dp(3); bottomMargin=dp(3)
+                row.addView(dot,LinearLayout.LayoutParams(dp(26),dp(26)).apply {
+                    leftMargin=dp(4); rightMargin=dp(4); topMargin=dp(2); bottomMargin=dp(2)
                 })
             }
             palette.addView(row,LinearLayout.LayoutParams(-1,LayoutParams.WRAP_CONTENT).apply {
-                if(rowIdx>0) topMargin=dp(4)
+                if(rowIdx>0) topMargin=dp(3)
             })
         }
-        box.addView(palette,LinearLayout.LayoutParams(-1,LayoutParams.WRAP_CONTENT).apply { bottomMargin=dp(10) })
+        box.addView(palette,LinearLayout.LayoutParams(-1,LayoutParams.WRAP_CONTENT).apply { bottomMargin=dp(8) })
 
         input.addTextChangedListener(object: TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
@@ -1660,6 +1705,13 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         list.addView(settingsSectionHeader("النظام والأمان"))
         list.addView(SettingsGlassSectionCard(context,backdrop,perf,shell,padHdp=12f,padVdp=6f).apply {
             layoutDirection=LAYOUT_DIRECTION_RTL
+            val bannerStatus=IosNotificationBannerPolicy.statusSummary(
+                context, OClockNotificationListenerService.hasAccess(context)
+            )
+            addView(settingsActionRow(MenuGlyph.BELL, 0xFF38BDF8.toInt(), "إشعارات الآيفون العلوية", bannerStatus) {
+                showBannerSettingsMenu()
+            })
+            addView(settingsHairline(indented=true))
             addView(settingsActionRow(MenuGlyph.HOME, 0xFF5EEAD4.toInt(), "تعيين كشاشة رئيسية") {
                 closeGlassSheet(); controller.requestDefaultHome()
             })
@@ -1671,6 +1723,62 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
 
         scroll.addView(list)
         body.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
+    }
+    private fun showBannerSettingsMenu() {
+        val body=openGlassSheet("إشعارات الآيفون العلوية", onBack = { showHomeMenu() }, maxHeightFraction = 0.64f)
+        body.addView(TextView(context).apply {
+            text="تظهر الإشعارات بأعلى الشاشة بتصميم الآيفون الزجاجي وحركة مطاطية سلسة على الرئيسية وفوق التطبيقات المفتوحة"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP,12f)
+            setTextColor(Color.argb(180,255,255,255))
+            setPadding(dp(2),dp(2),dp(2),dp(12))
+        },LinearLayout.LayoutParams(-1,LayoutParams.WRAP_CONTENT))
+        val enabled=IosNotificationBannerPolicy.isEnabled(context)
+        val hasNotif=OClockNotificationListenerService.hasAccess(context)
+        val hasOverlay=IosNotificationBannerPolicy.canDrawOverlays(context)
+        body.addView(SettingsGlassSectionCard(context,backdrop,perf,shell,padHdp=12f,padVdp=6f).apply {
+            layoutDirection=LAYOUT_DIRECTION_RTL
+            addView(settingsActionRow(
+                MenuGlyph.BELL,
+                if(enabled) 0xFF34D399.toInt() else 0xFF94A3B8.toInt(),
+                "تفعيل الإشعارات العلوية",
+                if(enabled) "مفعّل ✓" else "متوقف"
+            ) {
+                IosNotificationBannerPolicy.setEnabled(context,!enabled)
+                notify(if(!enabled) "تم تفعيل إشعارات الآيفون العلوية" else "تم إيقاف الإشعارات العلوية")
+                showBannerSettingsMenu()
+            })
+            addView(settingsHairline(indented=true))
+            addView(settingsActionRow(
+                MenuGlyph.APPS,
+                if(hasOverlay) 0xFF34D399.toInt() else 0xFF38BDF8.toInt(),
+                "الظهور فوق التطبيقات الأخرى",
+                if(hasOverlay) "مسموح ✓" else "تفعيل"
+            ) {
+                IosNotificationBannerPolicy.openOverlaySettings(context)
+                notify("فعّل السماح بالظهور فوق التطبيقات لـ OClock زجاج")
+            })
+            addView(settingsHairline(indented=true))
+            addView(settingsActionRow(
+                MenuGlyph.SHIELD,
+                if(hasNotif) 0xFF34D399.toInt() else 0xFFF59E0B.toInt(),
+                "صلاحية قراءة الإشعارات",
+                if(hasNotif) "مسموح ✓" else "تفعيل"
+            ) {
+                try {
+                    context.startActivity(android.content.Intent(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).apply {
+                        addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                    })
+                    notify("فعّل إشعارات OClock زجاج من القائمة")
+                } catch (_: Throwable) {}
+            })
+        },LinearLayout.LayoutParams(-1,LayoutParams.WRAP_CONTENT).apply { bottomMargin=dp(12) })
+        body.addView(SettingsGlassPill(context,backdrop,perf,shell,"تجربة إشعار آيفون الآن",isAccent=true) {
+            performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+            closeGlassSheet(true)
+            previewBanner?.invoke() ?: notify("أرسل إشعاراً أو فعّل المعاينة من الرئيسية")
+        }.apply {
+            tag="previewIosBannerBtn"
+        },LinearLayout.LayoutParams(-1,dp(44)))
     }
     private fun showAppearanceMenu() {
         val body=openGlassSheet("مظهر الأيقونات", onBack = { showHomeMenu() }, maxHeightFraction = 0.68f)
@@ -3195,8 +3303,8 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         }
         val sheetBg=android.graphics.drawable.GradientDrawable().apply {
             cornerRadius=30f*d
-            setColor(Color.argb(208,29,30,32)) // #1D1E20 cohesive dark Liquid Glass
-            setStroke(maxOf(1,(0.9f*d).roundToInt()),Color.argb(46,255,255,255))
+            setColor(Color.argb(234,29,30,32)) // #1D1E20 neutral dark Liquid Glass
+            setStroke(maxOf(1,(0.9f*d).roundToInt()),Color.argb(48,255,255,255))
         }
         val body = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL

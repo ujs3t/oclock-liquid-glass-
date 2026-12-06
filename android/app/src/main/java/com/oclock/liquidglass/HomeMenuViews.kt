@@ -32,7 +32,7 @@ import kotlin.math.sin
  */
 internal enum class MenuGlyph {
     FOLDER, PENCIL, TRASH, REMOVE, PAUSE, INFO, PLUS, SHIELD, RESIZE, CLOSE, BACK,
-    PALETTE, WIDGET, ARRANGE, SEARCH, HOME, WALLPAPER, LOCK, APPS
+    PALETTE, WIDGET, ARRANGE, SEARCH, HOME, WALLPAPER, LOCK, APPS, BELL
 }
 
 internal object MenuGlyphs {
@@ -232,6 +232,19 @@ internal object MenuGlyphs {
                 p.lineTo(16.6f, 17.0f)
                 p.moveTo(9.2f, 20.0f)
                 p.lineTo(14.8f, 20.0f)
+            }
+            MenuGlyph.BELL -> {
+                p.moveTo(12f, 3.4f)
+                p.lineTo(12f, 4.8f)
+                p.moveTo(6.6f, 15.2f)
+                p.lineTo(6.6f, 10.6f)
+                p.arcTo(RectF(6.6f, 4.8f, 17.4f, 16.0f), 180f, 180f, false)
+                p.lineTo(17.4f, 15.2f)
+                p.lineTo(19.2f, 17.4f)
+                p.lineTo(4.8f, 17.4f)
+                p.close()
+                p.moveTo(9.8f, 19.2f)
+                p.quadTo(12f, 21.0f, 14.2f, 19.2f)
             }
         }
         return p
@@ -904,13 +917,15 @@ internal class MenuDragPanel(context: Context) : FrameLayout(context) {
             sh.setLocalMatrix(localMatrix)
             glassPaint.shader = sh
             glassPaint.alpha = 248
+            glassPaint.colorFilter = if (isLightGlass) null else DARK_DESAT_FILTER
             canvas.drawRect(0f, 0f, wf, hf, glassPaint)
             glassPaint.shader = null
+            glassPaint.colorFilter = null
         }
         tintPaint.shader = LinearGradient(
             0f, 0f, 0f, hf,
             if (isLightGlass) intArrayOf(0x9cfdfdff.toInt(), 0x8af6f7fb.toInt(), 0x94eef0f6.toInt())
-            else intArrayOf(0xe2222326.toInt(), 0xd91d1e20.toInt(), 0xdf1a1b1d.toInt()),
+            else intArrayOf(0xeb222326.toInt(), 0xe91d1e20.toInt(), 0xee1a1b1d.toInt()),
             floatArrayOf(0f, 0.5f, 1f),
             Shader.TileMode.CLAMP
         )
@@ -1068,6 +1083,7 @@ internal class MenuDragPanel(context: Context) : FrameLayout(context) {
 
     companion object {
         const val MENU_SURFACE_COLOR: Int = 0xFF1D1E20.toInt()
+        private val DARK_DESAT_FILTER = ColorMatrixColorFilter(ColorMatrix().apply { setSaturation(0.05f) })
         private fun lerp(a: Float, b: Float, t: Float): Float = a + (b - a) * t
         private fun smoothstep(edge0: Float, edge1: Float, x: Float): Float {
             val t = ((x - edge0) / (edge1 - edge0)).coerceIn(0f, 1f)
@@ -1215,13 +1231,13 @@ internal class MenuDragPanel(context: Context) : FrameLayout(context) {
                 float swellGain = mix(0.09, 0.018, smoothstep(0.0, 0.95, p));
                 float2 bevelVec = -n * (disp * mix(2.15, 1.45, p));
                 float2 samplePos = uOrigin + (fragCoord + bevelVec - relP * swellGain) * uScale;
-                float2 prism = bevelVec * mix(0.11, 0.055, p) * uScale;
+                float2 prism = bevelVec * mix(0.11, 0.055, p) * mix(0.24, 1.0, uLightMode) * uScale;
                 float3 sharpCol = float3(
                     uSnap.eval(samplePos + prism).r,
                     uSnap.eval(samplePos).g,
                     uSnap.eval(samplePos - prism).b
                 );
-                // Creamy isotropic 8-tap rotated circular bokeh frost so wallpaper colors glow warmly through.
+                // Creamy isotropic 8-tap rotated circular bokeh frost so optical glass depth stays alive.
                 float2 blurPos = uOrigin + (fragCoord + bevelVec * 0.42 - relP * (swellGain * 0.5)) * uScale;
                 float bRad = mix(11.0, 7.6, p) * dens * max(uScale.x, uScale.y);
                 float c1 = 0.9239 * bRad;
@@ -1237,22 +1253,23 @@ internal class MenuDragPanel(context: Context) : FrameLayout(context) {
                      + uSnap.eval(blurPos + float2( c1, -s1)).rgb) * 0.095;
                 float3 col = mix(sharpCol, blurCol, 0.58);
 
-                // Boost vibrant pastel translucency so poppy oranges, sky blues, and app tints stay alive.
                 float lum = dot(col, float3(0.2126, 0.7152, 0.0722));
-                float satBoost = mix(1.30, 1.24, uLightMode);
-                col = clamp(lum + (col - lum) * satBoost, 0.0, 1.0);
                 float uvY = clamp(fragCoord.y / max(1.0, uSize.y), 0.0, 1.0);
                 float topSheen = pow(max(0.0001, 1.0 - clamp(uvY * 1.25, 0.0, 1.0)), 1.65) * 0.11;
                 if (uLightMode > 0.5) {
-                    // Light milky-crystal Liquid Glass tone.
+                    // Light milky-crystal Liquid Glass tone preserving vibrant wallpaper translucency.
+                    col = clamp(lum + (col - lum) * 1.24, 0.0, 1.0);
                     col = mix(col, float3(0.985, 0.988, 0.996), 0.46 + topSheen * 0.55);
                 } else {
-                    // Rich #1D1E20 (rgb 29, 30, 32) smoked Liquid Glass preserving live edge refraction.
+                    // True neutral #1D1E20 (rgb 29, 30, 32) smoked Liquid Glass: desaturate refracted
+                    // wallpaper so warm/amber wallpapers never shift the panel orange or brown.
                     float3 base1D = float3(29.0 / 255.0, 30.0 / 255.0, 32.0 / 255.0);
                     float edgeRefract = smoothstep(uBezel * 1.15, 0.0, depthPx);
-                    float tintMix = mix(0.80, 0.66, edgeRefract * 0.65);
-                    col = mix(col, base1D, tintMix);
-                    col = mix(col, float3(1.0), topSheen * 0.26);
+                    float neutralSat = mix(0.04, 0.10, edgeRefract);
+                    float3 neutralCol = clamp(float3(lum * 0.34) + (col - float3(lum)) * neutralSat, 0.0, 0.36);
+                    float tintMix = mix(0.91, 0.79, edgeRefract);
+                    col = mix(neutralCol, base1D, tintMix);
+                    col = mix(col, float3(1.0), topSheen * 0.22);
                 }
 
                 // Thin sharp directional white specular inner rim matching lock-screen shortcuts.

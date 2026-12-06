@@ -34,7 +34,7 @@ internal class HomeSearchPullView(
     private val glass = HomeGlassFrame(context, backdrop, perf, shell, 29f, 1.18f)
     private val tintBg = GradientDrawable().apply {
         cornerRadius = 29f * density
-        setColor(Color.argb(198, 29, 30, 32)) // #1D1E20 smoked glass coat
+        setColor(Color.argb(232, 29, 30, 32)) // #1D1E20 neutral smoked glass coat
         setStroke(maxOf(1, (0.9f * density).roundToInt()), Color.argb(48, 255, 255, 255))
     }
     private val glyph = MenuIconTile(context, MenuGlyph.SEARCH).apply {
@@ -101,7 +101,7 @@ internal class HomeSearchPullView(
             val crossed = lastReady != null
             lastReady = openReady
             label.text = if (openReady) "اترك للبحث" else "اسحب للبحث"
-            tintBg.setColor(if (openReady) Color.argb(214, 24, 52, 82) else Color.argb(198, 29, 30, 32))
+            tintBg.setColor(if (openReady) Color.argb(230, 24, 52, 82) else Color.argb(232, 29, 30, 32))
             tintBg.setStroke(
                 maxOf(1, ((if (openReady) 1.25f else 0.9f) * density).roundToInt()),
                 if (openReady) Color.argb(175, 125, 211, 252) else Color.argb(48, 255, 255, 255)
@@ -160,7 +160,7 @@ internal class HomeSearchPullView(
         glyph.scaleX = 1f; glyph.scaleY = 1f
         label.scaleX = 1f; label.scaleY = 1f
         label.text = "اسحب للبحث"
-        tintBg.setColor(Color.argb(198, 29, 30, 32))
+        tintBg.setColor(Color.argb(232, 29, 30, 32))
         tintBg.setStroke(maxOf(1, (0.9f * density).roundToInt()), Color.argb(48, 255, 255, 255))
         glyph.setGlyphTint(0xFFF5F6FA.toInt())
         label.setTextColor(0xFFF5F6FA.toInt())

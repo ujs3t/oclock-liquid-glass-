@@ -669,15 +669,23 @@ class HomePolishContractTest {
             traverse()
             val overlay=field("glassOverlay").get(home) as FrameLayout
             assertEquals("menuSpring",overlay.tag)
-            val panel=overlay.getChildAt(0)
-            assertTrue(panel is MenuDragPanel)
+            val panel=overlay.getChildAt(0) as MenuDragPanel
+            panel.applyMorphProgress(1f)
+            val initialRestX=panel.restTranslationX
+            val initialRestY=panel.restTranslationY
+            val initialPivotBelow=panel.pivotY < 1f
 
-            // Tapping "تعديل المجلد" morphs IN PLACE inside the exact same menuSpring overlay & panel.
+            // Tapping "تعديل المجلد" morphs IN PLACE inside the exact same menuSpring overlay & panel
+            // staying at the exact same side/position with elastic jelly breath (never jumping across folder!).
             val editRow=descendants(overlay).first { it.contentDescription=="تعديل المجلد" }
             editRow.performClick()
             traverse()
             assertSame("overlay must stay the same anchored menuSpring popup",overlay,field("glassOverlay").get(home))
             assertSame("panel must stay the same MenuDragPanel instance",panel,overlay.getChildAt(0))
+            assertEquals("panel must stay horizontally in the exact same spot",initialRestX,panel.restTranslationX,0.5f)
+            assertEquals("panel must stay on the same anchored side (no flip to top)",initialPivotBelow,panel.pivotY < 1f)
+            assertTrue("panel must stay right in place without jumping upward across the folder",
+                kotlin.math.abs(panel.restTranslationY - initialRestY) <= 40f)
             val input=descendants(panel).filterIsInstance<EditText>().single { it.tag=="folderNameInput" }
             assertEquals("inline folder editor input text must be pure white",Color.WHITE,input.currentTextColor)
             assertEquals("inline folder editor input must be horizontally centered",
@@ -841,6 +849,58 @@ class HomePolishContractTest {
             assertTrue("anchored panel must be MenuDragPanel",overlay?.getChildAt(0) is MenuDragPanel)
             assertFalse("stationary long-press context menu should not leave icons wiggling",field("editing").getBoolean(home))
         }
+    }
+    @Test fun folderEditNearBottomStaysBelowFolderWithoutFlippingToTop() {
+        fixtureWithApps((1..4).map { "F$it" }) { home,controller,apps,traverse ->
+            home.setActive(true)
+            val keys=apps.joinToString("\n") { it.key }
+            // Place folder on row 2 (cell 10) where popup opens BELOW near bottom edge.
+            val folder=HomeItem("fLow","folder",keys,page=0,cell=10)
+            controller.layout.items.clear()
+            controller.layout.items.add(folder)
+            method("rebuild").invoke(home)
+            traverse(); traverse()
+
+            method("showItemMenu",HomeItem::class.java).invoke(home,folder)
+            traverse()
+            val overlay=field("glassOverlay").get(home) as FrameLayout
+            val panel=overlay.getChildAt(0) as MenuDragPanel
+            panel.applyMorphProgress(1f)
+            val beforeY=panel.restTranslationY
+            val beforeSideBelow=panel.pivotY < 1f
+
+            descendants(overlay).first { it.contentDescription=="تعديل المجلد" }.performClick()
+            traverse()
+            assertEquals("morph to inline folder editor must keep exact initial anchored side",beforeSideBelow,panel.pivotY < 1f)
+            assertTrue("morph to inline folder editor must NOT jump far away (delta=${kotlin.math.abs(panel.restTranslationY - beforeY)})",
+                kotlin.math.abs(panel.restTranslationY - beforeY) <= 80f)
+        }
+    }
+    @Test fun homeSettingsExposesIosBannerSubsheetWithToggleAndPreview() {
+        var previewTriggered=false
+        val activity=Robolectric.buildActivity(Activity::class.java).setup().get()
+        val controller=LauncherController(activity) {}
+        val shell=FrameLayout(activity)
+        val home=LauncherHomeView(activity,controller,LiquidGlassShaders.BackdropState(),PerfMonitor(activity),shell,
+            customize={},lock={},music={ "" to false },toggleMusic={},notify={},
+            previewBanner={ previewTriggered=true })
+        shell.addView(home,FrameLayout.LayoutParams(400,860))
+        val traverse={
+            shell.measure(View.MeasureSpec.makeMeasureSpec(400,View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(860,View.MeasureSpec.EXACTLY))
+            shell.layout(0,0,400,860)
+        }
+        traverse()
+        method("showHomeMenu").invoke(home)
+        traverse()
+        val overlay=field("glassOverlay").get(home) as FrameLayout
+        assertTrue(descendants(overlay).filterIsInstance<TextView>().any { it.text.toString()=="إشعارات الآيفون العلوية" })
+        method("showBannerSettingsMenu").invoke(home)
+        traverse()
+        val sub=field("glassOverlay").get(home) as FrameLayout
+        assertTrue(descendants(sub).filterIsInstance<TextView>().any { it.text.toString()=="الظهور فوق التطبيقات الأخرى" })
+        descendants(sub).first { it.tag=="previewIosBannerBtn" }.performClick()
+        assertTrue("tapping preview pill must trigger iOS banner callback",previewTriggered)
     }
     @Test fun pullDownSearchExpandsFromTopAndFiltersLiveWithEmptyState() {
         fixtureWithApps(listOf("Camera","Notes","MyCam","Music")) { home,_,_,traverse ->

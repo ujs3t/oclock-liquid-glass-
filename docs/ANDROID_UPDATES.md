@@ -424,6 +424,23 @@ It is replaced by a single sampled scene.
   ordering, symmetry, preview always below the settle). Node source contracts:
   38/38. Kotlin unit tests, lint and APK build remain CI-verified.
 
+## 1.7.2 — true neutral #1D1E20 Liquid Glass menu, in-place elastic folder-editor morph & iPhone-style top notification banners
+
+Follow-up directly addressing real-device `v1.7.1` screenshots (`Screenshot_٢٠٢٦١٢٠٦-١٣٣٩٣٦.png`, `Screenshot_٢٠٢٦١٢٠٦-١٣٤٠٠٠.png`):
+
+- **Eliminated warm orange/brown color cast on `#1D1E20` Liquid Glass menus (`HomeMenuViews.kt`, `HomeSearchPullView.kt`, `LauncherHomeView.kt`).**
+  - Root cause: `MENU_GLASS_AGSL` ran a `1.30×` saturation boost (`satBoost = mix(1.30, 1.24, uLightMode)`) in dark mode before blending `20–34%` bright warm wallpaper into `rgb(29, 30, 32)`, turning `#1D1E20` into warm muddy brown-orange over amber wallpapers.
+  - Desaturated and brightness-compressed the dark-mode refracted backdrop (`neutralSat = mix(0.04, 0.10, edgeRefract)`, `lum * 0.34`, damped prism `0.24×`, firm blend `mix(0.91, 0.79, edgeRefract)` into exact `#1D1E20`) while keeping light-mode saturation vibrant (`1.24×`), added `DARK_DESAT_FILTER` (`saturation = 0.05f`) + deeper neutral coat (`0xe91d1e20`) on API 26–32 fallback, and slightly deepened the `#1D1E20` smoked coat on `HomeSearchPullView` (`alpha 232`) and Spotlight search (`alpha 234`).
+- **Locked folder-editor morph in place — no jump to the top (`LauncherHomeView.kt`).**
+  - Root cause: when a folder menu opened **below** a lower-row folder and the user tapped `"تعديل المجلد"`, the slightly taller inline editor called `computeMenuPos(...)` and flipped sides from below to above, jumping across the folder tile.
+  - Added `computeInPlacePos(endH, ime)` locking `initialAnchoredBelow`, `initialRestX`, `initialRestY`, and `initialRestBottom` so swapping between folder actions and inline folder editor stays on the exact same side/position (clamping only minimally at viewport bounds or above an open soft keyboard, and returning when IME closes), compacted `buildInlineFolderEditorBody` vertical spacing to match the folder menu height, and added an anisotropic rubbery jelly spring breath (`scaleX/scaleY` `1.036 / 0.964 → 1.0`) alongside the height spring, horizontal cross-slide, and `panel.pulseContentMorph()`.
+- **iPhone-style elastic top-of-screen Liquid Glass notification banners (`IosNotificationBanner.kt`, `NotificationHub.kt`, `MainActivity.kt`, `AndroidManifest.xml`, `LauncherHomeView.kt`).**
+  - Added `IosNotificationBannerCard` & `IosNotificationBannerView`: neutral `#1D1E20` smoked Liquid Glass card with thin directional `76°` white inner specular rim, `40dp` squircle app icon + unread badge, deduplicated sender headline & `"الآن · appName"` timestamp, expandable `2 → 6` line body text, miniature iPhone bottom grabber handle, and Dynamic-Island-style rubbery `SpringAnimation` bloom/retract at `Gravity.TOP or Gravity.CENTER_HORIZONTAL` (`scaleX 0.56→1`, `scaleY 0.42→1`, `translationY -H→0`), in-place morph-pulse for consecutive alerts, queued burst handling, swipe-up-to-dismiss, rubber-band pull-down peek, horizontal swipe-to-clear, and tap-to-open (with API 34+ `MODE_BACKGROUND_ACTIVITY_START_ALLOWED` opt-in and package launcher fallback).
+  - Works immediately inside OClock Home (with desaturated live wallpaper refraction) **and** floats over **any opened third-party app** via `IosNotificationBannerOverlay` (`WindowManager` `TYPE_APPLICATION_OVERLAY`, declared `<uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />`, cutout-safe status bar top inset, auto-detached immediately after hide) driven directly by `OClockNotificationListenerService` when `!isAppForeground`.
+  - Added `IosNotificationBannerPolicy` (suppresses disabled state, own package, muted apps, ongoing progress, `< IMPORTANCE_DEFAULT` silent ticks, 1.2s connect grace window, and 3s duplicate reposts) plus a `"إشعارات الآيفون العلوية"` row (`MenuGlyph.BELL`) & lock-screen-matched sub-sheet in Home settings with toggle, one-tap Overlay & Notification access links, and live `"تجربة إشعار آيفون الآن"` preview.
+- **Version & tests (`android/app/build.gradle`, `HomePolishContractTest.kt`, `IosNotificationBannerTest.kt`, `scripts/app.test.mjs`).**
+  - Bumped `versionName` to `'1.7.2'`, added in-place folder-editor side-lock tests and Home banner sub-sheet test, added `IosNotificationBannerTest`, and updated `v1.7.2` Node source contracts (`40/40` passing).
+
 ## 1.7.1 — anchor-origin #1D1E20 Liquid Glass popup menu, centered white folder editor with live tile color preview & fluid animated Spotlight pull-down search
 
 Follow-up polish built directly on `v1.7.0` based on on-device feedback:

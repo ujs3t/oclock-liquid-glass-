@@ -338,6 +338,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
     private var openUpdateFromNotification = false
     private var updatePermissionRequest: Runnable? = null
     private lateinit var updateBanner: UpdateGlassBanner
+    private lateinit var iosNotifBanner: IosNotificationBannerView
 
     override fun onUpdateNotificationSettings() {
         AppUpdateNotifications.requestPermissionIfNeeded(this, userRequested = true)
@@ -482,11 +483,35 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
                 if (added != null) {
                     val icon = notifHub.getAppIcon(added.packageName, (18f * resources.displayMetrics.density).roundToInt())
                     island.pulse("${added.appName}: ${added.text}", added.accentColor, 1850L, iconBmp = icon)
+                    if (::iosNotifBanner.isInitialized && isUnlocked &&
+                        (!::notifShadeOverlay.isInitialized || !notifShadeOverlay.isOpen) &&
+                        IosNotificationBannerPolicy.isEnabled(this@MainActivity)) {
+                        val allowInApp = !added.isSystem || IosNotificationBannerPolicy.shouldPresent(
+                            enabled = true,
+                            item = added,
+                            selfPackage = packageName,
+                            muted = notifHub.isAppMuted(added.packageName),
+                            isOngoing = !added.isDismissible,
+                            importance = android.app.NotificationManager.IMPORTANCE_DEFAULT,
+                            nowMs = System.currentTimeMillis(),
+                            listenerConnectedAtMs = OClockNotificationListenerService.connectedAtMs
+                        )
+                        if (allowInApp) {
+                            val bannerIcon = notifHub.getAppIcon(
+                                added.packageName,
+                                (40f * resources.displayMetrics.density).roundToInt()
+                            )
+                            iosNotifBanner.show(added, bannerIcon)
+                        }
+                    }
                     if (cfg.music && npCard.visibility == View.VISIBLE && notifExpandFrac < 0.25f) {
                         npCard.animate().scaleX(0.974f).scaleY(0.974f).setDuration(110L).withEndAction {
                             npCard.animate().scaleX(1f).scaleY(1f).setDuration(380L).setInterpolator(OvershootInterpolator(1.9f)).start()
                         }.start()
                     }
+                }
+                if (removedId != null && ::iosNotifBanner.isInitialized) {
+                    iosNotifBanner.dismissIfMatches(removedId, animated = true)
                 }
             }
         })
@@ -889,7 +914,8 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
             toggleMusic = {
                 if (media.currentTrack().contentUri == null) musicLibraryOverlay.open() else media.togglePlay()
                 homeView.refreshGlass()
-            }, notify = { showToast(it) }).apply {
+            }, notify = { showToast(it) },
+            previewBanner = { showSampleIosBanner() }).apply {
             layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
         }
         phoneShell.addView(homeView)
@@ -1183,6 +1209,31 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
             }
         }
         phoneShell.addView(updateBanner)
+        iosNotifBanner = IosNotificationBannerView(
+            context = this,
+            backdrop = backdrop,
+            shell = phoneShell,
+            onOpen = { item ->
+                if (item.isSystem) {
+                    OClockNotificationListenerService.sendContentIntent(this, item.id, item.packageName)
+                } else {
+                    showToast("معاينة إشعار ${item.appName}")
+                }
+            },
+            onDismissed = { item, cleared ->
+                if (cleared && item.isSystem && item.isDismissible) {
+                    notifHub.dismiss(item.id)
+                }
+            }
+        ).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            )
+            applyTopInset(safeTopPx)
+        }
+        phoneShell.addView(iosNotifBanner)
         appUpdates = AppUpdateManager(this, onDownloadProgress = { updateBanner.setDownloadProgress(it) }) { message, action, callback ->
             updateBanner.show(message, action, callback)
         }
@@ -1272,6 +1323,9 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
 
         if (::updateBanner.isInitialized) {
             (updateBanner.layoutParams as FrameLayout.LayoutParams).topMargin = safeTopPx + (62f * dens).roundToInt()
+        }
+        if (::iosNotifBanner.isInitialized) {
+            iosNotifBanner.applyTopInset(safeTopPx)
         }
         (statusBar.layoutParams as FrameLayout.LayoutParams).topMargin = safeTopPx + (6f * dens).roundToInt()
         (island.layoutParams as FrameLayout.LayoutParams).topMargin = safeTopPx + (7f * dens).roundToInt()
@@ -2379,6 +2433,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         clockView.invalidate()
         if (::homeView.isInitialized) homeView.refreshGlass()
         if (::updateBanner.isInitialized && updateBanner.visibility == View.VISIBLE) updateBanner.invalidate()
+        if (::iosNotifBanner.isInitialized && iosNotifBanner.visibility == View.VISIBLE) iosNotifBanner.refreshGlass()
         if (::clockGhostView.isInitialized && clockGhostView.visibility == View.VISIBLE) {
             clockGhostView.invalidate()
         }
@@ -2725,6 +2780,9 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
     /** State only: never starts a second animation on top of the running spring. */
     private fun setUnlockedState(unlocked: Boolean) {
         isUnlocked = unlocked
+        if (!unlocked && ::iosNotifBanner.isInitialized) {
+            iosNotifBanner.dismiss(animated = false)
+        }
         if (::homeView.isInitialized) {
             homeView.setActive(unlocked)
             if (unlocked) {
@@ -3979,8 +4037,28 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
             !passcodeOverlay.isOpen && !editorSheet.isOpen) homeController.showIntroduction()
     }
 
+    private fun showSampleIosBanner() {
+        if (!::iosNotifBanner.isInitialized) return
+        val sample = LockNotification(
+            id = "preview_${System.currentTimeMillis()}",
+            packageName = "org.telegram.messenger",
+            appName = "Telegram",
+            title = "Telegram • عمر",
+            text = "مرحباً! هكذا تصل الإشعارات بأعلى الشاشة بتصميم الآيفون وحركة مطاطية سلسة",
+            timestampMs = System.currentTimeMillis(),
+            count = 1,
+            accentColor = 0xFF38BDF8.toInt(),
+            isSystem = false,
+            isDismissible = true
+        )
+        val icon = notifHub.getAppIcon(sample.packageName, (40f * resources.displayMetrics.density).roundToInt())
+        iosNotifBanner.show(sample, icon)
+    }
+
     override fun onResume() {
         super.onResume()
+        OClockNotificationListenerService.isAppForeground = true
+        IosNotificationBannerOverlay.hideAll(animated = false)
         if (::homeView.isInitialized) homeView.setActive(isUnlocked)
         mainHandler.removeCallbacks(launcherIntro)
         mainHandler.postDelayed(launcherIntro,650L)
@@ -4019,6 +4097,8 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
 
     override fun onPause() {
         super.onPause()
+        OClockNotificationListenerService.isAppForeground = false
+        if (::iosNotifBanner.isInitialized) iosNotifBanner.dismiss(animated = false)
         mainHandler.removeCallbacks(launcherIntro)
         updatePermissionRequest?.let { mainHandler.removeCallbacks(it) }
         updatePermissionRequest = null
