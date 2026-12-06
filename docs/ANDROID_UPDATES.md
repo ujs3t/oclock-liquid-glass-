@@ -442,6 +442,22 @@ It is replaced by a single sampled scene.
   - Added `previewExecutor` fast-path import and `BitmapFactory.decodeStream` fallback inside `WidgetPhotoStore.decodeUriWithFallback()` for full OEM gallery URI compatibility.
 - **Tests:** Expanded `HomePolishContractTest` (asserting non-zero floating ghost bounds for folder drag & widget removal, visible target slot preview, full `alpha == 1f` after drop, and direct gallery intent without `ACTION_OPEN_DOCUMENT`) + added Node contract test 37 in `scripts/app.test.mjs` (`43/43`).
 
+### 1.7.7 verified in-place release metadata (`v1.4.0-debug`)
+
+| field | value |
+| --- | --- |
+| release | `v1.4.0-debug` (`OClock Liquid Glass v1.7.7 (Android APK)`) |
+| versionCode | `1348` (supersedes `1341`) |
+| versionName | `1.7.7` |
+| apk size | `7,497,813` bytes (`OClock-Liquid-Glass-v1.4.0.apk`, asset `841766882`, `2026-12-06T16:57:11Z`) |
+| zip size | `7,047,741` bytes (`OClock-Liquid-Glass-v1.4.0.zip`, asset `841766872`, `2026-12-06T16:57:11Z`) |
+| update.json | `399` bytes (asset `841767012`, uploaded after APK at `2026-12-06T16:57:13Z`) |
+| sha256 | `85ddf47b9200b66aae346decf63685d3b9a88cd409be7993084b6726e318675b` |
+| signerSha256 | `35ec93335665eac40130730f9f7e24e68edc2e483dbea9ab2824b6c0a56a630a` (unchanged) |
+| clean commit | `71fc36473188c5a8f33ceaed5fae7e171cc5443f` (PR #8 run `47674353453` `#346`, `success`, `5m15s`) |
+| release build | `d0c88dbc748555309ce3c5e2aeced54f946da808` (`22/merge`, temp PR #22 closed, run `47675460716` `#348`, `success`, `6m54s`) |
+| workflow | `.github/workflows/android.yml` restored to baseline `e90d286` |
+
 ## 1.7.6 — iPhone-style folder drag-out & reorder, animated widget removal, visual app-widget previews, transparent direct inner-glow widgets & 7 new built-in widgets
 
 - **Seamless iPhone-style drag inside & OUT of open folders (`LauncherHomeView.kt`, `LauncherController.kt`).**
