@@ -1733,6 +1733,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             setPadding(dp(2),dp(2),dp(2),dp(12))
         },LinearLayout.LayoutParams(-1,LayoutParams.WRAP_CONTENT))
         val enabled=IosNotificationBannerPolicy.isEnabled(context)
+        val lightStyle=IosNotificationBannerPolicy.isLightGlass(context)
         val hasNotif=OClockNotificationListenerService.hasAccess(context)
         val hasOverlay=IosNotificationBannerPolicy.canDrawOverlays(context)
         body.addView(SettingsGlassSectionCard(context,backdrop,perf,shell,padHdp=12f,padVdp=6f).apply {
@@ -1745,6 +1746,16 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             ) {
                 IosNotificationBannerPolicy.setEnabled(context,!enabled)
                 notify(if(!enabled) "تم تفعيل إشعارات الآيفون العلوية" else "تم إيقاف الإشعارات العلوية")
+                showBannerSettingsMenu()
+            })
+            addView(settingsHairline(indented=true))
+            addView(settingsActionRow(
+                MenuGlyph.PALETTE,
+                if(lightStyle) 0xFFE2E8F0.toInt() else 0xFF64748B.toInt(),
+                "نمط زجاج الإشعار",
+                if(lightStyle) "فاتح (iOS 27)" else "داكن (#1D1E20)"
+            ) {
+                IosNotificationBannerPolicy.setLightGlass(context,!lightStyle)
                 showBannerSettingsMenu()
             })
             addView(settingsHairline(indented=true))
@@ -1973,6 +1984,8 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
      * between the opaque bokeh backdrop and the folder card's real Liquid Glass
      * refraction shader — zero per-frame RenderEffect lag and zero sharp ghosts.
      */
+    /** Exposes the fast cached wallpaper + top-row app icons bokeh snapshot for iOS 27 banners. */
+    internal fun captureBannerBlurBackdrop(): Bitmap? = captureFolderBlurBackdrop(null)
     private fun captureFolderBlurBackdrop(hiddenAnchor: View? = null): Bitmap? {
         val w=width; val h=height
         if(w<=0 || h<=0) return null

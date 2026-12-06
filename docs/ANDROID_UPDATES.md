@@ -424,6 +424,23 @@ It is replaced by a single sampled scene.
   ordering, symmetry, preview always below the settle). Node source contracts:
   38/38. Kotlin unit tests, lint and APK build remain CI-verified.
 
+## 1.7.3 — iOS 27 beta clock-corner rubber bloom & luminous milky frosted Liquid Glass notification banner
+
+Redesigned the top notification banner shape, glass optics, typography, and entrance/exit physics directly after the attached `iOS 27 beta` reference keyframes (`Screenshot_٢٠٢٦١٢٠٦-١٥١٢٤٠~2.jpg` – `١٥١٣٣٨~2.jpg`):
+
+- **Exact iOS 27 beta clock-corner anisotropic bloom animation (`IosNotificationBanner.kt`).**
+  - Spawns as a miniature card (`ORIGIN_SCALE_X = 0.11f`, `ORIGIN_SCALE_Y = 0.15f`, `translationY = -16dp`) tucked directly beneath the real status-bar clock (`CLOCK_PIVOT_LTR = 0.13f` top-left on English phones, `CLOCK_PIVOT_RTL = 0.87f` top-right directly beneath the Arabic clock e.g. `٣:١٣`).
+  - Independent `SpringAnimation` coupling reproduces the iconic 4-keyframe trajectory naturally: stiffer `TRANSLATION_Y` (`430f / 0.68f`) + `SCALE_Y` (`470f / 0.72f`) drop the card vertically into full height first with a gentle dip, while softer elastic `SCALE_X` (`225f / 0.70f`) unfolds horizontally across the screen (`scaleX ≈ 0.41` while `scaleY ≈ 0.90` mid-flight) with transient API 31+ directional horizontal motion blur (`RenderEffect.createBlurEffect`, strictly cleared to `null` at rest for crisp native text).
+  - Auto-dismiss and swipe-up retract in reverse right back into the miniature pill beneath the status-bar clock.
+- **Luminous milky frosted crystal Liquid Glass + live glowing app-icon bokeh (`IosNotificationBanner.kt`, `LauncherHomeView.kt`, `MainActivity.kt`).**
+  - Exposed `LauncherHomeView.captureBannerBlurBackdrop()` so in-app OClock Home banners capture real underlying wallpaper **plus** colorful top-row app icons in a fast 272px bokeh snapshot.
+  - Added API 33+ `BANNER_GLASS_AGSL`: evaluates the `28dp` rounded-capsule SDF in physical scaled pixel space (`physSize = uSize * uScale`) so corners stay uniformly round without needle-squishing during horizontal stretch, samples `uSnap` in exact live screen coordinates with Snell bevel bending + subtle prism + 8-tap isotropic bokeh, applies luminous pastel vibrancy (`1.28×`) + adaptive milky frosted mix (`0.45–0.66` with contrast floor so dark `#111216` text stays razor-sharp even over deep dark wallpapers), and draws the double optical edge (`76°` bright white inner specular rim + delicate `0.95dp` outer dark crystal hairline). Aspect-compensated fallback matches the same look on API 26–32 and cross-app `TYPE_APPLICATION_OVERLAY` banners.
+  - Added optional style switch `"نمط زجاج الإشعار"` in `showBannerSettingsMenu()` (`فاتح (iOS 27)` default, `داكن (#1D1E20)` optional).
+- **Clean 3-tier iOS 27 banner hierarchy (`IosNotificationBanner.kt`).**
+  - Removed the bottom grabber line for a pure seamless `28dp` capsule with generous `15dp × 13dp` padding, vertically centered `42dp` rounded-square app icon (with iOS red `0xFFFF3B30` count badge when `count > 1`), bold title + clean trailing timestamp (`الآن`), optional bold-medium subtitle line (`iosBannerSubtitle`, e.g. `from @Sender`), and 2-line body expanding to 6 lines on elastic pull-down peek.
+- **Version & tests (`android/app/build.gradle`, `IosNotificationBannerTest.kt`, `scripts/app.test.mjs`).**
+  - Bumped `versionName` to `'1.7.3'`, updated `IosNotificationBannerTest` for 3-tier title split, LTR/RTL clock-corner pivots, `0.11 / 0.15` origin scale, light iOS 27 default & dark `#1D1E20` toggle, and updated `v1.7.3` Node contract tests (`40/40` passing).
+
 ## 1.7.2 — true neutral #1D1E20 Liquid Glass menu, in-place elastic folder-editor morph & iPhone-style top notification banners
 
 Follow-up directly addressing real-device `v1.7.1` screenshots (`Screenshot_٢٠٢٦١٢٠٦-١٣٣٩٣٦.png`, `Screenshot_٢٠٢٦١٢٠٦-١٣٤٠٠٠.png`):

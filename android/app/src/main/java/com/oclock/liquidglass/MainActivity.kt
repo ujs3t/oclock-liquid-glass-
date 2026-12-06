@@ -1213,6 +1213,9 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
             context = this,
             backdrop = backdrop,
             shell = phoneShell,
+            snapshotProvider = {
+                if (::homeView.isInitialized && isUnlocked) homeView.captureBannerBlurBackdrop() else null
+            },
             onOpen = { item ->
                 if (item.isSystem) {
                     OClockNotificationListenerService.sendContentIntent(this, item.id, item.packageName)
@@ -4043,16 +4046,20 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
             id = "preview_${System.currentTimeMillis()}",
             packageName = "org.telegram.messenger",
             appName = "Telegram",
-            title = "Telegram • عمر",
-            text = "مرحباً! هكذا تصل الإشعارات بأعلى الشاشة بتصميم الآيفون وحركة مطاطية سلسة",
+            title = "Telegram • من @OClockGlass",
+            text = "لا تفوّت أحدث تصميم زجاجي للإشعارات وحركة iOS 27 المطاطية السلسة أعلى الشاشة!",
             timestampMs = System.currentTimeMillis(),
             count = 1,
             accentColor = 0xFF38BDF8.toInt(),
             isSystem = false,
             isDismissible = true
         )
-        val icon = notifHub.getAppIcon(sample.packageName, (40f * resources.displayMetrics.density).roundToInt())
-        iosNotifBanner.show(sample, icon)
+        val icon = notifHub.getAppIcon(sample.packageName, (42f * resources.displayMetrics.density).roundToInt())
+        mainHandler.postDelayed({
+            if (!isFinishing && !isDestroyed && ::iosNotifBanner.isInitialized) {
+                iosNotifBanner.show(sample, icon)
+            }
+        }, 140L)
     }
 
     override fun onResume() {

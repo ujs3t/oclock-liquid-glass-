@@ -23,7 +23,7 @@ class IosNotificationBannerTest {
         id: String = "n1",
         pkg: String = "org.telegram.messenger",
         app: String = "Telegram",
-        title: String = "Telegram • عمر",
+        title: String = "Telegram • من @BetaProfiles",
         text: String = "رسالة جديدة",
         count: Int = 1,
         ts: Long = System.currentTimeMillis()
@@ -80,7 +80,6 @@ class IosNotificationBannerTest {
                 nowMs = base, listenerConnectedAtMs = connected
             )
         )
-        // Inside listener-connect grace window -> suppressed.
         assertFalse(
             IosNotificationBannerPolicy.shouldPresent(
                 enabled = true, item = item, selfPackage = "com.oclock.liquidglass",
@@ -88,8 +87,6 @@ class IosNotificationBannerTest {
                 nowMs = connected + 500L, listenerConnectedAtMs = connected
             )
         )
-        // Valid notification presents once, identical repost inside dedupe window is skipped,
-        // updated text or post-window repost presents again.
         assertTrue(
             IosNotificationBannerPolicy.shouldPresent(
                 enabled = true, item = item, selfPackage = "com.oclock.liquidglass",
@@ -121,21 +118,25 @@ class IosNotificationBannerTest {
         )
     }
 
-    @Test fun splitDisplayTitleRemovesDuplicatedAppPrefix() {
-        val (head1, meta1) = IosNotificationBannerPolicy.splitDisplayTitle(
-            sample(app = "WhatsApp", title = "WhatsApp • علي")
+    @Test fun splitDisplayPartsProducesThreeTierIos27HierarchyAndClockPivotAdaptsToRtl() {
+        val (title1, sub1, time1) = IosNotificationBannerPolicy.splitDisplayParts(
+            sample(app = "Test", title = "Test • from @BetaProfiles")
         )
-        assertEquals("علي", head1)
-        assertTrue(meta1.contains("WhatsApp"))
+        assertEquals("Test", title1)
+        assertEquals("from @BetaProfiles", sub1)
+        assertTrue(time1.isNotEmpty())
 
-        val (head2, meta2) = IosNotificationBannerPolicy.splitDisplayTitle(
+        val (title2, sub2, _) = IosNotificationBannerPolicy.splitDisplayParts(
             sample(app = "Snapchat", title = "Snapchat")
         )
-        assertEquals("Snapchat", head2)
-        assertFalse(meta2.contains("Snapchat"))
+        assertEquals("Snapchat", title2)
+        assertNull(sub2)
+
+        assertTrue("LTR clock sits on the left", IosNotificationBannerPolicy.clockOriginPivotFraction(false) < 0.25f)
+        assertTrue("RTL Arabic clock sits on the right", IosNotificationBannerPolicy.clockOriginPivotFraction(true) > 0.75f)
     }
 
-    @Test fun bannerBloomsElasticallyFromTopInNeutral1D1E20GlassAndMorphsConsecutiveAlerts() {
+    @Test fun bannerBloomsFromStatusBarClockCornerInLightIos27GlassAndSupportsDarkToggle() {
         val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
         var hiddenCalled = false
         val root = FrameLayout(activity)
@@ -146,29 +147,47 @@ class IosNotificationBannerTest {
         root.addView(banner, FrameLayout.LayoutParams(400, FrameLayout.LayoutParams.WRAP_CONTENT))
         banner.applyTopInset(28)
 
-        assertEquals(0xFF1D1E20.toInt(), banner.card.baseSurfaceColor)
+        // Default style matches iOS 27 beta luminous milky frosted crystal.
+        assertTrue(banner.card.isLightGlass)
+        assertEquals(IosNotificationBannerCard.IOS27_LIGHT_SURFACE_COLOR, banner.card.baseSurfaceColor)
         assertEquals(View.GONE, banner.visibility)
 
-        val first = sample(id = "k1", app = "WhatsApp", title = "WhatsApp • سارة", text = "أهلاً!", count = 3)
+        val first = sample(
+            id = "k1",
+            app = "Test",
+            title = "Test • from @BetaProfiles",
+            text = "Don't miss the latest iOS 27 beta news!",
+            count = 2
+        )
         banner.show(first, null)
 
         assertEquals(View.VISIBLE, banner.visibility)
         assertTrue(banner.isBannerVisible)
         assertEquals("k1", banner.currentNotificationId)
-        assertEquals("banner must pivot from the very top edge", 0f, banner.card.pivotY, 0.01f)
-        assertTrue("entrance starts scaled down like Dynamic Island", banner.card.scaleX < 0.7f && banner.card.scaleY < 0.6f)
-        assertTrue("entrance starts above resting y near top bar", banner.card.translationY < -20f)
-        assertEquals("سارة", banner.findViewWithTag<TextView>("iosBannerTitle").text.toString())
-        assertEquals("أهلاً!", banner.findViewWithTag<TextView>("iosBannerBody").text.toString())
+        assertEquals("banner pivots directly below the top status bar", 0f, banner.card.pivotY, 0.01f)
+        val lpW = banner.card.layoutParams.width.toFloat()
+        assertTrue(
+            "banner must pivot near the clock corner instead of dead center (pivotX=${banner.card.pivotX}, w=$lpW)",
+            kotlin.math.abs(banner.card.pivotX - lpW * 0.5f) > lpW * 0.25f
+        )
+        assertEquals(IosNotificationBannerView.ORIGIN_SCALE_X, banner.card.scaleX, 0.02f)
+        assertEquals(IosNotificationBannerView.ORIGIN_SCALE_Y, banner.card.scaleY, 0.02f)
+        assertTrue("miniature origin starts tucked right below the clock digits", banner.card.translationY < 0f)
+        assertEquals("Test", banner.findViewWithTag<TextView>("iosBannerTitle").text.toString())
+        val subView = banner.findViewWithTag<TextView>("iosBannerSubtitle")
+        assertEquals(View.VISIBLE, subView.visibility)
+        assertEquals("from @BetaProfiles", subView.text.toString())
+        assertEquals("Don't miss the latest iOS 27 beta news!", banner.findViewWithTag<TextView>("iosBannerBody").text.toString())
 
-        // Consecutive alert swaps in place with subtle morph-pulse instead of hiding first.
-        val second = sample(id = "k2", app = "Telegram", title = "Telegram • نور", text = "تم الإرسال")
+        // Consecutive single-line-title alert swaps smoothly in place and hides subtitle.
+        val second = sample(id = "k2", app = "Snapchat", title = "Snapchat", text = "2 إشعارات جديدة")
         banner.show(second, null)
         assertEquals("k2", banner.currentNotificationId)
-        assertEquals("نور", banner.findViewWithTag<TextView>("iosBannerTitle").text.toString())
-        assertTrue("in-place swap keeps card near top with morph scale", banner.card.scaleX > 0.8f)
+        assertEquals("Snapchat", banner.findViewWithTag<TextView>("iosBannerTitle").text.toString())
+        assertEquals(View.GONE, subView.visibility)
+        assertTrue("in-place swap keeps card near full size with elastic breath", banner.card.scaleX > 0.8f)
 
-        // Mismatched removal leaves banner showing; matching synchronous dismiss cleans up cleanly.
+        // Matching removal cleans up cleanly.
         banner.dismissIfMatches("other_id", animated = false)
         assertTrue(banner.isBannerVisible)
         banner.dismissIfMatches("k2", animated = false)
@@ -176,10 +195,13 @@ class IosNotificationBannerTest {
         assertEquals(View.GONE, banner.visibility)
         assertTrue(hiddenCalled)
 
-        // Preference toggle persists cleanly.
-        assertTrue(IosNotificationBannerPolicy.isEnabled(activity))
-        IosNotificationBannerPolicy.setEnabled(activity, false)
-        assertFalse(IosNotificationBannerPolicy.isEnabled(activity))
-        IosNotificationBannerPolicy.setEnabled(activity, true)
+        // Optional dark #1D1E20 glass preference toggles cleanly and restores light iOS 27 default.
+        assertTrue(IosNotificationBannerPolicy.isLightGlass(activity))
+        IosNotificationBannerPolicy.setLightGlass(activity, false)
+        assertFalse(IosNotificationBannerPolicy.isLightGlass(activity))
+        banner.applyGlassStyle(false)
+        assertEquals(0xFF1D1E20.toInt(), banner.card.baseSurfaceColor)
+        IosNotificationBannerPolicy.setLightGlass(activity, true)
+        assertTrue(IosNotificationBannerPolicy.isLightGlass(activity))
     }
 }
