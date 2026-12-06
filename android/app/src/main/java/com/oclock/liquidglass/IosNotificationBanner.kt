@@ -315,6 +315,61 @@ internal class IosNotificationBannerCard(
     private var cachedShader: BitmapShader? = null
     internal var perf: PerfMonitor? = null
 
+    /**
+     * When true (in-app unlocked Home with live [backdrop]), renders the exact crisp
+     * lock-screen notification Liquid Glass ([NotificationCenterView.NotificationCardRow]
+     * parameters: radius 24dp, bezel 20dp, thick 16dp, IOR 1.48, sharp white directional
+     * inner glow) directly from full-resolution GPU backdrop shaders with zero software
+     * snapshot pixelation and zero per-frame `bannerLiveCapture` CPU overhead.
+     */
+    internal var useLockScreenGlass: Boolean = false
+        set(value) {
+            if (field != value) {
+                field = value
+                invalidateOutline()
+                invalidate()
+            }
+        }
+
+    /** Matches lock-screen `cols.glassBg` applied to NotificationCenterView. */
+    internal var lockScreenGlassBg: Int = Color.argb(26, 18, 22, 30)
+        set(value) {
+            if (field != value) {
+                field = value
+                if (useLockScreenGlass) invalidate()
+            }
+        }
+
+    private val lockRadiusPx = 24f * d
+    private var lockGlassHelper: LiquidGlassCardHelper? = null
+    private var fallbackPerf: PerfMonitor? = null
+
+    private fun acquireLockGlassHelper(): LiquidGlassCardHelper? {
+        val bd = backdrop ?: return null
+        val existing = lockGlassHelper
+        if (existing != null) return existing
+        val pMon = perf ?: fallbackPerf ?: PerfMonitor(context).also { fallbackPerf = it }
+        return LiquidGlassCardHelper(
+            backdrop = bd,
+            perf = pMon,
+            radiusDp = 24f,
+            bezelDp = 20f,
+            thickDp = 16f,
+            ior = 1.48f,
+            shadowInt = 0f,
+            innerShadow = 0f,
+            useBlurredBackdrop = false,
+            crystalGlassMode = false,
+            clockInnerOp = 1f,
+            clockInnerThick = 0.3f,
+            clockInnerAngleDeg = 76f,
+            clockInnerFade = 1f,
+            clockInnerColor = Color.WHITE
+        ).also { lockGlassHelper = it }
+    }
+
+    private fun activeCornerPx(): Float = if (useLockScreenGlass) lockRadiusPx else cornerPx
+
     private fun acquireBannerShader(): RuntimeShader? {
         if (Build.VERSION.SDK_INT < 33) return null
         if (Looper.myLooper() == Looper.getMainLooper()) {
@@ -354,8 +409,12 @@ internal class IosNotificationBannerCard(
         clipToOutline = true
         outlineProvider = object : ViewOutlineProvider() {
             override fun getOutline(v: View, outline: Outline) {
-                outline.setRoundRect(0, 0, v.width, v.height, min(cornerPx, min(v.width, v.height) * 0.5f))
-                outline.alpha = if (activeBackdropBitmap() != null) 0.85f else 0.28f
+                outline.setRoundRect(0, 0, v.width, v.height, min(activeCornerPx(), min(v.width, v.height) * 0.5f))
+                outline.alpha = when {
+                    useLockScreenGlass -> 0.22f
+                    activeBackdropBitmap() != null -> 0.85f
+                    else -> 0.28f
+                }
             }
         }
     }
@@ -402,7 +461,8 @@ internal class IosNotificationBannerCard(
     }
 
     fun syncOutlineClipping(settled: Boolean, morphFraction: Float) {
-        elevation = if (settled) 12f * d else max(2f * d, 12f * d * morphFraction.coerceIn(0f, 1f))
+        val maxElev = if (useLockScreenGlass) 4f * d else 12f * d
+        elevation = if (settled) maxElev else max(1f * d, maxElev * morphFraction.coerceIn(0f, 1f))
         if (clipToOutline != settled) {
             clipToOutline = settled
             invalidateOutline()
@@ -476,6 +536,63 @@ internal class IosNotificationBannerCard(
 
         // Physical shell-space origin of local (0, 0) under active pivot/scale/translation.
         val (visLeft, visTop) = computeOriginInShell(sx, sy)
+
+        // Exact lock-screen notification Liquid Glass (full-resolution backdrop, zero pixelation,
+        // zero software snapshot capture) while preserving smooth aspect-accurate bloom scaling.
+        if (useLockScreenGlass && customSnap == null && backdrop != null) {
+            val helper = acquireLockGlassHelper()
+            val hasSource = backdrop.compositedShader != null || backdrop.wallShader != null ||
+                backdrop.compositedBitmap != null || backdrop.wallBitmap != null
+            if (helper != null && hasSource) {
+                val bgTint = if (isLightGlass) lockScreenGlassBg else Color.argb(204, 29, 30, 32)
+                val physW = wf * sx
+                val physH = hf * sy
+                if (physW > 2f && physH > 2f) {
+                    val isScaled = abs(sx - 1f) > 0.001f || abs(sy - 1f) > 0.001f
+                    if (isScaled) {
+                        val minScale = min(sx, sy)
+                        val radScale = (0.44f + 0.56f * ((minScale - 0.10f) / 0.75f).coerceIn(0f, 1f))
+                        val rPhys = min(lockRadiusPx * radScale, min(physW, physH) * 0.49f)
+                        val bezelPhys = min(20f * d, min(physW, physH) * 0.48f)
+                        val thickPhys = min(16f * d, min(physW, physH) * 0.42f)
+                        val sv = canvas.save()
+                        canvas.scale(1f / sx, 1f / sy)
+                        helper.drawRect(
+                            view = this,
+                            canvas = canvas,
+                            glassBgColor = bgTint,
+                            localLeft = 0f,
+                            localTop = 0f,
+                            localW = physW,
+                            localH = physH,
+                            radiusPx = rPhys,
+                            originX = visLeft,
+                            originY = visTop,
+                            bezelPxOverride = bezelPhys,
+                            thickPxOverride = thickPhys
+                        )
+                        canvas.restoreToCount(sv)
+                    } else {
+                        helper.drawRect(
+                            view = this,
+                            canvas = canvas,
+                            glassBgColor = bgTint,
+                            localLeft = 0f,
+                            localTop = 0f,
+                            localW = wf,
+                            localH = hf,
+                            radiusPx = min(lockRadiusPx, min(wf, hf) * 0.5f),
+                            originX = visLeft,
+                            originY = visTop
+                        )
+                    }
+                    if (timing) {
+                        pMon?.recordWork("home.bannerDraw", (SystemClock.elapsedRealtimeNanos() - t0) / 1_000_000.0)
+                    }
+                    return
+                }
+            }
+        }
 
         if (Build.VERSION.SDK_INT >= 33 && bmp != null && sh != null && canvas.isHardwareAccelerated) {
             val mat = acquireBannerShader()
@@ -885,7 +1002,30 @@ internal class IosNotificationBannerView(
     private val mainHandler = Handler(Looper.getMainLooper())
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
 
-    internal val card = IosNotificationBannerCard(context, backdrop, shell).also { it.perf = perf }
+    internal val card = IosNotificationBannerCard(context, backdrop, shell).also {
+        it.perf = perf
+        it.useLockScreenGlass = (backdrop != null)
+    }
+    internal var useLockScreenGlass: Boolean
+        get() = card.useLockScreenGlass
+        set(value) { card.useLockScreenGlass = value }
+    private var hasLockScreenTheme = false
+    private var lockScreenDarkInk = false
+
+    /** Synchronizes banner tint and ink polarity with lock-screen NotificationCenterView. */
+    fun applyLockScreenTheme(uiInk: Int, uiDim: Int, glassBg: Int) {
+        hasLockScreenTheme = true
+        lockScreenDarkInk = (Color.red(uiInk) * 299 + Color.green(uiInk) * 587 + Color.blue(uiInk) * 114) < 128000
+        card.lockScreenGlassBg = glassBg
+        if (useLockScreenGlass && showing && visibility == VISIBLE) {
+            val lightPref = IosNotificationBannerPolicy.isLightGlass(context)
+            applyGlassStyle(lightPref, useDarkInk = lightPref && lockScreenDarkInk)
+            card.invalidate()
+        }
+        // Keep unused parameter referenced cleanly for signature parity with NotificationCenterView.applyTheme.
+        @Suppress("UNUSED_EXPRESSION")
+        uiDim
+    }
     private fun backdropWidthPx(): Int =
         (shell?.width?.takeIf { it > 0 } ?: width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels).coerceAtLeast(1)
     private fun backdropHeightPx(): Int =
@@ -1120,7 +1260,9 @@ internal class IosNotificationBannerView(
 
     fun refreshGlass() {
         if (visibility == VISIBLE) {
-            if (showing && (liveSnapshotProvider != null || snapshotProvider != null)) {
+            if (useLockScreenGlass) {
+                card.invalidate()
+            } else if (showing && (liveSnapshotProvider != null || snapshotProvider != null)) {
                 notifyBackdropChanged(forceImmediate = true)
             } else {
                 card.invalidate()
@@ -1131,11 +1273,15 @@ internal class IosNotificationBannerView(
     /**
      * Request a live Liquid Glass refraction refresh as the user swipes Home pages, drags icons,
      * pulls Spotlight search, or opens/closes sheets while this banner is displayed.
-     * Coalesced to at most once per 16ms (~60fps) during active swipes; updates immediately
-     * (including adaptive ink sampling) when [forceImmediate] is true (e.g. page settled).
+     * In lock-screen glass mode ([useLockScreenGlass]), the banner samples the full-resolution
+     * GPU wallpaper backdrop directly with zero software snapshot captures.
      */
     fun notifyBackdropChanged(forceImmediate: Boolean = false) {
         if (!showing || visibility != VISIBLE) return
+        if (useLockScreenGlass) {
+            if (forceImmediate) card.invalidate()
+            return
+        }
         if (liveSnapshotProvider == null && snapshotProvider == null) return
         if (forceImmediate) {
             liveSnapPendingForce = false
@@ -1257,52 +1403,58 @@ internal class IosNotificationBannerView(
             card.layoutParams = lp
         }
 
-        // Capture a fresh crisp-light workspace snapshot (wallpaper + live widgets & colorful icons)
-        // both on initial bloom and on consecutive banners (after page flips), reusing the fast
-        // zero-allocation live double-buffered strip whenever available.
         var freshSnap: Bitmap? = null
-        val liveProv = liveSnapshotProvider
-        if (liveProv != null || snapshotProvider != null) {
-            val prevVis = visibility
-            visibility = INVISIBLE
-            val useShared = liveProv != null
-            freshSnap = try {
-                if (liveProv != null) liveProv.invoke() else snapshotProvider?.invoke()
-            } catch (_: Throwable) { null }
-            visibility = prevVis
-            if (freshSnap != null) {
-                lastLiveSnapMs = SystemClock.uptimeMillis()
-                card.setWorkspaceSnapshot(
-                    freshSnap,
-                    screenW,
-                    screenH,
-                    owned = !useShared,
-                    validBandFractionY = BANNER_CAPTURE_BAND_FRACTION
-                )
+        if (useLockScreenGlass) {
+            // Sample full-resolution lock-screen backdrop directly on GPU: zero pixelation & zero capture stall.
+            card.clearWorkspaceSnapshot()
+        } else {
+            val liveProv = liveSnapshotProvider
+            if (liveProv != null || snapshotProvider != null) {
+                val prevVis = visibility
+                visibility = INVISIBLE
+                val useShared = liveProv != null
+                freshSnap = try {
+                    if (liveProv != null) liveProv.invoke() else snapshotProvider?.invoke()
+                } catch (_: Throwable) { null }
+                visibility = prevVis
+                if (freshSnap != null) {
+                    lastLiveSnapMs = SystemClock.uptimeMillis()
+                    card.setWorkspaceSnapshot(
+                        freshSnap,
+                        screenW,
+                        screenH,
+                        owned = !useShared,
+                        validBandFractionY = BANNER_CAPTURE_BAND_FRACTION
+                    )
+                }
             }
         }
         perf?.setBannerVisibleContext(true)
         perf?.recordInteraction("banner_show", item.appName)
-        val sampleBmp = freshSnap
-            ?: if (!wasShowing) (backdrop?.compositedBitmap ?: backdrop?.wallBitmap)?.takeIf { !it.isRecycled } else null
-        val estLeft = (screenW - targetW) * 0.5f
-        val estTop = lp.topMargin.toFloat()
-        val estH = dp(64f).toFloat()
-        val lum = IosNotificationBannerPolicy.sampleBackdropLuminance(
-            sampleBmp,
-            estLeft,
-            estTop,
-            targetW.toFloat(),
-            estH,
-            screenW.toFloat(),
-            screenH.toFloat()
-        )
-        val adaptiveDarkInk = if (sampleBmp != null) {
-            IosNotificationBannerPolicy.usesDarkInkForLuminance(lightPref, lum)
-        } else if (wasShowing) {
-            card.isUsingDarkInk && lightPref
+        val adaptiveDarkInk = if (useLockScreenGlass && hasLockScreenTheme) {
+            lightPref && lockScreenDarkInk
         } else {
-            false
+            val sampleBmp = freshSnap
+                ?: if (!wasShowing) (backdrop?.compositedBitmap ?: backdrop?.wallBitmap)?.takeIf { !it.isRecycled } else null
+            val estLeft = (screenW - targetW) * 0.5f
+            val estTop = lp.topMargin.toFloat()
+            val estH = dp(64f).toFloat()
+            val lum = IosNotificationBannerPolicy.sampleBackdropLuminance(
+                sampleBmp,
+                estLeft,
+                estTop,
+                targetW.toFloat(),
+                estH,
+                screenW.toFloat(),
+                screenH.toFloat()
+            )
+            if (sampleBmp != null) {
+                IosNotificationBannerPolicy.usesDarkInkForLuminance(lightPref, lum)
+            } else if (wasShowing) {
+                card.isUsingDarkInk && lightPref
+            } else {
+                false
+            }
         }
         applyGlassStyle(lightPref, useDarkInk = adaptiveDarkInk)
 

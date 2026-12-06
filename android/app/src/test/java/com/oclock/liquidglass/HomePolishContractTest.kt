@@ -1622,6 +1622,50 @@ class HomePolishContractTest {
             assertFalse("pager must settle cleanly after tap interrupts snap", pager.isMoving)
         }
     }
+
+    @Test
+    fun v182_homeBannerUsesLockScreenGlassWithoutSoftwareSnapshotCaptures() {
+        fixture { home, _, _, traverse ->
+            traverse()
+            val backdrop = LiquidGlassShaders.BackdropState()
+            var staticCaptures = 0
+            var liveCaptures = 0
+            val banner = IosNotificationBannerView(
+                context = home.context,
+                backdrop = backdrop,
+                shell = home,
+                snapshotProvider = { staticCaptures++; home.captureBannerBlurBackdrop() },
+                liveSnapshotProvider = { liveCaptures++; home.captureBannerLiveBackdrop() }
+            )
+            assertTrue("in-app banner with BackdropState must default to crisp lock-screen glass", banner.useLockScreenGlass)
+            val lockBg = Color.argb(34, 22, 26, 36)
+            banner.applyLockScreenTheme(Color.WHITE, Color.argb(210, 255, 255, 255), lockBg)
+            assertEquals(lockBg, banner.card.lockScreenGlassBg)
+
+            val item = LockNotification(
+                id = "n-lock-glass",
+                packageName = "org.telegram.messenger",
+                appName = "Telegram",
+                title = "اختبار",
+                text = "زجاج شاشة القفل النقي",
+                timestampMs = System.currentTimeMillis()
+            )
+            banner.show(item, null)
+            assertTrue(banner.isBannerVisible)
+            banner.notifyBackdropChanged(forceImmediate = false)
+            banner.notifyBackdropChanged(forceImmediate = true)
+            banner.refreshGlass()
+            assertEquals("lock-screen glass mode must never invoke software snapshotProvider", 0, staticCaptures)
+            assertEquals("lock-screen glass mode must never invoke software liveSnapshotProvider", 0, liveCaptures)
+
+            // Switching to dark theme ink updates adaptive polarity from lock-screen theme.
+            banner.applyLockScreenTheme(Color.BLACK, Color.argb(180, 0, 0, 0), Color.argb(42, 255, 255, 255))
+            if (IosNotificationBannerPolicy.isLightGlass(home.context)) {
+                assertTrue("dark lock-screen ink should propagate to light Liquid Glass banner", banner.card.isUsingDarkInk)
+            }
+            banner.dismiss(animated = false)
+        }
+    }
     private fun field(name:String)=LauncherHomeView::class.java.getDeclaredField(name).apply { isAccessible=true }
     private fun method(name:String,vararg args:Class<*>)=LauncherHomeView::class.java.getDeclaredMethod(name,*args).apply { isAccessible=true }
     private fun fixture(test:(LauncherHomeView,LauncherController,List<LaunchableApp>,()->Unit)->Unit) = fixtureWithApps(listOf("A","B"),test)

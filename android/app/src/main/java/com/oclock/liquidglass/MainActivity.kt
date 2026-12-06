@@ -2268,6 +2268,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         npCard.applyTheme(cols.uiInk, cols.uiDim, cols.glassBg)
         if (::notificationCenter.isInitialized) notificationCenter.applyTheme(cols.uiInk, cols.uiDim, cols.glassBg)
         if (::notifShadeOverlay.isInitialized) notifShadeOverlay.applyTheme(cols.uiInk, cols.uiDim, cols.glassBg)
+        if (::iosNotifBanner.isInitialized) iosNotifBanner.applyLockScreenTheme(cols.uiInk, cols.uiDim, cols.glassBg)
         if (::passcodeOverlay.isInitialized) passcodeOverlay.applyTheme(cols.uiInk)
         if (::volumeCapsule.isInitialized) volumeCapsule.applyTheme(cols.isLight, cols.uiInk)
         dndPill.applyTheme(cols.uiInk, cols.glassBg)

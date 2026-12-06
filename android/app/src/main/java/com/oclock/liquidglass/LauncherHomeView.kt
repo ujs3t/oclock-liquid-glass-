@@ -219,7 +219,8 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             queuedDrop?.let { queuedDrop=null; previewDrag(it.first,it.second,true) }
             populateVisiblePages()
             lastDragPoint?.let { if(dragSession!=null && queuedDragEnd==null) previewDrag(it.first,it.second) }
-            refreshGlass()
+            // Refresh only genuinely moved visible glass frames on settle (never invalidate all
+            // off-screen pages, which previously caused 9 simultaneous AGSL draws / 50-66ms stalls).
             refreshLiveGlass()
             onBannerBackdropDirty?.invoke(true)
             queuedDragEnd?.let { queuedDragEnd=null; finishDrag(it) }
@@ -239,6 +240,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             return
         }
         prewarmed=true
+        HomeEditItemView.sharedDeleteBadge(d)
         prewarmTree(this)
         refreshMaterial(pager)
         refreshMaterial(dock)
@@ -274,9 +276,16 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         }
     }
     private fun refreshGlassFramesOnly(v: View) {
-        if (v is HomeGlassFrame) v.invalidateIfMoved()
+        if (v is HomeSurfaceFrame) return // Matte app icon discs never host nested HomeGlassFrame children.
+        if (v is HomeGlassFrame) {
+            v.invalidateIfMoved()
+            return
+        }
         if (v is ViewGroup) {
-            for (i in 0 until v.childCount) refreshGlassFramesOnly(v.getChildAt(i))
+            for (i in 0 until v.childCount) {
+                val c = v.getChildAt(i)
+                if (c is ViewGroup && c !is HomeSurfaceFrame) refreshGlassFramesOnly(c)
+            }
         }
     }
     /** Update PerfMonitor's active Home scene/counts without allocation (no-op overhead when idle). */
@@ -970,7 +979,13 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
     }
     fun refreshGlass() {
         if(active && !pager.isMoving && resizeSession==null) {
-            refreshMaterial(pager); refreshMaterial(dock)
+            // Only invalidate the active visible page (off-screen HomeGlassFrames self-refresh
+            // on viewport entry via backdrop shader/offset tracking).
+            if (pager.childCount > 0) {
+                val cur = pager.currentPage.coerceIn(0, pager.childCount - 1)
+                refreshMaterial(pager.getChildAt(cur))
+            }
+            refreshMaterial(dock)
             if(tools.visibility==VISIBLE) for(i in 0 until tools.childCount) tools.getChildAt(i).invalidate()
         }
     }
@@ -1086,8 +1101,10 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
     private var jiggleRotatedPageMask = 0
     private var jiggleLastElapsedSec = -1f
     private var jiggleScrollTick = 0
+    private var jiggleStopAnim: ValueAnimator? = null
 
     internal fun applyJiggleFrame(elapsedSec: Float) {
+        jiggleStopAnim?.let { it.cancel(); jiggleStopAnim = null }
         val timing = perf.isSamplingActive
         val t0 = if (timing) android.os.SystemClock.elapsedRealtimeNanos() else 0L
         ensureJiggleParams()
@@ -1095,30 +1112,38 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         val smoothEnv = env * env * (3f - 2f * env)
         val count = pager.childCount
         val pw = pager.width
+        val scrollX = pager.scrollX
         val isPaging = pager.isMoving && pw > 0 && count > 0
         val minPage: Int
         val maxPage: Int
         if (isPaging) {
-            minPage = kotlin.math.floor(pager.scrollX.toFloat() / pw).toInt().coerceIn(0, count - 1)
-            maxPage = kotlin.math.ceil(pager.scrollX.toFloat() / pw).toInt().coerceIn(0, count - 1)
+            minPage = kotlin.math.floor(scrollX.toFloat() / pw).toInt().coerceIn(0, count - 1)
+            maxPage = kotlin.math.ceil(scrollX.toFloat() / pw).toInt().coerceIn(0, count - 1)
         } else {
             val curPage = pager.currentPage.coerceIn(0, (count - 1).coerceAtLeast(0))
             minPage = curPage
             maxPage = curPage
         }
-        // On dense multi-page swipes (>24 visible items across two pages), alternate page rotation
-        // updates between even/odd 60Hz frames so single-core GPUs rasterize half as many rotated
-        // shadow glyphs per frame while page scrolling remains locked at full 60Hz (zero visual delta).
+        // During multi-page swipes, cull horizontally off-screen icons and stagger remaining visible
+        // rotation updates (stride 2 for 15..24 items, stride 3 for >24) so single-core Mali GPUs
+        // stay comfortably inside the 16.67ms 60Hz budget with zero visible change to the 3.7Hz wobble.
         val dt = if (jiggleLastElapsedSec >= 0f) elapsedSec - jiggleLastElapsedSec else 1f
         jiggleLastElapsedSec = elapsedSec
         var visibleCount = 0
-        if (isPaging && minPage != maxPage && dt in 0.001f..0.024f) {
+        if (isPaging && dt in 0.001f..0.024f) {
             for (p in minPage..maxPage) {
                 visibleCount += (pager.getChildAt(p) as? ViewGroup)?.childCount ?: 0
             }
         }
         val alternateDensePages = visibleCount > 24
-        val activeHalf = if (alternateDensePages) (++jiggleScrollTick and 1) else -1
+        val jiggleStride = when {
+            !isPaging || dt !in 0.001f..0.024f -> 1
+            alternateDensePages -> 3
+            visibleCount > 14 -> 2
+            else -> 1
+        }
+        val activeSlot = if (jiggleStride > 1) (++jiggleScrollTick % jiggleStride) else 0
+        val minRotDelta = if (isPaging) 0.14f else 0.04f
         val activeResizeId = resizeSession?.id
         fun updateChild(v: View) {
             val id = v.tag as? String ?: return
@@ -1136,18 +1161,28 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                 if (kotlin.math.abs(v.pivotY - py) > 0.25f) v.pivotY = py
             }
             val target = entry.dir * entry.amp * smoothEnv * kotlin.math.sin(elapsedSec * entry.freqRad + entry.phase)
-            if (kotlin.math.abs(v.rotation - target) >= 0.04f) {
+            if (kotlin.math.abs(v.rotation - target) >= minRotDelta) {
                 v.rotation = target
             }
         }
+        val marginPx = 16f
         for (p in 0 until count) {
             val pageView = pager.getChildAt(p) as? ViewGroup ?: continue
             val bit = if (p < 31) (1 shl p) else 0
             if (p in minPage..maxPage) {
                 if (pageView.alpha <= 0.02f) continue
-                if (alternateDensePages && ((p - minPage) and 1) != activeHalf) continue
                 jiggleRotatedPageMask = jiggleRotatedPageMask or bit
-                for (i in 0 until pageView.childCount) updateChild(pageView.getChildAt(i))
+                val pageScreenX = if (isPaging) (pageView.left - scrollX + pageView.translationX) else 0f
+                val cc = pageView.childCount
+                for (i in 0 until cc) {
+                    if (jiggleStride > 1 && ((i + p) % jiggleStride) != activeSlot) continue
+                    val child = pageView.getChildAt(i)
+                    if (isPaging) {
+                        val cl = pageScreenX + child.left + child.translationX
+                        if (cl + child.width < -marginPx || cl > pw + marginPx) continue
+                    }
+                    updateChild(child)
+                }
             } else if (bit == 0 || (jiggleRotatedPageMask and bit) != 0) {
                 for (i in 0 until pageView.childCount) {
                     val c = pageView.getChildAt(i)
@@ -1156,7 +1191,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                 jiggleRotatedPageMask = jiggleRotatedPageMask and bit.inv()
             }
         }
-        if (!alternateDensePages || activeHalf == 0) {
+        if (jiggleStride == 1 || activeSlot == 0) {
             for (i in 0 until dock.childCount) updateChild(dock.getChildAt(i))
         }
         if (timing) {
@@ -1170,13 +1205,59 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             jiggleStartNs = 0L
             Choreographer.getInstance().removeFrameCallback(jiggleCallback)
         }
-        workspaceItems().forEach { v ->
-            if (v.rotation != 0f) {
-                if (animateReset && v.isAttachedToWindow && active) {
-                    v.animate().rotation(0f).setDuration(110L).start()
-                } else {
-                    v.rotation = 0f
+        jiggleStopAnim?.let { it.cancel(); jiggleStopAnim = null }
+        val curPage = pager.currentPage.coerceIn(0, (pager.childCount - 1).coerceAtLeast(0))
+        val doAnim = animateReset && isAttachedToWindow && active
+        var animViews: ArrayList<View>? = null
+        var animStarts: FloatArray? = null
+        var animCount = 0
+        fun recordOrReset(v: View, allowAnimate: Boolean) {
+            val r = v.rotation
+            if (r == 0f) return
+            if (!allowAnimate || kotlin.math.abs(r) < 0.08f) {
+                v.rotation = 0f
+                return
+            }
+            val list = animViews ?: ArrayList<View>(28).also { animViews = it }
+            list.add(v)
+            val arr = animStarts ?: FloatArray(32).also { animStarts = it }
+            val nextArr = if (animCount < arr.size) arr else arr.copyOf(arr.size * 2).also { animStarts = it }
+            nextArr[animCount++] = r
+        }
+        for (p in 0 until pager.childCount) {
+            val bit = if (p < 31) (1 shl p) else 0
+            if (p != curPage && bit != 0 && (jiggleRotatedPageMask and bit) == 0) continue
+            val pageView = pager.getChildAt(p) as? ViewGroup ?: continue
+            val allowAnim = doAnim && p == curPage
+            for (i in 0 until pageView.childCount) {
+                recordOrReset(pageView.getChildAt(i), allowAnim)
+            }
+        }
+        for (i in 0 until dock.childCount) {
+            recordOrReset(dock.getChildAt(i), doAnim)
+        }
+        jiggleRotatedPageMask = 0
+        val targets = animViews
+        val starts = animStarts
+        if (targets != null && starts != null && animCount > 0) {
+            // Single shared ValueAnimator replaces 30-60 concurrent ViewPropertyAnimator instances.
+            val n = animCount
+            jiggleStopAnim = ValueAnimator.ofFloat(1f, 0f).apply {
+                duration = 110L
+                addUpdateListener { a ->
+                    val f = a.animatedValue as Float
+                    for (i in 0 until n) targets[i].rotation = starts[i] * f
                 }
+                addListener(object : AnimatorListenerAdapter() {
+                    override fun onAnimationEnd(animation: Animator) {
+                        for (i in 0 until n) targets[i].rotation = 0f
+                        if (jiggleStopAnim === animation) jiggleStopAnim = null
+                    }
+                    override fun onAnimationCancel(animation: Animator) {
+                        if (jiggleStopAnim === animation) jiggleStopAnim = null
+                    }
+                })
+                start()
             }
         }
     }

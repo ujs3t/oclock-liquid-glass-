@@ -426,7 +426,8 @@ internal fun computeRelativeOriginInto(
 internal class SettingsGlassOriginTracker(
     private val view: View,
     private val backdrop: LiquidGlassShaders.BackdropState,
-    private val shell: View
+    private val shell: View,
+    private val moveThresholdPx: Float = 0.25f
 ) {
     private val tmpXY = FloatArray(2)
     private val loc = IntArray(2)
@@ -476,10 +477,15 @@ internal class SettingsGlassOriginTracker(
         computeRelativeOriginInto(view, shell, tmpXY, loc, shellLoc)
         val ox = tmpXY[0]
         val oy = tmpXY[1]
+        val sw = shell.width.toFloat()
+        val sh = shell.height.toFloat()
+        if (sw > 0f && sh > 0f && (oy + h < -24f || oy > sh + 24f || ox + w < -24f || ox > sw + 24f)) {
+            return false
+        }
         val shaderRef: Any? = backdrop.blurredShader ?: backdrop.compositedShader ?: backdrop.wallShader
         val moved = lastOx.isNaN() ||
-            abs(ox - lastOx) > 0.25f ||
-            abs(oy - lastOy) > 0.25f ||
+            abs(ox - lastOx) > moveThresholdPx ||
+            abs(oy - lastOy) > moveThresholdPx ||
             w != lastW || h != lastH ||
             shaderRef !== lastShaderRef ||
             backdrop.wallLeft != lastWallLeft ||
@@ -564,7 +570,7 @@ internal class SettingsGlassSheetCard(
     }
     private val rect = RectF()
     private val drawOrigin = FloatArray(2)
-    internal val originTracker = SettingsGlassOriginTracker(this, backdrop, shell)
+    internal val originTracker = SettingsGlassOriginTracker(this, backdrop, shell, moveThresholdPx = 1.0f)
 
     init {
         orientation = VERTICAL
@@ -627,7 +633,7 @@ internal class SettingsGlassSectionCard(
     }
     private val rect = RectF()
     private val drawOrigin = FloatArray(2)
-    internal val originTracker = SettingsGlassOriginTracker(this, backdrop, shell)
+    internal val originTracker = SettingsGlassOriginTracker(this, backdrop, shell, moveThresholdPx = 1.0f)
 
     init {
         orientation = VERTICAL
@@ -700,7 +706,9 @@ internal class SettingsGlassPill(
     private val fallbackPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val rect = RectF()
     private val drawOrigin = FloatArray(2)
-    internal val originTracker = SettingsGlassOriginTracker(this, backdrop, shell)
+    internal val originTracker = SettingsGlassOriginTracker(
+        this, backdrop, shell, moveThresholdPx = if (isCrystal) 0.25f else 1.0f
+    )
     val tv: TextView
 
     init {

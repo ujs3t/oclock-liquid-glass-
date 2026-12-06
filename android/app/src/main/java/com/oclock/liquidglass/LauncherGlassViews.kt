@@ -37,13 +37,35 @@ internal open class HomeGlassFrame(context: Context, private val backdrop: Liqui
     // The wallpaper sample is baked into this view's display list, so the lens
     // must know the exact window rectangle and accumulated scale it is part of.
     protected var gx=0f; protected var gy=0f; protected var gsx=1f; protected var gsy=1f
+    private var lastShaderRef: Any? = null
+    private var lastWallLeft = Float.NaN
+    private var lastWallTop = Float.NaN
+    private var lastWallScaleX = Float.NaN
     private var pendingGlassRedraw=false
     private var observer: android.view.ViewTreeObserver?=null
+    private fun isOnOffscreenPagerPage(): Boolean {
+        var cur: View? = this
+        while (cur != null && cur !== shell) {
+            val p = cur.parent as? View ?: break
+            if (p is HomeWorkspacePager) {
+                val pw = p.width
+                if (pw > 0) {
+                    val sx = p.scrollX
+                    if (cur.right + cur.translationX < sx - 16f || cur.left + cur.translationX > sx + pw + 16f) {
+                        return true
+                    }
+                }
+                return false
+            }
+            cur = p
+        }
+        return false
+    }
     private val transformWatch=android.view.ViewTreeObserver.OnPreDrawListener {
         // Dragging a folder, paging, the folder spring and the widget resize all
         // move an ancestor without re-recording this child. Skip hidden / off-screen
-        // cards, already-queued redraws, and pure rotation wobble during edit jiggle.
-        if(tracksWindowTransform && isShown && width>0 && height>0 && !pendingGlassRedraw) {
+        // pager pages, already-queued redraws, and pure rotation wobble during edit jiggle.
+        if(tracksWindowTransform && isShown && width>0 && height>0 && !pendingGlassRedraw && !isOnOffscreenPagerPage()) {
             perf.notePreDrawCheck()
             if(transformChanged() && isWithinShellViewport()) {
                 pendingGlassRedraw=true
@@ -100,7 +122,14 @@ internal open class HomeGlassFrame(context: Context, private val backdrop: Liqui
     private fun transformChanged(): Boolean {
         val px=gx; val py=gy; val psx=gsx; val psy=gsy
         readTransform()
-        return abs(gx-px)>0.4f || abs(gy-py)>0.4f || abs(gsx-psx)>0.004f || abs(gsy-psy)>0.004f
+        val curShader: Any? = backdrop.compositedShader ?: backdrop.wallShader
+        val backdropChanged = !lastWallLeft.isNaN() && (
+            curShader !== lastShaderRef ||
+                backdrop.wallLeft != lastWallLeft ||
+                backdrop.wallTop != lastWallTop ||
+                backdrop.wallScaleX != lastWallScaleX
+            )
+        return backdropChanged || abs(gx-px)>0.4f || abs(gy-py)>0.4f || abs(gsx-psx)>0.004f || abs(gsy-psy)>0.004f
     }
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
@@ -139,6 +168,10 @@ internal open class HomeGlassFrame(context: Context, private val backdrop: Liqui
         val x=gx; val y=gy
         val sx=if(gsx>.02f) gsx else 1f; val sy=if(gsy>.02f) gsy else 1f
         val source=backdrop.compositedShader ?: backdrop.wallShader
+        lastShaderRef = source
+        lastWallLeft = backdrop.wallLeft
+        lastWallTop = backdrop.wallTop
+        lastWallScaleX = backdrop.wallScaleX
         if(Build.VERSION.SDK_INT>=33 && source!=null && canvas.isHardwareAccelerated) {
             val material=activeShader() ?: return
             material.setInputShader("wall",source)
