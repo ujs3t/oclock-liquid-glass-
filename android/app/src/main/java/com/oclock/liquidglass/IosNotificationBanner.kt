@@ -907,8 +907,9 @@ internal object IosNotificationBannerOverlay {
     }
 
     fun dismissIfShowing(id: String) {
-        val run = {
+        val run: () -> Unit = {
             attachedView?.dismissIfMatches(id, animated = true)
+            Unit
         }
         if (Looper.myLooper() == Looper.getMainLooper()) run() else mainHandler.post(run)
     }
