@@ -640,6 +640,10 @@ internal class MenuDragPanel(context: Context) : FrameLayout(context) {
     var anchorCenterY: Float = 0f; private set
     private var travelPanelW = 0
     private var travelPanelH = 0
+    private var anchorTileW = 0f
+    private var anchorTileH = 0f
+    /** Live morph progress callback (progress, isClosing) used to swell & settle the tapped icon/folder tile in lockstep. */
+    var onMorphProgress: ((progress: Float, closing: Boolean) -> Unit)? = null
 
     // API 33+ AGSL shaders (safely lazy-initialized with null fallback).
     private val glassShader: RuntimeShader? by lazy {
@@ -649,9 +653,9 @@ internal class MenuDragPanel(context: Context) : FrameLayout(context) {
         if (Build.VERSION.SDK_INT >= 33) runCatching { RuntimeShader(MENU_CONTENT_AGSL) }.getOrNull() else null
     }
 
-    // Real spring driving metaball -> teardrop -> barrel-lens -> settled menu (and reverse close).
-    private val openSpring = UnlockSpring(stiffness = 248f, damping = 20.4f, initialValue = 1f)
-    private val closeSpring = UnlockSpring(stiffness = 345f, damping = 27.5f, initialValue = 1f)
+    // Real spring driving fused icon-swell -> metaball -> teardrop -> settled menu (and reverse close).
+    private val openSpring = UnlockSpring(stiffness = 212f, damping = 20.6f, initialValue = 1f)
+    private val closeSpring = UnlockSpring(stiffness = 310f, damping = 26.2f, initialValue = 1f)
     private var activeSpring: UnlockSpring = openSpring
     private var closing = false
     private var closeDone: (() -> Unit)? = null
@@ -738,6 +742,22 @@ internal class MenuDragPanel(context: Context) : FrameLayout(context) {
         hasAnchorTravel = true
     }
 
+    /** Matches the initial merged droplet silhouette to the actual tapped app icon / folder tile bounds. */
+    fun setAnchorTileSize(tileW: Float, tileH: Float) {
+        anchorTileW = tileW.coerceAtLeast(0f)
+        anchorTileH = tileH.coerceAtLeast(0f)
+    }
+
+    private fun effectiveAnchorSize(wf: Float, hf: Float): Pair<Float, Float> {
+        val rawW = if (anchorTileW > 1f) anchorTileW else 60f * d
+        val rawH = if (anchorTileH > 1f) anchorTileH else 58f * d
+        val loW = min(48f * d, wf)
+        val hiW = max(loW, min(wf * 0.58f, 118f * d))
+        val loH = min(44f * d, hf)
+        val hiH = max(loH, min(hf * 0.44f, 88f * d))
+        return rawW.coerceIn(loW, hiW) to rawH.coerceIn(loH, hiH)
+    }
+
     fun updateRestPosition(restX: Float, restY: Float) {
         restTranslationX = restX
         restTranslationY = restY
@@ -748,15 +768,15 @@ internal class MenuDragPanel(context: Context) : FrameLayout(context) {
         syncContentRenderEffect()
     }
 
-    /** Launch the elastic iOS 26.2 metaball -> teardrop -> barrel-lens spring straight out of the icon/folder. */
+    /** Launch the elastic fused icon-expansion -> metaball -> teardrop spring straight out of the icon/folder. */
     fun animateLiquidOpen() {
         closing = false
         closeDone = null
         travelActive = hasAnchorTravel
         activeSpring = openSpring
-        activeSpring.adopt(0.02f, 2.35f)
+        activeSpring.adopt(0f, 1.32f)
         activeSpring.retarget(1f)
-        applyMorphProgress(0.02f)
+        applyMorphProgress(0f)
         startMorphSpring()
     }
 
@@ -772,8 +792,9 @@ internal class MenuDragPanel(context: Context) : FrameLayout(context) {
         travelActive = hasAnchorTravel
         activeSpring = closeSpring
         val current = morphProgress.coerceIn(0.05f, 1.06f)
-        activeSpring.adopt(current, -2.1f)
+        activeSpring.adopt(current, -1.85f)
         activeSpring.retarget(0f)
+        applyMorphProgress(current)
         startMorphSpring()
     }
 
@@ -808,23 +829,25 @@ internal class MenuDragPanel(context: Context) : FrameLayout(context) {
         if (travelActive && hasAnchorTravel && !dragging) {
             val pw = (if (width > 0) width else travelPanelW).coerceAtLeast(1).toFloat()
             val ph = (if (height > 0) height else travelPanelH).coerceAtLeast(1).toFloat()
+            val (_, minH) = effectiveAnchorSize(pw, ph)
             val budX = pw * (0.5f + anchorU * 0.40f)
-            val minH = min(36f * d, ph * 0.20f)
             val budY = if (anchorSide > 0f) ph - minH * 0.5f else minH * 0.5f
             val startX = anchorCenterX - budX
             val startY = anchorCenterY - budY
             val p = morphProgress.coerceIn(0f, 1f)
             val over = max(0f, morphProgress - 1f)
-            val travel = if (settled) 1f else (1f - (1f - p).pow(2.25f) + over * 0.06f)
+            // Keep the droplet fused over the expanding icon/folder tile first, then pull smoothly out.
+            val travel = if (settled) 1f else (smoothstep(0.10f, 0.90f, p) + over * 0.05f)
             super.setTranslationX(startX + (restTranslationX - startX) * travel)
             super.setTranslationY(startY + (restTranslationY - startY) * travel)
             if (settled) travelActive = false
         }
-        elevation = if (settled) 24f * d else max(4f * d, 24f * d * smoothstep(0.45f, 1f, morphProgress))
+        elevation = if (settled) 24f * d else max(2f * d, 24f * d * smoothstep(0.42f, 1f, morphProgress))
         if (settled != clipToOutline) {
             clipToOutline = settled
             invalidateOutline()
         }
+        onMorphProgress?.invoke(morphProgress, closing)
         syncContentRenderEffect()
         invalidate()
     }
@@ -837,12 +860,14 @@ internal class MenuDragPanel(context: Context) : FrameLayout(context) {
         if (Build.VERSION.SDK_INT >= 33 && !settled && wf > 1f && hf > 1f && isHardwareAccelerated) {
             val cs = contentShader
             if (cs != null) {
+                val (aw, ah) = effectiveAnchorSize(wf, hf)
                 cs.setFloatUniform("uSize", wf, hf)
                 cs.setFloatUniform("uRadius", min(cornerRadiusPx, min(wf, hf) * 0.5f))
                 cs.setFloatUniform("uDensity", d)
                 cs.setFloatUniform("uProgress", morphProgress)
                 cs.setFloatUniform("uAnchorSide", anchorSide)
                 cs.setFloatUniform("uAnchorU", anchorU)
+                cs.setFloatUniform("uAnchorSize", aw, ah)
                 target.setRenderEffect(RenderEffect.createRuntimeShaderEffect(cs, "uContent"))
                 target.alpha = 1f
                 target.scaleX = 1f
@@ -903,6 +928,7 @@ internal class MenuDragPanel(context: Context) : FrameLayout(context) {
         if (Build.VERSION.SDK_INT >= 33 && bmp != null && sh != null && canvas.isHardwareAccelerated) {
             val mat = glassShader
             if (mat != null) {
+                val (aw, ah) = effectiveAnchorSize(wf, hf)
                 sh.setLocalMatrix(snapMatrix)
                 mat.setInputShader("uSnap", sh)
                 mat.setFloatUniform("uOrigin", visLeft, visTop)
@@ -913,6 +939,7 @@ internal class MenuDragPanel(context: Context) : FrameLayout(context) {
                 mat.setFloatUniform("uProgress", morphProgress)
                 mat.setFloatUniform("uAnchorSide", anchorSide)
                 mat.setFloatUniform("uAnchorU", anchorU)
+                mat.setFloatUniform("uAnchorSize", aw, ah)
                 mat.setFloatUniform("uLightMode", if (isLightGlass) 1f else 0f)
                 val ang = Math.toRadians(ShortcutInnerLight.ANGLE.toDouble())
                 mat.setFloatUniform("uLightDir", cos(ang).toFloat(), sin(ang).toFloat())
@@ -926,9 +953,11 @@ internal class MenuDragPanel(context: Context) : FrameLayout(context) {
         }
 
         // API 26-32 / software canvas fallback: organic cubic-Bezier teardrop morph + frosted shader.
+        val morphFade = smoothstep(0f, 0.18f, morphProgress.coerceIn(0f, 1f))
+        if (morphFade <= 0.004f) return
         buildTeardropPath(dropPath, wf, hf, r, morphProgress)
         if (morphProgress < 0.94f) {
-            shadowPaint.color = Color.argb((34f * morphProgress.coerceIn(0f, 1f)).roundToInt(), 0, 0, 0)
+            shadowPaint.color = Color.argb((34f * morphProgress.coerceIn(0f, 1f) * morphFade).roundToInt(), 0, 0, 0)
             canvas.save()
             canvas.translate(0f, 4f * d)
             canvas.drawPath(dropPath, shadowPaint)
@@ -944,12 +973,13 @@ internal class MenuDragPanel(context: Context) : FrameLayout(context) {
             localMatrix.postTranslate(-visLeft / sx, -visTop / sy)
             sh.setLocalMatrix(localMatrix)
             glassPaint.shader = sh
-            glassPaint.alpha = 248
+            glassPaint.alpha = (248f * morphFade).roundToInt()
             glassPaint.colorFilter = if (isLightGlass) null else DARK_DESAT_FILTER
             canvas.drawRect(0f, 0f, wf, hf, glassPaint)
             glassPaint.shader = null
             glassPaint.colorFilter = null
         }
+        tintPaint.alpha = (255f * morphFade).roundToInt()
         tintPaint.shader = LinearGradient(
             0f, 0f, 0f, hf,
             if (isLightGlass) intArrayOf(0x9cfdfdff.toInt(), 0x8af6f7fb.toInt(), 0x94eef0f6.toInt())
@@ -962,6 +992,7 @@ internal class MenuDragPanel(context: Context) : FrameLayout(context) {
         canvas.restoreToCount(save)
 
         // Thin sharp directional white specular inner rim.
+        rimPaint.alpha = (255f * morphFade).roundToInt()
         rimPaint.strokeWidth = 1.15f * d
         rimPaint.shader = LinearGradient(
             wf * 0.32f, 0f, wf * 0.68f, hf,
@@ -1000,13 +1031,14 @@ internal class MenuDragPanel(context: Context) : FrameLayout(context) {
             out.addRoundRect(panelRect, baseR, baseR, Path.Direction.CW)
             return
         }
-        val easeH = 1f - (1f - p).pow(2.35f)
-        val easeW = 1f - (1f - p).pow(1.85f)
-        val curH = lerp(min(38f * d, hf * 0.22f), hf, easeH) * (1f + over * 0.30f)
-        val curW = lerp(min(46f * d, wf * 0.24f), wf, easeW) * (1f - over * 0.12f)
-        val anchorX = wf * (0.5f + anchorU * 0.42f)
-        val cx = lerp(anchorX, wf * 0.5f, smoothstep(0f, 0.72f, p))
-        val dropPhase = sin((p / 0.88f).coerceIn(0f, 1f) * PI).toFloat() * (1f - smoothstep(0.62f, 0.96f, p))
+        val (minW, minH) = effectiveAnchorSize(wf, hf)
+        val easeH = lerp(smoothstep(0.06f, 0.96f, p), 1f - (1f - p).pow(1.85f), 0.35f)
+        val easeW = lerp(smoothstep(0.14f, 0.98f, p), 1f - (1f - p).pow(1.55f), 0.25f)
+        val curH = lerp(minH, hf, easeH) * (1f + over * 0.24f)
+        val curW = lerp(minW, wf, easeW) * (1f - over * 0.10f)
+        val anchorX = wf * (0.5f + anchorU * 0.40f)
+        val cx = lerp(anchorX, wf * 0.5f, smoothstep(0.08f, 0.78f, p))
+        val dropPhase = sin((p / 0.90f).coerceIn(0f, 1f) * PI).toFloat() * (1f - smoothstep(0.60f, 0.96f, p))
         val baseHalfW = curW * 0.5f * lerp(1f, 0.48f, dropPhase * 0.88f)
         val tipHalfW = curW * 0.5f * lerp(1f, 1.04f, dropPhase * 0.65f)
         if (dropPhase < 0.06f) {
@@ -1118,6 +1150,33 @@ internal class MenuDragPanel(context: Context) : FrameLayout(context) {
             return t * t * (3f - 2f * t)
         }
 
+        /**
+         * Synchronized anchor tile scale coupled to [MenuDragPanel.morphProgress]:
+         * - On open: expands cleanly out (1.0 -> 1.24x for icons/folders, 1.09x for widgets) as the
+         *   menu blooms straight from inside the tile, cushions gently through 0.975x on separation,
+         *   then settles back to 1.0x while the open menu stays displayed.
+         * - On close: swells slightly (1.0 -> 1.13x) as the returning menu droplet merges back inside,
+         *   then settles cleanly to 1.0x.
+         */
+        fun computeAnchorScale(progress: Float, closing: Boolean, isWidget: Boolean): Float {
+            val p = progress.coerceIn(0f, 1f)
+            if (p <= 0.002f || (!closing && p >= 0.992f)) return 1f
+            val peakBoost = if (isWidget) 0.085f else 0.24f
+            return if (!closing) {
+                val rise = smoothstep(0f, 0.30f, p)
+                val fall = 1f - smoothstep(0.30f, 0.78f, p)
+                val swell = rise * fall * peakBoost
+                val dipPhase = smoothstep(0.64f, 0.82f, p) * (1f - smoothstep(0.82f, 0.992f, p))
+                val dip = dipPhase * (if (isWidget) 0.010f else 0.026f)
+                1f + swell - dip
+            } else {
+                val catchGain = peakBoost * 0.55f
+                val rise = 1f - smoothstep(0.18f, 0.46f, p)
+                val settle = smoothstep(0f, 0.18f, p)
+                1f + rise * settle * catchGain
+            }
+        }
+
         private const val SHARED_DROPLET_SDF = """
             float sdRoundBox(float2 p, float2 b, float r) {
                 float2 q = abs(p) - b + r;
@@ -1128,14 +1187,20 @@ internal class MenuDragPanel(context: Context) : FrameLayout(context) {
                 float p = clamp(progress, 0.0, 1.0);
                 float invP = max(0.0001, 1.0 - p);
                 float over = max(0.0, progress - 1.0);
-                float easeH = (p >= 0.9995) ? 1.0 : (1.0 - pow(invP, 2.35));
-                float easeW = (p >= 0.9995) ? 1.0 : (1.0 - pow(invP, 1.85));
-                float minH = min(36.0 * dens, sz.y * 0.20);
-                float minW = min(44.0 * dens, sz.x * 0.22);
-                float curH = mix(minH, sz.y, easeH) * (1.0 + over * 0.30);
-                float curW = mix(minW, sz.x, easeW) * (1.0 - over * 0.12);
+                float powH = (p >= 0.9995) ? 1.0 : (1.0 - pow(invP, 1.85));
+                float powW = (p >= 0.9995) ? 1.0 : (1.0 - pow(invP, 1.55));
+                float easeH = mix(smoothstep(0.06, 0.96, p), powH, 0.35);
+                float easeW = mix(smoothstep(0.14, 0.98, p), powW, 0.25);
+                float loW = min(48.0 * dens, sz.x);
+                float hiW = max(loW, min(sz.x * 0.58, 118.0 * dens));
+                float loH = min(44.0 * dens, sz.y);
+                float hiH = max(loH, min(sz.y * 0.44, 88.0 * dens));
+                float minW = clamp(uAnchorSize.x, loW, hiW);
+                float minH = clamp(uAnchorSize.y, loH, hiH);
+                float curH = mix(minH, sz.y, easeH) * (1.0 + over * 0.24);
+                float curW = mix(minW, sz.x, easeW) * (1.0 - over * 0.10);
                 float anchorX = sz.x * (0.5 + anchorU * 0.40);
-                float cx = mix(anchorX, sz.x * 0.5, smoothstep(0.0, 0.72, p));
+                float cx = mix(anchorX, sz.x * 0.5, smoothstep(0.08, 0.78, p));
                 return float4(cx, curW, curH, anchorX);
             }
 
@@ -1148,25 +1213,25 @@ internal class MenuDragPanel(context: Context) : FrameLayout(context) {
                 float curH = m.z;
                 float anchorX = m.w;
                 float sY = (anchorSide > 0.0) ? (sz.y - fc.y) : fc.y;
-                // Pear / teardrop silhouette peaks mid-bloom (iOS 26.2 Beta 3 frame 3) and vanishes by p=0.92.
-                float dropPhase = sin(clamp(p / 0.88, 0.0, 1.0) * 3.14159265) * (1.0 - smoothstep(0.60, 0.94, p));
+                // Pear / teardrop silhouette peaks mid-bloom while separating from the expanded icon/folder tile.
+                float dropPhase = sin(clamp(p / 0.90, 0.0, 1.0) * 3.14159265) * (1.0 - smoothstep(0.60, 0.94, p));
                 float t = clamp(sY / max(1.0, curH), 0.0, 1.0);
-                float pear = mix(0.46, 1.06, smoothstep(0.0, 0.68, t));
-                float halfW = max(7.0 * dens, curW * 0.5 * mix(1.0, pear, dropPhase * 0.90));
+                float pear = mix(0.50, 1.06, smoothstep(0.0, 0.68, t));
+                float halfW = max(7.0 * dens, curW * 0.5 * mix(1.0, pear, dropPhase * 0.86));
                 float halfH = max(7.0 * dens, curH * 0.5);
                 float rMax = min(halfW, halfH);
                 float rTarget = min(baseR, rMax);
-                float roundPow = (p >= 0.9995) ? 0.0 : pow(invP, 1.50);
-                float roundness = clamp(roundPow * 0.95 + dropPhase * 0.52, 0.0, 1.0);
+                float roundPow = (p >= 0.9995) ? 0.0 : pow(invP, 1.45);
+                float roundness = clamp(roundPow * 0.65 + dropPhase * 0.48, 0.0, 1.0);
                 float r = mix(rTarget, rMax, roundness);
                 float dDrop = sdRoundBox(float2(fc.x - cx, sY - halfH), float2(halfW, halfH), r);
-                // Early metaball smooth-minimum bud rising directly out of the anchor icon edge (frame 4).
-                float bud = 1.0 - smoothstep(0.08, 0.40, p);
+                // Extended metaball smooth-minimum neck keeping the menu visually fused to the expanded tile.
+                float bud = 1.0 - smoothstep(0.06, 0.56, p);
                 if (bud > 0.001) {
-                    float pillW = mix(min(sz.x * 0.34, 62.0 * dens), curW * 0.24, smoothstep(0.0, 0.40, p));
-                    float pillH = 11.0 * dens;
+                    float pillW = mix(min(sz.x * 0.42, max(uAnchorSize.x * 0.52, 32.0 * dens)), curW * 0.22, smoothstep(0.0, 0.56, p));
+                    float pillH = mix(15.0 * dens, 9.0 * dens, smoothstep(0.0, 0.56, p));
                     float dAnchor = sdRoundBox(float2(fc.x - anchorX, sY - pillH * 0.72), float2(pillW, pillH), pillH);
-                    float k = 18.0 * dens * bud;
+                    float k = 24.0 * dens * bud;
                     float h = clamp(0.5 + 0.5 * (dAnchor - dDrop) / max(0.001, k), 0.0, 1.0);
                     dDrop = mix(dAnchor, dDrop, h) - k * h * (1.0 - h);
                 }
@@ -1185,6 +1250,7 @@ internal class MenuDragPanel(context: Context) : FrameLayout(context) {
             uniform float uProgress;
             uniform float uAnchorSide;
             uniform float uAnchorU;
+            uniform float2 uAnchorSize;
             uniform float uLightMode;
             uniform float2 uLightDir;
         """ + SHARED_DROPLET_SDF + """
@@ -1321,7 +1387,7 @@ internal class MenuDragPanel(context: Context) : FrameLayout(context) {
                     col = mix(col, float3(1.0), rimA);
                 }
 
-                float fadeIn = smoothstep(0.0, 0.14, p);
+                float fadeIn = smoothstep(0.0, 0.18, p);
                 float outA = maskA * fadeIn;
                 return half4(half3(col * outA), half(outA));
             }
@@ -1339,6 +1405,7 @@ internal class MenuDragPanel(context: Context) : FrameLayout(context) {
             uniform float uProgress;
             uniform float uAnchorSide;
             uniform float uAnchorU;
+            uniform float2 uAnchorSize;
         """ + SHARED_DROPLET_SDF + """
             half4 main(float2 fragCoord) {
                 float dens = max(1.0, uDensity);
@@ -1346,7 +1413,7 @@ internal class MenuDragPanel(context: Context) : FrameLayout(context) {
                 if (dd > 1.0) return half4(0.0);
                 float maskA = smoothstep(0.75, -0.75, dd);
                 float p = clamp(uProgress, 0.0, 1.0);
-                float contentVis = smoothstep(0.14, 0.50, p);
+                float contentVis = smoothstep(0.24, 0.64, p);
                 if (contentVis <= 0.001) return half4(0.0);
 
                 float4 met = dropletMetrics(uSize, dens, uProgress, uAnchorU);

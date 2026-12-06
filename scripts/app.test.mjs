@@ -1456,7 +1456,7 @@ test('v1.7.4 compact transparent light-blur Liquid Glass notification banner & p
   const main = readFileSync(root + 'MainActivity.kt', 'utf8');
   const manifest = readFileSync('android/app/src/main/AndroidManifest.xml', 'utf8');
   const gradle = readFileSync('android/app/build.gradle', 'utf8');
-  assert.ok(gradle.includes("versionName '1.7.7'"), 'versionName must be bumped to 1.7.7');
+  assert.ok(gradle.includes("versionName '1.7.8'"), 'versionName must be bumped to 1.7.8');
   // Lock-screen EditorSheetView identity reused across Home settings sheets.
   assert.ok(menu.includes('class SettingsGlassSheetCard'));
   assert.ok(menu.includes('class SettingsGlassSectionCard'));
@@ -1549,7 +1549,7 @@ test('v1.7.5 removes idle top-right chips, adds 2-stage empty long-press + Liqui
   const main = readFileSync('android/app/src/main/java/com/oclock/liquidglass/MainActivity.kt', 'utf8');
   const gradle = readFileSync('android/app/build.gradle', 'utf8');
 
-  assert.match(gradle, /versionName '1\.7\.7'/);
+  assert.match(gradle, /versionName '1\.7\.8'/);
 
   // 1) Idle top-right "تعديل" & "OClock Home  ⌄" removed; 2-stage empty long-press + Liquid Glass "تم".
   assert.ok(!home.includes('chip("OClock Home  ⌄")'), 'OClock Home chip must be removed');
@@ -1635,7 +1635,7 @@ test('v1.7.7 fixes invisible floating folder/remove ghosts, speeds up cached laz
   const controller = readFileSync(root + 'LauncherController.kt', 'utf8');
   const content = readFileSync(root + 'HomeWidgetsContent.kt', 'utf8');
   const gradle = readFileSync('android/app/build.gradle', 'utf8');
-  assert.ok(gradle.includes("versionName '1.7.7'"));
+  assert.ok(gradle.includes("versionName '1.7.8'"));
 
   // 1) Floating overlay ghosts measured & laid out explicitly in onMeasure/onLayout + safe landing reveal.
   assert.ok(home.includes('private fun isFloatingOverlayChild('));
@@ -1668,6 +1668,39 @@ test('v1.7.7 fixes invisible floating folder/remove ghosts, speeds up cached laz
   assert.ok(controller.includes('MediaStore.ACTION_PICK_IMAGES'));
   assert.ok(!controller.includes('ACTION_OPEN_DOCUMENT'), 'photo widget picker must open Gallery, not DocumentsUI file manager');
   assert.ok(content.includes('private fun decodeUriWithFallback('));
+});
+
+test('v1.7.8 adds iPhone-style edit jiggle, fused anchor-to-menu expansion morph, and lag-free in-place Home settings sheet navigation', () => {
+  const home = readFileSync('android/app/src/main/java/com/oclock/liquidglass/LauncherHomeView.kt', 'utf8');
+  const menu = readFileSync('android/app/src/main/java/com/oclock/liquidglass/HomeMenuViews.kt', 'utf8');
+  const gradle = readFileSync('android/app/build.gradle', 'utf8');
+  assert.ok(gradle.includes("versionName '1.7.8'"));
+
+  // 1) Single Choreographer iPhone-style edit jiggle loop scoped to visible page + dock.
+  assert.ok(home.includes('internal fun jiggleAngleFor(item: HomeItem, elapsedSec: Float): Float'));
+  assert.ok(home.includes('internal fun applyJiggleFrame(elapsedSec: Float)'));
+  assert.ok(home.includes('private fun syncJiggleState('));
+  assert.ok(home.includes('private fun stopJiggleLoop('));
+
+  // 2) Fused icon/folder expansion -> #1D1E20 menu emergence -> settle back to 1.0x (and close catch).
+  assert.ok(menu.includes('fun computeAnchorScale(progress: Float, closing: Boolean, isWidget: Boolean): Float'));
+  assert.ok(menu.includes('fun setAnchorTileSize(tileW: Float, tileH: Float)'));
+  assert.ok(menu.includes('var onMorphProgress: ((progress: Float, closing: Boolean) -> Unit)? = null'));
+  assert.ok(menu.includes('uniform float2 uAnchorSize;'));
+  assert.ok(home.includes('panel.setAnchorTileSize(tileW,tileH)'));
+  assert.ok(home.includes('panel.onMorphProgress = { progress, isClosing ->'));
+  assert.ok(home.includes('private fun resetMenuAnchorTransform()'));
+  assert.ok(!home.includes('scaleX(0.91f).scaleY(0.91f)'), 'old anchor shrink must be replaced by fused expansion morph');
+
+  // 3) Lag-free in-place unlocked Home settings navigation with GPU hardware layers & zero card stagger.
+  assert.ok(home.includes('private class SettingsSheetHost('));
+  assert.ok(home.includes('private var activeSettingsSheet: SettingsSheetHost?=null'));
+  assert.ok(home.includes('isBack: Boolean = false'));
+  assert.ok(home.includes('LAYER_TYPE_HARDWARE'));
+  assert.ok(home.includes('LAYER_TYPE_NONE'));
+  assert.ok(home.includes('fun isGalleryActive(): Boolean'));
+  assert.ok(!home.includes('setStartDelay(25L+idxNow*28L)'), 'slow widget gallery stagger delay must stay removed');
+  assert.ok(!home.includes('RenderEffect.createBlurEffect'), 'RenderEffect.createBlurEffect must never be re-introduced');
 });
 
 test('PR validation cannot cache or publish its disposable signer over the stable update key', () => {

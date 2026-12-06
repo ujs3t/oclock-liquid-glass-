@@ -424,6 +424,22 @@ It is replaced by a single sampled scene.
   ordering, symmetry, preview always below the settle). Node source contracts:
   38/38. Kotlin unit tests, lint and APK build remain CI-verified.
 
+## 1.7.8 — iPhone-style edit jiggle, fused icon/folder expansion menu morph, and lag-free in-place Home settings navigation
+
+- **iPhone-style alternating jiggle in edit/select mode (`LauncherHomeView.kt`).**
+  - Added a single shared `Choreographer.FrameCallback` loop (`syncJiggleState`, `applyJiggleFrame`, `stopJiggleLoop`, `jiggleAngleFor`) running only while `editing && active && glassOverlay == null && searchOverlay == null`.
+  - Updates only visible grid page(s) (`pager.currentPage`, plus adjacent page only while scrolling) and Dock items, rotating each `HomeEditItemView` (tile + remove badge `−` together) around its visual center with deterministic per-item phase, alternating direction, slight organic frequency variance (`3.55–4.15 Hz`), and a smooth `140ms` fade-in envelope.
+  - Scales amplitude proportionally by footprint (`±2.25°` for `1×1` icons and folders, `±1.05°` for `2×2` widgets, `±0.72°` for 3-cell spans, `±0.50°` for wide `4×2+` widgets). Stabilizes any item actively dragged (`dragId`) or resized (`resizeSession?.id`) to `0°`, pauses cleanly while overlays/folders/search are open (resuming automatically on close if still in edit mode), unwinds smoothly (`110ms`) on exiting edit mode, and resets immediately on detach/lock.
+- **Fused icon/folder expansion → `#1D1E20` long-press menu morph (`HomeMenuViews.kt`, `LauncherHomeView.kt`).**
+  - Replaced the previous `0.91×` anchor shrink and fast detached jump with a synchronized lockstep morph (`MenuDragPanel.onMorphProgress` + `MenuDragPanel.computeAnchorScale` + `setAnchorTileSize` + AGSL `uniform float2 uAnchorSize`).
+  - Measures the actual square app icon / folder tile (excluding the bottom text label) so the `#1D1E20` Liquid Glass menu originates directly inside the tapped tile's bounds with an extended metaball smooth-minimum neck (`k = 24·d·bud`) and delayed `smoothstep(0.10, 0.90, p)` travel.
+  - On open, the pressed icon/folder visibly expands (`1.0 → 1.24×`, gentle `1.085×` for widgets) and leans subtly toward the budding menu, then glides cleanly back to `1.0×` (`translationY = 0`, `translationZ = 0`) as the menu settles. On dismiss, the returning droplet collapses back into the tile while the icon/folder swells briefly (`1.13×`) to absorb it before settling back to `1.0×`. Hard cancellation resets anchor transforms immediately (`resetMenuAnchorTransform`). Neutral `#1D1E20` surface and `computeInPlacePos` inline folder editor are preserved.
+- **Fast, lag-free unlocked Home settings sheet transitions (`LauncherHomeView.kt`).**
+  - Introduced `SettingsSheetHost` so `openGlassSheet()` **reuses** the open overlay, `SettingsGlassSheetCard`, header title, and `"رجوع"` / `"تم"` `SettingsGlassPill`s across forward and Back navigations instead of tearing down and rebuilding AGSL glass shaders on every tap.
+  - Animates page changes with a snappy RTL horizontal push/pop slide+fade (`±32dp`, `190ms` enter / `125ms` exit, `PathInterpolator(0.22, 1, 0.36, 1)`) using transient GPU hardware layers (`LAYER_TYPE_HARDWARE` cleared cleanly on end/cancel) so nested `SettingsGlassSectionCard` shaders glide as a single cached texture with zero stutter, paired with a smooth `190ms` height `ValueAnimator`.
+  - Tightened initial open (`215ms`, `40dp → 0`, GPU layer) and dismiss (`160ms`, GPU layer), dropped stale async callbacks in `showProviderGallery()` when backing out (`isGalleryActive()`), passed explicit `isBack = true` on all Back handlers (keeping 0-arg `showHomeMenu()` / `showWidgetGallery()` overloads), and removed the slow per-card stagger delay inside `showWidgetGallery()`.
+- **Tests:** Added 3 Robolectric tests in `HomePolishContractTest` (`editModeJigglesAppsWithPhaseDiversityAndResetsOnExit`, `longPressMenuExpandsAnchorTileAndSettlesBackInLockstep`, `homeSettingsSheetReusesGlassCardAcrossForwardAndBackNavigation`) and expanded `scripts/app.test.mjs` (`44/44`).
+
 ## 1.7.7 — Fix invisible folder-dragged apps & floating ghosts, instant cached lazy widget previews without inner shadow, and direct Gallery photo picker
 
 - **Fixed apps disappearing when dragged out of folders (`LauncherHomeView.kt`).**

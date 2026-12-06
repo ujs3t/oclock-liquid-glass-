@@ -1191,6 +1191,153 @@ class HomePolishContractTest {
             }
         }
     }
+    @Test fun editModeJigglesAppsWithPhaseDiversityAndResetsOnExit() {
+        fixtureWithApps(listOf("One", "Two", "Three")) { home, controller, apps, traverse ->
+            home.setActive(true)
+            val app1 = HomeItem("j_app1", "app", apps[0].key, page = 0, cell = 0)
+            val app2 = HomeItem("j_app2", "app", apps[1].key, page = 0, cell = 1)
+            val wideWidget = HomeItem("j_wide", "ayah", "", page = 0, cell = 4, spanX = 4, spanY = 2)
+            val dockApp = HomeItem("j_dock", "app", apps[2].key, page = -1, cell = 0)
+            controller.layout.items.clear()
+            controller.layout.items.addAll(listOf(app1, app2, wideWidget, dockApp))
+            method("rebuild").invoke(home)
+            traverse(); traverse()
+
+            assertFalse("jiggle must stay idle outside edit mode", field("jiggleRunning").getBoolean(home))
+            method("setEditing", Boolean::class.javaPrimitiveType!!).invoke(home, true)
+            traverse()
+            assertTrue("entering edit mode while active must start jiggle loop", field("jiggleRunning").getBoolean(home))
+
+            home.applyJiggleFrame(0.35f)
+            val items = descendants(home).associateBy { it.tag }
+            val v1 = items["j_app1"]!!
+            val v2 = items["j_app2"]!!
+            val vWide = items["j_wide"]!!
+            val vDock = items["j_dock"]!!
+            assertTrue("1x1 app icons must rotate during jiggle", kotlin.math.abs(v1.rotation) > 0.05f || kotlin.math.abs(v2.rotation) > 0.05f)
+            assertNotEquals("distinct icons should have distinct jiggle phases", v1.rotation, v2.rotation, 0.001f)
+            assertTrue("dock icon should participate in edit jiggle", kotlin.math.abs(vDock.rotation) <= 2.3f)
+
+            // Peak amplitude of wide 4x2 widget must be well below 1x1 app icon amplitude.
+            var peakApp = 0f
+            var peakWide = 0f
+            for (step in 1..60) {
+                val t = 0.2f + step * 0.01f
+                peakApp = maxOf(peakApp, kotlin.math.abs(home.jiggleAngleFor(app1, t)))
+                peakWide = maxOf(peakWide, kotlin.math.abs(home.jiggleAngleFor(wideWidget, t)))
+            }
+            assertTrue("1x1 icon peak should be ~2.25° (got $peakApp)", peakApp in 1.9f..2.35f)
+            assertTrue("4x2 widget peak ($peakWide) must stay subtle below icon peak ($peakApp)", peakWide in 0.35f..0.75f && peakWide < peakApp * 0.4f)
+
+            // Dragged item must stabilize at 0° while others keep wiggling.
+            field("dragId").set(home, "j_app1")
+            home.applyJiggleFrame(0.42f)
+            assertEquals("dragged item must stop jiggling", 0f, v1.rotation, 0.0001f)
+            field("dragId").set(home, null)
+
+            // Opening settings sheet pauses jiggle; closing resumes if still editing.
+            method("showHomeMenu").invoke(home)
+            traverse()
+            assertFalse("jiggle should pause while an overlay sheet is open", field("jiggleRunning").getBoolean(home))
+            method("closeGlassSheet", Boolean::class.javaPrimitiveType!!).invoke(home, false)
+            traverse()
+            assertTrue("jiggle should resume after closing overlay in edit mode", field("jiggleRunning").getBoolean(home))
+
+            // Exiting edit mode stops loop and resets rotations to 0°.
+            method("setEditing", Boolean::class.javaPrimitiveType!!).invoke(home, false)
+            traverse()
+            assertFalse("exiting edit mode must stop jiggle loop", field("jiggleRunning").getBoolean(home))
+            assertEquals(0f, v1.rotation, 0.0001f)
+            assertEquals(0f, v2.rotation, 0.0001f)
+            assertEquals(0f, vWide.rotation, 0.0001f)
+            assertEquals(0f, vDock.rotation, 0.0001f)
+        }
+    }
+    @Test fun longPressMenuExpandsAnchorTileAndSettlesBackInLockstep() {
+        // Pure anchor scale curve checks (open swell -> settle, close catch -> rest).
+        assertEquals(1f, MenuDragPanel.computeAnchorScale(0f, closing = false, isWidget = false), 0.001f)
+        val openPeak = MenuDragPanel.computeAnchorScale(0.30f, closing = false, isWidget = false)
+        assertTrue("app/folder anchor must swell noticeably while menu emerges (got $openPeak)", openPeak >= 1.20f)
+        val widgetPeak = MenuDragPanel.computeAnchorScale(0.30f, closing = false, isWidget = true)
+        assertTrue("widget swell ($widgetPeak) must be gentler than icon swell ($openPeak)", widgetPeak in 1.05f..1.12f)
+        assertEquals(1f, MenuDragPanel.computeAnchorScale(1f, closing = false, isWidget = false), 0.001f)
+        val closeCatch = MenuDragPanel.computeAnchorScale(0.18f, closing = true, isWidget = false)
+        assertTrue("anchor must swell slightly to catch returning menu (got $closeCatch)", closeCatch >= 1.10f)
+        assertEquals(1f, MenuDragPanel.computeAnchorScale(0f, closing = true, isWidget = false), 0.001f)
+
+        fixture { home, controller, _, traverse ->
+            home.setActive(true)
+            traverse()
+            val item = controller.layout.items.first { it.id == "a" }
+            val anchor = descendants(home).first { it.tag == "a" }
+            method("showItemMenu", HomeItem::class.java).invoke(home, item)
+            traverse()
+            val overlay = field("glassOverlay").get(home) as FrameLayout
+            val panel = overlay.getChildAt(0) as MenuDragPanel
+            assertNotNull("menu panel must wire live onMorphProgress to anchor", panel.onMorphProgress)
+
+            panel.applyMorphProgress(0.30f)
+            assertTrue("anchor tile must expand during early menu emergence (got ${anchor.scaleX})", anchor.scaleX >= 1.20f)
+            assertEquals(anchor.scaleX, anchor.scaleY, 0.001f)
+
+            panel.applyMorphProgress(1f)
+            assertEquals("anchor tile must return to 1.0x once menu settles", 1f, anchor.scaleX, 0.002f)
+            assertEquals(1f, anchor.scaleY, 0.002f)
+            assertEquals(0f, anchor.translationY, 0.01f)
+
+            // Hard dismiss mid-morph immediately resets anchor scale/translation.
+            panel.applyMorphProgress(0.28f)
+            assertTrue(anchor.scaleX > 1.15f)
+            method("closeGlassSheet", Boolean::class.javaPrimitiveType!!).invoke(home, false)
+            assertEquals(1f, anchor.scaleX, 0.0001f)
+            assertEquals(1f, anchor.scaleY, 0.0001f)
+            assertEquals(0f, anchor.translationY, 0.0001f)
+        }
+    }
+    @Test fun homeSettingsSheetReusesGlassCardAcrossForwardAndBackNavigation() {
+        fixture { home, _, _, traverse ->
+            home.setActive(true)
+            traverse()
+            method("showHomeMenu").invoke(home)
+            traverse()
+            val rootOverlay = field("glassOverlay").get(home) as FrameLayout
+            val rootSheet = rootOverlay.getChildAt(0) as SettingsGlassSheetCard
+
+            // Navigate forward to Appearance -> same overlay & SettingsGlassSheetCard instance reused!
+            method("showAppearanceMenu").invoke(home)
+            traverse()
+            assertSame("forward navigation must reuse the active sheet overlay", rootOverlay, field("glassOverlay").get(home))
+            assertSame("forward navigation must reuse the same SettingsGlassSheetCard", rootSheet, rootOverlay.getChildAt(0))
+            val backPill = descendants(rootOverlay).filterIsInstance<SettingsGlassPill>().first { it.tv.text.toString() == "رجوع" }
+            assertEquals("back pill must become visible on sub-page", View.VISIBLE, (backPill.parent as View).visibility)
+
+            // Navigate forward again to OClock widget gallery -> still reused.
+            method("showWidgetGallery").invoke(home)
+            traverse()
+            assertSame(rootOverlay, field("glassOverlay").get(home))
+            assertSame(rootSheet, rootOverlay.getChildAt(0))
+
+            // Navigate to external AppWidget gallery -> press Back -> returns to widget gallery in-place.
+            method("showProviderGallery").invoke(home)
+            traverse()
+            assertSame(rootSheet, rootOverlay.getChildAt(0))
+            backPill.performClick()
+            traverse()
+            assertSame(rootSheet, rootOverlay.getChildAt(0))
+            assertTrue(descendants(rootOverlay).filterIsInstance<TextView>().any { it.text.toString() == "ويدجت OClock" })
+
+            // Press Back again -> returns to root home settings and hides back pill.
+            backPill.performClick()
+            traverse()
+            assertSame(rootSheet, rootOverlay.getChildAt(0))
+            assertEquals("back pill must hide on root home settings sheet", View.GONE, (backPill.parent as View).visibility)
+            assertTrue(descendants(rootOverlay).filterIsInstance<TextView>().any { it.text.toString() == "إعدادات الشاشة الرئيسية" })
+
+            // Closing clears activeSettingsSheet cleanly.
+            method("closeGlassSheet", Boolean::class.javaPrimitiveType!!).invoke(home, false)
+            assertNull(field("activeSettingsSheet").get(home))
+        }
+    }
     private fun field(name:String)=LauncherHomeView::class.java.getDeclaredField(name).apply { isAccessible=true }
     private fun method(name:String,vararg args:Class<*>)=LauncherHomeView::class.java.getDeclaredMethod(name,*args).apply { isAccessible=true }
     private fun fixture(test:(LauncherHomeView,LauncherController,List<LaunchableApp>,()->Unit)->Unit) = fixtureWithApps(listOf("A","B"),test)
