@@ -424,6 +424,45 @@ It is replaced by a single sampled scene.
   ordering, symmetry, preview always below the settle). Node source contracts:
   38/38. Kotlin unit tests, lint and APK build remain CI-verified.
 
+## 1.8.1 — Live sub-pixel Home settings glass refraction & real-device frame-drop fixes (from `v1.8.0` perf trace)
+
+- **Fixed frozen, un-updated, and lagging Liquid Glass refraction in the Home screen settings sheet (`HomeMenuViews.kt`, `LauncherHomeView.kt`).**
+  - Replaced integer-rounded `getLocationInWindow` in `SettingsGlassSheetCard`, `SettingsGlassSectionCard`, and `SettingsGlassPill` with `computeRelativeOriginInto()` (direct sub-pixel ancestor walk honouring `translationX/Y`, `scrollX/Y`, and `scaleX/Y` around `pivotX/Y`, falling back to `getLocationInWindow` if detached from `shell`).
+  - Added `SettingsGlassOriginTracker` (`OnPreDrawListener` with `pendingRedraw`, off-screen `ScrollView` viewport culling, and wallpaper/zoom shader tracking) + `syncSettingsGlassTree()`, ensuring zero redraws while settled and immediate sub-pixel invalidation on every scroll, drag-to-dismiss, open/close slide, forward/back transition, and height morph.
+  - Removed transient `setLayerType(LAYER_TYPE_HARDWARE, null)` caching from `panel`, `prevBody`, and `nextBody` in `openGlassSheet()`/`closeGlassSheet()` (which previously froze the glass refraction onto a static GPU texture mid-animation until snapping at the end) and attached a lifecycle-scoped `ViewTreeObserver.OnScrollChangedListener` across every nested `ScrollView` without overwriting per-screen listeners (e.g. widget gallery).
+  - Eliminated periodic 1-second `33.3ms` `home_sheet` frame drops inside `showPerfAnalyzerMenu()` by diffing section signatures (`lastScenSig`, `lastTopSig`, `lastDropSig`) and avoiding redundant `TextView` updates / `removeAllViews()` rebuilds when unchanged.
+- **Eliminated `home.bannerLiveCapture` freezes (`189.25ms` max / `16.93ms` avg in real-device trace) (`LauncherHomeView.kt`, `IosNotificationBanner.kt`).**
+  - Compacted live double-buffered banner capture resolution (`effectiveMaxDim = 256f`, 4.5× fewer pixels) while preserving `val maxDim = 540f` for static `captureBannerBlurBackdrop()`.
+  - Skipped the CPU `getPixels`/`boxBlurPass`/`boostSaturationInPlace`/`setPixels` round-trip for live captures on Android 13+ (`SDK_INT >= 33`), where `BANNER_GLASS_AGSL` already applies an 8-tap rotated bilinear blur and saturation boost on GPU; duplicated the bottom edge scanline via a fast `Canvas.drawBitmap` row copy.
+  - Avoided software-drawing open full-screen glass sheet trees (`activeOver.draw(c)`, the `189.25ms` / 5 FPS stall when Telegram arrived over an open settings sheet), compositing the matching dark scrim instead for live captures, and preferred pre-sized `compositedBitmap`/`blurredBitmap` over raw 4K hardware wallpaper copies.
+  - Added `LIVE_SWIPE_STEP_MS = 32L` (~30fps live backdrop recapture during continuous paging while keeping `LIVE_REFRESH_MIN_INTERVAL_MS = 16L` and instant `forceImmediate = true` refreshes on show/settle).
+- **Fixed GPU-bound `home_edit_jiggle_scroll` frame drops (`106` drops / `9.41%` on dense 60-item pages) & `pager.isMoving` hang (`LauncherHomeView.kt`, `HomeEditItemView.kt`, `HomeWorkspacePager.kt`).**
+  - Introduced `HomePageView` (`override fun hasOverlappingRendering(): Boolean = false`) in `ensurePages()` so page-transition `alpha < 1f` no longer triggers full-screen HWUI offscreen `saveLayerAlpha` FBO allocations over up to 60 rotated edit tiles per frame.
+  - Cached a single density-keyed shared delete-badge bitmap (`HomeEditItemView.sharedDeleteBadge()`) instead of rasterizing 2 anti-aliased vector paths per tile every jiggle frame.
+  - Added bitmask tracking (`jiggleRotatedPageMask`) to skip already-zeroed off-screen pages and alternated page rotation updates between even/odd 60Hz frames **only** during dense multi-page swipes (`>24` visible items across two moving pages), cutting Mali single-core rotated glyph/shadow load in half while keeping scrolling locked at 60Hz and idle/light jiggle at full 60Hz.
+  - Removed duplicate `applyParallax()` invocations inside `HomeWorkspacePager.integrateSnap()` whenever `scrollX` changed (`scrollTo()` already invokes `onScrollChanged() -> applyParallax()`).
+  - Fixed `HomeWorkspacePager.isMoving` staying stranded `true` (observed for `13.9s` in the real-device trace) when a tap interrupted a mid-flight snap without crossing touch slop or during empty long-press.
+- **Deferred hidden lock-screen `clockFieldCpp` (`177.0ms`) & sped up `menu_open` (`83.3ms`) (`MainActivity.kt`, `LauncherHomeView.kt`).**
+  - Deferred non-forced `scheduleClockRender()` ticks (`clockRenderDeferredWhileUnlocked`) while unlocked on Home with the lock editor closed and no active unlock transition; replays immediately when returning to the lock screen (`!unlocked`).
+  - Reduced `captureFolderBlurBackdrop()` snapshot dimension from `272f` to `192f` (~2× fewer pixels), preferred `compositedBitmap` to skip 4K hardware wallpaper copies, and drew only viewport-visible pager pages while retaining the 3-pass separable box blur.
+- **Tests:** Added `v181_settingsGlassRefractionTracksScrollAndTranslationWithoutStaleCache` and `v181_workspacePagesDisableOverlappingRenderingAndShareDeleteBadge` in `HomePolishContractTest`, and contract test 41 in `scripts/app.test.mjs` (`47/47`).
+
+### 1.8.1 verified in-place release metadata (`v1.4.0-debug`)
+
+| field | value |
+| --- | --- |
+| release | `v1.4.0-debug` (`OClock Liquid Glass v1.8.1 (Android APK)`) |
+| versionCode | `1381` (supersedes `1371`) |
+| versionName | `1.8.1` |
+| apk size | `7,572,305` bytes (`OClock-Liquid-Glass-v1.4.0.apk`, asset `842594585`, `2026-12-06T21:16:39Z`) |
+| zip size | `7,121,772` bytes (`OClock-Liquid-Glass-v1.4.0.zip`, asset `842594584`, `2026-12-06T21:16:39Z`) |
+| update.json | `399` bytes (asset `842594755`, uploaded after APK at `2026-12-06T21:16:42Z`) |
+| sha256 | `e447ab59fd1d20044bb6997146b87ec0abc1ae9519023245b0903931a43cfec9` |
+| signerSha256 | `35ec93335665eac40130730f9f7e24e68edc2e483dbea9ab2824b6c0a56a630a` (unchanged) |
+| clean commit | `da7cebcbc8f6babaf59fef2dc331053215596de3` (PR #8 run `47701584409` `#378`, `success`) |
+| release build | `07830f9a4e7b2f7a7c79e39a162921e63080a174` (`26/merge`, temp PR #26 closed, run `47702336034` `#381`, `success`) |
+| workflow | `.github/workflows/android.yml` restored to baseline `e90d286` |
+
 ## 1.8.0 — Accurate edge-to-edge banner Liquid Glass refraction, rotation-immune edit-jiggle scroll performance fix, and Home tap & frame-drop JSON analyzer
 
 - **Fixed misaligned / unstable top iOS notification banner Liquid Glass refraction (`IosNotificationBanner.kt`, `LauncherHomeView.kt`, `MainActivity.kt`).**
