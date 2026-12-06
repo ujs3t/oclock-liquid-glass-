@@ -443,6 +443,22 @@ It is replaced by a single sampled scene.
   - Shared single main-thread precompiled `RuntimeShader` instances for `CARD_AGSL` (`acquireCardShader`), `HOME_GLASS`, `MENU_GLASS_AGSL`, `MENU_CONTENT_AGSL`, `ANCHOR_GOO_AGSL`, and `BANNER_GLASS_AGSL` (eliminating repeated SkSL compilation hitches on opening sheets, folders, banners, and long-press menus), precomputed fixed trig constants (`COS_55/SIN_55`, `COS_76/SIN_76`, `LIGHT_DIR_X/Y`), and reused `jiggleItemsById` to eliminate per-frame `HashMap` allocations in edit mode.
 - **Tests:** Updated/added Robolectric tests in `HomePolishContractTest` (`longPressMenuExpandsAnchorTileAndSettlesBackInLockstep`, `topBannerLiveRefractionRefreshesOnPageScrollAndReusesBuffer`, `perfMonitorStaysIdleUntilSamplingActivated`) and expanded `scripts/app.test.mjs` (`45/45`).
 
+### 1.7.9 verified in-place release metadata (`v1.4.0-debug`)
+
+| field | value |
+| --- | --- |
+| release | `v1.4.0-debug` (`OClock Liquid Glass v1.7.9 (Android APK)`) |
+| versionCode | `1365` (supersedes `1358`) |
+| versionName | `1.7.9` |
+| apk size | `7,522,161` bytes (`OClock-Liquid-Glass-v1.4.0.apk`, asset `842147759`, `2026-12-06T18:54:12Z`) |
+| zip size | `7,073,301` bytes (`OClock-Liquid-Glass-v1.4.0.zip`, asset `842147745`, `2026-12-06T18:54:12Z`) |
+| update.json | `399` bytes (asset `842147952`, uploaded after APK at `2026-12-06T18:54:14Z`) |
+| sha256 | `7418f79ca765149e54403696cad2e808734c090794c16a2bbbc12b200cf62593` |
+| signerSha256 | `35ec93335665eac40130730f9f7e24e68edc2e483dbea9ab2824b6c0a56a630a` (unchanged) |
+| clean commit | `d7e14ccba5b73b2a195413a1a8472632b2f54487` (PR #8 run `47686762351` `#362`, `success`) |
+| release build | `2fd52bee200db953e6fa7021d7334ef10bb9e270` (`24/merge`, temp PR #24 closed, run `47687472626` `#365`, `success`) |
+| workflow | `.github/workflows/android.yml` restored to baseline `e90d286` |
+
 ## 1.7.8 — iPhone-style edit jiggle, fused icon/folder expansion menu morph, and lag-free in-place Home settings navigation
 
 - **iPhone-style alternating jiggle in edit/select mode (`LauncherHomeView.kt`).**
