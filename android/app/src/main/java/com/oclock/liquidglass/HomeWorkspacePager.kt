@@ -101,9 +101,14 @@ internal class HomeWorkspacePager(
             land()
             return true
         }
-        scrollTo(value.roundToInt(), 0)
-        // Re-apply even when rounded pixel matches previous frame while easing near rest.
-        applyParallax()
+        val prevScrollX = scrollX
+        val nextScrollX = value.roundToInt()
+        scrollTo(nextScrollX, 0)
+        // Avoid double applyParallax(): scrollTo() already calls onScrollChanged() -> applyParallax()
+        // whenever nextScrollX != prevScrollX. Only re-apply when rounded pixel stayed identical.
+        if (nextScrollX == prevScrollX) {
+            applyParallax()
+        }
         return false
     }
 
@@ -371,7 +376,21 @@ internal class HomeWorkspacePager(
             MotionEvent.ACTION_MOVE -> if (abs(ev.x - downX) > slop && abs(ev.x - downX) > abs(ev.y - downY) * 1.2f) {
                 swiping = true; beginMotion(); parent?.requestDisallowInterceptTouchEvent(true); return true
             }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> { velocity?.recycle(); velocity = null; edgeHapticFired = false }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                velocity?.recycle(); velocity = null; edgeHapticFired = false
+                // If ACTION_DOWN caught a mid-flight snap and the finger lifted without crossing slop,
+                // never leave isMoving stuck true or a page stranded between slots.
+                if (isMoving && !swiping && !snapRunning) {
+                    val targetX = currentPage * width
+                    if (width > 0 && scrollX != targetX) {
+                        val maxIndex = (childCount - 1).coerceAtLeast(0)
+                        val nearest = (scrollX.toFloat() / width).roundToInt().coerceIn(0, maxIndex)
+                        showPage(nearest)
+                    } else {
+                        finishMotion()
+                    }
+                }
+            }
         }
         return false
     }
@@ -411,6 +430,10 @@ internal class HomeWorkspacePager(
                     edgeHapticFired = false
                     velocity?.recycle(); velocity = null
                     parent?.requestDisallowInterceptTouchEvent(false)
+                    if (isMoving && !snapRunning) {
+                        val targetX = currentPage * width
+                        if (width > 0 && scrollX != targetX) showPage(currentPage) else finishMotion()
+                    }
                     return true
                 }
                 velocity?.computeCurrentVelocity(1000)

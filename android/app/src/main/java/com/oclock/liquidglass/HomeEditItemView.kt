@@ -361,10 +361,11 @@ internal class HomeEditItemView(context: Context, private val editing: () -> Boo
     override fun dispatchDraw(canvas: Canvas) {
         super.dispatchDraw(canvas)
         if(!editing()) return
-        // Delete badge.
-        val br=11*d; val bx=br+4*d; val by=br+4*d
-        paint.style=Paint.Style.FILL; paint.color=0xe6e2e8f0.toInt(); canvas.drawCircle(bx,by,br,paint)
-        paint.color=0xff181c24.toInt(); canvas.drawRoundRect(bx-5*d,by-1.3f*d,bx+5*d,by+1.3f*d,2*d,2*d,paint)
+        // Cached shared delete badge sprite (identical visual to circle + minus capsule,
+        // avoiding 2 AA vector paths per icon × 60 rotated items every jiggle frame on Mali GPUs).
+        val badge = sharedDeleteBadge(d)
+        val pad = 3f * d
+        canvas.drawBitmap(badge, pad, pad, badgePaint)
         if(widget) {
             // Borderless editing with zero red/white radial halo: clean crisp white
             // curved corner grabber + contact dot, subtle width press feedback & caption pill.
@@ -381,7 +382,7 @@ internal class HomeEditItemView(context: Context, private val editing: () -> Boo
                 paint.textAlign=Paint.Align.CENTER
                 paint.typeface=Typeface.create(Typeface.SANS_SERIF,Typeface.BOLD)
                 val tw=paint.measureText(label)
-                val pad=10*d; val pillW=tw+pad*2; val pillH=25*d
+                val padPx=10*d; val pillW=tw+padPx*2; val pillH=25*d
                 val cx=width/2f; val top=10*d
                 paint.style=Paint.Style.FILL; paint.color=0xb8101820.toInt()
                 rect.set(cx-pillW/2,top,cx+pillW/2,top+pillH)
@@ -390,6 +391,33 @@ internal class HomeEditItemView(context: Context, private val editing: () -> Boo
                 canvas.drawText(label,cx,top+pillH*.69f,paint)
                 paint.typeface=null
             }
+        }
+    }
+
+    companion object {
+        private var cachedBadgeDensity = 0f
+        private var cachedBadgeBmp: android.graphics.Bitmap? = null
+        private val badgePaint = Paint(Paint.FILTER_BITMAP_FLAG)
+
+        internal fun sharedDeleteBadge(density: Float): android.graphics.Bitmap {
+            val existing = cachedBadgeBmp
+            if (existing != null && !existing.isRecycled && cachedBadgeDensity == density) return existing
+            val d = density.coerceAtLeast(1f)
+            val br = 11f * d
+            val margin = 1f * d
+            val size = ((br + margin) * 2f + 0.99f).toInt().coerceAtLeast(8)
+            val bmp = android.graphics.Bitmap.createBitmap(size, size, android.graphics.Bitmap.Config.ARGB_8888)
+            val c = Canvas(bmp)
+            val p = Paint(Paint.ANTI_ALIAS_FLAG)
+            val center = br + margin
+            p.style = Paint.Style.FILL
+            p.color = 0xe6e2e8f0.toInt()
+            c.drawCircle(center, center, br, p)
+            p.color = 0xff181c24.toInt()
+            c.drawRoundRect(center - 5f * d, center - 1.3f * d, center + 5f * d, center + 1.3f * d, 2f * d, 2f * d, p)
+            cachedBadgeBmp = bmp
+            cachedBadgeDensity = density
+            return bmp
         }
     }
 }

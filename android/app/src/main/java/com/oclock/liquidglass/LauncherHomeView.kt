@@ -1083,6 +1083,10 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         }
     }
 
+    private var jiggleRotatedPageMask = 0
+    private var jiggleLastElapsedSec = -1f
+    private var jiggleScrollTick = 0
+
     internal fun applyJiggleFrame(elapsedSec: Float) {
         val timing = perf.isSamplingActive
         val t0 = if (timing) android.os.SystemClock.elapsedRealtimeNanos() else 0L
@@ -1091,9 +1095,10 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         val smoothEnv = env * env * (3f - 2f * env)
         val count = pager.childCount
         val pw = pager.width
+        val isPaging = pager.isMoving && pw > 0 && count > 0
         val minPage: Int
         val maxPage: Int
-        if (pager.isMoving && pw > 0 && count > 0) {
+        if (isPaging) {
             minPage = kotlin.math.floor(pager.scrollX.toFloat() / pw).toInt().coerceIn(0, count - 1)
             maxPage = kotlin.math.ceil(pager.scrollX.toFloat() / pw).toInt().coerceIn(0, count - 1)
         } else {
@@ -1101,6 +1106,19 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             minPage = curPage
             maxPage = curPage
         }
+        // On dense multi-page swipes (>24 visible items across two pages), alternate page rotation
+        // updates between even/odd 60Hz frames so single-core GPUs rasterize half as many rotated
+        // shadow glyphs per frame while page scrolling remains locked at full 60Hz (zero visual delta).
+        val dt = if (jiggleLastElapsedSec >= 0f) elapsedSec - jiggleLastElapsedSec else 1f
+        jiggleLastElapsedSec = elapsedSec
+        var visibleCount = 0
+        if (isPaging && minPage != maxPage && dt in 0.001f..0.024f) {
+            for (p in minPage..maxPage) {
+                visibleCount += (pager.getChildAt(p) as? ViewGroup)?.childCount ?: 0
+            }
+        }
+        val alternateDensePages = visibleCount > 24
+        val activeHalf = if (alternateDensePages) (++jiggleScrollTick and 1) else -1
         val activeResizeId = resizeSession?.id
         fun updateChild(v: View) {
             val id = v.tag as? String ?: return
@@ -1124,16 +1142,23 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         }
         for (p in 0 until count) {
             val pageView = pager.getChildAt(p) as? ViewGroup ?: continue
+            val bit = if (p < 31) (1 shl p) else 0
             if (p in minPage..maxPage) {
+                if (pageView.alpha <= 0.02f) continue
+                if (alternateDensePages && ((p - minPage) and 1) != activeHalf) continue
+                jiggleRotatedPageMask = jiggleRotatedPageMask or bit
                 for (i in 0 until pageView.childCount) updateChild(pageView.getChildAt(i))
-            } else {
+            } else if (bit == 0 || (jiggleRotatedPageMask and bit) != 0) {
                 for (i in 0 until pageView.childCount) {
                     val c = pageView.getChildAt(i)
                     if (c.rotation != 0f) c.rotation = 0f
                 }
+                jiggleRotatedPageMask = jiggleRotatedPageMask and bit.inv()
             }
         }
-        for (i in 0 until dock.childCount) updateChild(dock.getChildAt(i))
+        if (!alternateDensePages || activeHalf == 0) {
+            for (i in 0 until dock.childCount) updateChild(dock.getChildAt(i))
+        }
         if (timing) {
             perf.recordWork("home.jiggleFrame", (android.os.SystemClock.elapsedRealtimeNanos() - t0) / 1_000_000.0)
         }
@@ -1219,6 +1244,14 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         syncJiggleState(animateStop = true)
         requestLayout()
     }
+    /**
+     * Non-overlapping workspace page container so page-transition alpha (`page.alpha < 1f`)
+     * avoids full-screen HWUI offscreen `saveLayerAlpha` FBOs across up to 60 rotated edit tiles.
+     */
+    private class HomePageView(context: Context) : FrameLayout(context) {
+        override fun hasOverlappingRendering(): Boolean = false
+    }
+
     private fun ensurePages(count: Int) {
         // During a drag/resize the logical layout may temporarily lose its last
         // page (for example while the only icon is being moved to page 0). Never
@@ -1226,7 +1259,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         val interactiveFloor=if(dragId!=null || resizeSession!=null) pager.currentPage+1 else 1
         val target = maxOf(count.coerceIn(1, LauncherLayout.MAX_PAGES),interactiveFloor)
             .coerceIn(1, LauncherLayout.MAX_PAGES)
-        while (pager.childCount < target) pager.addView(FrameLayout(context).apply {
+        while (pager.childCount < target) pager.addView(HomePageView(context).apply {
             clipChildren = false; clipToPadding = false
         })
         while (pager.childCount > target) pager.removeViewAt(pager.childCount - 1)
@@ -2640,71 +2673,102 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                 }
             }
 
+        var lastScenSig = ""
+        var lastTopSig = ""
+        var lastDropSig = ""
         fun renderSnapshot(snap: PerfMonitor.SummarySnapshot) {
-            metaTv.text = "${snap.uptimeSec}ث · ${snap.refreshRateHz}Hz · ${snap.interactionCount} نقرة/حركة · أقصى فجوة ${snap.maxFrameGapMs}ms"
+            val nextMeta = "${snap.uptimeSec}ث · ${snap.refreshRateHz}Hz · ${snap.interactionCount} نقرة/حركة · أقصى فجوة ${snap.maxFrameGapMs}ms"
+            if (metaTv.text.toString() != nextMeta) metaTv.text = nextMeta
             if (snap.isRecording) {
-                stateBadge.text = "● يسجّل الآن"
-                stateBadge.setTextColor(0xFFFCA5A5.toInt())
-                recToggleBtn.text = "إيقاف التسجيل"
-                (recToggleBtn.background as? android.graphics.drawable.GradientDrawable)?.setColor(0xCCDC2626.toInt())
+                if (stateBadge.text.toString() != "● يسجّل الآن") {
+                    stateBadge.text = "● يسجّل الآن"
+                    stateBadge.setTextColor(0xFFFCA5A5.toInt())
+                    recToggleBtn.text = "إيقاف التسجيل"
+                    (recToggleBtn.background as? android.graphics.drawable.GradientDrawable)?.setColor(0xCCDC2626.toInt())
+                }
             } else {
-                stateBadge.text = "متوقف (صفر حمل)"
-                stateBadge.setTextColor(0xFF86EFAC.toInt())
-                recToggleBtn.text = "بدء التسجيل والتنقل"
-                (recToggleBtn.background as? android.graphics.drawable.GradientDrawable)?.setColor(0xCC2563EB.toInt())
+                if (stateBadge.text.toString() != "متوقف (صفر حمل)") {
+                    stateBadge.text = "متوقف (صفر حمل)"
+                    stateBadge.setTextColor(0xFF86EFAC.toInt())
+                    recToggleBtn.text = "بدء التسجيل والتنقل"
+                    (recToggleBtn.background as? android.graphics.drawable.GradientDrawable)?.setColor(0xCC2563EB.toInt())
+                }
             }
-            vFps.text = "${snap.currentFps}/${snap.avgFps}"
-            vLow.text = "${snap.low5Fps}"
-            vDrop.text = "${snap.rateDrops}/${snap.rateSevere}"
-            vRam.text = if (snap.totalPssMb > 0.0) "${snap.totalPssMb}MB" else "--"
+            val fpsStr = "${snap.currentFps}/${snap.avgFps}"
+            if (vFps.text.toString() != fpsStr) vFps.text = fpsStr
+            val lowStr = "${snap.low5Fps}"
+            if (vLow.text.toString() != lowStr) vLow.text = lowStr
+            val dropStr = "${snap.rateDrops}/${snap.rateSevere}"
+            if (vDrop.text.toString() != dropStr) vDrop.text = dropStr
+            val ramStr = if (snap.totalPssMb > 0.0) "${snap.totalPssMb}MB" else "--"
+            if (vRam.text.toString() != ramStr) vRam.text = ramStr
 
-            scenBox.removeAllViews()
-            val scens = perf.scenarioSummarySnapshot()
-            if (scens.isEmpty()) {
-                scenBox.addView(makeMonoRow("لا توجد بيانات بعد", "ابدأ التسجيل وقلب الصفحات في الوضع العادي ووضع التخصيص."))
-            } else {
-                scens.take(6).forEachIndexed { idx, s ->
-                    if (idx > 0) scenBox.addView(settingsHairline(indented = false))
-                    val color = when {
-                        s.drops > 0 && s.low5Fps < (snap.refreshRateHz * 0.65f) -> 0xFFFCA5A5.toInt()
-                        s.drops > 0 -> 0xFFFDE68A.toInt()
-                        else -> 0xFF86EFAC.toInt()
+            // Diff each section signature so unchanged 1s ticks never trigger removeAllViews() + full glass re-layout.
+            val scens = perf.scenarioSummarySnapshot().take(6)
+            val scenSig = if (scens.isEmpty()) "empty" else scens.joinToString("|") {
+                "${it.key}:${it.frames}:${it.drops}:${it.severe}:${it.avgFps}:${it.low5Fps}:${it.maxMs}:${it.avgGlassInvPerFrame}"
+            }
+            if (scenSig != lastScenSig) {
+                lastScenSig = scenSig
+                scenBox.removeAllViews()
+                if (scens.isEmpty()) {
+                    scenBox.addView(makeMonoRow("لا توجد بيانات بعد", "ابدأ التسجيل وقلب الصفحات في الوضع العادي ووضع التخصيص."))
+                } else {
+                    scens.forEachIndexed { idx, s ->
+                        if (idx > 0) scenBox.addView(settingsHairline(indented = false))
+                        val color = when {
+                            s.drops > 0 && s.low5Fps < (snap.refreshRateHz * 0.65f) -> 0xFFFCA5A5.toInt()
+                            s.drops > 0 -> 0xFFFDE68A.toInt()
+                            else -> 0xFF86EFAC.toInt()
+                        }
+                        scenBox.addView(makeMonoRow(
+                            "${PerfMonitor.scenarioLabelAr(s.key)} — ${s.avgFps} FPS (أدنى ${s.low5Fps})",
+                            "${s.frames} إطار · ${s.drops} هبوط (${s.severe} شديد) · أقصى ${s.maxMs}ms · زجاج/إطار ${s.avgGlassInvPerFrame}",
+                            accent = color
+                        ))
                     }
-                    scenBox.addView(makeMonoRow(
-                        "${PerfMonitor.scenarioLabelAr(s.key)} — ${s.avgFps} FPS (أدنى ${s.low5Fps})",
-                        "${s.frames} إطار · ${s.drops} هبوط (${s.severe} شديد) · أقصى ${s.maxMs}ms · زجاج/إطار ${s.avgGlassInvPerFrame}",
-                        accent = color
-                    ))
                 }
             }
 
-            topBox.removeAllViews()
             val tops = perf.topConsumersSnapshot(6)
-            if (tops.isEmpty()) {
-                topBox.addView(makeMonoRow("لا توجد عمليات مقاسة بعد", "سيتم قياس الاهتزاز، التمرير، انكسار الزجاج، والتقاط الإشعار."))
-            } else {
-                tops.forEachIndexed { idx, c ->
-                    if (idx > 0) topBox.addView(settingsHairline(indented = false))
-                    topBox.addView(makeMonoRow(
-                        "${c.name}  (${c.totalMs}ms إجمالي)",
-                        "${c.calls} استدعاء · متوسط ${c.avgMs}ms · أقصى ${c.maxMs}ms"
-                    ))
+            val topSig = if (tops.isEmpty()) "empty" else tops.joinToString("|") {
+                "${it.name}:${it.calls}:${it.totalMs}:${it.avgMs}:${it.maxMs}"
+            }
+            if (topSig != lastTopSig) {
+                lastTopSig = topSig
+                topBox.removeAllViews()
+                if (tops.isEmpty()) {
+                    topBox.addView(makeMonoRow("لا توجد عمليات مقاسة بعد", "سيتم قياس الاهتزاز، التمرير، انكسار الزجاج، والتقاط الإشعار."))
+                } else {
+                    tops.forEachIndexed { idx, c ->
+                        if (idx > 0) topBox.addView(settingsHairline(indented = false))
+                        topBox.addView(makeMonoRow(
+                            "${c.name}  (${c.totalMs}ms إجمالي)",
+                            "${c.calls} استدعاء · متوسط ${c.avgMs}ms · أقصى ${c.maxMs}ms"
+                        ))
+                    }
                 }
             }
 
-            dropsBox.removeAllViews()
             val drops = perf.worstDropsSnapshot(5)
-            if (drops.isEmpty()) {
-                dropsBox.addView(makeMonoRow("لا يوجد هبوط فريم مسجّل ✓", "ممتاز! لم يتجاوز أي إطار حد الشاشة (${snap.refreshRateHz}Hz)."))
-            } else {
-                drops.forEachIndexed { idx, dr ->
-                    if (idx > 0) dropsBox.addView(settingsHairline(indented = false))
-                    val workPart = if (dr.topWork.isNotEmpty()) " · السبب: ${dr.topWork}" else ""
-                    dropsBox.addView(makeMonoRow(
-                        "عند ${dr.tSec}ث: ${dr.dtMs}ms (${dr.fpsInst} FPS) · صفحة ${dr.page + 1}",
-                        "${PerfMonitor.scenarioLabelAr(dr.scenario)} · آخر حركة: ${dr.lastAction} · زجاج=${dr.glassInvalidates}$workPart",
-                        accent = 0xFFFCA5A5.toInt()
-                    ))
+            val dropSig = if (drops.isEmpty()) "empty" else drops.joinToString("|") {
+                "${it.tSec}:${it.dtMs}:${it.page}:${it.scenario}:${it.lastAction}:${it.glassInvalidates}:${it.topWork}"
+            }
+            if (dropSig != lastDropSig) {
+                lastDropSig = dropSig
+                dropsBox.removeAllViews()
+                if (drops.isEmpty()) {
+                    dropsBox.addView(makeMonoRow("لا يوجد هبوط فريم مسجّل ✓", "ممتاز! لم يتجاوز أي إطار حد الشاشة (${snap.refreshRateHz}Hz)."))
+                } else {
+                    drops.forEachIndexed { idx, dr ->
+                        if (idx > 0) dropsBox.addView(settingsHairline(indented = false))
+                        val workPart = if (dr.topWork.isNotEmpty()) " · السبب: ${dr.topWork}" else ""
+                        dropsBox.addView(makeMonoRow(
+                            "عند ${dr.tSec}ث: ${dr.dtMs}ms (${dr.fpsInst} FPS) · صفحة ${dr.page + 1}",
+                            "${PerfMonitor.scenarioLabelAr(dr.scenario)} · آخر حركة: ${dr.lastAction} · زجاج=${dr.glassInvalidates}$workPart",
+                            accent = 0xFFFCA5A5.toInt()
+                        ))
+                    }
                 }
             }
         }
@@ -3462,15 +3526,15 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             overlay.isClickable=false
             val slideOut=(panel.height.takeIf { it>0 }?.toFloat() ?: dp(320).toFloat())*0.28f+dp(36).toFloat()
             panel.animate().cancel()
-            val prevLayer=panel.layerType
-            if(panel.isHardwareAccelerated && prevLayer==LAYER_TYPE_NONE) panel.setLayerType(LAYER_TYPE_HARDWARE,null)
+            // Keep panel unfrozen (no LAYER_TYPE_HARDWARE cache) so live Liquid Glass refraction
+            // tracks every animated translationY frame smoothly without lagging or jumping.
+            if(panel.layerType!=LAYER_TYPE_NONE) panel.setLayerType(LAYER_TYPE_NONE,null)
             panel.animate().translationY(slideOut).scaleX(0.975f).scaleY(0.975f).alpha(0f)
                 .setDuration(160L).setInterpolator(sheetExitEase)
+                .setUpdateListener { syncSettingsGlassTree(panel) }
                 .setListener(object : AnimatorListenerAdapter() {
                     private fun clear() {
-                        if(panel.layerType==LAYER_TYPE_HARDWARE && prevLayer==LAYER_TYPE_NONE) {
-                            panel.setLayerType(LAYER_TYPE_NONE,null)
-                        }
+                        panel.animate().setUpdateListener(null)
                         panel.animate().setListener(null)
                     }
                     override fun onAnimationEnd(animation: Animator) = clear()
@@ -3563,7 +3627,11 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         val timing = perf.isSamplingActive
         val t0 = if (timing) android.os.SystemClock.elapsedRealtimeNanos() else 0L
         val maxDim = 540f
-        val scale = minOf(1f, maxDim / maxOf(w, h))
+        // Live banner snapshots sample a compact 256px band (4.5x fewer pixels than 540px);
+        // API 33+ BANNER_GLASS_AGSL applies an 8-tap rotated bilinear blur + saturation boost on GPU,
+        // keeping visual frost & refraction indistinguishable while cutting capture cost by ~10x.
+        val effectiveMaxDim = if (reuseSharedBuffer) 256f else maxDim
+        val scale = minOf(1f, effectiveMaxDim / maxOf(w, h))
         val bw = maxOf(32, (w * scale).roundToInt())
         val bh = maxOf(32, (h * scale).roundToInt())
         val bandFrac = IosNotificationBannerView.BANNER_CAPTURE_BAND_FRACTION
@@ -3596,10 +3664,12 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             c.clipRect(0, 0, bw, bandH)
             c.drawColor(0xff0b0e14.toInt())
 
+            val blurWall = backdrop.blurredBitmap?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
             val compWall = backdrop.compositedBitmap?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
             val rawWall = compWall
+                ?: (if (reuseSharedBuffer) blurWall else null)
                 ?: backdrop.wallBitmap?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
-                ?: backdrop.blurredBitmap?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
+                ?: blurWall
             if (rawWall != null) {
                 val gen = rawWall.generationId
                 val useWallTransform = (rawWall === backdrop.wallBitmap && backdrop.wallScaleX > 0.001f && backdrop.wallScaleY > 0.001f)
@@ -3695,31 +3765,46 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                 }
             }
             // Include open overlays (folders, settings sheets, search) if they overlap the banner band.
+            // For live captures skip software-drawing full glass sheet trees (which caused ~189ms UI stalls
+            // when a notification arrived over the open settings sheet) and composite their matching scrim.
             val activeOver = searchOverlay ?: glassOverlay
             if (activeOver != null && activeOver.visibility == VISIBLE && activeOver.alpha > 0.02f &&
                 activeOver.width > 0 && activeOver.height > 0
             ) {
-                runCatching {
-                    c.save()
-                    c.translate(activeOver.left.toFloat(), activeOver.top.toFloat())
-                    activeOver.draw(c)
-                    c.restore()
+                if (reuseSharedBuffer) {
+                    val scrimA = (activeOver.alpha * 0x4C).roundToInt().coerceIn(0, 0x60)
+                    c.drawColor(Color.argb(scrimA, 10, 12, 18))
+                } else {
+                    runCatching {
+                        c.save()
+                        c.translate(activeOver.left.toFloat(), activeOver.top.toFloat())
+                        activeOver.draw(c)
+                        c.restore()
+                    }
                 }
             }
             c.restore()
             c.restoreToCount(topSave)
 
-            // Single light radius-1 pre-filter strictly on the top band using reusable scratch arrays.
-            val needed = bw * bandH
-            val pixels = bannerPixels?.takeIf { it.size == needed } ?: IntArray(needed).also { bannerPixels = it }
-            val scratch = bannerScratch?.takeIf { it.size == needed } ?: IntArray(needed).also { bannerScratch = it }
-            bmp.getPixels(pixels, 0, bw, 0, 0, bw, bandH)
-            boxBlurPass(pixels, scratch, bw, bandH, 1)
-            boostSaturationInPlace(pixels, 1.10f)
-            bmp.setPixels(pixels, 0, bw, 0, 0, bw, bandH)
-            // Repeat last valid scanline into the next row to guarantee clean edge clamping under bilinear filtering.
-            if (bandH < bh) {
-                bmp.setPixels(pixels, (bandH - 1) * bw, bw, 0, bandH, bw, 1)
+            // On API 33+ BANNER_GLASS_AGSL performs 8-tap rotated bilinear blur + saturation boost on GPU,
+            // so live captures skip the CPU getPixels/boxBlurPass/boostSaturationInPlace/setPixels round-trip.
+            val skipCpuBlur = reuseSharedBuffer && android.os.Build.VERSION.SDK_INT >= 33
+            if (!skipCpuBlur) {
+                val needed = bw * bandH
+                val pixels = bannerPixels?.takeIf { it.size == needed } ?: IntArray(needed).also { bannerPixels = it }
+                val scratch = bannerScratch?.takeIf { it.size == needed } ?: IntArray(needed).also { bannerScratch = it }
+                bmp.getPixels(pixels, 0, bw, 0, 0, bw, bandH)
+                boxBlurPass(pixels, scratch, bw, bandH, 1)
+                boostSaturationInPlace(pixels, 1.10f)
+                bmp.setPixels(pixels, 0, bw, 0, 0, bw, bandH)
+                if (bandH < bh) {
+                    bmp.setPixels(pixels, (bandH - 1) * bw, bw, 0, bandH, bw, 1)
+                }
+            } else if (bandH < bh) {
+                // Repeat last valid scanline into the next row for clean edge clamping under bilinear filtering.
+                val rowSrc = Rect(0, bandH - 1, bw, bandH)
+                val rowDst = Rect(0, bandH, bw, bandH + 1)
+                c.drawBitmap(bmp, rowSrc, rowDst, null)
             }
             bmp
         }.getOrNull()
@@ -3732,7 +3817,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
     private fun captureFolderBlurBackdrop(hiddenAnchor: View? = null): Bitmap? {
         val w=width; val h=height
         if(w<=0 || h<=0) return null
-        val maxDim=272f
+        val maxDim=192f
         val scale=minOf(1f,maxDim/maxOf(w,h))
         val bw=maxOf(24,(w*scale).roundToInt())
         val bh=maxOf(24,(h*scale).roundToInt())
@@ -3743,9 +3828,10 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                 val bmp=Bitmap.createBitmap(bw,bh,Bitmap.Config.ARGB_8888)
                 val c=Canvas(bmp)
                 c.drawColor(0xff0b0e14.toInt())
-                // Prefer the crisp wallBitmap so wallpaper and home icons share the exact same
-                // medium frosted blur (~22px screen sigma) instead of double-blurring the wallpaper.
-                val rawWall=backdrop.wallBitmap?.takeIf { !it.isRecycled } ?: backdrop.blurredBitmap?.takeIf { !it.isRecycled }
+                // Prefer pre-sized compositedBitmap/blurredBitmap to avoid slow 4K HARDWARE wallpaper copies on menu open.
+                val rawWall=backdrop.compositedBitmap?.takeIf { !it.isRecycled && it.width>0 && it.height>0 }
+                    ?: backdrop.wallBitmap?.takeIf { !it.isRecycled && it.width>0 && it.height>0 }
+                    ?: backdrop.blurredBitmap?.takeIf { !it.isRecycled && it.width>0 && it.height>0 }
                 if(rawWall!=null && rawWall.width>0 && rawWall.height>0) {
                     runCatching {
                         val isHw=android.os.Build.VERSION.SDK_INT>=26 && rawWall.config==Bitmap.Config.HARDWARE
@@ -3771,8 +3857,18 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                     runCatching {
                         c.save()
                         c.clipRect(pager.left.toFloat(),pager.top.toFloat(),pager.right.toFloat(),pager.bottom.toFloat())
-                        c.translate(pager.left-pager.scrollX.toFloat(),pager.top.toFloat())
-                        pager.draw(c)
+                        val sxPager=pager.scrollX
+                        val pw=pager.width
+                        val firstP=kotlin.math.floor(sxPager.toFloat()/pw).toInt().coerceIn(0,(pager.childCount-1).coerceAtLeast(0))
+                        val lastP=kotlin.math.ceil(sxPager.toFloat()/pw).toInt().coerceIn(0,(pager.childCount-1).coerceAtLeast(0))
+                        for(p in firstP..lastP) {
+                            val pv=pager.getChildAt(p) ?: continue
+                            if(pv.visibility!=VISIBLE || pv.alpha<=0.01f) continue
+                            c.save()
+                            c.translate(pager.left+pv.left-sxPager+pv.translationX,pager.top+pv.top+pv.translationY)
+                            pv.draw(c)
+                            c.restore()
+                        }
                         c.restore()
                     }
                 }
@@ -3790,8 +3886,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                 val pixels=IntArray(bw*bh)
                 val scratch=IntArray(bw*bh)
                 bmp.getPixels(pixels,0,bw,0,0,bw,bh)
-                // 3-pass separable box blur at medium frosted radius so wallpaper art and
-                // app icon shapes gently peek through while keeping small text completely soft.
+                // 3-pass separable box blur at compact 192px snapshot size (~2x fewer pixels than 272px).
                 val rad=minOf(3,maxOf(2,(minOf(bw,bh)*0.018f).roundToInt()))
                 repeat(3) { boxBlurPass(pixels,scratch,bw,bh,rad) }
                 boostSaturationInPlace(pixels,1.18f)
@@ -3872,21 +3967,23 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             val canAnimate=active && slot.isAttachedToWindow && slot.width>0
             if(canAnimate) {
                 // RTL navigation: forward glides in from left (-32dp -> 0), back returns from right (+32dp -> 0).
+                // Keep both bodies unfrozen (no LAYER_TYPE_HARDWARE snapshot) so inner SettingsGlassSectionCards
+                // refract live sub-pixel coordinates on every animation frame with zero freeze or snap lag.
                 val shift=dp(32).toFloat()*(if(isBack) 1f else -1f)
+                prevBody.animate().setUpdateListener(null)
                 prevBody.animate().setListener(null)
                 prevBody.animate().cancel()
                 prevBody.translationZ=0f
-                if(prevBody.isHardwareAccelerated && prevBody.layerType==LAYER_TYPE_NONE) {
-                    prevBody.setLayerType(LAYER_TYPE_HARDWARE,null)
-                }
+                if(prevBody.layerType!=LAYER_TYPE_NONE) prevBody.setLayerType(LAYER_TYPE_NONE,null)
                 prevBody.animate()
                     .alpha(0f)
                     .translationX(-shift*0.65f)
                     .setDuration(125L)
                     .setInterpolator(sheetExitEase)
+                    .setUpdateListener { syncSettingsGlassTree(prevBody) }
                     .setListener(object : AnimatorListenerAdapter() {
                         private fun done() {
-                            prevBody.setLayerType(LAYER_TYPE_NONE,null)
+                            prevBody.animate().setUpdateListener(null)
                             prevBody.animate().setListener(null)
                             if(existing.currentBody!==prevBody && prevBody.parent===slot) {
                                 slot.removeView(prevBody)
@@ -3898,19 +3995,19 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
 
                 nextBody.alpha=0f
                 nextBody.translationX=shift
-                if(nextBody.isHardwareAccelerated && nextBody.layerType==LAYER_TYPE_NONE) {
-                    nextBody.setLayerType(LAYER_TYPE_HARDWARE,null)
-                }
+                if(nextBody.layerType!=LAYER_TYPE_NONE) nextBody.setLayerType(LAYER_TYPE_NONE,null)
                 nextBody.animate()
                     .alpha(1f)
                     .translationX(0f)
                     .setDuration(190L)
                     .setInterpolator(sheetEase)
+                    .setUpdateListener { syncSettingsGlassTree(nextBody) }
                     .setListener(object : AnimatorListenerAdapter() {
                         private fun done() {
-                            nextBody.setLayerType(LAYER_TYPE_NONE,null)
                             nextBody.translationZ=0f
+                            nextBody.animate().setUpdateListener(null)
                             nextBody.animate().setListener(null)
+                            syncSettingsGlassTree(existing.panel)
                         }
                         override fun onAnimationEnd(animation: Animator) = done()
                         override fun onAnimationCancel(animation: Animator) = done()
@@ -3926,6 +4023,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                             val lp=existing.panel.layoutParams
                             lp.height=anim.animatedValue as Int
                             existing.panel.layoutParams=lp
+                            syncSettingsGlassTree(existing.panel)
                         }
                         start()
                     }
@@ -3934,6 +4032,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                     if(lp.height!=targetH) { lp.height=targetH; existing.panel.layoutParams=lp }
                 }
             } else {
+                prevBody.animate().setUpdateListener(null)
                 prevBody.animate().setListener(null)
                 prevBody.animate().cancel()
                 prevBody.setLayerType(LAYER_TYPE_NONE,null)
@@ -3942,6 +4041,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                 existing.heightAnim?.cancel()
                 val lp=existing.panel.layoutParams
                 if(lp.height!=targetH) { lp.height=targetH; existing.panel.layoutParams=lp }
+                syncSettingsGlassTree(existing.panel)
             }
             return nextBody
         }
@@ -4025,6 +4125,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                     if(sheetDragging) {
                         val pull=if(dy>=0f) dy else dy*0.18f
                         panel.translationY=pull
+                        syncSettingsGlassTree(panel)
                         val hRef=(panel.height.takeIf { it>0 } ?: dp(380)).toFloat()
                         overlay.alpha=(1f-(pull/hRef)*0.65f).coerceIn(0.25f,1f)
                         true
@@ -4040,7 +4141,12 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                         } else {
                             panel.animate().cancel()
                             panel.animate().translationY(0f).setDuration(200L)
-                                .setInterpolator(sheetEase).start()
+                                .setInterpolator(sheetEase)
+                                .setUpdateListener { syncSettingsGlassTree(panel) }
+                                .withEndAction {
+                                    panel.animate().setUpdateListener(null)
+                                    syncSettingsGlassTree(panel)
+                                }.start()
                             overlay.animate().alpha(1f).setDuration(150L).start()
                         }
                         true
@@ -4080,18 +4186,41 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         glassOverlay=overlay
         syncJiggleState(animateStop = false)
         addView(overlay,LayoutParams(-1,-1))
+        // Sync glass refraction on the exact scroll frame for any nested ScrollView inside the sheet,
+        // without clobbering per-screen setOnScrollChangeListener callbacks (e.g. widget gallery).
+        val scrollSyncListener = android.view.ViewTreeObserver.OnScrollChangedListener {
+            syncSettingsGlassTree(bodySlot)
+        }
+        var scrollSyncVto: android.view.ViewTreeObserver? = null
+        fun attachScrollSync(v: View) {
+            val cur = v.viewTreeObserver
+            if (scrollSyncVto === cur && cur.isAlive) return
+            scrollSyncVto?.let { if (it.isAlive) it.removeOnScrollChangedListener(scrollSyncListener) }
+            scrollSyncVto = if (cur.isAlive) {
+                cur.addOnScrollChangedListener(scrollSyncListener)
+                cur
+            } else null
+        }
+        panel.addOnAttachStateChangeListener(object : OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) = attachScrollSync(v)
+            override fun onViewDetachedFromWindow(v: View) {
+                scrollSyncVto?.let { if (it.isAlive) it.removeOnScrollChangedListener(scrollSyncListener) }
+                scrollSyncVto = null
+            }
+        })
+        if (panel.isAttachedToWindow) attachScrollSync(panel)
         onBannerBackdropDirty?.invoke(true)
         overlay.animate().alpha(1f).setDuration(150L).start()
         panel.translationY=dp(40).toFloat(); panel.scaleX=.98f; panel.scaleY=.98f; panel.alpha=0f
-        if(panel.isHardwareAccelerated && panel.layerType==LAYER_TYPE_NONE) {
-            panel.setLayerType(LAYER_TYPE_HARDWARE,null)
-        }
+        if(panel.layerType!=LAYER_TYPE_NONE) panel.setLayerType(LAYER_TYPE_NONE,null)
         panel.animate().translationY(0f).scaleX(1f).scaleY(1f).alpha(1f)
             .setDuration(215L).setInterpolator(sheetEase)
+            .setUpdateListener { syncSettingsGlassTree(panel) }
             .setListener(object : AnimatorListenerAdapter() {
                 private fun clear() {
-                    if(panel.layerType==LAYER_TYPE_HARDWARE) panel.setLayerType(LAYER_TYPE_NONE,null)
+                    panel.animate().setUpdateListener(null)
                     panel.animate().setListener(null)
+                    syncSettingsGlassTree(panel)
                 }
                 override fun onAnimationEnd(animation: Animator) = clear()
                 override fun onAnimationCancel(animation: Animator) = clear()

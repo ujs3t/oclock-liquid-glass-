@@ -368,11 +368,176 @@ internal class SettingsIconBadge(
     }
 }
 
-/** Shared helper mapping a view's top-left corner into the lock/home root shell coordinates. */
-private fun computeRelativeOrigin(view: View, shell: View, out: IntArray, shellOut: IntArray): Pair<Float, Float> {
-    view.getLocationInWindow(out)
-    shell.getLocationInWindow(shellOut)
-    return (out[0] - shellOut[0]).toFloat() to (out[1] - shellOut[1]).toFloat()
+/**
+ * Shared sub-pixel helper mapping a view's top-left corner into the lock/home root shell.
+ * Walks ancestors directly (honouring translation, scroll offset, and scale around pivot)
+ * so scrolling sheets and animated overlays read exact live coordinates on the same frame
+ * with zero window-location rounding lag. Falls back to [View.getLocationInWindow] if
+ * [shell] is not an ancestor.
+ */
+internal fun computeRelativeOriginInto(
+    view: View,
+    shell: View,
+    outXY: FloatArray,
+    loc: IntArray,
+    shellLoc: IntArray
+) {
+    var x = 0f
+    var y = 0f
+    var cur: View? = view
+    var reachedShell = false
+    while (cur != null) {
+        if (cur === shell) {
+            reachedShell = true
+            break
+        }
+        val sx = cur.scaleX
+        val sy = cur.scaleY
+        if (sx != 1f || sy != 1f) {
+            val px = cur.pivotX
+            val py = cur.pivotY
+            x = px + (x - px) * sx
+            y = py + (y - py) * sy
+        }
+        x += cur.left + cur.translationX
+        y += cur.top + cur.translationY
+        val p = cur.parent as? View ?: break
+        x -= p.scrollX
+        y -= p.scrollY
+        cur = p
+    }
+    if (reachedShell) {
+        outXY[0] = x
+        outXY[1] = y
+    } else {
+        view.getLocationInWindow(loc)
+        shell.getLocationInWindow(shellLoc)
+        outXY[0] = (loc[0] - shellLoc[0]).toFloat()
+        outXY[1] = (loc[1] - shellLoc[1]).toFloat()
+    }
+}
+
+/**
+ * Lightweight per-view OnPreDraw tracker that keeps settings-sheet Liquid Glass refraction
+ * locked to sub-pixel screen coordinates during scrolling, sheet open/close, drag-to-dismiss,
+ * forward/back navigation, height morphing, and live wallpaper/zoom edits.
+ * Zero redraws while settled; off-screen scrolled cards are skipped.
+ */
+internal class SettingsGlassOriginTracker(
+    private val view: View,
+    private val backdrop: LiquidGlassShaders.BackdropState,
+    private val shell: View
+) {
+    private val tmpXY = FloatArray(2)
+    private val loc = IntArray(2)
+    private val shellLoc = IntArray(2)
+    private var lastOx = Float.NaN
+    private var lastOy = Float.NaN
+    private var lastW = -1
+    private var lastH = -1
+    private var lastWallLeft = Float.NaN
+    private var lastWallTop = Float.NaN
+    private var lastWallScaleX = Float.NaN
+    private var lastShaderRef: Any? = null
+    private var pendingRedraw = false
+    private var attachedVto: android.view.ViewTreeObserver? = null
+
+    private val preDraw = android.view.ViewTreeObserver.OnPreDrawListener {
+        syncIfMoved()
+        true
+    }
+
+    fun attach() {
+        val vto = view.viewTreeObserver
+        if (attachedVto === vto && vto.isAlive) return
+        detach()
+        if (vto.isAlive) {
+            vto.addOnPreDrawListener(preDraw)
+            attachedVto = vto
+        }
+    }
+
+    fun detach() {
+        val vto = attachedVto
+        attachedVto = null
+        if (vto != null && vto.isAlive) {
+            vto.removeOnPreDrawListener(preDraw)
+        }
+        pendingRedraw = false
+    }
+
+    /** Returns true if an invalidate was issued for this frame. */
+    fun syncIfMoved(): Boolean {
+        if (pendingRedraw) return false
+        val w = view.width
+        val h = view.height
+        if (w <= 0 || h <= 0 || !view.isShown || view.alpha <= 0.01f) return false
+        if (!isInsideVisibleScrollViewport()) return false
+        computeRelativeOriginInto(view, shell, tmpXY, loc, shellLoc)
+        val ox = tmpXY[0]
+        val oy = tmpXY[1]
+        val shaderRef: Any? = backdrop.blurredShader ?: backdrop.compositedShader ?: backdrop.wallShader
+        val moved = lastOx.isNaN() ||
+            abs(ox - lastOx) > 0.25f ||
+            abs(oy - lastOy) > 0.25f ||
+            w != lastW || h != lastH ||
+            shaderRef !== lastShaderRef ||
+            backdrop.wallLeft != lastWallLeft ||
+            backdrop.wallTop != lastWallTop ||
+            backdrop.wallScaleX != lastWallScaleX
+        if (moved) {
+            pendingRedraw = true
+            view.invalidate()
+            return true
+        }
+        return false
+    }
+
+    fun readAndCommitForDraw(outXY: FloatArray) {
+        computeRelativeOriginInto(view, shell, outXY, loc, shellLoc)
+        lastOx = outXY[0]
+        lastOy = outXY[1]
+        lastW = view.width
+        lastH = view.height
+        lastWallLeft = backdrop.wallLeft
+        lastWallTop = backdrop.wallTop
+        lastWallScaleX = backdrop.wallScaleX
+        lastShaderRef = backdrop.blurredShader ?: backdrop.compositedShader ?: backdrop.wallShader
+        pendingRedraw = false
+    }
+
+    private fun isInsideVisibleScrollViewport(): Boolean {
+        var topInParent = view.top + view.translationY
+        var bottomInParent = topInParent + view.height
+        var p = view.parent as? View
+        while (p != null && p !== shell) {
+            if (p is android.widget.ScrollView) {
+                val st = p.scrollY.toFloat()
+                val sb = st + p.height.toFloat()
+                if (bottomInParent < st - 24f || topInParent > sb + 24f) return false
+            }
+            val off = p.top + p.translationY - p.scrollY
+            topInParent += off
+            bottomInParent += off
+            p = p.parent as? View
+        }
+        return true
+    }
+}
+
+/** Recursively prompts any settings-sheet Liquid Glass descendants to sync live refraction immediately. */
+internal fun syncSettingsGlassTree(root: View) {
+    when (root) {
+        is SettingsGlassSheetCard -> root.syncLiveRefraction()
+        is SettingsGlassSectionCard -> root.syncLiveRefraction()
+        is SettingsGlassPill -> root.syncLiveRefraction()
+    }
+    if (root is android.view.ViewGroup) {
+        for (i in 0 until root.childCount) {
+            val child = root.getChildAt(i)
+            if (child.visibility == View.VISIBLE) syncSettingsGlassTree(child)
+        }
+    }
 }
 
 /**
@@ -398,8 +563,8 @@ internal class SettingsGlassSheetCard(
         color = Color.argb(46, 255, 255, 255)
     }
     private val rect = RectF()
-    private val loc = IntArray(2)
-    private val shellLoc = IntArray(2)
+    private val drawOrigin = FloatArray(2)
+    internal val originTracker = SettingsGlassOriginTracker(this, backdrop, shell)
 
     init {
         orientation = VERTICAL
@@ -412,6 +577,18 @@ internal class SettingsGlassSheetCard(
         }
     }
 
+    internal fun syncLiveRefraction(): Boolean = originTracker.syncIfMoved()
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        originTracker.attach()
+    }
+
+    override fun onDetachedFromWindow() {
+        originTracker.detach()
+        super.onDetachedFromWindow()
+    }
+
     override fun onDraw(canvas: Canvas) {
         if (!canvas.isHardwareAccelerated) {
             rect.set(0.5f, 0.5f, width - 0.5f, height - 0.5f)
@@ -419,8 +596,8 @@ internal class SettingsGlassSheetCard(
             canvas.drawRoundRect(rect, 30f * d, 30f * d, fallbackRim)
             return
         }
-        val (ox, oy) = computeRelativeOrigin(this, shell, loc, shellLoc)
-        glassHelper.draw(this, canvas, Color.argb(198, 12, 14, 22), ox, oy)
+        originTracker.readAndCommitForDraw(drawOrigin)
+        glassHelper.draw(this, canvas, Color.argb(198, 12, 14, 22), drawOrigin[0], drawOrigin[1])
     }
 }
 
@@ -449,8 +626,8 @@ internal class SettingsGlassSectionCard(
         color = Color.argb(30, 255, 255, 255)
     }
     private val rect = RectF()
-    private val loc = IntArray(2)
-    private val shellLoc = IntArray(2)
+    private val drawOrigin = FloatArray(2)
+    internal val originTracker = SettingsGlassOriginTracker(this, backdrop, shell)
 
     init {
         orientation = VERTICAL
@@ -463,6 +640,18 @@ internal class SettingsGlassSectionCard(
         )
     }
 
+    internal fun syncLiveRefraction(): Boolean = originTracker.syncIfMoved()
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        originTracker.attach()
+    }
+
+    override fun onDetachedFromWindow() {
+        originTracker.detach()
+        super.onDetachedFromWindow()
+    }
+
     override fun onDraw(canvas: Canvas) {
         if (!canvas.isHardwareAccelerated) {
             rect.set(0.5f, 0.5f, width - 0.5f, height - 0.5f)
@@ -470,8 +659,8 @@ internal class SettingsGlassSectionCard(
             canvas.drawRoundRect(rect, 20f * d, 20f * d, fallbackRim)
             return
         }
-        val (ox, oy) = computeRelativeOrigin(this, shell, loc, shellLoc)
-        glassHelper.draw(this, canvas, Color.argb(172, 17, 20, 31), ox, oy)
+        originTracker.readAndCommitForDraw(drawOrigin)
+        glassHelper.draw(this, canvas, Color.argb(172, 17, 20, 31), drawOrigin[0], drawOrigin[1])
     }
 }
 
@@ -510,8 +699,8 @@ internal class SettingsGlassPill(
     )
     private val fallbackPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val rect = RectF()
-    private val loc = IntArray(2)
-    private val shellLoc = IntArray(2)
+    private val drawOrigin = FloatArray(2)
+    internal val originTracker = SettingsGlassOriginTracker(this, backdrop, shell)
     val tv: TextView
 
     init {
@@ -563,6 +752,18 @@ internal class SettingsGlassPill(
         }
     }
 
+    internal fun syncLiveRefraction(): Boolean = originTracker.syncIfMoved()
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        originTracker.attach()
+    }
+
+    override fun onDetachedFromWindow() {
+        originTracker.detach()
+        super.onDetachedFromWindow()
+    }
+
     override fun onDraw(canvas: Canvas) {
         val bg = when {
             isCrystal -> Color.argb(56, 20, 24, 34)
@@ -579,7 +780,7 @@ internal class SettingsGlassPill(
             }
             return
         }
-        val (ox, oy) = computeRelativeOrigin(this, shell, loc, shellLoc)
+        originTracker.readAndCommitForDraw(drawOrigin)
         val sh = when {
             isCrystal -> 0.14f
             isAccent -> 0.34f
@@ -590,7 +791,7 @@ internal class SettingsGlassPill(
             isAccent -> 0.28f
             else -> 0.17f
         }
-        glassHelper.draw(this, canvas, bg, ox, oy, shadowOverride = sh, innerOverride = inn)
+        glassHelper.draw(this, canvas, bg, drawOrigin[0], drawOrigin[1], shadowOverride = sh, innerOverride = inn)
     }
 }
 

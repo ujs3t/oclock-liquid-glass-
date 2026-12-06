@@ -1148,7 +1148,8 @@ internal class IosNotificationBannerView(
             return
         }
         val now = SystemClock.uptimeMillis()
-        if (now - lastLiveSnapMs < LIVE_REFRESH_MIN_INTERVAL_MS) {
+        val liveInterval = maxOf(LIVE_REFRESH_MIN_INTERVAL_MS, LIVE_SWIPE_STEP_MS)
+        if (now - lastLiveSnapMs < liveInterval) {
             if (!liveSnapScheduled) {
                 liveSnapScheduled = true
                 Choreographer.getInstance().postFrameCallback(liveSnapFrame)
@@ -1176,7 +1177,8 @@ internal class IosNotificationBannerView(
         val fallbackProv = snapshotProvider
         if (liveProv == null && fallbackProv == null) return
         val now = SystemClock.uptimeMillis()
-        if (!force && now - lastLiveSnapMs < LIVE_REFRESH_MIN_INTERVAL_MS) {
+        val liveInterval = maxOf(LIVE_REFRESH_MIN_INTERVAL_MS, LIVE_SWIPE_STEP_MS)
+        if (!force && now - lastLiveSnapMs < liveInterval) {
             if (!liveSnapScheduled) {
                 liveSnapScheduled = true
                 Choreographer.getInstance().postFrameCallback(liveSnapFrame)
@@ -1696,6 +1698,8 @@ internal class IosNotificationBannerView(
         const val EXPANDED_HIDE_MS = 7_500L
         /** Cap live swipe refraction refreshes at ~60fps for smooth motion with minimal CPU load. */
         const val LIVE_REFRESH_MIN_INTERVAL_MS = 16L
+        /** Smooth ~30fps live backdrop recapture during continuous paging; forceImmediate refreshes stay instant. */
+        const val LIVE_SWIPE_STEP_MS = 32L
         /** Top fraction of the screen rendered inside the fast live/one-shot banner capture strip. */
         const val BANNER_CAPTURE_BAND_FRACTION = 0.46f
     }

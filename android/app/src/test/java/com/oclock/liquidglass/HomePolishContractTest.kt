@@ -1535,6 +1535,93 @@ class HomePolishContractTest {
             assertNull(field("activeSettingsSheet").get(home))
         }
     }
+
+    @Test
+    fun v181_settingsGlassRefractionTracksScrollAndTranslationWithoutStaleCache() {
+        fixture { home, _, _, traverse ->
+            method("showHomeMenu").invoke(home)
+            traverse()
+            val overlay = field("glassOverlay").get(home) as FrameLayout
+            val sheet = overlay.getChildAt(0) as SettingsGlassSheetCard
+            sheet.animate().cancel()
+            sheet.scaleX = 1f; sheet.scaleY = 1f; sheet.alpha = 1f; sheet.translationY = 0f
+            assertEquals("settings sheet must stay unfrozen for live refraction", View.LAYER_TYPE_NONE, sheet.layerType)
+
+            val cards = descendants(overlay).filterIsInstance<SettingsGlassSectionCard>()
+            assertTrue("expected settings section cards", cards.size >= 2)
+            val card = cards.first()
+            val committed = FloatArray(2)
+            card.originTracker.readAndCommitForDraw(committed)
+            val yBefore = committed[1]
+            assertFalse("settled card should not request redundant redraw", card.syncLiveRefraction())
+
+            // Dragging the sheet vertically moves the card's live sub-pixel origin and triggers immediate invalidation.
+            sheet.translationY = 48.5f
+            assertTrue("sheet translation must invalidate live glass refraction", card.syncLiveRefraction())
+            val afterDrag = FloatArray(2)
+            card.originTracker.readAndCommitForDraw(afterDrag)
+            assertEquals(yBefore + 48.5f, afterDrag[1], 0.5f)
+            assertFalse("re-checking after commit should stay idle", card.syncLiveRefraction())
+
+            // Scrolling inside a ScrollView updates relative origin on the scrolled frame.
+            val scroll = descendants(overlay).filterIsInstance<android.widget.ScrollView>().firstOrNull()
+            if (scroll != null && scroll.childCount > 0) {
+                val maxScroll = (scroll.getChildAt(0).height - scroll.height).coerceAtLeast(0)
+                val step = minOf(24, maxScroll)
+                if (step > 0) {
+                    scroll.scrollTo(0, step)
+                    val actualSy = scroll.scrollY
+                    assertTrue("scroll offset change must invalidate visible section card", card.syncLiveRefraction())
+                    val afterScroll = FloatArray(2)
+                    card.originTracker.readAndCommitForDraw(afterScroll)
+                    assertEquals(yBefore + 48.5f - actualSy.toFloat(), afterScroll[1], 0.5f)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun v181_workspacePagesDisableOverlappingRenderingAndShareDeleteBadge() {
+        fixture { home, _, _, traverse ->
+            traverse()
+            val pager = field("pager").get(home) as HomeWorkspacePager
+            assertTrue(pager.childCount >= 1)
+            for (i in 0 until pager.childCount) {
+                assertFalse(
+                    "page $i must disable overlapping rendering to avoid full-screen saveLayerAlpha during alpha fade",
+                    pager.getChildAt(i).hasOverlappingRendering()
+                )
+            }
+            val b1 = HomeEditItemView.sharedDeleteBadge(2f)
+            val b2 = HomeEditItemView.sharedDeleteBadge(2f)
+            assertSame("delete badge bitmap must be reused across all tiles at matching density", b1, b2)
+            assertTrue(b1.width > 0 && b1.height > 0)
+
+            // Live banner snapshot stays compact (<= 256px max side) and double-buffered.
+            val s1 = home.captureBannerLiveBackdrop()
+            val s2 = home.captureBannerLiveBackdrop()
+            val s3 = home.captureBannerLiveBackdrop()
+            assertNotNull(s1)
+            assertNotNull(s2)
+            assertTrue("live banner width/height should stay <= 256px", maxOf(s1!!.width, s1.height) <= 256)
+            assertSame("double-buffer slot 0 reused", s1, s3)
+            assertTrue("alternating live buffer slots must be distinct", s1 !== s2)
+
+            // Interrupting a mid-flight snap with a tap without crossing slop must never strand isMoving=true.
+            pager.addView(FrameLayout(home.context))
+            traverse()
+            pager.showPage(1, animated = true)
+            assertTrue(pager.isMoving)
+            val now = android.os.SystemClock.uptimeMillis()
+            val down = android.view.MotionEvent.obtain(now, now, android.view.MotionEvent.ACTION_DOWN, 120f, 200f, 0)
+            val up = android.view.MotionEvent.obtain(now, now + 40, android.view.MotionEvent.ACTION_UP, 121f, 200f, 0)
+            pager.onInterceptTouchEvent(down)
+            pager.onInterceptTouchEvent(up)
+            down.recycle(); up.recycle()
+            pager.advanceSnapForTest(2.5f)
+            assertFalse("pager must settle cleanly after tap interrupts snap", pager.isMoving)
+        }
+    }
     private fun field(name:String)=LauncherHomeView::class.java.getDeclaredField(name).apply { isAccessible=true }
     private fun method(name:String,vararg args:Class<*>)=LauncherHomeView::class.java.getDeclaredMethod(name,*args).apply { isAccessible=true }
     private fun fixture(test:(LauncherHomeView,LauncherController,List<LaunchableApp>,()->Unit)->Unit) = fixtureWithApps(listOf("A","B"),test)

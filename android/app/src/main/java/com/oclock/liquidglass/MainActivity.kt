@@ -2533,7 +2533,18 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         return maxW to maxTextH
     }
 
+    private var clockRenderDeferredWhileUnlocked = false
+
     private fun scheduleClockRender(force: Boolean) {
+        // Defer non-forced lock-screen C++ clock field renders (~177ms + ~5MB GPU cache spike)
+        // while the user is actively on the unlocked Home screen with the lock editor closed.
+        val editorOpen = ::editorSheet.isInitialized && editorSheet.isOpen
+        val transitioning = unlockDriver.isRunning || unlockDriver.isDragging
+        if (!force && isUnlocked && !editorOpen && !transitioning) {
+            clockRenderDeferredWhileUnlocked = true
+            return
+        }
+        clockRenderDeferredWhileUnlocked = false
         val hostW = estimatedShellWidthDp()
         val (_, maxTextH) = computeClockLimitsDp()
         val art = clockView.activeArtifact
@@ -2852,6 +2863,9 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
             notificationCenter.collapseScrollIfExpanded()
         }
         if (!unlocked) {
+            if (clockRenderDeferredWhileUnlocked) {
+                scheduleClockRender(force = false)
+            }
             if (::passcodeOverlay.isInitialized) passcodeOverlay.resetToClosedState(notify = false)
             passcodeProgress = 0f
             haptic("tick")
