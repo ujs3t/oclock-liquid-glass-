@@ -262,7 +262,8 @@ class IosNotificationBannerTest {
             val canvas = android.graphics.Canvas(bmp)
             card.draw(canvas)
             // Also verify anisotropic scale drawing succeeds cleanly with zero exceptions.
-            card.setGlassAnisotropicScale(0.35f, 0.25f)
+            card.scaleX = 0.35f
+            card.scaleY = 0.90f
             card.draw(canvas)
         } finally {
             bmp.recycle()
