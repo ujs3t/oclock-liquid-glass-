@@ -205,14 +205,16 @@ internal object HomeWidgetsContent {
 
     data class HijriDate(val day: Int, val monthName: String, val year: Int)
 
-    /** Live offline Umm al-Qura Hijri date (API 26+ built-in ICU calendar with safe fallback). */
+    /** Live offline Umm al-Qura Hijri date (API 26+ java.time HijrahDate — Islamic-umalqura with safe fallback). */
     fun currentHijriDate(nowMs: Long = System.currentTimeMillis()): HijriDate {
         return runCatching {
-            val cal = android.icu.util.IslamicUmmAlQuraCalendar()
-            cal.timeInMillis = nowMs
-            val day = cal.get(android.icu.util.Calendar.DAY_OF_MONTH)
-            val month = cal.get(android.icu.util.Calendar.MONTH).coerceIn(0, 11)
-            val year = cal.get(android.icu.util.Calendar.YEAR)
+            val localDate = java.time.Instant.ofEpochMilli(nowMs)
+                .atZone(java.time.ZoneId.systemDefault())
+                .toLocalDate()
+            val h = java.time.chrono.HijrahDate.from(localDate)
+            val day = h.get(java.time.temporal.ChronoField.DAY_OF_MONTH)
+            val month = (h.get(java.time.temporal.ChronoField.MONTH_OF_YEAR) - 1).coerceIn(0, 11)
+            val year = h.get(java.time.temporal.ChronoField.YEAR_OF_ERA)
             HijriDate(day, HIJRI_MONTHS_AR[month], year)
         }.getOrElse {
             // Simple Kuwaity algorithmic fallback for headless unit-test environments without ICU data

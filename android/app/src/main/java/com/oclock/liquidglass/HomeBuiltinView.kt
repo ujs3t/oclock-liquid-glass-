@@ -192,7 +192,7 @@ internal class HomeBuiltinView(
         tmpPath.lineTo(w, h * 0.64f)
         tmpPath.lineTo(w, h)
         tmpPath.close()
-        p.color = 0x9E0E121B
+        p.color = 0x9E0E121B.toInt()
         c.drawPath(tmpPath, p)
 
         // Subtle pill caption when placed on Home without a selected image yet

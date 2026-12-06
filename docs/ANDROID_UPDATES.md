@@ -447,7 +447,7 @@ It is replaced by a single sampled scene.
   - **`ayah` (آيات قرآنية متغيّرة):** 16 authentic, verified Quranic verses in Mushaf `Amiri Quran` typography (`﴿ ... ﴾`), rotating every 4 hours and on tap.
   - **`hadith` (أحاديث قصيرة متغيّرة):** 14 authentic concise Sahih al-Bukhari / Sahih Muslim hadiths rotating every 4 hours and on tap.
   - **`dhikr` (أذكار وتسبيح):** Interactive tasbih counter with luminous circular progress ring (`count / target`), haptic feedback, and auto-advance.
-  - **`hijri` (التقويم الهجري):** Live offline Umm al-Qura Hijri date (`IslamicUmmAlQuraCalendar`) paired with Gregorian date and crescent ornament.
+  - **`hijri` (التقويم الهجري):** Live offline Umm al-Qura Hijri date (`java.time.chrono.HijrahDate`) paired with Gregorian date and crescent ornament.
   - **`quote` (حكمة اليوم):** Rotating timeless Arabic wisdom phrases.
 - **Tests:** Added Robolectric tests in `HomePolishContractTest` + Node contract test 36 in `scripts/app.test.mjs` (`42/42`).
 

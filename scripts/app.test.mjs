@@ -1616,7 +1616,7 @@ test('v1.7.6 adds iPhone folder drag-out/reorder, widget remove dissolve, visual
     assert.ok(builtin.includes(kind + ' ->'), `HomeBuiltinView missing ${kind}`);
   }
   assert.ok(content.includes('internal object WidgetPhotoStore'));
-  assert.ok(content.includes('IslamicUmmAlQuraCalendar'));
+  assert.ok(content.includes('HijrahDate.from'));
   assert.ok(controller.includes('const val REQ_WIDGET_PHOTO = 1104'));
   for (const font of ['aref_ruqaa', 'amiri_bold', 'amiri_quran']) {
     const ttf = readFileSync(`android/app/src/main/assets/fonts/${font}.ttf`);
