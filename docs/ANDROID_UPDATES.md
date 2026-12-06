@@ -441,6 +441,17 @@ Redesigned the top notification banner shape, glass optics, typography, and entr
 - **Version & tests (`android/app/build.gradle`, `IosNotificationBannerTest.kt`, `scripts/app.test.mjs`).**
   - Bumped `versionName` to `'1.7.3'`, updated `IosNotificationBannerTest` for 3-tier title split, LTR/RTL clock-corner pivots, `0.11 / 0.15` origin scale, light iOS 27 default & dark `#1D1E20` toggle, and updated `v1.7.3` Node contract tests (`40/40` passing).
 
+**Published in-place on `v1.4.0-debug` (2026-12-06):**
+
+- **versionName:** `1.7.3` | **versionCode:** `1313` (supersedes `1304`)
+- **APK:** `OClock-Liquid-Glass-v1.4.0.apk` (`7,013,210` B, asset `840883475`, uploaded `2026-12-06T12:40:09Z`)
+- **ZIP:** `OClock-Liquid-Glass-v1.4.0.zip` (`6,563,841` B, asset `840883478`)
+- **Manifest:** `update.json` (`399` B, asset `840883707`, uploaded `2026-12-06T12:40:12Z`)
+- **sha256:** `a06add62d5e6724beebb95b45368b04a989a46a6bb945a674b0c9b33f9f4c09a`
+- **signerSha256:** `35ec93335665eac40130730f9f7e24e68edc2e483dbea9ab2824b6c0a56a630a` (unchanged)
+- **Clean code commit:** `2c0fd1019c85459aed7bb6f621bb96b3b48e8bfc` (PR #8 CI run `47648895505` `#310`, `6m27s`, `success`)
+- **Release build commit (`18/merge`):** `a49224f2807813e0f34b21b4774ec9f6ec453a6b` (temporary PR #18 closed after run `47650058190` `#313`, `5m28s`, `success`; `.github/workflows/android.yml` restored to baseline `e90d286`)
+
 ## 1.7.2 — true neutral #1D1E20 Liquid Glass menu, in-place elastic folder-editor morph & iPhone-style top notification banners
 
 Follow-up directly addressing real-device `v1.7.1` screenshots (`Screenshot_٢٠٢٦١٢٠٦-١٣٣٩٣٦.png`, `Screenshot_٢٠٢٦١٢٠٦-١٣٤٠٠٠.png`):
