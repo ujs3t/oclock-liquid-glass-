@@ -1173,7 +1173,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         }
         phoneShell.addView(volumeCapsule)
 
-        toastView = object : TextView(this) {
+        toastView = object : androidx.appcompat.widget.AppCompatTextView(this) {
             private val glowRect = RectF()
             override fun dispatchDraw(canvas: Canvas) {
                 super.dispatchDraw(canvas)
