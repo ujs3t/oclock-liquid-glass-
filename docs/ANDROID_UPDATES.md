@@ -443,6 +443,22 @@ It is replaced by a single sampled scene.
   - Exports rich JSON (`schema: "oclock.liquidglass.perf.v1"`, `schemaVersion: 2`, `Downloads/OClock/oclock-home-perf-<timestamp>.json` + `Intent.ACTION_SEND` via `FileProvider`) containing: display `refreshRateHz` & adaptive `dropThresholdMs` (60/90/120Hz aware), 8-bucket `frameHistogram`, `scenarioBreakdown` (`home_edit_jiggle_scroll`, `home_edit_jiggle_idle`, `home_scroll`, `home_banner_scroll`, `home_menu_morph`, `home_folder`, `home_drag_resize`, `home_idle`, `lock`), `topConsumers`, per-drop `frameDrops` (up to 300 entries correlated with `lastAction`, `lastActionAgeMs`, `page`, `glassInvalidates`, `glassDraws`, `preDrawChecks`, and per-frame `frameWorkMs`), `interactions` (up to 400 taps/swipes/mode events), and 1s `timeline`.
 - **Tests:** Updated `topBannerLiveRefractionRefreshesOnPageScrollAndReusesBuffer` for double-buffering, added `jiggleRotationDoesNotTriggerFalseHomeGlassFrameInvalidates` and `homePerfAnalyzerRecordsInteractionsDropsScenariosAndExportsJson` in `HomePolishContractTest`, and added contract test 40 in `scripts/app.test.mjs` (`46/46`).
 
+### 1.8.0 verified in-place release metadata (`v1.4.0-debug`)
+
+| field | value |
+| --- | --- |
+| release | `v1.4.0-debug` (`OClock Liquid Glass v1.8.0 (Android APK)`) |
+| versionCode | `1371` (supersedes `1365`) |
+| versionName | `1.8.0` |
+| apk size | `7,561,413` bytes (`OClock-Liquid-Glass-v1.4.0.apk`, asset `842378258`, `2026-12-06T20:08:25Z`) |
+| zip size | `7,111,785` bytes (`OClock-Liquid-Glass-v1.4.0.zip`, asset `842378255`, `2026-12-06T20:08:25Z`) |
+| update.json | `399` bytes (asset `842378342`, uploaded after APK at `2026-12-06T20:08:27Z`) |
+| sha256 | `60ec97c8a32de349ababbfda4520178d471b196e9681d794a0c9020f94f2e65e` |
+| signerSha256 | `35ec93335665eac40130730f9f7e24e68edc2e483dbea9ab2824b6c0a56a630a` (unchanged) |
+| clean commit | `78b4c35cea5d47661a4ad5e8ceeaf403c2f4a2a9` (PR #8 run `47693876799` `#369`, `success`) |
+| release build | `dc3369ef9da4c003606d59012b174144951b4cc7` (`25/merge`, temp PR #25 closed, run `47694649071` `#371`, `success` on retry after transient Maven 429) |
+| workflow | `.github/workflows/android.yml` restored to baseline `e90d286` |
+
 ## 1.7.9 — Sticky circular icon droplet stretch & rubber snap-back, live top notification banner refraction, and zero-visual-change performance overhaul
 
 - **Sticky circular icon distortion & elastic metaball snap-back on long-press menu (`HomeMenuViews.kt`, `LauncherHomeView.kt`).**
