@@ -440,6 +440,22 @@ It is replaced by a single sampled scene.
   - Tightened initial open (`215ms`, `40dp → 0`, GPU layer) and dismiss (`160ms`, GPU layer), dropped stale async callbacks in `showProviderGallery()` when backing out (`isGalleryActive()`), passed explicit `isBack = true` on all Back handlers (keeping 0-arg `showHomeMenu()` / `showWidgetGallery()` overloads), and removed the slow per-card stagger delay inside `showWidgetGallery()`.
 - **Tests:** Added 3 Robolectric tests in `HomePolishContractTest` (`editModeJigglesAppsWithPhaseDiversityAndResetsOnExit`, `longPressMenuExpandsAnchorTileAndSettlesBackInLockstep`, `homeSettingsSheetReusesGlassCardAcrossForwardAndBackNavigation`) and expanded `scripts/app.test.mjs` (`44/44`).
 
+### 1.7.8 verified in-place release metadata (`v1.4.0-debug`)
+
+| field | value |
+| --- | --- |
+| release | `v1.4.0-debug` (`OClock Liquid Glass v1.7.8 (Android APK)`) |
+| versionCode | `1358` (supersedes `1348`) |
+| versionName | `1.7.8` |
+| apk size | `7,507,565` bytes (`OClock-Liquid-Glass-v1.4.0.apk`, asset `842005798`, `2026-12-06T18:09:40Z`) |
+| zip size | `7,056,699` bytes (`OClock-Liquid-Glass-v1.4.0.zip`, asset `842005797`, `2026-12-06T18:09:40Z`) |
+| update.json | `399` bytes (asset `842005974`, uploaded after APK at `2026-12-06T18:09:42Z`) |
+| sha256 | `bf08edaea8a5d4e4c90578e0f3221e24daa9c915ab8fda3bad04a4afa6c1d335` |
+| signerSha256 | `35ec93335665eac40130730f9f7e24e68edc2e483dbea9ab2824b6c0a56a630a` (unchanged) |
+| clean commit | `082526d7979741947c7b15cdc3ed5c6677b7a622` (PR #8 run `47682203509` `#355`, `success`, `5m31s`) |
+| release build | `393a176be04bd109d525bc8354d9c425e4499d5a` (`23/merge`, temp PR #23 closed, run `47682875547` `#358`, `success`, `6m12s`) |
+| workflow | `.github/workflows/android.yml` restored to baseline `e90d286` |
+
 ## 1.7.7 — Fix invisible folder-dragged apps & floating ghosts, instant cached lazy widget previews without inner shadow, and direct Gallery photo picker
 
 - **Fixed apps disappearing when dragged out of folders (`LauncherHomeView.kt`).**
