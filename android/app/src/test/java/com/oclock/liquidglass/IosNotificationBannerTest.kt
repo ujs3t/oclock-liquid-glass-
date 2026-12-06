@@ -2,6 +2,8 @@ package com.oclock.liquidglass
 
 import android.app.Activity
 import android.app.NotificationManager
+import android.graphics.Bitmap
+import android.graphics.Color
 import android.view.View
 import android.widget.FrameLayout
 import android.widget.TextView
@@ -195,13 +197,51 @@ class IosNotificationBannerTest {
         assertEquals(View.GONE, banner.visibility)
         assertTrue(hiddenCalled)
 
-        // Optional dark #1D1E20 glass preference toggles cleanly and restores light iOS 27 default.
+        // Optional dark #1D1E20 glass preference toggles cleanly and restores transparent Liquid Glass default.
         assertTrue(IosNotificationBannerPolicy.isLightGlass(activity))
         IosNotificationBannerPolicy.setLightGlass(activity, false)
         assertFalse(IosNotificationBannerPolicy.isLightGlass(activity))
         banner.applyGlassStyle(false)
         assertEquals(0xFF1D1E20.toInt(), banner.card.baseSurfaceColor)
+        assertFalse(banner.card.isUsingDarkInk)
         IosNotificationBannerPolicy.setLightGlass(activity, true)
         assertTrue(IosNotificationBannerPolicy.isLightGlass(activity))
+    }
+
+    @Test fun compactSizingAndTransparentLiquidGlassAdaptiveInkWorkAcrossDarkAndBrightBackdrops() {
+        // Compact width leaves generous side breathing room and caps below legacy 428dp width.
+        val compactW = IosNotificationBannerPolicy.computeBannerWidthPx(screenWidthPx = 1080, density = 2.625f)
+        assertTrue("compact banner width should be sleeker than full edge-to-edge ($compactW)", compactW <= (364f * 2.625f).toInt() + 1)
+        assertTrue("compact icon & corner radius stay sleek", IosNotificationBannerPolicy.ICON_SIZE_DP <= 34f && IosNotificationBannerPolicy.CORNER_RADIUS_DP <= 22f)
+        assertTrue(
+            "clear Liquid Glass base color must be genuinely transparent (alpha < 0x40), not milky opaque",
+            Color.alpha(IosNotificationBannerCard.IOS27_LIGHT_SURFACE_COLOR) < 0x40
+        )
+
+        val darkBmp = Bitmap.createBitmap(40, 80, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.rgb(20, 22, 26)) }
+        val brightBmp = Bitmap.createBitmap(40, 80, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.rgb(242, 245, 250)) }
+        try {
+            val darkLum = IosNotificationBannerPolicy.sampleBackdropLuminance(darkBmp, 40f, 30f, 320f, 64f, 400f, 800f)
+            val brightLum = IosNotificationBannerPolicy.sampleBackdropLuminance(brightBmp, 40f, 30f, 320f, 64f, 400f, 800f)
+            assertTrue("dark widget backdrop yields low luminance ($darkLum)", darkLum < 0.2f)
+            assertTrue("bright wallpaper yields high luminance ($brightLum)", brightLum > 0.85f)
+            assertFalse("dark backdrop uses crisp white text over clear glass", IosNotificationBannerPolicy.usesDarkInkForLuminance(true, darkLum))
+            assertTrue("bright backdrop flips to crisp dark ink over clear glass", IosNotificationBannerPolicy.usesDarkInkForLuminance(true, brightLum))
+            assertFalse("optional dark #1D1E20 glass always keeps white text", IosNotificationBannerPolicy.usesDarkInkForLuminance(false, brightLum))
+
+            val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+            val darkBanner = IosNotificationBannerView(activity, snapshotProvider = { darkBmp.copy(Bitmap.Config.ARGB_8888, false) })
+            darkBanner.show(sample(id = "d1"), null)
+            assertEquals(Color.WHITE, darkBanner.findViewWithTag<TextView>("iosBannerTitle").currentTextColor)
+            assertFalse(darkBanner.findViewWithTag<TextView>("iosBannerBody").includeFontPadding)
+
+            val brightBanner = IosNotificationBannerView(activity, snapshotProvider = { brightBmp.copy(Bitmap.Config.ARGB_8888, false) })
+            brightBanner.show(sample(id = "b1"), null)
+            assertTrue(brightBanner.card.isUsingDarkInk)
+            assertNotEquals(Color.WHITE, brightBanner.findViewWithTag<TextView>("iosBannerTitle").currentTextColor)
+        } finally {
+            darkBmp.recycle()
+            brightBmp.recycle()
+        }
     }
 }

@@ -1446,7 +1446,7 @@ test('Arabic launcher polish keeps shared optics, elastic resize and stable page
   assert.ok(home.includes('تطبيق نظام محمي'));
 });
 
-test('v1.7.3 neutral #1D1E20 Liquid Glass menu, in-place folder editor & iOS 27 beta clock-corner notification banner', () => {
+test('v1.7.4 compact transparent light-blur Liquid Glass notification banner & preserved iOS 27 clock-corner bloom', () => {
   const root = 'android/app/src/main/java/com/oclock/liquidglass/';
   const menu = readFileSync(root + 'HomeMenuViews.kt', 'utf8');
   const pull = readFileSync(root + 'HomeSearchPullView.kt', 'utf8');
@@ -1456,7 +1456,7 @@ test('v1.7.3 neutral #1D1E20 Liquid Glass menu, in-place folder editor & iOS 27 
   const main = readFileSync(root + 'MainActivity.kt', 'utf8');
   const manifest = readFileSync('android/app/src/main/AndroidManifest.xml', 'utf8');
   const gradle = readFileSync('android/app/build.gradle', 'utf8');
-  assert.ok(gradle.includes("versionName '1.7.3'"), 'versionName must be bumped to 1.7.3');
+  assert.ok(gradle.includes("versionName '1.7.4'"), 'versionName must be bumped to 1.7.4');
   // Lock-screen EditorSheetView identity reused across Home settings sheets.
   assert.ok(menu.includes('class SettingsGlassSheetCard'));
   assert.ok(menu.includes('class SettingsGlassSectionCard'));
@@ -1517,14 +1517,20 @@ test('v1.7.3 neutral #1D1E20 Liquid Glass menu, in-place folder editor & iOS 27 
   assert.ok(banner.includes('createBlurEffect'));
   assert.ok(banner.includes('contentRow.setRenderEffect(null)'), 'banner motion blur must clear at rest');
   assert.ok(banner.includes('tag = "iosBannerSubtitle"'));
+  assert.ok(banner.includes('MAX_WIDTH_DP = 364f') && banner.includes('ICON_SIZE_DP = 34f'), 'banner must stay compact and sleek');
+  assert.ok(banner.includes('includeFontPadding = false'), 'Arabic banner text must drop extra vertical font padding');
+  assert.ok(banner.includes('TEXT_ALIGNMENT_VIEW_START'), 'Arabic RTL banner text must align crisply to start');
+  assert.ok(banner.includes('float bRad = 2.8 * dens;'), 'banner blur must stay light instead of muddy 9.5dp fog');
+  assert.ok(!banner.includes('mix(0.66, 0.45'), 'opaque milky 66% white wash must stay removed');
+  assert.ok(banner.includes('fun sampleBackdropLuminance(') && banner.includes('fun usesDarkInkForLuminance('));
   assert.ok(banner.includes('TYPE_APPLICATION_OVERLAY'));
   assert.ok(banner.includes('ShortcutInnerLight.ANGLE'));
   assert.ok(!banner.includes('pow(1.0 - p,'), 'banner AGSL must keep pow() safe');
   assert.ok(hub.includes('var isAppForeground: Boolean'));
   assert.ok(hub.includes('IosNotificationBannerOverlay.show('));
   assert.ok(hub.includes('fun sendContentIntent('));
-  assert.ok(home.includes('internal fun captureBannerBlurBackdrop()'));
-  assert.ok(home.includes('"نمط زجاج الإشعار"'));
+  assert.ok(home.includes('internal fun captureBannerBlurBackdrop()') && home.includes('val maxDim = 540f'));
+  assert.ok(home.includes('"نمط زجاج الإشعار"') && home.includes('"شفاف (Liquid Glass)"'));
   assert.ok(main.includes('iosNotifBanner = IosNotificationBannerView('));
   assert.ok(main.includes('homeView.captureBannerBlurBackdrop()'));
   assert.ok(main.includes('OClockNotificationListenerService.isAppForeground = true'));

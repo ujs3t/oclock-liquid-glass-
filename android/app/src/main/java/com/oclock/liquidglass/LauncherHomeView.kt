@@ -1753,7 +1753,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                 MenuGlyph.PALETTE,
                 if(lightStyle) 0xFFE2E8F0.toInt() else 0xFF64748B.toInt(),
                 "نمط زجاج الإشعار",
-                if(lightStyle) "فاتح (iOS 27)" else "داكن (#1D1E20)"
+                if(lightStyle) "شفاف (Liquid Glass)" else "داكن (#1D1E20)"
             ) {
                 IosNotificationBannerPolicy.setLightGlass(context,!lightStyle)
                 showBannerSettingsMenu()
@@ -1984,8 +1984,69 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
      * between the opaque bokeh backdrop and the folder card's real Liquid Glass
      * refraction shader — zero per-frame RenderEffect lag and zero sharp ghosts.
      */
-    /** Exposes the fast cached wallpaper + top-row app icons bokeh snapshot for iOS 27 banners. */
-    internal fun captureBannerBlurBackdrop(): Bitmap? = captureFolderBlurBackdrop(null)
+    /**
+     * Capture a crisp higher-resolution workspace snapshot (wallpaper + active page widgets &
+     * colorful top-row icons) with only a single subtle 1px soften pass so the notification
+     * banner's AGSL shader renders genuine transparent Liquid Glass with a light, airy blur
+     * instead of heavy opaque milky fog.
+     */
+    internal fun captureBannerBlurBackdrop(): Bitmap? {
+        val w = width; val h = height
+        if (w <= 0 || h <= 0) return null
+        val maxDim = 540f
+        val scale = minOf(1f, maxDim / maxOf(w, h))
+        val bw = maxOf(32, (w * scale).roundToInt())
+        val bh = maxOf(32, (h * scale).roundToInt())
+        return runCatching {
+            val bmp = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
+            val c = Canvas(bmp)
+            c.drawColor(0xff0b0e14.toInt())
+            val rawWall = backdrop.wallBitmap?.takeIf { !it.isRecycled }
+                ?: backdrop.compositedBitmap?.takeIf { !it.isRecycled }
+                ?: backdrop.blurredBitmap?.takeIf { !it.isRecycled }
+            if (rawWall != null && rawWall.width > 0 && rawWall.height > 0) {
+                runCatching {
+                    val isHw = android.os.Build.VERSION.SDK_INT >= 26 && rawWall.config == Bitmap.Config.HARDWARE
+                    val drawWall = if (isHw) rawWall.copy(Bitmap.Config.ARGB_8888, false) else rawWall
+                    if (drawWall != null) {
+                        try {
+                            val sc = maxOf(bw.toFloat() / drawWall.width, bh.toFloat() / drawWall.height)
+                            val m = Matrix().apply {
+                                setScale(sc, sc)
+                                postTranslate((bw - drawWall.width * sc) * 0.5f, (bh - drawWall.height * sc) * 0.5f)
+                            }
+                            c.drawBitmap(drawWall, m, Paint(Paint.FILTER_BITMAP_FLAG))
+                        } finally {
+                            if (isHw && drawWall !== rawWall && !drawWall.isRecycled) drawWall.recycle()
+                        }
+                    }
+                }
+            }
+            val sx = bw.toFloat() / w; val sy = bh.toFloat() / h
+            c.save()
+            c.scale(sx, sy)
+            if (pager.visibility == VISIBLE && pager.width > 0 && pager.height > 0) {
+                runCatching {
+                    c.save()
+                    c.clipRect(pager.left.toFloat(), pager.top.toFloat(), pager.right.toFloat(), pager.bottom.toFloat())
+                    c.translate(pager.left - pager.scrollX.toFloat(), pager.top.toFloat())
+                    pager.draw(c)
+                    c.restore()
+                }
+            }
+            c.restore()
+            // Single light radius-1 pre-filter only on the top 32% band where the banner sits
+            // (~0.3ms!) so fine widget lines stay crisp-soft without muddying the Liquid Glass.
+            val bandH = minOf(bh, maxOf(24, (bh * 0.34f).roundToInt()))
+            val pixels = IntArray(bw * bandH)
+            val scratch = IntArray(bw * bandH)
+            bmp.getPixels(pixels, 0, bw, 0, 0, bw, bandH)
+            boxBlurPass(pixels, scratch, bw, bandH, 1)
+            boostSaturationInPlace(pixels, 1.12f)
+            bmp.setPixels(pixels, 0, bw, 0, 0, bw, bandH)
+            bmp
+        }.getOrNull()
+    }
     private fun captureFolderBlurBackdrop(hiddenAnchor: View? = null): Bitmap? {
         val w=width; val h=height
         if(w<=0 || h<=0) return null

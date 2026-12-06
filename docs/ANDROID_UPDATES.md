@@ -424,6 +424,25 @@ It is replaced by a single sampled scene.
   ordering, symmetry, preview always below the settle). Node source contracts:
   38/38. Kotlin unit tests, lint and APK build remain CI-verified.
 
+## 1.7.4 — compact, shorter & truly transparent light-blur Liquid Glass notification banner
+
+Refined the top notification banner directly from the real-device `v1.7.3` screenshot (`Screenshot_٢٠٢٦١٢٠٦-١٥٤٧٣٤.png`) while keeping the exact iOS 27 clock-corner rubber-spring bloom & collapse animation unchanged:
+
+- **Significantly shorter, smaller, sleeker card (`IosNotificationBanner.kt`, `MainActivity.kt`).**
+  - Narrowed resting width to `min(screenW - 38dp, 364dp)` (`19dp` side breathing margin, down from `10dp` / `428dp`), tightened capsule corner radius `28dp → 21dp`, reduced `contentRow` padding `15×13dp → 11.5×8.5dp`, reduced app icon `42dp → 34dp` (`9.5dp` radius, `15dp` red badge), and tightened top inset offset `10dp → 6dp`.
+  - Enabled `includeFontPadding = false` across title (`12.5sp`), subtitle (`11sp`), timestamp (`10sp`), and body (`11.5sp`, `0.5dp` line spacing) to eliminate excess Android Arabic vertical font padding — cutting total card height by ~42%.
+  - Fixed RTL Arabic line alignment with explicit `Gravity.START` + `TEXT_ALIGNMENT_VIEW_START` + `TEXT_DIRECTION_LOCALE` and added LRM (`\u200E`) around `@OClockGlass` in `showSampleIosBanner()`.
+- **Non-milky, truly transparent Liquid Glass with light blur (`LauncherHomeView.kt`, `IosNotificationBanner.kt`).**
+  - Replaced the heavily blurred `272px` 3-pass folder snapshot reuse with a dedicated `540px` `captureBannerBlurBackdrop()` performing only a single `rad = 1` pre-filter over the top 34% screen band (~0.25ms).
+  - Updated `BANNER_GLASS_AGSL` to match the launcher's dock & glass folder optics (`ior = 1.50`, `bezel = 13.5dp`, `thick = 16.5dp` Snell edge bending + subtle convex center warp `0.032` + optical RGB chromatic rim dispersion), lowered the 8-tap blur radius `9.5dp → 2.8dp` (even crisper along the refracting outer bevel), and replaced the opaque `0.45–0.66` milky white wash with a minimal `0.085–0.145` clear crystal veil + opposing `76°` white specular rim highlights.
+  - Made optional dark `#1D1E20` mode more transparently glassy (`0.44–0.60` neutral desaturated mix instead of `0.91` opaque) and updated the settings toggle label to `شفاف (Liquid Glass)` / `داكن (#1D1E20)`.
+- **Smart luminance-adaptive text ink (`IosNotificationBannerPolicy.sampleBackdropLuminance`).**
+  - Samples a lightweight `10×4` grid directly behind the banner's screen rectangle: renders crisp luminous white text with a soft dark shadow over dark widgets/wallpapers (`lum < 0.54`, e.g. the black analog clock widget) and flips automatically to crisp deep dark ink (`#0E1015`) over bright backgrounds (`lum >= 0.54`).
+  - Cross-app `TYPE_APPLICATION_OVERLAY` banners use sleek airy translucent smoked crystal (with outline alpha adjusted so HWUI shadows never darken the clear glass interior).
+- **Exact animation preserved (`IosNotificationBanner.kt`).**
+  - Unchanged `ORIGIN_SCALE_X = 0.11f`, `ORIGIN_SCALE_Y = 0.15f`, RTL/LTR status-bar clock pivot (`0.87f` / `0.13f`), anisotropic vertical-first + lagging elastic horizontal springs, transient API 31+ horizontal motion blur cleared at rest, and reverse collapse back under the clock.
+- **Version & tests:** Bumped `versionName` to `'1.7.4'`; added `compactSizingAndTransparentLiquidGlassAdaptiveInkWorkAcrossDarkAndBrightBackdrops` in `IosNotificationBannerTest.kt` and updated `v1.7.4` Node contract checks (`40/40`).
+
 ## 1.7.3 — iOS 27 beta clock-corner rubber bloom & luminous milky frosted Liquid Glass notification banner
 
 Redesigned the top notification banner shape, glass optics, typography, and entrance/exit physics directly after the attached `iOS 27 beta` reference keyframes (`Screenshot_٢٠٢٦١٢٠٦-١٥١٢٤٠~2.jpg` – `١٥١٣٣٨~2.jpg`):

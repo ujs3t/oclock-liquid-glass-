@@ -4046,15 +4046,15 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
             id = "preview_${System.currentTimeMillis()}",
             packageName = "org.telegram.messenger",
             appName = "Telegram",
-            title = "Telegram • من @OClockGlass",
-            text = "لا تفوّت أحدث تصميم زجاجي للإشعارات وحركة iOS 27 المطاطية السلسة أعلى الشاشة!",
+            title = "Telegram • من \u200E@OClockGlass",
+            text = "التصميم الزجاجي الشفاف الجديد بحركة iOS 27 السلسة",
             timestampMs = System.currentTimeMillis(),
             count = 1,
             accentColor = 0xFF38BDF8.toInt(),
             isSystem = false,
             isDismissible = true
         )
-        val icon = notifHub.getAppIcon(sample.packageName, (42f * resources.displayMetrics.density).roundToInt())
+        val icon = notifHub.getAppIcon(sample.packageName, (34f * resources.displayMetrics.density).roundToInt())
         mainHandler.postDelayed({
             if (!isFinishing && !isDestroyed && ::iosNotifBanner.isInitialized) {
                 iosNotifBanner.show(sample, icon)

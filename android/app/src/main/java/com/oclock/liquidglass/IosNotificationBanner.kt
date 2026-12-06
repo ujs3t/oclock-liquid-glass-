@@ -71,6 +71,16 @@ internal object IosNotificationBannerPolicy {
     const val CLOCK_PIVOT_LTR = 0.13f
     const val CLOCK_PIVOT_RTL = 0.87f
 
+    /** Perceptual luminance threshold above which clear transparent Liquid Glass flips to dark ink. */
+    const val DARK_INK_LUMINANCE_THRESHOLD = 0.54f
+
+    /** Sleek compact banner width margins & cap (dp). */
+    const val HORIZONTAL_MARGIN_DP = 19f
+    const val MAX_WIDTH_DP = 364f
+    const val MIN_WIDTH_DP = 240f
+    const val CORNER_RADIUS_DP = 21f
+    const val ICON_SIZE_DP = 34f
+
     private val recentLock = Any()
     private val recentFingerprints = LinkedHashMap<String, Long>(16, 0.75f, true)
 
@@ -85,7 +95,7 @@ internal object IosNotificationBannerPolicy {
             .apply()
     }
 
-    /** True (default) = luminous translucent milky iOS 27 beta frosted crystal with dark ink. */
+    /** True (default) = clear transparent Liquid Glass with light blur & adaptive ink. */
     fun isLightGlass(context: Context): Boolean =
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .getBoolean(KEY_BANNER_LIGHT_GLASS, true)
@@ -99,6 +109,56 @@ internal object IosNotificationBannerPolicy {
 
     fun clockOriginPivotFraction(isRtl: Boolean): Float =
         if (isRtl) CLOCK_PIVOT_RTL else CLOCK_PIVOT_LTR
+
+    fun computeBannerWidthPx(screenWidthPx: Int, density: Float): Int {
+        val marginPx = (HORIZONTAL_MARGIN_DP * 2f * density).roundToInt()
+        val maxPx = (MAX_WIDTH_DP * density).roundToInt()
+        val minPx = (MIN_WIDTH_DP * density).roundToInt()
+        return min(screenWidthPx - marginPx, maxPx).coerceAtLeast(minPx)
+    }
+
+    fun usesDarkInkForLuminance(lightGlass: Boolean, backdropLum: Float): Boolean =
+        lightGlass && backdropLum >= DARK_INK_LUMINANCE_THRESHOLD
+
+    /**
+     * Sample mean perceptual luminance (0..1) inside the banner's resting screen rect on [snap]
+     * so transparent non-milky Liquid Glass automatically selects crisp white ink over dark
+     * widgets/wallpapers and crisp dark ink over bright backgrounds.
+     */
+    fun sampleBackdropLuminance(
+        snap: Bitmap?,
+        leftPx: Float,
+        topPx: Float,
+        widthPx: Float,
+        heightPx: Float,
+        screenW: Float,
+        screenH: Float
+    ): Float {
+        if (snap == null || snap.isRecycled || snap.width <= 0 || snap.height <= 0) return 0.22f
+        if (screenW <= 1f || screenH <= 1f || widthPx <= 1f || heightPx <= 1f) return 0.22f
+        if (Build.VERSION.SDK_INT >= 26 && snap.config == Bitmap.Config.HARDWARE) return 0.22f
+        val cols = 10
+        val rows = 4
+        var sum = 0f
+        var count = 0
+        val bw = snap.width - 1
+        val bh = snap.height - 1
+        for (r in 0 until rows) {
+            val fy = (topPx + heightPx * ((r + 0.5f) / rows)) / screenH
+            val py = (fy * bh).roundToInt().coerceIn(0, bh)
+            for (c in 0 until cols) {
+                val fx = (leftPx + widthPx * ((c + 0.5f) / cols)) / screenW
+                val px = (fx * bw).roundToInt().coerceIn(0, bw)
+                val color = snap.getPixel(px, py)
+                val rl = Color.red(color) / 255f
+                val gl = Color.green(color) / 255f
+                val bl = Color.blue(color) / 255f
+                sum += 0.2126f * rl + 0.7152f * gl + 0.0722f * bl
+                count++
+            }
+        }
+        return if (count > 0) (sum / count).coerceIn(0f, 1f) else 0.22f
+    }
 
     fun isPackageMuted(context: Context, packageName: String): Boolean {
         val set = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -229,7 +289,7 @@ internal class IosNotificationBannerCard(
     private val shell: View? = null
 ) : FrameLayout(context) {
     private val d = resources.displayMetrics.density
-    private val cornerPx = 28f * d
+    private val cornerPx = IosNotificationBannerPolicy.CORNER_RADIUS_DP * d
     private val rect = RectF()
     private val rimRect = RectF()
     private val clipPath = android.graphics.Path()
@@ -262,16 +322,29 @@ internal class IosNotificationBannerCard(
             }
         }
 
+    var isUsingDarkInk: Boolean = false
+        set(value) {
+            if (field != value) {
+                field = value
+                invalidate()
+            }
+        }
+
     val baseSurfaceColor: Int
         get() = if (isLightGlass) IOS27_LIGHT_SURFACE_COLOR else MenuDragPanel.MENU_SURFACE_COLOR
 
+    private fun activeBackdropBitmap(): Bitmap? =
+        customSnap?.takeIf { !it.isRecycled }
+            ?: (backdrop?.compositedBitmap ?: backdrop?.wallBitmap ?: backdrop?.blurredBitmap)?.takeIf { !it.isRecycled }
+
     init {
         setWillNotDraw(false)
-        elevation = 18f * d
+        elevation = 12f * d
         clipToOutline = true
         outlineProvider = object : ViewOutlineProvider() {
             override fun getOutline(v: View, outline: Outline) {
                 outline.setRoundRect(0, 0, v.width, v.height, min(cornerPx, min(v.width, v.height) * 0.5f))
+                outline.alpha = if (activeBackdropBitmap() != null) 0.85f else 0.28f
             }
         }
     }
@@ -292,6 +365,7 @@ internal class IosNotificationBannerCard(
                 old.recycle()
             }
         }
+        invalidateOutline()
         invalidate()
     }
 
@@ -300,7 +374,7 @@ internal class IosNotificationBannerCard(
     }
 
     fun syncOutlineClipping(settled: Boolean, morphFraction: Float) {
-        elevation = if (settled) 18f * d else max(3f * d, 18f * d * morphFraction.coerceIn(0f, 1f))
+        elevation = if (settled) 12f * d else max(2f * d, 12f * d * morphFraction.coerceIn(0f, 1f))
         if (clipToOutline != settled) {
             clipToOutline = settled
             invalidateOutline()
@@ -319,8 +393,7 @@ internal class IosNotificationBannerCard(
         val sx = if (scaleX > 0.04f) scaleX else 0.04f
         val sy = if (scaleY > 0.04f) scaleY else 0.04f
         val root = shell
-        val bmp = customSnap?.takeIf { !it.isRecycled }
-            ?: (backdrop?.blurredBitmap ?: backdrop?.compositedBitmap ?: backdrop?.wallBitmap)?.takeIf { !it.isRecycled }
+        val bmp = activeBackdropBitmap()
         val scrW = when {
             customSnap != null && customSnapW > 1f -> customSnapW
             root != null && root.width > 0 -> root.width.toFloat()
@@ -416,13 +489,15 @@ internal class IosNotificationBannerCard(
         }
 
         if (isLightGlass) {
-            // Iconic iOS 27 beta luminous milky frosted crystal surface.
+            // Clear transparent Liquid Glass surface (never opaque milky white).
             fillPaint.shader = LinearGradient(
                 0f, 0f, 0f, hf,
                 if (hasLiveSnap) {
-                    intArrayOf(0x9efafafc.toInt(), 0x8ef2f3f7.toInt(), 0x9cf6f6fa.toInt())
+                    intArrayOf(0x28ffffff, 0x16f3f6fc, 0x20eef2f8)
                 } else {
-                    intArrayOf(0xe8f9f9fc.toInt(), 0xdceeeeF4.toInt(), 0xe6f4f4f9.toInt())
+                    // Cross-app overlay without screenshot access: airy clear smoked crystal
+                    // that stays genuinely transparent & legible over both dark and light apps.
+                    intArrayOf(0x8a242832.toInt(), 0x7c1b1e26.toInt(), 0x86181b22.toInt())
                 },
                 floatArrayOf(0f, 0.50f, 1f),
                 Shader.TileMode.CLAMP
@@ -430,23 +505,23 @@ internal class IosNotificationBannerCard(
             canvas.drawRect(rect, fillPaint)
             fillPaint.shader = null
 
-            // Soft diagonal optical crystal gloss matching curved iOS 27 glass.
+            // Delicate top convex Liquid Glass highlight sheen.
             sheenPaint.shader = LinearGradient(
-                0f, 0f, wf * 0.45f, hf * 0.65f,
-                intArrayOf(0x46ffffff, 0x16ffffff, 0x00ffffff),
+                0f, 0f, 0f, hf * 0.54f,
+                intArrayOf(0x32ffffff, 0x0effffff, 0x00ffffff),
                 floatArrayOf(0f, 0.42f, 1f),
                 Shader.TileMode.CLAMP
             )
-            canvas.drawRect(rect, sheenPaint)
+            canvas.drawRect(0f, 0f, wf, hf * 0.54f, sheenPaint)
             sheenPaint.shader = null
         } else {
-            // Neutral #1D1E20 smoked Liquid Glass option (desaturated, zero orange tint).
+            // Optional smoked neutral #1D1E20 transparent Liquid Glass (zero warm/orange tint).
             fillPaint.shader = LinearGradient(
                 0f, 0f, 0f, hf,
                 if (hasLiveSnap) {
-                    intArrayOf(0xe8242528.toInt(), 0xe61d1e20.toInt(), 0xec191a1c.toInt())
+                    intArrayOf(0x9e222326.toInt(), 0x941d1e20.toInt(), 0x9c18191b.toInt())
                 } else {
-                    intArrayOf(0xf2252629.toInt(), 0xee1d1e20.toInt(), 0xf418191b.toInt())
+                    intArrayOf(0xc2222326.toInt(), 0xba1d1e20.toInt(), 0xc418191b.toInt())
                 },
                 floatArrayOf(0f, 0.52f, 1f),
                 Shader.TileMode.CLAMP
@@ -456,7 +531,7 @@ internal class IosNotificationBannerCard(
 
             sheenPaint.shader = LinearGradient(
                 0f, 0f, 0f, hf * 0.44f,
-                intArrayOf(0x1effffff, 0x06ffffff, 0x00ffffff),
+                intArrayOf(0x22ffffff, 0x07ffffff, 0x00ffffff),
                 floatArrayOf(0f, 0.45f, 1f),
                 Shader.TileMode.CLAMP
             )
@@ -466,35 +541,35 @@ internal class IosNotificationBannerCard(
 
         canvas.restoreToCount(save)
 
-        // Inner directional 76° bright white specular rim.
-        val insetX = 0.75f * d / sx
-        val insetY = 0.75f * d / sy
+        // Inner directional 76° bright opposing Liquid Glass specular rim (matches dock & folders).
+        val insetX = 0.72f * d / sx
+        val insetY = 0.72f * d / sy
         rimRect.set(insetX, insetY, max(insetX + 1f, wf - insetX), max(insetY + 1f, hf - insetY))
         val ang = Math.toRadians(ShortcutInnerLight.ANGLE.toDouble())
         val lx = cos(ang).toFloat()
         val ly = sin(ang).toFloat()
-        rimPaint.strokeWidth = 1.15f * d / sqrtScale(sx, sy)
+        rimPaint.strokeWidth = 1.1f * d / sqrtScale(sx, sy)
         rimPaint.shader = LinearGradient(
             wf * (0.5f - lx * 0.55f), hf * (0.5f - ly * 0.55f),
             wf * (0.5f + lx * 0.55f), hf * (0.5f + ly * 0.55f),
             if (isLightGlass) {
-                intArrayOf(0xf4ffffff.toInt(), 0x62ffffff, 0x52ffffff, 0xe2ffffff.toInt())
+                intArrayOf(0xe8ffffff.toInt(), 0x42ffffff, 0x38ffffff, 0xc8ffffff.toInt())
             } else {
-                intArrayOf(0xa8ffffff.toInt(), 0x18ffffff, 0x14ffffff, 0x72ffffff)
+                intArrayOf(0xb0ffffff.toInt(), 0x1effffff, 0x18ffffff, 0x78ffffff)
             },
-            floatArrayOf(0f, 0.25f, 0.75f, 1f),
+            floatArrayOf(0f, 0.24f, 0.76f, 1f),
             Shader.TileMode.CLAMP
         )
         canvas.drawRoundRect(rimRect, max(1f, rx - insetX), max(1f, ry - insetY), rimPaint)
         rimPaint.shader = null
 
-        // Signature ultra-delicate outer crystal hairline framing the iOS 27 light banner edge.
-        if (isLightGlass) {
+        // Subtle outer crystal hairline over bright skies so clear glass edges stay defined.
+        if (isLightGlass && isUsingDarkInk) {
             val oX = 0.35f * d / sx
             val oY = 0.35f * d / sy
             rimRect.set(oX, oY, max(oX + 1f, wf - oX), max(oY + 1f, hf - oY))
-            outerHairPaint.strokeWidth = 0.75f * d / sqrtScale(sx, sy)
-            outerHairPaint.color = 0x2a14161c
+            outerHairPaint.strokeWidth = 0.65f * d / sqrtScale(sx, sy)
+            outerHairPaint.color = 0x2210141c
             canvas.drawRoundRect(rimRect, max(1f, rx - oX), max(1f, ry - oY), outerHairPaint)
         }
     }
@@ -508,19 +583,23 @@ internal class IosNotificationBannerCard(
     }
 
     companion object {
-        const val IOS27_LIGHT_SURFACE_COLOR: Int = 0xFFF3F4F8.toInt()
-        private val DARK_DESAT_FILTER = ColorMatrixColorFilter(ColorMatrix().apply { setSaturation(0.05f) })
-        private val LIGHT_VIBRANT_FILTER = ColorMatrixColorFilter(ColorMatrix().apply { setSaturation(1.24f) })
+        const val IOS27_LIGHT_SURFACE_COLOR: Int = 0x26F4F7FC
+        private val DARK_DESAT_FILTER = ColorMatrixColorFilter(ColorMatrix().apply { setSaturation(0.06f) })
+        private val LIGHT_VIBRANT_FILTER = ColorMatrixColorFilter(ColorMatrix().apply { setSaturation(1.16f) })
 
         /**
-         * API 33+ AGSL iOS 27 beta Liquid Glass notification shader:
-         * - Evaluates rounded-rect SDF in physical scaled pixel space so anisotropic stretch
-         *   (`scaleX = 0.41, scaleY = 0.90` mid-unfold from clock) keeps perfectly smooth,
-         *   uniformly curved glass corners.
-         * - Samples live workspace bokeh in true screen coordinates (`uOrigin + physP`) with
-         *   Snell bevel edge bending, subtle prism, isotropic 8-tap creamy frost, vibrant pastel
-         *   icon glow in light crystal mode, adaptive milky contrast floor for dark wallpapers,
-         *   76° directional white inner specular rim, and delicate outer hairline.
+         * API 33+ AGSL clear transparent Liquid Glass notification shader (matching the launcher
+         * dock & glass folder optics with a light, airy crystal blur — never thick milky fog):
+         * - Evaluates rounded-rect SDF in physical scaled pixel space so anisotropic clock-corner
+         *   bloom (`scaleX < scaleY`) keeps perfectly uniform, non-squished rounded glass corners.
+         * - Samples live crisp workspace snapshot in exact screen coordinates (`uOrigin + physP`)
+         *   with bold Snell bevel refraction (`ior = 1.50`), subtle center convex lens magnification,
+         *   and delicate RGB chromatic dispersion confined to the bent rim.
+         * - Applies a **light** 8-tap rotated circular blur (`bRad = 2.8 * dens`) in the glass
+         *   interior while preserving crisp jewel-like refraction along the outer bevel.
+         * - Uses only minimal translucent crystal tint (`0.085..0.145`) plus opposing `76°` white
+         *   specular rim catchlights (`ShortcutInnerLight` profile) so dark widgets and bright
+         *   colorful icons shine right through like true clear Liquid Glass.
          */
         private const val BANNER_GLASS_AGSL = """
             uniform shader uSnap;
@@ -562,11 +641,11 @@ internal class IosNotificationBannerCard(
                 }
 
                 float depthPx = max(0.0, -dd);
-                float uBezel = min(11.0 * dens, max(2.5 * dens, rPhys * 0.68));
+                float uBezel = min(13.5 * dens, max(3.0 * dens, rPhys * 0.72));
                 float2 n = float2(0.0, -1.0);
                 float disp = 0.0;
                 if (depthPx < uBezel + 1.5) {
-                    float e = 1.1;
+                    float e = 1.05;
                     float gx = sdRoundBox(relC + float2(e, 0.0), halfBox, rPhys)
                              - sdRoundBox(relC - float2(e, 0.0), halfBox, rPhys);
                     float gy = sdRoundBox(relC + float2(0.0, e), halfBox, rPhys)
@@ -579,13 +658,13 @@ internal class IosNotificationBannerCard(
                     float omU = 1.0 - u;
                     float omU3 = omU * omU * omU;
                     float base4 = max(0.0001, 1.0 - omU3 * omU);
-                    float uThick = 12.5 * dens;
+                    float uThick = 16.5 * dens;
                     float hVal = pow(base4, 0.25) * uThick;
                     float slope = (omU3 / pow(base4, 0.75)) * uThick / max(1.0, uBezel);
                     float sl = length(float2(-slope, 1.0));
                     float snx = -slope / sl;
                     float snz = 1.0 / sl;
-                    float eta = 1.0 / 1.48;
+                    float eta = 1.0 / 1.50;
                     float sin2 = eta * eta * (1.0 - snz * snz);
                     if (sin2 <= 1.0) {
                         float fac = eta * snz - sqrt(1.0 - sin2);
@@ -593,23 +672,29 @@ internal class IosNotificationBannerCard(
                         float ty = -eta + fac * snz;
                         if (abs(ty) > 0.0001) disp = (-hVal / ty) * tx;
                     }
-                    disp *= (1.0 - smoothstep(uBezel * 0.52, uBezel, depthPx));
+                    disp *= (1.0 - smoothstep(uBezel * 0.62, uBezel, depthPx));
                 }
 
-                float2 bevelVec = -n * (disp * 1.25);
-                float2 samplePos = uOrigin + physP + bevelVec;
-                float2 prism = bevelVec * mix(0.02, 0.055, uLightMode);
+                float edgeBand = 1.0 - smoothstep(0.0, uBezel, depthPx);
+                float2 centerWarp = relC * (0.032 * (1.0 - edgeBand));
+                float2 bevelVec = -n * (disp * 1.42);
+                float2 samplePos = uOrigin + physP + bevelVec + centerWarp;
+
+                // Crisp optical RGB chromatic dispersion strictly inside the curved Liquid Glass rim.
+                float ca = (0.55 + 0.028 * abs(disp)) * dens * edgeBand * mix(0.35, 1.0, uLightMode);
                 float3 sharpCol = float3(
-                    uSnap.eval(samplePos + prism).r,
+                    uSnap.eval(samplePos + n * ca).r,
                     uSnap.eval(samplePos).g,
-                    uSnap.eval(samplePos - prism).b
+                    uSnap.eval(samplePos - n * ca).b
                 );
-                // Creamy 8-tap rotated circular bokeh so underlying app icons glow smoothly through.
-                float2 blurPos = uOrigin + physP + bevelVec * 0.35;
-                float bRad = 9.5 * dens;
+
+                // Light, airy 8-tap crystal blur (never heavy opaque fog) so underlying widgets,
+                // wallpaper warmth, and icons remain recognizably translucent behind the glass.
+                float2 blurPos = uOrigin + physP + bevelVec * 0.55 + centerWarp;
+                float bRad = 2.8 * dens;
                 float c1 = 0.9239 * bRad;
                 float s1 = 0.3827 * bRad;
-                float3 blurCol = uSnap.eval(blurPos).rgb * 0.20
+                float3 blurCol = uSnap.eval(blurPos).rgb * 0.24
                     + (uSnap.eval(blurPos + float2( c1,  s1)).rgb
                      + uSnap.eval(blurPos + float2(-c1, -s1)).rgb
                      + uSnap.eval(blurPos + float2(-s1,  c1)).rgb
@@ -617,44 +702,48 @@ internal class IosNotificationBannerCard(
                      + uSnap.eval(blurPos + float2( s1,  c1)).rgb
                      + uSnap.eval(blurPos + float2(-s1, -c1)).rgb
                      + uSnap.eval(blurPos + float2(-c1,  s1)).rgb
-                     + uSnap.eval(blurPos + float2( c1, -s1)).rgb) * 0.10;
-                float3 col = mix(sharpCol, blurCol, 0.78);
+                     + uSnap.eval(blurPos + float2( c1, -s1)).rgb) * 0.095;
+                // Keep the outer refracting lens rim crisper than the gently blurred core.
+                float blurMix = mix(0.60, 0.22, edgeBand);
+                float3 col = mix(sharpCol, blurCol, blurMix);
 
                 float lum = dot(col, float3(0.2126, 0.7152, 0.0722));
                 float uvY = clamp(physP.y / max(1.0, physSize.y), 0.0, 1.0);
-                float topSheen = pow(max(0.0001, 1.0 - clamp(uvY * 1.35, 0.0, 1.0)), 1.7) * 0.12;
-                float edgeBand = smoothstep(uBezel * 1.1, 0.0, depthPx);
+                float topSheen = pow(max(0.0001, 1.0 - clamp(uvY * 1.65, 0.0, 1.0)), 2.2) * 0.105;
+                float bottomShade = smoothstep(0.55, 1.0, uvY);
 
                 if (uLightMode > 0.5) {
-                    // Luminous milky-frosted iOS 27 beta crystal with vibrant pastel icon bokeh
-                    // and guaranteed dark-text contrast even over very dark wallpapers.
-                    col = clamp(float3(lum) + (col - float3(lum)) * 1.28, 0.0, 1.0);
-                    float frostMix = mix(0.66, 0.45, smoothstep(0.08, 0.62, lum));
-                    frostMix = clamp(frostMix + topSheen * 0.45 - edgeBand * 0.06, 0.36, 0.74);
-                    col = mix(col, float3(0.962, 0.964, 0.972), frostMix);
-                    col = clamp(col + float3(topSheen * 0.25), 0.0, 1.0);
+                    // True clear transparent Liquid Glass — minimal crystal veil (zero milky cast).
+                    col = clamp(float3(lum) + (col - float3(lum)) * 1.18, 0.0, 1.0);
+                    float glassTint = mix(0.085, 0.145, smoothstep(0.10, 0.78, lum));
+                    glassTint = clamp(glassTint - edgeBand * 0.035, 0.04, 0.18);
+                    col = mix(col, float3(0.95, 0.97, 1.0), glassTint);
+                    col = mix(col, float3(1.0), topSheen);
+                    col *= (1.0 - 0.065 * bottomShade);
                 } else {
-                    // Optional desaturated neutral #1D1E20 smoked glass (zero warm/orange tint).
+                    // Optional transparent neutral smoked #1D1E20 Liquid Glass (zero orange cast).
                     float3 base1D = float3(29.0 / 255.0, 30.0 / 255.0, 32.0 / 255.0);
-                    float neutralSat = mix(0.04, 0.10, edgeBand);
-                    float3 neutralCol = clamp(float3(lum * 0.34) + (col - float3(lum)) * neutralSat, 0.0, 0.36);
-                    col = mix(neutralCol, base1D, mix(0.91, 0.79, edgeBand));
-                    col = mix(col, float3(1.0), topSheen * 0.22);
+                    float neutralSat = mix(0.06, 0.16, edgeBand);
+                    float3 neutralCol = clamp(float3(lum * 0.58) + (col - float3(lum)) * neutralSat, 0.0, 0.58);
+                    col = mix(neutralCol, base1D, mix(0.60, 0.44, edgeBand));
+                    col = mix(col, float3(1.0), topSheen * 0.55);
                 }
 
-                // Thin bright directional 76° white inner specular rim.
-                float rimW = 2.0 * dens;
+                // Crisp opposing 76° directional Liquid Glass inner specular rim (dock/folder style)
+                // plus a whisper-thin continuous perimeter catchlight.
+                float rimW = 2.05 * dens;
                 if (depthPx < rimW) {
                     float dirTerm = abs(dot(n, normalize(uLightDir)));
-                    float rimDecay = pow(max(0.0001, 1.0 - clamp(depthPx / rimW, 0.0, 1.0)), 1.9);
-                    float rimStr = rimDecay * mix(0.28, 0.86, dirTerm) * mix(0.58, 0.92, uLightMode);
+                    float rimDecay = pow(max(0.0001, 1.0 - clamp(depthPx / rimW, 0.0, 1.0)), 2.25);
+                    float rimStr = rimDecay * mix(0.24, 0.90, pow(max(0.0001, dirTerm), 1.45))
+                                 * mix(0.68, 0.96, uLightMode);
                     col = mix(col, float3(1.0), clamp(rimStr, 0.0, 0.92));
                 }
 
-                // Subtle razor-fine outer crystal hairline framing the light iOS 27 edge.
-                if (uLightMode > 0.5 && depthPx < 0.95 * dens) {
-                    float hair = (1.0 - smoothstep(0.0, 0.95 * dens, depthPx)) * 0.17;
-                    col = mix(col, float3(0.08, 0.09, 0.12), hair);
+                // Ultra-delicate inner dark contrast hair only over very bright areas.
+                if (uLightMode > 0.5 && lum > 0.62 && depthPx < 0.75 * dens) {
+                    float hair = (1.0 - smoothstep(0.0, 0.75 * dens, depthPx)) * 0.11;
+                    col = mix(col, float3(0.06, 0.08, 0.12), hair);
                 }
 
                 return half4(half3(col * maskA), half(maskA));
@@ -681,7 +770,7 @@ internal class IosNotificationBannerCard(
 @SuppressLint("ViewConstructor", "ClickableViewAccessibility")
 internal class IosNotificationBannerView(
     context: Context,
-    backdrop: LiquidGlassShaders.BackdropState? = null,
+    private val backdrop: LiquidGlassShaders.BackdropState? = null,
     shell: View? = null,
     private val snapshotProvider: (() -> Bitmap?)? = null,
     private val onOpen: (LockNotification) -> Unit = {},
@@ -736,22 +825,24 @@ internal class IosNotificationBannerView(
             clipChildren = false
             clipToPadding = false
         }
+        val iconRadiusPx = 9.5f * d
+        val iconPx = dp(IosNotificationBannerPolicy.ICON_SIZE_DP)
         iconBg.apply {
-            cornerRadius = 11.5f * d
-            setColor(0xffffffff.toInt())
+            cornerRadius = iconRadiusPx
+            setColor(0x28ffffff)
         }
         iconView.apply {
             scaleType = ImageView.ScaleType.CENTER_CROP
-            elevation = 2f * d
+            elevation = 1.5f * d
             clipToOutline = true
             outlineProvider = object : ViewOutlineProvider() {
                 override fun getOutline(v: View, outline: Outline) {
-                    outline.setRoundRect(0, 0, v.width, v.height, 11.5f * d)
+                    outline.setRoundRect(0, 0, v.width, v.height, iconRadiusPx)
                 }
             }
             background = iconBg
         }
-        iconWrap.addView(iconView, LayoutParams(dp(42f), dp(42f), Gravity.CENTER))
+        iconWrap.addView(iconView, LayoutParams(iconPx, iconPx, Gravity.CENTER))
 
         badgeBg.apply {
             cornerRadius = 999f
@@ -760,70 +851,83 @@ internal class IosNotificationBannerView(
         countBadge.apply {
             visibility = GONE
             setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 8.5f)
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            includeFontPadding = false
             gravity = Gravity.CENTER
-            minWidth = dp(18f)
-            setPadding(dp(4f), 0, dp(4f), 0)
+            minWidth = dp(15f)
+            setPadding(dp(3.5f), 0, dp(3.5f), 0)
             background = badgeBg
         }
         iconWrap.addView(
             countBadge,
-            LayoutParams(LayoutParams.WRAP_CONTENT, dp(18f), Gravity.TOP or Gravity.END).apply {
-                topMargin = -dp(4f)
-                marginEnd = -dp(4f)
+            LayoutParams(LayoutParams.WRAP_CONTENT, dp(15f), Gravity.TOP or Gravity.END).apply {
+                topMargin = -dp(3f)
+                marginEnd = -dp(3f)
             }
         )
 
         titleView.apply {
             tag = "iosBannerTitle"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            includeFontPadding = false
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
+            gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            textAlignment = View.TEXT_ALIGNMENT_VIEW_START
             textDirection = View.TEXT_DIRECTION_LOCALE
         }
         subtitleView.apply {
             tag = "iosBannerSubtitle"
             visibility = GONE
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            includeFontPadding = false
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
+            gravity = Gravity.START
+            textAlignment = View.TEXT_ALIGNMENT_VIEW_START
             textDirection = View.TEXT_DIRECTION_LOCALE
         }
         metaView.apply {
             tag = "iosBannerMeta"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
+            includeFontPadding = false
             maxLines = 1
-            gravity = Gravity.TOP
-            setPadding(dp(6f), 0, dp(6f), 0)
+            gravity = Gravity.END or Gravity.CENTER_VERTICAL
+            setPaddingRelative(dp(6f), 0, 0, 0)
         }
         bodyView.apply {
             tag = "iosBannerBody"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
+            includeFontPadding = false
             maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
-            setLineSpacing(2.0f * d, 1.0f)
+            setLineSpacing(0.5f * d, 0.98f)
+            gravity = Gravity.START
+            textAlignment = View.TEXT_ALIGNMENT_VIEW_START
             textDirection = View.TEXT_DIRECTION_LOCALE
         }
 
         val headerLine = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
+            layoutDirection = LAYOUT_DIRECTION_LOCALE
             gravity = Gravity.CENTER_VERTICAL
             addView(titleView, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
             addView(metaView, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
         }
         val textCol = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
+            layoutDirection = LAYOUT_DIRECTION_LOCALE
             addView(headerLine, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
             addView(subtitleView, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                topMargin = dp(1f)
+                topMargin = dp(0.5f)
             })
             addView(bodyView, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                topMargin = dp(2f)
+                topMargin = dp(1f)
             })
         }
 
@@ -831,9 +935,9 @@ internal class IosNotificationBannerView(
             orientation = LinearLayout.HORIZONTAL
             layoutDirection = LAYOUT_DIRECTION_LOCALE
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(15f), dp(13f), dp(15f), dp(13f))
-            addView(iconWrap, LinearLayout.LayoutParams(dp(44f), dp(44f)).apply {
-                marginEnd = dp(12f)
+            setPadding(dp(11.5f), dp(8.5f), dp(11.5f), dp(8.5f))
+            addView(iconWrap, LinearLayout.LayoutParams(dp(36f), dp(36f)).apply {
+                marginEnd = dp(9.5f)
             })
             addView(textCol, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
         }
@@ -843,41 +947,51 @@ internal class IosNotificationBannerView(
         card.isFocusable = true
         card.setOnTouchListener { _, ev -> handleCardTouch(ev) }
 
-        applyGlassStyle(IosNotificationBannerPolicy.isLightGlass(context))
+        applyGlassStyle(IosNotificationBannerPolicy.isLightGlass(context), useDarkInk = false)
 
-        val maxW = min(resources.displayMetrics.widthPixels - dp(20f), dp(428f)).coerceAtLeast(dp(260f))
+        val maxW = IosNotificationBannerPolicy.computeBannerWidthPx(resources.displayMetrics.widthPixels, d)
         addView(
             card,
             LayoutParams(maxW, LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
-                topMargin = dp(10f)
-                bottomMargin = dp(24f)
+                topMargin = dp(6f)
+                bottomMargin = dp(18f)
             }
         )
     }
 
-    fun applyGlassStyle(light: Boolean) {
+    fun applyGlassStyle(light: Boolean, useDarkInk: Boolean = false) {
+        val darkInk = light && useDarkInk
         card.isLightGlass = light
-        if (light) {
-            titleView.setTextColor(0xff111216.toInt())
-            subtitleView.setTextColor(0xff15171c.toInt())
-            bodyView.setTextColor(0xff1a1c22.toInt())
-            metaView.setTextColor(0xff5a5d66.toInt())
-            iconBg.setColor(0xffffffff.toInt())
-            badgeBg.setStroke(max(1, dp(1f)), 0xfff3f4f8.toInt())
+        card.isUsingDarkInk = darkInk
+        if (darkInk) {
+            titleView.setTextColor(0xff0e1015.toInt())
+            subtitleView.setTextColor(0xe614171e.toInt())
+            bodyView.setTextColor(0xdc181b22.toInt())
+            metaView.setTextColor(0x96181b22.toInt())
+            titleView.setShadowLayer(1.6f * d, 0f, 0.5f * d, 0x55ffffff)
+            subtitleView.setShadowLayer(1.4f * d, 0f, 0.4f * d, 0x48ffffff)
+            bodyView.setShadowLayer(1.4f * d, 0f, 0.4f * d, 0x48ffffff)
+            metaView.setShadowLayer(1.2f * d, 0f, 0.4f * d, 0x44ffffff)
+            iconBg.setColor(0x38ffffff)
+            badgeBg.setStroke(max(1, dp(1f)), 0xdcf4f6fa.toInt())
         } else {
             titleView.setTextColor(Color.WHITE)
-            subtitleView.setTextColor(0xf2f2f5fa.toInt())
-            bodyView.setTextColor(0xe6e8ecf4.toInt())
-            metaView.setTextColor(0x9ef2f2f7.toInt())
-            iconBg.setColor(0x26ffffff)
-            badgeBg.setStroke(max(1, dp(1f)), 0xff1d1e20.toInt())
+            subtitleView.setTextColor(0xf0f4f7fc.toInt())
+            bodyView.setTextColor(0xe4edf1f8.toInt())
+            metaView.setTextColor(0xb0f2f4fa.toInt())
+            titleView.setShadowLayer(2.2f * d, 0f, 0.7f * d, 0x72000000)
+            subtitleView.setShadowLayer(1.9f * d, 0f, 0.6f * d, 0x64000000)
+            bodyView.setShadowLayer(1.9f * d, 0f, 0.6f * d, 0x64000000)
+            metaView.setShadowLayer(1.6f * d, 0f, 0.5f * d, 0x5c000000)
+            iconBg.setColor(0x28ffffff)
+            badgeBg.setStroke(max(1, dp(1f)), 0xb01b1d22.toInt())
         }
     }
 
     fun applyTopInset(safeTopPx: Int) {
         topInsetPx = max(0, safeTopPx)
         val lp = card.layoutParams as LayoutParams
-        val desired = topInsetPx + dp(10f)
+        val desired = topInsetPx + dp(6f)
         if (lp.topMargin != desired) {
             lp.topMargin = desired
             card.layoutParams = lp
@@ -907,7 +1021,7 @@ internal class IosNotificationBannerView(
             return
         }
         val wasShowing = showing && visibility == VISIBLE && activeItem != null
-        applyGlassStyle(IosNotificationBannerPolicy.isLightGlass(context))
+        val lightPref = IosNotificationBannerPolicy.isLightGlass(context)
         activeItem = item
         showing = true
         expanded = false
@@ -918,23 +1032,47 @@ internal class IosNotificationBannerView(
         val screenW = resources.displayMetrics.widthPixels
         val screenH = resources.displayMetrics.heightPixels
         val lp = card.layoutParams as LayoutParams
-        val targetW = min(screenW - dp(20f), dp(428f)).coerceAtLeast(dp(260f))
+        val targetW = IosNotificationBannerPolicy.computeBannerWidthPx(screenW, d)
         if (lp.width != targetW) {
             lp.width = targetW
             card.layoutParams = lp
         }
 
-        // Capture a fresh live workspace bokeh snapshot (including colorful top-row icons!)
-        // right before blooming into view so icons glow vividly through the frosted crystal.
+        // Capture a fresh crisp-light workspace snapshot (wallpaper + live widgets & colorful icons)
+        // right before blooming into view, and pick adaptive text ink from the sampled luminance
+        // directly behind the banner so clear transparent Liquid Glass stays crisp on any background.
+        var freshSnap: Bitmap? = null
         if (!wasShowing && snapshotProvider != null) {
             val prevVis = visibility
             visibility = INVISIBLE
-            val snap = try { snapshotProvider.invoke() } catch (_: Throwable) { null }
+            freshSnap = try { snapshotProvider.invoke() } catch (_: Throwable) { null }
             visibility = prevVis
-            if (snap != null) {
-                card.setWorkspaceSnapshot(snap, screenW, screenH)
+            if (freshSnap != null) {
+                card.setWorkspaceSnapshot(freshSnap, screenW, screenH)
             }
         }
+        val sampleBmp = freshSnap
+            ?: if (!wasShowing) (backdrop?.compositedBitmap ?: backdrop?.wallBitmap)?.takeIf { !it.isRecycled } else null
+        val estLeft = (screenW - targetW) * 0.5f
+        val estTop = lp.topMargin.toFloat()
+        val estH = dp(64f).toFloat()
+        val lum = IosNotificationBannerPolicy.sampleBackdropLuminance(
+            sampleBmp,
+            estLeft,
+            estTop,
+            targetW.toFloat(),
+            estH,
+            screenW.toFloat(),
+            screenH.toFloat()
+        )
+        val adaptiveDarkInk = if (sampleBmp != null) {
+            IosNotificationBannerPolicy.usesDarkInkForLuminance(lightPref, lum)
+        } else if (wasShowing) {
+            card.isUsingDarkInk && lightPref
+        } else {
+            false
+        }
+        applyGlassStyle(lightPref, useDarkInk = adaptiveDarkInk)
 
         val pivotW = (if (card.width > 0) card.width else targetW).toFloat()
         card.pivotX = computeClockPivotX(pivotW)
@@ -1088,7 +1226,7 @@ internal class IosNotificationBannerView(
             if (iconBmp != null && !iconBmp.isRecycled) {
                 iconView.setImageBitmap(iconBmp)
             } else {
-                iconView.setImageBitmap(NotificationHub.loadPackageIcon(context, item.packageName, dp(42f)))
+                iconView.setImageBitmap(NotificationHub.loadPackageIcon(context, item.packageName, dp(IosNotificationBannerPolicy.ICON_SIZE_DP)))
             }
             if (item.count > 1) {
                 countBadge.visibility = VISIBLE
@@ -1348,7 +1486,7 @@ internal object IosNotificationBannerOverlay {
                         val icon = iconBmp ?: NotificationHub.loadPackageIcon(
                             appCtx,
                             item.packageName,
-                            (42f * appCtx.resources.displayMetrics.density).roundToInt()
+                            (IosNotificationBannerPolicy.ICON_SIZE_DP * appCtx.resources.displayMetrics.density).roundToInt()
                         )
                         view.show(item, icon)
                     }
