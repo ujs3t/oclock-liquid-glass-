@@ -3074,13 +3074,12 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             val slot=existing.bodySlot
             val prevBody=existing.currentBody
             // Drop any stale third page immediately when navigating rapidly back and forth.
-            for(i in slot.childCount-1 downTo 0) {
-                val c=slot.getChildAt(i)
-                if(c!==prevBody) {
-                    c.animate().cancel()
-                    c.setLayerType(LAYER_TYPE_NONE,null)
-                    slot.removeViewAt(i)
-                }
+            val stale=(0 until slot.childCount).map { slot.getChildAt(it) }.filter { it!==prevBody }
+            stale.forEach { c ->
+                c.animate().setListener(null)
+                c.animate().cancel()
+                c.setLayerType(LAYER_TYPE_NONE,null)
+                if(c.parent===slot) slot.removeView(c)
             }
             val nextBody=LinearLayout(context).apply {
                 orientation=LinearLayout.VERTICAL
@@ -3096,6 +3095,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             if(canAnimate) {
                 // RTL navigation: forward glides in from left (-32dp -> 0), back returns from right (+32dp -> 0).
                 val shift=dp(32).toFloat()*(if(isBack) 1f else -1f)
+                prevBody.animate().setListener(null)
                 prevBody.animate().cancel()
                 prevBody.translationZ=0f
                 if(prevBody.isHardwareAccelerated && prevBody.layerType==LAYER_TYPE_NONE) {
@@ -3156,9 +3156,10 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                     if(lp.height!=targetH) { lp.height=targetH; existing.panel.layoutParams=lp }
                 }
             } else {
+                prevBody.animate().setListener(null)
                 prevBody.animate().cancel()
                 prevBody.setLayerType(LAYER_TYPE_NONE,null)
-                slot.removeView(prevBody)
+                if(prevBody.parent===slot) slot.removeView(prevBody)
                 nextBody.translationZ=0f
                 existing.heightAnim?.cancel()
                 val lp=existing.panel.layoutParams
