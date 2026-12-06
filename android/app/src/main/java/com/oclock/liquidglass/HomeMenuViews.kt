@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.*
 import android.os.Build
+import android.os.Looper
 import android.util.TypedValue
 import android.view.Choreographer
 import android.view.Gravity
@@ -19,6 +20,7 @@ import android.widget.TextView
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.exp
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
@@ -642,20 +644,18 @@ internal class MenuDragPanel(context: Context) : FrameLayout(context) {
     private var travelPanelH = 0
     private var anchorTileW = 0f
     private var anchorTileH = 0f
-    /** Live morph progress callback (progress, isClosing) used to swell & settle the tapped icon/folder tile in lockstep. */
+    /** Live morph progress callback (progress, isClosing) used to drive gooey anchor stretch & bridge in lockstep. */
     var onMorphProgress: ((progress: Float, closing: Boolean) -> Unit)? = null
 
-    // API 33+ AGSL shaders (safely lazy-initialized with null fallback).
-    private val glassShader: RuntimeShader? by lazy {
-        if (Build.VERSION.SDK_INT >= 33) runCatching { RuntimeShader(MENU_GLASS_AGSL) }.getOrNull() else null
-    }
-    private val contentShader: RuntimeShader? by lazy {
-        if (Build.VERSION.SDK_INT >= 33) runCatching { RuntimeShader(MENU_CONTENT_AGSL) }.getOrNull() else null
-    }
+    // Shared main-thread AGSL RuntimeShaders (compiled once per app lifetime for zero long-press stutter).
+    private val glassShader: RuntimeShader?
+        get() = acquireMenuGlassShader()
+    private val contentShader: RuntimeShader?
+        get() = acquireMenuContentShader()
 
-    // Real spring driving fused icon-swell -> metaball -> teardrop -> settled menu (and reverse close).
-    private val openSpring = UnlockSpring(stiffness = 212f, damping = 20.6f, initialValue = 1f)
-    private val closeSpring = UnlockSpring(stiffness = 310f, damping = 26.2f, initialValue = 1f)
+    // Tuned spring driving sticky circular icon stretch -> metaball pinch-off -> elastic snap-back.
+    private val openSpring = UnlockSpring(stiffness = 198f, damping = 20.0f, initialValue = 1f)
+    private val closeSpring = UnlockSpring(stiffness = 305f, damping = 26.0f, initialValue = 1f)
     private var activeSpring: UnlockSpring = openSpring
     private var closing = false
     private var closeDone: (() -> Unit)? = null
@@ -941,8 +941,7 @@ internal class MenuDragPanel(context: Context) : FrameLayout(context) {
                 mat.setFloatUniform("uAnchorU", anchorU)
                 mat.setFloatUniform("uAnchorSize", aw, ah)
                 mat.setFloatUniform("uLightMode", if (isLightGlass) 1f else 0f)
-                val ang = Math.toRadians(ShortcutInnerLight.ANGLE.toDouble())
-                mat.setFloatUniform("uLightDir", cos(ang).toFloat(), sin(ang).toFloat())
+                mat.setFloatUniform("uLightDir", LIGHT_DIR_X, LIGHT_DIR_Y)
                 glassPaint.shader = mat
                 glassPaint.alpha = 255
                 panelRect.set(0f, 0f, wf, hf)
@@ -1141,8 +1140,68 @@ internal class MenuDragPanel(context: Context) : FrameLayout(context) {
         super.onDetachedFromWindow()
     }
 
+    /** Current anchor-facing outer Y coordinate of the morphing droplet in parent overlay space. */
+    fun currentDropletAnchorEdgeY(): Float {
+        val ph = (if (height > 0) height else travelPanelH).coerceAtLeast(1).toFloat()
+        return if (anchorSide > 0f) translationY + ph else translationY
+    }
+
+    /** Current anchor-aligned X center of the morphing droplet base in parent overlay space. */
+    fun currentDropletAnchorX(): Float {
+        val pw = (if (width > 0) width else travelPanelW).coerceAtLeast(1).toFloat()
+        val p = morphProgress.coerceIn(0f, 1f)
+        val ax = pw * (0.5f + anchorU * 0.40f)
+        return translationX + lerp(ax, lerp(ax, pw * 0.5f, 0.35f), smoothstep(0.10f, 0.65f, p))
+    }
+
+    /** Current horizontal width of the morphing droplet in px. */
+    fun currentDropletWidth(): Float {
+        val pw = (if (width > 0) width else travelPanelW).coerceAtLeast(1).toFloat()
+        val ph = (if (height > 0) height else travelPanelH).coerceAtLeast(1).toFloat()
+        val (minW, _) = effectiveAnchorSize(pw, ph)
+        val p = morphProgress.coerceIn(0f, 1f)
+        val easeW = lerp(smoothstep(0.14f, 0.98f, p), 1f - (1f - p).pow(1.55f), 0.25f)
+        return lerp(minW, pw, easeW)
+    }
+
     companion object {
         const val MENU_SURFACE_COLOR: Int = 0xFF1D1E20.toInt()
+        /** Normalized morph progress where the sticky liquid neck pinches free & snaps back elastically. */
+        const val GOO_SNAP_PROGRESS: Float = 0.56f
+        private val LIGHT_RAD = Math.toRadians(ShortcutInnerLight.ANGLE.toDouble())
+        private val LIGHT_DIR_X = cos(LIGHT_RAD).toFloat()
+        private val LIGHT_DIR_Y = sin(LIGHT_RAD).toFloat()
+        private var sharedGlassShader: RuntimeShader? = null
+        private var sharedContentShader: RuntimeShader? = null
+        private var sharedAnchorGooShader: RuntimeShader? = null
+
+        private fun acquireMenuGlassShader(): RuntimeShader? {
+            if (Build.VERSION.SDK_INT < 33) return null
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                return sharedGlassShader ?: runCatching { RuntimeShader(MENU_GLASS_AGSL) }.getOrNull()
+                    ?.also { sharedGlassShader = it }
+            }
+            return runCatching { RuntimeShader(MENU_GLASS_AGSL) }.getOrNull()
+        }
+
+        private fun acquireMenuContentShader(): RuntimeShader? {
+            if (Build.VERSION.SDK_INT < 33) return null
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                return sharedContentShader ?: runCatching { RuntimeShader(MENU_CONTENT_AGSL) }.getOrNull()
+                    ?.also { sharedContentShader = it }
+            }
+            return runCatching { RuntimeShader(MENU_CONTENT_AGSL) }.getOrNull()
+        }
+
+        internal fun acquireAnchorGooShader(): RuntimeShader? {
+            if (Build.VERSION.SDK_INT < 33) return null
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                return sharedAnchorGooShader ?: runCatching { RuntimeShader(ANCHOR_GOO_AGSL) }.getOrNull()
+                    ?.also { sharedAnchorGooShader = it }
+            }
+            return runCatching { RuntimeShader(ANCHOR_GOO_AGSL) }.getOrNull()
+        }
+
         private val DARK_DESAT_FILTER = ColorMatrixColorFilter(ColorMatrix().apply { setSaturation(0.05f) })
         private fun lerp(a: Float, b: Float, t: Float): Float = a + (b - a) * t
         private fun smoothstep(edge0: Float, edge1: Float, x: Float): Float {
@@ -1151,12 +1210,97 @@ internal class MenuDragPanel(context: Context) : FrameLayout(context) {
         }
 
         /**
+         * Immutable snapshot of the 3-phase sticky liquid adhesion state between the pressed
+         * app icon / folder tile and the emerging popup menu (for tests & debugging).
+         */
+        data class GooState(
+            val bulge: Float,
+            val neck: Float,
+            val waist: Float,
+            val retract: Float,
+            val anchorScale: Float
+        )
+
+        /**
+         * Zero-allocation evaluator writing `[bulge, neck, waist, retract, anchorScale]` into [out]:
+         * - Open adhered (`0 .. 0.56`): circular downward droplet bulge pulls out of the icon edge
+         *   (`bulge: 0 -> +1`) while `neck` stays fused and `waist` thins smoothly under tension.
+         * - Open snap-back (`0.56 .. 1.0`): `neck` pinches to `0`, `retract` whips the separated
+         *   droplet tips back inside, and `bulge` rebounds via a damped rubber cosine wave
+         *   (`+1.0 -> -0.15 squash -> +0.02 -> 0.0`).
+         * - Close (`1.0 -> 0.0`): icon bottom gently reaches out & re-fuses (`neck > 0`) to swallow
+         *   the returning menu back into the tile.
+         */
+        fun computeGooState(progress: Float, closing: Boolean, isWidget: Boolean, out: FloatArray) {
+            val p = progress.coerceIn(0f, 1f)
+            val gain = if (isWidget) 0.36f else 1f
+            if (p <= 0.002f || (!closing && p >= 0.992f)) {
+                out[0] = 0f; out[1] = 0f; out[2] = 0f; out[3] = 0f; out[4] = 1f
+                return
+            }
+            if (!closing) {
+                if (p < GOO_SNAP_PROGRESS) {
+                    val stretch = smoothstep(0.01f, 0.48f, p)
+                    val tension = smoothstep(0.14f, GOO_SNAP_PROGRESS, p)
+                    val neckIn = smoothstep(0.01f, 0.11f, p)
+                    out[0] = stretch * gain
+                    out[1] = neckIn * lerp(1f, 0.24f, tension * tension)
+                    out[2] = lerp(0.86f, 0.11f, tension)
+                    out[3] = 0f
+                    out[4] = 1f + stretch * (if (isWidget) 0.045f else 0.12f)
+                } else {
+                    val u = ((p - GOO_SNAP_PROGRESS) / (1f - GOO_SNAP_PROGRESS)).coerceIn(0f, 1f)
+                    val damp = exp(-4.8f * u) * (1f - smoothstep(0.86f, 1f, u))
+                    val osc = cos(u * 2.55f * PI).toFloat()
+                    out[0] = (damp * osc) * gain
+                    out[1] = 0f
+                    out[2] = 0f
+                    out[3] = (1f - smoothstep(GOO_SNAP_PROGRESS, 0.84f, p)).pow(1.65f) * gain
+                    val scaleDecay = exp(-5.4f * u) * cos(u * 2.1f * PI).toFloat() * (1f - smoothstep(0.85f, 1f, u))
+                    out[4] = 1f + scaleDecay * (if (isWidget) 0.045f else 0.12f)
+                }
+            } else {
+                val reach = (1f - smoothstep(0.22f, 0.56f, p)) * smoothstep(0.01f, 0.20f, p)
+                val neckActive = (1f - smoothstep(0.26f, 0.54f, p)) * smoothstep(0.015f, 0.14f, p)
+                val tension = smoothstep(0.18f, 0.54f, p)
+                out[0] = reach * 0.64f * gain
+                out[1] = neckActive
+                out[2] = lerp(0.84f, 0.14f, tension)
+                out[3] = if (p in 0.54f..0.68f) (1f - smoothstep(0.54f, 0.68f, p)) * 0.45f * gain else 0f
+                out[4] = 1f + reach * (if (isWidget) 0.045f else 0.11f)
+            }
+        }
+
+        fun computeGooState(progress: Float, closing: Boolean, isWidget: Boolean): GooState {
+            val buf = FloatArray(5)
+            computeGooState(progress, closing, isWidget, buf)
+            return GooState(buf[0], buf[1], buf[2], buf[3], buf[4])
+        }
+
+        /** Apply or clear the transient API 33+ circular bottom droplet AGSL RenderEffect on the pressed tile. */
+        fun applyAnchorGooRenderEffect(tile: View, bulge: Float, menuBelowAnchor: Boolean, density: Float) {
+            if (Build.VERSION.SDK_INT < 33) return
+            val w = tile.width.toFloat()
+            val h = tile.height.toFloat()
+            if (abs(bulge) < 0.004f || w <= 1f || h <= 1f || !tile.isHardwareAccelerated) {
+                tile.setRenderEffect(null)
+                return
+            }
+            val sh = acquireAnchorGooShader() ?: return
+            sh.setFloatUniform("uSize", w, h)
+            sh.setFloatUniform("uBulge", bulge.coerceIn(-0.35f, 1f))
+            sh.setFloatUniform("uDir", if (menuBelowAnchor) 1f else -1f)
+            sh.setFloatUniform("uDensity", max(1f, density))
+            tile.setRenderEffect(RenderEffect.createRuntimeShaderEffect(sh, "uContent"))
+        }
+
+        fun clearAnchorGooRenderEffect(tile: View?) {
+            if (Build.VERSION.SDK_INT >= 31) tile?.setRenderEffect(null)
+        }
+
+        /**
          * Synchronized anchor tile scale coupled to [MenuDragPanel.morphProgress]:
-         * - On open: expands cleanly out (1.0 -> 1.24x for icons/folders, 1.09x for widgets) as the
-         *   menu blooms straight from inside the tile, cushions gently through 0.975x on separation,
-         *   then settles back to 1.0x while the open menu stays displayed.
-         * - On close: swells slightly (1.0 -> 1.13x) as the returning menu droplet merges back inside,
-         *   then settles cleanly to 1.0x.
+         * combines gentle core tile swell with the elastic adhesion stretch toward the menu.
          */
         fun computeAnchorScale(progress: Float, closing: Boolean, isWidget: Boolean): Float {
             val p = progress.coerceIn(0f, 1f)
@@ -1176,6 +1320,57 @@ internal class MenuDragPanel(context: Context) : FrameLayout(context) {
                 1f + rise * settle * catchGain
             }
         }
+
+        /**
+         * API 33+ transient circular droplet deformation shader applied strictly while the
+         * pressed app icon or folder tile is adhered to / snapping back from the popup menu.
+         * Rounds the lower (or upper) edge into a liquid bulge, pinches cheeks to preserve area,
+         * and dimples/recoils inward like rubber right after pinch-off.
+         */
+        private const val ANCHOR_GOO_AGSL = """
+            uniform shader uContent;
+            uniform float2 uSize;
+            uniform float uBulge;
+            uniform float uDir;
+            uniform float uDensity;
+
+            half4 main(float2 fragCoord) {
+                float2 sz = max(uSize, float2(1.0));
+                float b = clamp(uBulge, -0.35, 1.0);
+                if (abs(b) < 0.002) return uContent.eval(fragCoord);
+
+                // sY = 0 along the menu-facing edge (bottom when uDir > 0), 1 at opposite edge.
+                float sY = (uDir > 0.0) ? ((sz.y - fragCoord.y) / sz.y) : (fragCoord.y / sz.y);
+                float nx = (fragCoord.x - sz.x * 0.5) / max(1.0, sz.x * 0.5);
+
+                // Circular Gaussian droplet dome pulling out of the edge center (or squashing in when b < 0).
+                float r2 = nx * nx * 0.88 + sY * sY * 1.40;
+                float dome = exp(-r2 * 2.10);
+                float edgeMask = 1.0 - smoothstep(0.0, 0.86, sY);
+
+                float pullY = b * (0.28 * sz.y) * dome;
+                float srcY = fragCoord.y - uDir * pullY;
+
+                // Volume-preserving horizontal circular waist pinch during pull; soft cheek flare on recoil.
+                float pinch = b * 0.26 * edgeMask * exp(-sY * 2.45) * (1.0 - 0.30 * nx * nx);
+                float srcX = sz.x * 0.5 + (fragCoord.x - sz.x * 0.5) * (1.0 + pinch);
+
+                float2 clamped = clamp(float2(srcX, srcY), float2(0.0), sz - float2(0.5));
+                half4 col = uContent.eval(clamped);
+
+                // Trim lower corners into a smooth circular droplet curve as the bottom stretches out.
+                float inX = smoothstep(-0.015, 0.02, srcX / sz.x) * smoothstep(-0.015, 0.02, 1.0 - srcX / sz.x);
+                float inY = smoothstep(-0.015, 0.02, srcY / sz.y) * smoothstep(-0.015, 0.02, 1.0 - srcY / sz.y);
+                float cornerRound = max(0.0, b) * edgeMask * smoothstep(0.28, 0.98, abs(nx)) * (1.0 - smoothstep(0.0, 0.46, sY));
+                float radMask = 1.0 - smoothstep(0.50, 0.92, cornerRound * 1.50);
+                col *= half(inX * inY * radMask);
+
+                // Delicate glossy meniscus highlight along the circular stretched edge.
+                float sheen = max(0.0, b) * exp(-sY * 7.2) * exp(-nx * nx * 2.2) * 0.16 * float(col.a);
+                col.rgb = clamp(col.rgb + half3(sheen), half3(0.0), half3(col.a));
+                return col;
+            }
+        """
 
         private const val SHARED_DROPLET_SDF = """
             float sdRoundBox(float2 p, float2 b, float r) {
@@ -1476,5 +1671,226 @@ internal class MenuDragPanel(context: Context) : FrameLayout(context) {
                 return acc * half(k);
             }
         """
+    }
+}
+
+/**
+ * Transient concave metaball sticky bridge + elastic retracting droplet buds drawn inside the
+ * `menuSpring` overlay between the pressed app icon/folder edge and [MenuDragPanel]:
+ * - Adhered phase (`neck > 0`): renders a seamless round-curved hourglass liquid neck connecting
+ *   the icon's stretched bottom (tinted subtly from the icon's own bottom edge color) straight into
+ *   the `#1D1E20` Liquid Glass menu with delicate specular white flank catchlights.
+ * - Post-snap phase (`retract > 0`): splits cleanly into two rounded liquid buds whipping
+ *   elastically back into the icon edge (with rubber oscillation) and the menu card edge.
+ * - At rest: sets itself `GONE` for zero ongoing draw cost.
+ */
+internal class MenuGooBridgeView(context: Context) : View(context) {
+    private val d = resources.displayMetrics.density
+    private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeWidth = 1.15f * d
+    }
+    private val neckPath = Path()
+    private val leftEdgePath = Path()
+    private val rightEdgePath = Path()
+    private val budPath = Path()
+
+    private var iconCx = 0f
+    private var iconEdgeY = 0f
+    private var iconBaseW = 0f
+    private var menuCx = 0f
+    private var menuEdgeY = 0f
+    private var menuBaseW = 0f
+    private var menuBelow = true
+    private var bulge = 0f
+    private var neck = 0f
+    private var waist = 0f
+    private var retract = 0f
+    private var iconEdgeColor = MenuDragPanel.MENU_SURFACE_COLOR
+
+    private var gradColors = intArrayOf(MenuDragPanel.MENU_SURFACE_COLOR, MenuDragPanel.MENU_SURFACE_COLOR)
+
+    init {
+        tag = "menuGooBridge"
+        visibility = GONE
+        isClickable = false
+        isFocusable = false
+    }
+
+    fun setEdgeColors(iconSampleColor: Int) {
+        // Blend sampled icon bottom edge color softly with #1D1E20 so the liquid neck merges naturally.
+        val r = (Color.red(iconSampleColor) * 0.56f + 29f * 0.44f).roundToInt().coerceIn(0, 255)
+        val g = (Color.green(iconSampleColor) * 0.56f + 30f * 0.44f).roundToInt().coerceIn(0, 255)
+        val b = (Color.blue(iconSampleColor) * 0.56f + 32f * 0.44f).roundToInt().coerceIn(0, 255)
+        iconEdgeColor = Color.argb(238, r, g, b)
+        gradColors = intArrayOf(iconEdgeColor, 0xEC1D1E20.toInt())
+    }
+
+    fun updateGeometry(
+        icx: Float,
+        iEdgeY: Float,
+        iWidth: Float,
+        mcx: Float,
+        mEdgeY: Float,
+        mWidth: Float,
+        isMenuBelow: Boolean,
+        bulgeAmt: Float,
+        neckAmt: Float,
+        waistFrac: Float,
+        retractAmt: Float
+    ) {
+        val active = neckAmt > 0.008f || retractAmt > 0.008f || bulgeAmt > 0.06f
+        if (!active) {
+            if (visibility != GONE) visibility = GONE
+            return
+        }
+        iconCx = icx
+        iconEdgeY = iEdgeY
+        iconBaseW = iWidth
+        menuCx = mcx
+        menuEdgeY = mEdgeY
+        menuBaseW = mWidth
+        menuBelow = isMenuBelow
+        bulge = bulgeAmt
+        neck = neckAmt
+        waist = waistFrac
+        retract = retractAmt
+        if (visibility != VISIBLE) visibility = VISIBLE
+        invalidate()
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        if (width <= 1 || height <= 1) return
+        val dir = if (menuBelow) 1f else -1f
+        val overlapIcon = 7.5f * d
+        val overlapMenu = 9f * d
+        val y0 = iconEdgeY - dir * overlapIcon
+        val y1 = menuEdgeY + dir * overlapMenu
+        val span = (y1 - y0) * dir
+
+        if (neck > 0.008f && span > 2f * d) {
+            val iHalf = (iconBaseW * 0.37f * (0.76f + 0.24f * neck)).coerceIn(10f * d, 42f * d)
+            val mHalf = (min(menuBaseW * 0.34f, iconBaseW * 0.46f) * (0.72f + 0.28f * neck)).coerceIn(12f * d, 52f * d)
+            val wHalf = (min(iHalf, mHalf) * waist.coerceIn(0.08f, 0.90f)).coerceAtLeast(2.2f * d)
+            val midY = y0 + (y1 - y0) * 0.47f
+            val midCx = iconCx + (menuCx - iconCx) * 0.46f
+            val ctrlOff = (y1 - y0) * 0.29f
+
+            neckPath.reset()
+            neckPath.moveTo(iconCx - iHalf, y0)
+            // Left concave hyperbolic flank: icon -> narrow waist -> menu.
+            neckPath.cubicTo(
+                iconCx - iHalf * 0.92f, y0 + ctrlOff,
+                midCx - wHalf, midY - ctrlOff * 0.55f,
+                midCx - wHalf, midY
+            )
+            neckPath.cubicTo(
+                midCx - wHalf, midY + ctrlOff * 0.55f,
+                menuCx - mHalf * 0.92f, y1 - ctrlOff,
+                menuCx - mHalf, y1
+            )
+            neckPath.lineTo(menuCx + mHalf, y1)
+            // Right concave hyperbolic flank: menu -> narrow waist -> icon.
+            neckPath.cubicTo(
+                menuCx + mHalf * 0.92f, y1 - ctrlOff,
+                midCx + wHalf, midY + ctrlOff * 0.55f,
+                midCx + wHalf, midY
+            )
+            neckPath.cubicTo(
+                midCx + wHalf, midY - ctrlOff * 0.55f,
+                iconCx + iHalf * 0.92f, y0 + ctrlOff,
+                iconCx + iHalf, y0
+            )
+            neckPath.close()
+
+            val alpha = (neck.coerceIn(0f, 1f) * 255f).roundToInt().coerceIn(0, 255)
+            fillPaint.alpha = alpha
+            fillPaint.shader = LinearGradient(iconCx, y0, menuCx, y1, gradColors, null, Shader.TileMode.CLAMP)
+            canvas.drawPath(neckPath, fillPaint)
+            fillPaint.shader = null
+
+            // Glossy curved Liquid Glass highlights strictly along the two taut concave waist flanks.
+            leftEdgePath.reset()
+            leftEdgePath.moveTo(iconCx - iHalf, y0)
+            leftEdgePath.cubicTo(
+                iconCx - iHalf * 0.92f, y0 + ctrlOff,
+                midCx - wHalf, midY - ctrlOff * 0.55f,
+                midCx - wHalf, midY
+            )
+            leftEdgePath.cubicTo(
+                midCx - wHalf, midY + ctrlOff * 0.55f,
+                menuCx - mHalf * 0.92f, y1 - ctrlOff,
+                menuCx - mHalf, y1
+            )
+            rightEdgePath.reset()
+            rightEdgePath.moveTo(iconCx + iHalf, y0)
+            rightEdgePath.cubicTo(
+                iconCx + iHalf * 0.92f, y0 + ctrlOff,
+                midCx + wHalf, midY - ctrlOff * 0.55f,
+                midCx + wHalf, midY
+            )
+            rightEdgePath.cubicTo(
+                midCx + wHalf, midY + ctrlOff * 0.55f,
+                menuCx + mHalf * 0.92f, y1 - ctrlOff,
+                menuCx + mHalf, y1
+            )
+            val rimAlpha = (neck * 128f).roundToInt().coerceIn(0, 128)
+            rimPaint.shader = LinearGradient(
+                0f, y0, 0f, y1,
+                intArrayOf(0x00ffffff, Color.argb(rimAlpha, 255, 255, 255), 0x00ffffff),
+                floatArrayOf(0f, 0.5f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            canvas.drawPath(leftEdgePath, rimPaint)
+            canvas.drawPath(rightEdgePath, rimPaint)
+            rimPaint.shader = null
+            return
+        }
+
+        // Post-snap elastic rubber retraction: two smooth circular tear buds snapping back home.
+        if (retract > 0.008f) {
+            val iconBudH = max(0f, (11.5f * d) * retract * (0.72f + 0.45f * max(0f, bulge)))
+            val iconBudW = (iconBaseW * 0.30f * (0.55f + 0.45f * retract)).coerceIn(8f * d, 28f * d)
+            if (iconBudH > 0.8f * d) {
+                drawRetractingBud(canvas, iconCx, iconEdgeY - dir * 3f * d, iconBudW, iconBudH, dir, iconEdgeColor, retract)
+            }
+            val menuBudH = (9.5f * d) * retract
+            val menuBudW = (min(menuBaseW * 0.24f, iconBaseW * 0.32f) * (0.5f + 0.5f * retract)).coerceIn(8f * d, 30f * d)
+            if (menuBudH > 0.8f * d) {
+                drawRetractingBud(canvas, menuCx, menuEdgeY + dir * 3f * d, menuBudW, menuBudH, -dir, 0xEC1D1E20.toInt(), retract)
+            }
+        }
+    }
+
+    private fun drawRetractingBud(
+        canvas: Canvas,
+        cx: Float,
+        baseY: Float,
+        halfW: Float,
+        heightPx: Float,
+        dir: Float,
+        color: Int,
+        strength: Float
+    ) {
+        val tipY = baseY + dir * heightPx
+        budPath.reset()
+        budPath.moveTo(cx - halfW, baseY)
+        budPath.cubicTo(
+            cx - halfW * 0.42f, baseY + dir * heightPx * 0.15f,
+            cx - halfW * 0.44f, tipY,
+            cx, tipY
+        )
+        budPath.cubicTo(
+            cx + halfW * 0.44f, tipY,
+            cx + halfW * 0.42f, baseY + dir * heightPx * 0.15f,
+            cx + halfW, baseY
+        )
+        budPath.close()
+        fillPaint.shader = null
+        fillPaint.color = color
+        fillPaint.alpha = (Color.alpha(color) * strength.coerceIn(0f, 1f)).roundToInt().coerceIn(0, 255)
+        canvas.drawPath(budPath, fillPaint)
     }
 }

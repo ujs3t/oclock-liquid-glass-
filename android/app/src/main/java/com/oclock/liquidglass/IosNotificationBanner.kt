@@ -27,9 +27,11 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import android.provider.Settings
 import android.text.TextUtils
 import android.util.TypedValue
+import android.view.Choreographer
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
@@ -304,14 +306,22 @@ internal class IosNotificationBannerCard(
     private val rootLoc = IntArray(2)
 
     private var customSnap: Bitmap? = null
+    private var ownsCustomSnap: Boolean = true
     private var customSnapW: Float = 0f
     private var customSnapH: Float = 0f
     private var cachedBmp: Bitmap? = null
+    private var cachedGenId: Int = Int.MIN_VALUE
     private var cachedShader: BitmapShader? = null
 
-    private val runtimeShader: RuntimeShader? = if (Build.VERSION.SDK_INT >= 33) {
-        try { RuntimeShader(BANNER_GLASS_AGSL) } catch (_: Throwable) { null }
-    } else null
+    private fun acquireBannerShader(): RuntimeShader? {
+        if (Build.VERSION.SDK_INT < 33) return null
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            return sharedBannerShader ?: try {
+                RuntimeShader(BANNER_GLASS_AGSL).also { sharedBannerShader = it }
+            } catch (_: Throwable) { null }
+        }
+        return try { RuntimeShader(BANNER_GLASS_AGSL) } catch (_: Throwable) { null }
+    }
 
     var isLightGlass: Boolean = true
         set(value) {
@@ -348,28 +358,38 @@ internal class IosNotificationBannerCard(
         }
     }
 
-    fun setWorkspaceSnapshot(bmp: Bitmap?, screenW: Int, screenH: Int) {
+    fun setWorkspaceSnapshot(bmp: Bitmap?, screenW: Int, screenH: Int, owned: Boolean = true) {
         val old = customSnap
+        val oldOwned = ownsCustomSnap
         customSnap = bmp
+        ownsCustomSnap = owned
         customSnapW = screenW.coerceAtLeast(1).toFloat()
         customSnapH = screenH.coerceAtLeast(1).toFloat()
         if (old !== bmp) {
             cachedBmp = null
+            cachedGenId = Int.MIN_VALUE
             cachedShader = null
-            if (old != null && !old.isRecycled &&
+            if (oldOwned && old != null && !old.isRecycled &&
                 old !== backdrop?.blurredBitmap &&
                 old !== backdrop?.compositedBitmap &&
                 old !== backdrop?.wallBitmap
             ) {
                 old.recycle()
             }
+            invalidateOutline()
+        } else if (bmp != null && !bmp.isRecycled) {
+            // In-place live refresh on a reused buffer: bump shader if pixels changed.
+            val gen = bmp.generationId
+            if (gen != cachedGenId) {
+                cachedGenId = gen
+                cachedShader = BitmapShader(bmp, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+            }
         }
-        invalidateOutline()
         invalidate()
     }
 
     fun clearWorkspaceSnapshot() {
-        setWorkspaceSnapshot(null, 1, 1)
+        setWorkspaceSnapshot(null, 1, 1, owned = true)
     }
 
     fun syncOutlineClipping(settled: Boolean, morphFraction: Float) {
@@ -403,9 +423,13 @@ internal class IosNotificationBannerCard(
             root != null && root.height > 0 -> root.height.toFloat()
             else -> resources.displayMetrics.heightPixels.toFloat().coerceAtLeast(1f)
         }
-        if (bmp != null && cachedBmp !== bmp) {
-            cachedBmp = bmp
-            cachedShader = BitmapShader(bmp, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+        if (bmp != null) {
+            val gen = bmp.generationId
+            if (cachedBmp !== bmp || cachedGenId != gen) {
+                cachedBmp = bmp
+                cachedGenId = gen
+                cachedShader = BitmapShader(bmp, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+            }
         }
         val sh = if (bmp != null) cachedShader else null
 
@@ -414,7 +438,7 @@ internal class IosNotificationBannerCard(
         val visTop = top + translationY + pivotY * (1f - sy)
 
         if (Build.VERSION.SDK_INT >= 33 && bmp != null && sh != null && canvas.isHardwareAccelerated) {
-            val mat = runtimeShader
+            val mat = acquireBannerShader()
             if (mat != null) {
                 snapMatrix.reset()
                 snapMatrix.setScale(scrW / bmp.width.toFloat(), scrH / bmp.height.toFloat())
@@ -426,8 +450,7 @@ internal class IosNotificationBannerCard(
                 mat.setFloatUniform("uRadius", min(cornerPx, min(wf, hf) * 0.5f))
                 mat.setFloatUniform("uDensity", d)
                 mat.setFloatUniform("uLightMode", if (isLightGlass) 1f else 0f)
-                val ang = Math.toRadians(ShortcutInnerLight.ANGLE.toDouble())
-                mat.setFloatUniform("uLightDir", cos(ang).toFloat(), sin(ang).toFloat())
+                mat.setFloatUniform("uLightDir", LIGHT_DIR_X, LIGHT_DIR_Y)
                 glassPaint.shader = mat
                 glassPaint.colorFilter = null
                 glassPaint.alpha = 255
@@ -604,6 +627,10 @@ internal class IosNotificationBannerCard(
 
     companion object {
         const val IOS27_LIGHT_SURFACE_COLOR: Int = 0x26F4F7FC
+        private var sharedBannerShader: RuntimeShader? = null
+        private val LIGHT_ANGLE_RAD = Math.toRadians(ShortcutInnerLight.ANGLE.toDouble())
+        private val LIGHT_DIR_X = cos(LIGHT_ANGLE_RAD).toFloat()
+        private val LIGHT_DIR_Y = sin(LIGHT_ANGLE_RAD).toFloat()
         private val DARK_DESAT_FILTER = ColorMatrixColorFilter(ColorMatrix().apply { setSaturation(0.06f) })
         private val LIGHT_VIBRANT_FILTER = ColorMatrixColorFilter(ColorMatrix().apply { setSaturation(1.16f) })
 
@@ -795,6 +822,7 @@ internal class IosNotificationBannerView(
     private val backdrop: LiquidGlassShaders.BackdropState? = null,
     shell: View? = null,
     private val snapshotProvider: (() -> Bitmap?)? = null,
+    private val liveSnapshotProvider: (() -> Bitmap?)? = null,
     private val onOpen: (LockNotification) -> Unit = {},
     private val onDismissed: (LockNotification, Boolean) -> Unit = { _, _ -> },
     private val onFullyHidden: () -> Unit = {}
@@ -830,6 +858,20 @@ internal class IosNotificationBannerView(
     private val queue = ArrayDeque<Pair<LockNotification, Bitmap?>>(6)
     private val activeSprings = ArrayList<SpringAnimation>(4)
     private var autoHideRunnable: Runnable? = null
+    private var lastLiveSnapMs = 0L
+    private var liveSnapScheduled = false
+    private var liveSnapPendingForce = false
+    private var liveSnapUpdateInk = false
+    internal var liveBackdropRefreshCount = 0
+        private set
+    private val liveSnapFrame = Choreographer.FrameCallback {
+        liveSnapScheduled = false
+        val force = liveSnapPendingForce
+        val updateInk = liveSnapUpdateInk
+        liveSnapPendingForce = false
+        liveSnapUpdateInk = false
+        performLiveBackdropRefresh(force = force, updateAdaptiveInk = updateInk)
+    }
 
     val isBannerVisible: Boolean get() = showing
     val currentNotificationId: String? get() = activeItem?.id
@@ -1021,7 +1063,97 @@ internal class IosNotificationBannerView(
     }
 
     fun refreshGlass() {
-        if (visibility == VISIBLE) card.invalidate()
+        if (visibility == VISIBLE) {
+            if (showing && (liveSnapshotProvider != null || snapshotProvider != null)) {
+                notifyBackdropChanged(forceImmediate = true)
+            } else {
+                card.invalidate()
+            }
+        }
+    }
+
+    /**
+     * Request a live Liquid Glass refraction refresh as the user swipes Home pages, drags icons,
+     * pulls Spotlight search, or opens/closes sheets while this banner is displayed.
+     * Coalesced to at most once per 16ms (~60fps) during active swipes; updates immediately
+     * (including adaptive ink sampling) when [forceImmediate] is true (e.g. page settled).
+     */
+    fun notifyBackdropChanged(forceImmediate: Boolean = false) {
+        if (!showing || visibility != VISIBLE) return
+        if (liveSnapshotProvider == null && snapshotProvider == null) return
+        if (forceImmediate) {
+            liveSnapPendingForce = false
+            liveSnapUpdateInk = false
+            if (liveSnapScheduled) {
+                liveSnapScheduled = false
+                Choreographer.getInstance().removeFrameCallback(liveSnapFrame)
+            }
+            performLiveBackdropRefresh(force = true, updateAdaptiveInk = true)
+            return
+        }
+        val now = SystemClock.uptimeMillis()
+        if (now - lastLiveSnapMs < LIVE_REFRESH_MIN_INTERVAL_MS) {
+            if (!liveSnapScheduled) {
+                liveSnapScheduled = true
+                Choreographer.getInstance().postFrameCallback(liveSnapFrame)
+            }
+            return
+        }
+        if (!liveSnapScheduled) {
+            liveSnapScheduled = true
+            Choreographer.getInstance().postFrameCallback(liveSnapFrame)
+        }
+    }
+
+    private fun cancelScheduledLiveRefresh() {
+        if (liveSnapScheduled) {
+            liveSnapScheduled = false
+            liveSnapPendingForce = false
+            liveSnapUpdateInk = false
+            Choreographer.getInstance().removeFrameCallback(liveSnapFrame)
+        }
+    }
+
+    private fun performLiveBackdropRefresh(force: Boolean, updateAdaptiveInk: Boolean) {
+        if (!showing || visibility != VISIBLE) return
+        val liveProv = liveSnapshotProvider
+        val fallbackProv = snapshotProvider
+        if (liveProv == null && fallbackProv == null) return
+        val now = SystemClock.uptimeMillis()
+        if (!force && now - lastLiveSnapMs < LIVE_REFRESH_MIN_INTERVAL_MS) {
+            if (!liveSnapScheduled) {
+                liveSnapScheduled = true
+                Choreographer.getInstance().postFrameCallback(liveSnapFrame)
+            }
+            return
+        }
+        lastLiveSnapMs = now
+        val usingSharedBuffer = liveProv != null
+        val snap = try {
+            if (liveProv != null) liveProv.invoke() else fallbackProv?.invoke()
+        } catch (_: Throwable) {
+            null
+        } ?: return
+        val screenW = resources.displayMetrics.widthPixels.coerceAtLeast(1)
+        val screenH = resources.displayMetrics.heightPixels.coerceAtLeast(1)
+        liveBackdropRefreshCount++
+        card.setWorkspaceSnapshot(snap, screenW, screenH, owned = !usingSharedBuffer)
+        if (updateAdaptiveInk) {
+            val lightPref = IosNotificationBannerPolicy.isLightGlass(context)
+            val lp = card.layoutParams as LayoutParams
+            val targetW = (if (card.width > 0) card.width else lp.width.takeIf { it > 0 }
+                ?: IosNotificationBannerPolicy.computeBannerWidthPx(screenW, d)).toFloat()
+            val estLeft = (screenW - targetW) * 0.5f
+            val estTop = lp.topMargin.toFloat()
+            val estH = (if (card.height > 0) card.height else dp(64f)).toFloat()
+            val lum = IosNotificationBannerPolicy.sampleBackdropLuminance(
+                snap, estLeft, estTop, targetW, estH, screenW.toFloat(), screenH.toFloat()
+            )
+            val darkInk = IosNotificationBannerPolicy.usesDarkInkForLuminance(lightPref, lum)
+            if (darkInk != card.isUsingDarkInk || lightPref != card.isLightGlass) {
+                applyGlassStyle(lightPref, useDarkInk = darkInk)
+            }
+        }
     }
 
     private fun isClockOnRight(): Boolean =
@@ -1061,16 +1193,21 @@ internal class IosNotificationBannerView(
         }
 
         // Capture a fresh crisp-light workspace snapshot (wallpaper + live widgets & colorful icons)
-        // right before blooming into view, and pick adaptive text ink from the sampled luminance
-        // directly behind the banner so clear transparent Liquid Glass stays crisp on any background.
+        // both on initial bloom and on consecutive banners (after page flips), reusing the fast
+        // zero-allocation live strip buffer whenever available.
         var freshSnap: Bitmap? = null
-        if (!wasShowing && snapshotProvider != null) {
+        val liveProv = liveSnapshotProvider
+        if (liveProv != null || snapshotProvider != null) {
             val prevVis = visibility
             visibility = INVISIBLE
-            freshSnap = try { snapshotProvider.invoke() } catch (_: Throwable) { null }
+            val useShared = liveProv != null
+            freshSnap = try {
+                if (liveProv != null) liveProv.invoke() else snapshotProvider?.invoke()
+            } catch (_: Throwable) { null }
             visibility = prevVis
             if (freshSnap != null) {
-                card.setWorkspaceSnapshot(freshSnap, screenW, screenH)
+                lastLiveSnapMs = SystemClock.uptimeMillis()
+                card.setWorkspaceSnapshot(freshSnap, screenW, screenH, owned = !useShared)
             }
         }
         val sampleBmp = freshSnap
@@ -1153,6 +1290,7 @@ internal class IosNotificationBannerView(
         val old = activeItem
         if (!showing && visibility != VISIBLE) return
         if (!animated) {
+            cancelScheduledLiveRefresh()
             cancelSprings()
             card.animate().cancel()
             clearContentMotionBlur()
@@ -1176,6 +1314,7 @@ internal class IosNotificationBannerView(
 
         showing = false
         dragging = false
+        cancelScheduledLiveRefresh()
         cancelSprings()
         card.animate().cancel()
         val w = (if (card.width > 0) card.width else card.measuredWidth).coerceAtLeast(dp(260f)).toFloat()
@@ -1467,6 +1606,7 @@ internal class IosNotificationBannerView(
 
     override fun onDetachedFromWindow() {
         cancelAutoHide()
+        cancelScheduledLiveRefresh()
         cancelSprings()
         clearContentMotionBlur()
         velocityTracker?.recycle()
@@ -1479,6 +1619,8 @@ internal class IosNotificationBannerView(
         const val ORIGIN_SCALE_Y = 0.15f
         const val AUTO_HIDE_MS = 4_800L
         const val EXPANDED_HIDE_MS = 7_500L
+        /** Cap live swipe refraction refreshes at ~60fps for smooth motion with minimal CPU load. */
+        const val LIVE_REFRESH_MIN_INTERVAL_MS = 16L
     }
 }
 

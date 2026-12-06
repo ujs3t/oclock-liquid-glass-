@@ -32,6 +32,8 @@ class PerfMonitor(private val context: Context) : Choreographer.FrameCallback {
 
     private var running = false
     private var visible = true
+    /** Only run the per-frame Choreographer loop & /proc/smaps memory polls when diagnostics UI is active. */
+    @Volatile private var samplingActive = false
     private var lastFrameNs = 0L
     private var lastMemPollMs = 0L
     private var lastSampleMs = 0L
@@ -43,7 +45,10 @@ class PerfMonitor(private val context: Context) : Choreographer.FrameCallback {
     private var totalFrameSumMs = 0.0
     private var currentFps = 60.0
 
-    private val recentFrameMs = ArrayDeque<Double>(120)
+    private val recentFrameBuf = DoubleArray(120)
+    private var recentHead = 0
+    private var recentCount = 0
+    private var recentSumMs = 0.0
     private val timeline = ArrayDeque<JSONObject>(180)
     private val consumers = LinkedHashMap<String, ConsumerStats>()
 
@@ -87,17 +92,34 @@ class PerfMonitor(private val context: Context) : Choreographer.FrameCallback {
         running = true
         visible = true
         lastFrameNs = 0L
-        Choreographer.getInstance().postFrameCallback(this)
-        pollMemoryAsync()
+        syncChoreographer()
+    }
+
+    /** Enable/disable active VSync + memory sampling (kept off during normal home/lock use for zero idle CPU drain). */
+    fun setSamplingActive(active: Boolean) {
+        if (samplingActive == active) return
+        samplingActive = active
+        lastFrameNs = 0L
+        syncChoreographer()
+        if (active && running && visible) {
+            lastMemPollMs = SystemClock.elapsedRealtime()
+            pollMemoryAsync()
+        }
+    }
+
+    val isSamplingActive: Boolean get() = samplingActive
+
+    private fun syncChoreographer() {
+        Choreographer.getInstance().removeFrameCallback(this)
+        if (running && visible && samplingActive) {
+            Choreographer.getInstance().postFrameCallback(this)
+        }
     }
 
     fun setVisible(v: Boolean) {
         visible = v
         lastFrameNs = 0L
-        if (running && v) {
-            Choreographer.getInstance().removeFrameCallback(this)
-            Choreographer.getInstance().postFrameCallback(this)
-        }
+        syncChoreographer()
     }
 
     fun stop() {
@@ -111,6 +133,7 @@ class PerfMonitor(private val context: Context) : Choreographer.FrameCallback {
     }
 
     fun recordWork(name: String, ms: Double) {
+        if (!samplingActive) return
         synchronized(consumers) {
             val s = consumers.getOrPut(name) { ConsumerStats() }
             s.calls += 1
@@ -128,7 +151,9 @@ class PerfMonitor(private val context: Context) : Choreographer.FrameCallback {
             maxFrameGapMs = 0.0
             totalFrameSumMs = 0.0
             currentFps = 60.0
-            recentFrameMs.clear()
+            recentHead = 0
+            recentCount = 0
+            recentSumMs = 0.0
             timeline.clear()
         }
         synchronized(consumers) {
@@ -139,7 +164,7 @@ class PerfMonitor(private val context: Context) : Choreographer.FrameCallback {
     }
 
     override fun doFrame(frameTimeNanos: Long) {
-        if (!running || !visible) return
+        if (!running || !visible || !samplingActive) return
         if (lastFrameNs != 0L) {
             val dtMs = (frameTimeNanos - lastFrameNs) / 1_000_000.0
             if (dtMs in 2.0..1000.0) {
@@ -149,9 +174,15 @@ class PerfMonitor(private val context: Context) : Choreographer.FrameCallback {
                     if (dtMs > maxFrameGapMs) maxFrameGapMs = dtMs
                     if (dtMs > 24.0) dropped24 += 1
                     if (dtMs > 50.0) jank50 += 1
-                    if (recentFrameMs.size >= 120) recentFrameMs.removeFirst()
-                    recentFrameMs.addLast(dtMs)
-                    val recentAvg = recentFrameMs.average()
+                    if (recentCount >= recentFrameBuf.size) {
+                        recentSumMs -= recentFrameBuf[recentHead]
+                    } else {
+                        recentCount += 1
+                    }
+                    recentFrameBuf[recentHead] = dtMs
+                    recentSumMs += dtMs
+                    recentHead = (recentHead + 1) % recentFrameBuf.size
+                    val recentAvg = if (recentCount > 0) recentSumMs / recentCount else 0.0
                     currentFps = if (recentAvg > 0.0) (1000.0 / recentAvg).coerceAtMost(120.0) else 60.0
                 }
             }
@@ -197,9 +228,13 @@ class PerfMonitor(private val context: Context) : Choreographer.FrameCallback {
             } else {
                 60
             }
-            val low5 = if (recentFrameMs.isNotEmpty()) {
-                val sorted = recentFrameMs.sortedDescending()
-                val p95 = sorted[(sorted.size * 0.05).toInt().coerceIn(0, sorted.lastIndex)]
+            val low5 = if (recentCount > 0) {
+                val copy = DoubleArray(recentCount) { idx ->
+                    val pos = if (recentCount < recentFrameBuf.size) idx else (recentHead + idx) % recentFrameBuf.size
+                    recentFrameBuf[pos]
+                }
+                copy.sort()
+                val p95 = copy[(copy.size - 1 - (copy.size * 0.05).toInt()).coerceIn(0, copy.lastIndex)]
                 if (p95 > 0.0) (1000.0 / p95).coerceAtMost(120.0).roundToInt() else avg
             } else {
                 avg

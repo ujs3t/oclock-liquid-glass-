@@ -50,8 +50,23 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
     private var lastBlurFraction=0f
     private var pendingResizeCommit: List<HomeItem>?=null
     private var glassOverlay: FrameLayout?=null
-    /** Currently pressed anchor tile scaled in lockstep with [MenuDragPanel.morphProgress]. */
+    /** Currently pressed anchor tile & inner icon view deformed in lockstep with [MenuDragPanel.morphProgress]. */
     private var activeMenuAnchor: View?=null
+    private var activeMenuAnchorTile: View?=null
+    /** Notifies the unlocked top iOS notification banner whenever content behind it changes. */
+    var onBannerBackdropDirty: ((settled: Boolean) -> Unit)? = null
+    // Reusable zero-allocation buffers for fast live top-band notification banner refraction.
+    private var bannerLiveBmp: Bitmap? = null
+    private var bannerLiveCanvas: Canvas? = null
+    private var bannerWallCache: Bitmap? = null
+    private var bannerWallSrcRef: Bitmap? = null
+    private var bannerWallSrcGen: Int = Int.MIN_VALUE
+    private var bannerPixels: IntArray? = null
+    private var bannerScratch: IntArray? = null
+    private val bannerFilterPaint = Paint(Paint.FILTER_BITMAP_FLAG)
+    private val bannerWallMatrix = Matrix()
+    /** Reusable lookup map avoiding per-frame HashMap allocation during edit-mode jiggle. */
+    private val jiggleItemsById = HashMap<String, HomeItem>(48)
     /** Reused unlocked Home settings sheet host so forward/back transitions never rebuild glass shaders. */
     private var activeSettingsSheet: SettingsSheetHost?=null
     /** Single Choreographer driver for iPhone-style alternating jiggle on visible tiles in edit mode. */
@@ -185,6 +200,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             lastDragPoint?.let { if(dragSession!=null && queuedDragEnd==null) previewDrag(it.first,it.second) }
             refreshGlass()
             refreshLiveGlass()
+            onBannerBackdropDirty?.invoke(true)
             queuedDragEnd?.let { queuedDragEnd=null; finishDrag(it) }
         }
     }
@@ -211,11 +227,23 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         if(view is HomeSurfaceFrame) view.prewarm()
         if(view is ViewGroup) for(i in 0 until view.childCount) prewarmTree(view.getChildAt(i))
     }
-    /** Refresh glass against the wallpaper at the current scroll offset. */
+    /** Refresh only visible-page glass frames during horizontal scroll (skip static dock, off-screen pages & widgets). */
     private fun refreshLiveGlass() {
         if(!active) return
-        refreshMaterial(pager)
-        refreshMaterial(dock)
+        val count = pager.childCount
+        if (count <= 0) return
+        val cur = pager.currentPage
+        val minP = if (pager.isMoving) (cur - 1).coerceAtLeast(0) else cur.coerceIn(0, count - 1)
+        val maxP = if (pager.isMoving) (cur + 1).coerceAtMost(count - 1) else cur.coerceIn(0, count - 1)
+        for (p in minP..maxP) {
+            refreshGlassFramesOnly(pager.getChildAt(p))
+        }
+    }
+    private fun refreshGlassFramesOnly(v: View) {
+        if (v is HomeGlassFrame) v.invalidate()
+        if (v is ViewGroup) {
+            for (i in 0 until v.childCount) refreshGlassFramesOnly(v.getChildAt(i))
+        }
     }
     // Thicker capsule optics: the dock bends and chromatically splits the
     // wallpaper behind it instead of reading as a plain translucent strip.
@@ -294,7 +322,11 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         pager.onEmptyLongPress = { handleEmptySpaceLongPress() }
         setOnDragListener { _, event -> handleDrag(event) }
         pager.onSettled = { removeCallbacks(settled); post(settled) }
-        pager.onScrolled = { refreshLiveGlass(); updateDotsOverscroll(pager.overscrollFraction) }
+        pager.onScrolled = {
+            refreshLiveGlass()
+            updateDotsOverscroll(pager.overscrollFraction)
+            onBannerBackdropDirty?.invoke(false)
+        }
         pager.shouldCachePage = { page ->
             val p=pager.getChildAt(page) as? ViewGroup
             p==null || (0 until p.childCount).none { i ->
@@ -469,7 +501,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         if (value == active) return
         active = value; controller.setVisible(value); removeCallbacks(tick)
         if (value) { rebuild(); post(tick); syncJiggleState(animateStop = false) }
-        else { stopJiggleLoop(animateReset = false); closeGlassSheet(); cancelMenuSprings(); cancelSearchSprings(); cancelPullSearch(); finishDrag(false); finishWidgetResize(false); cancelDropSprings(); pendingAbsorbSlot=null; resizeSpring?.cancel(); resizeSpring=null; reflowMotion.finish(); dragGhostMotion.finish(); cancelReveal(); closeSearch(); setSearchPullDepth(0f,false); removeCallbacks(edgeScroll); edgeDirection = 0; dragId = null; dragMovedFromOrigin = false; dragStartedOutsideEdit = false; dragOriginSlot = null; dragGrabOffset = null; setFolderDropTarget(null); pager.stop() }
+        else { stopJiggleLoop(animateReset = false); releaseBannerBlurBuffers(); closeGlassSheet(); cancelMenuSprings(); cancelSearchSprings(); cancelPullSearch(); finishDrag(false); finishWidgetResize(false); cancelDropSprings(); pendingAbsorbSlot=null; resizeSpring?.cancel(); resizeSpring=null; reflowMotion.finish(); dragGhostMotion.finish(); cancelReveal(); closeSearch(); setSearchPullDepth(0f,false); removeCallbacks(edgeScroll); edgeDirection = 0; dragId = null; dragMovedFromOrigin = false; dragStartedOutsideEdit = false; dragOriginSlot = null; dragGrabOffset = null; setFolderDropTarget(null); pager.stop() }
     }
     fun resetHome() {
         closeGlassSheet(); cancelPullSearch(); closeSearch(); if (editing) setEditing(false); pager.showPage(0)
@@ -810,6 +842,8 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         (view as? HomeEditItemView)?.resetBodyMotion()
     }
     private fun resetMenuAnchorTransform() {
+        MenuDragPanel.clearAnchorGooRenderEffect(activeMenuAnchorTile)
+        activeMenuAnchorTile = null
         val anchor = activeMenuAnchor ?: return
         activeMenuAnchor = null
         anchor.animate().cancel()
@@ -817,6 +851,36 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         anchor.scaleY = 1f
         anchor.translationY = 0f
         anchor.translationZ = 0f
+    }
+    /** Sample dominant color near the menu-facing edge of an app icon for a seamless liquid tether tint. */
+    private fun sampleAnchorEdgeColor(tile: View, menuBelow: Boolean): Int {
+        fun findIconImage(v: View): ImageView? {
+            if (v is ImageView && v.drawable != null) return v
+            if (v is ViewGroup) {
+                for (i in 0 until v.childCount) findIconImage(v.getChildAt(i))?.let { return it }
+            }
+            return null
+        }
+        val iv = findIconImage(tile) ?: return MenuDragPanel.MENU_SURFACE_COLOR
+        val bmp = (iv.drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap
+            ?.takeIf { !it.isRecycled && it.width > 4 && it.height > 4 }
+            ?: return MenuDragPanel.MENU_SURFACE_COLOR
+        if (android.os.Build.VERSION.SDK_INT >= 26 && bmp.config == Bitmap.Config.HARDWARE) {
+            return MenuDragPanel.MENU_SURFACE_COLOR
+        }
+        return runCatching {
+            val y = if (menuBelow) (bmp.height * 0.84f).roundToInt().coerceIn(0, bmp.height - 1)
+            else (bmp.height * 0.16f).roundToInt().coerceIn(0, bmp.height - 1)
+            var rSum = 0; var gSum = 0; var bSum = 0; var n = 0
+            for (fx in floatArrayOf(0.32f, 0.50f, 0.68f)) {
+                val x = (bmp.width * fx).roundToInt().coerceIn(0, bmp.width - 1)
+                val px = bmp.getPixel(x, y)
+                if (Color.alpha(px) >= 120) {
+                    rSum += Color.red(px); gSum += Color.green(px); bSum += Color.blue(px); n++
+                }
+            }
+            if (n > 0) Color.rgb(rSum / n, gSum / n, bSum / n) else MenuDragPanel.MENU_SURFACE_COLOR
+        }.getOrDefault(MenuDragPanel.MENU_SURFACE_COLOR)
     }
     private fun shouldJiggle(): Boolean =
         editing && active && glassOverlay == null && searchOverlay == null
@@ -848,8 +912,12 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
     }
 
     internal fun applyJiggleFrame(elapsedSec: Float) {
-        val byId = HashMap<String, HomeItem>(controller.layout.items.size)
-        for (it in controller.layout.items) byId[it.id] = it
+        jiggleItemsById.clear()
+        val layoutItems = controller.layout.items
+        for (i in 0 until layoutItems.size) {
+            val it = layoutItems[i]
+            jiggleItemsById[it.id] = it
+        }
         val curPage = pager.currentPage
         val minPage = if (pager.isMoving) (curPage - 1).coerceAtLeast(0) else curPage
         val maxPage = if (pager.isMoving) (curPage + 1).coerceAtMost(pager.childCount - 1) else curPage
@@ -860,7 +928,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                 if (v.rotation != 0f) v.rotation = 0f
                 return
             }
-            val item = byId[id] ?: return
+            val item = jiggleItemsById[id] ?: return
             if (v.width > 0 && v.height > 0) {
                 v.pivotX = v.width * 0.5f
                 v.pivotY = v.height * 0.46f
@@ -1673,31 +1741,68 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         // Bind exact tapped app/folder tile center & bounds so the menu literally blooms out of it.
         panel.setAnchorTravel(restX,restY,acx,acy,menuW,measuredH)
         panel.setAnchorTileSize(tileW,tileH)
-        // Lockstep expansion: the pressed app/folder swells out as the #1D1E20 menu emerges from
-        // inside it, then returns gracefully to 1.0x while the menu settles (and catches it on close).
+        // Sticky circular bottom droplet distortion + concave metaball tether bridge +
+        // elastic rubber snap-back recoil once the emerging #1D1E20 menu pulls free.
         resetMenuAnchorTransform()
         activeMenuAnchor = anchor
+        activeMenuAnchorTile = tileView
         anchor.animate().cancel()
         anchor.rotation = 0f
         if (anchor.width > 0 && anchor.height > 0) {
             anchor.pivotX = anchor.width * 0.5f
-            anchor.pivotY = anchor.height * (if (isWidget) 0.5f else 0.42f)
+            anchor.pivotY = if (isWidget) anchor.height * 0.5f
+            else anchor.height * (if (initialAnchoredBelow) 0.14f else 0.86f)
         }
+        // Keep MenuDragPanel at child index 0 (contract) and add the transient liquid bridge at index 1.
+        val gooBridge = MenuGooBridgeView(context).apply {
+            setEdgeColors(if (latest.kind == "app") sampleAnchorEdgeColor(tileView, initialAnchoredBelow) else MenuDragPanel.MENU_SURFACE_COLOR)
+        }
+        overlay.addView(gooBridge, LayoutParams(-1, -1))
+        val restTileEdgeY = if (initialAnchoredBelow) acy + tileH * 0.5f else acy - tileH * 0.5f
         val leanDir = if (initialAnchoredBelow) 1f else -1f
-        val leanMax = dp(if (isWidget) 5 else 14).toFloat()
+        val leanPull = dp(if (isWidget) 3 else 7).toFloat()
+        val stretchYGain = if (isWidget) 0.055f else 0.155f
+        val pinchXGain = if (isWidget) 0.025f else 0.068f
+        val gooBuf = FloatArray(5)
         panel.onMorphProgress = { progress, isClosing ->
             if (activeMenuAnchor === anchor) {
-                val s = MenuDragPanel.computeAnchorScale(progress, isClosing, isWidget)
-                anchor.scaleX = s
-                anchor.scaleY = s
-                anchor.translationY = (s - 1f) * leanMax * leanDir * 4f
-                anchor.translationZ = if (kotlin.math.abs(s - 1f) > 0.008f) dp(10).toFloat() else 0f
+                MenuDragPanel.computeGooState(progress, isClosing, isWidget, gooBuf)
+                val bulge = gooBuf[0]
+                val neck = gooBuf[1]
+                val waist = gooBuf[2]
+                val retract = gooBuf[3]
+                val baseScale = gooBuf[4]
+                val sy = baseScale * (1f + bulge * stretchYGain)
+                val sx = baseScale * (1f - bulge * pinchXGain)
+                anchor.scaleX = sx
+                anchor.scaleY = sy
+                val ty = bulge * leanPull * leanDir
+                anchor.translationY = ty
+                anchor.translationZ = if (kotlin.math.abs(bulge) > 0.008f || kotlin.math.abs(baseScale - 1f) > 0.008f) dp(10).toFloat() else 0f
+                MenuDragPanel.applyAnchorGooRenderEffect(tileView, bulge, initialAnchoredBelow, d)
+                // Live outer coordinate of the icon's stretched menu-facing edge.
+                val extraStretch = (sy - 1f) * tileH * 0.86f
+                val liveIconEdgeY = restTileEdgeY + leanDir * extraStretch + ty
+                gooBridge.updateGeometry(
+                    icx = acx,
+                    iEdgeY = liveIconEdgeY,
+                    iWidth = tileW * sx,
+                    mcx = panel.currentDropletAnchorX(),
+                    mEdgeY = panel.currentDropletAnchorEdgeY(),
+                    mWidth = panel.currentDropletWidth(),
+                    isMenuBelow = initialAnchoredBelow,
+                    bulgeAmt = bulge,
+                    neckAmt = neck,
+                    waistFrac = waist,
+                    retractAmt = retract
+                )
             }
         }
-        // #1D1E20 Liquid Glass droplet morph directly out of the expanded icon/folder tile.
+        // #1D1E20 Liquid Glass droplet morph glued directly to the distorted icon/folder tile.
         panel.scaleX=1f; panel.scaleY=1f; panel.alpha=1f
         panel.animateLiquidOpen()
         overlay.animate().alpha(1f).setDuration(170L).start()
+        onBannerBackdropDirty?.invoke(true)
     }
     /**
      * Compact inline folder name + text-color editor rendered inside the same #1D1E20 Liquid Glass card:
@@ -2798,10 +2903,11 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             resetMenuAnchorTransform()
             folderDrag=null
             val window=folderWindow?.takeIf { it.overlay===overlay }
-            if(window!=null) { disposeFolderWindow(window); syncJiggleState(animateStop = false); return }
+            if(window!=null) { disposeFolderWindow(window); syncJiggleState(animateStop = false); onBannerBackdropDirty?.invoke(true); return }
             folderWindow?.let { disposeFolderWindow(it) }
             removeView(overlay)
             syncJiggleState(animateStop = false)
+            onBannerBackdropDirty?.invoke(true)
             return
         }
         // The folder overlay carries the name view above the panel, so pick the glass child.
@@ -2817,6 +2923,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                     resetMenuAnchorTransform()
                     removeView(overlay)
                     syncJiggleState(animateStop = false)
+                    onBannerBackdropDirty?.invoke(true)
                 }
             } else {
                 resetMenuAnchorTransform()
@@ -2850,6 +2957,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             overlay.animate().alpha(0f).setDuration(155L).withEndAction {
                 removeView(overlay)
                 syncJiggleState(animateStop = false)
+                onBannerBackdropDirty?.invoke(true)
             }.start()
             return
         }
@@ -2894,38 +3002,102 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
      * banner's AGSL shader renders genuine transparent Liquid Glass with a light, airy blur
      * instead of heavy opaque milky fog.
      */
-    internal fun captureBannerBlurBackdrop(): Bitmap? {
+    /**
+     * Release temporary top-band live notification banner capture buffers once the banner hides
+     * or the workspace goes inactive so idle RAM stays near zero.
+     */
+    internal fun releaseBannerBlurBuffers() {
+        bannerLiveCanvas = null
+        bannerLiveBmp?.let { if (!it.isRecycled) it.recycle() }
+        bannerLiveBmp = null
+        bannerWallCache?.let { if (!it.isRecycled) it.recycle() }
+        bannerWallCache = null
+        bannerWallSrcRef = null
+        bannerWallSrcGen = Int.MIN_VALUE
+        bannerPixels = null
+        bannerScratch = null
+    }
+
+    /**
+     * Fast zero-allocation live top-strip capture for the top iOS Liquid Glass notification banner
+     * while the user flips between Home pages, pulls search, drags icons, or opens/closes sheets.
+     * Reuses a pre-scaled wallpaper top band & scratch pixel buffers and clips drawing strictly to
+     * the top 34% band where the banner sits (< 0.35ms per frame).
+     */
+    internal fun captureBannerLiveBackdrop(): Bitmap? = renderBannerBackdrop(reuseSharedBuffer = true)
+
+    internal fun captureBannerBlurBackdrop(): Bitmap? = renderBannerBackdrop(reuseSharedBuffer = false)
+
+    private fun renderBannerBackdrop(reuseSharedBuffer: Boolean): Bitmap? {
         val w = width; val h = height
         if (w <= 0 || h <= 0) return null
         val maxDim = 540f
         val scale = minOf(1f, maxDim / maxOf(w, h))
         val bw = maxOf(32, (w * scale).roundToInt())
         val bh = maxOf(32, (h * scale).roundToInt())
+        val bandH = minOf(bh, maxOf(24, (bh * 0.34f).roundToInt()))
         return runCatching {
-            val bmp = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
-            val c = Canvas(bmp)
+            val bmp: Bitmap
+            val c: Canvas
+            if (reuseSharedBuffer) {
+                val existing = bannerLiveBmp?.takeIf { !it.isRecycled && it.width == bw && it.height == bh }
+                if (existing != null) {
+                    bmp = existing
+                    c = bannerLiveCanvas ?: Canvas(bmp).also { bannerLiveCanvas = it }
+                } else {
+                    bannerLiveBmp?.let { if (!it.isRecycled) it.recycle() }
+                    bmp = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
+                    bannerLiveBmp = bmp
+                    c = Canvas(bmp)
+                    bannerLiveCanvas = c
+                }
+            } else {
+                bmp = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
+                c = Canvas(bmp)
+            }
+
+            // Clip strictly to the top band so rows 2..6 and lower widgets skip software draw work.
+            val topSave = c.save()
+            c.clipRect(0, 0, bw, bandH)
             c.drawColor(0xff0b0e14.toInt())
+
             val rawWall = backdrop.wallBitmap?.takeIf { !it.isRecycled }
                 ?: backdrop.compositedBitmap?.takeIf { !it.isRecycled }
                 ?: backdrop.blurredBitmap?.takeIf { !it.isRecycled }
             if (rawWall != null && rawWall.width > 0 && rawWall.height > 0) {
-                runCatching {
-                    val isHw = android.os.Build.VERSION.SDK_INT >= 26 && rawWall.config == Bitmap.Config.HARDWARE
-                    val drawWall = if (isHw) rawWall.copy(Bitmap.Config.ARGB_8888, false) else rawWall
-                    if (drawWall != null) {
+                val gen = rawWall.generationId
+                var cachedWall = bannerWallCache?.takeIf {
+                    !it.isRecycled && it.width == bw && it.height == bandH &&
+                        bannerWallSrcRef === rawWall && bannerWallSrcGen == gen
+                }
+                if (cachedWall == null) {
+                    bannerWallCache?.let { if (!it.isRecycled) it.recycle() }
+                    cachedWall = runCatching {
+                        val isHw = android.os.Build.VERSION.SDK_INT >= 26 && rawWall.config == Bitmap.Config.HARDWARE
+                        val drawWall = if (isHw) rawWall.copy(Bitmap.Config.ARGB_8888, false) else rawWall
                         try {
-                            val sc = maxOf(bw.toFloat() / drawWall.width, bh.toFloat() / drawWall.height)
-                            val m = Matrix().apply {
-                                setScale(sc, sc)
-                                postTranslate((bw - drawWall.width * sc) * 0.5f, (bh - drawWall.height * sc) * 0.5f)
+                            val strip = Bitmap.createBitmap(bw, bandH, Bitmap.Config.ARGB_8888)
+                            if (drawWall != null) {
+                                val sc = maxOf(bw.toFloat() / drawWall.width, bh.toFloat() / drawWall.height)
+                                bannerWallMatrix.reset()
+                                bannerWallMatrix.setScale(sc, sc)
+                                bannerWallMatrix.postTranslate((bw - drawWall.width * sc) * 0.5f, (bh - drawWall.height * sc) * 0.5f)
+                                Canvas(strip).drawBitmap(drawWall, bannerWallMatrix, bannerFilterPaint)
                             }
-                            c.drawBitmap(drawWall, m, Paint(Paint.FILTER_BITMAP_FLAG))
+                            strip
                         } finally {
                             if (isHw && drawWall !== rawWall && !drawWall.isRecycled) drawWall.recycle()
                         }
-                    }
+                    }.getOrNull()
+                    bannerWallCache = cachedWall
+                    bannerWallSrcRef = rawWall
+                    bannerWallSrcGen = gen
+                }
+                if (cachedWall != null) {
+                    c.drawBitmap(cachedWall, 0f, 0f, null)
                 }
             }
+
             val sx = bw.toFloat() / w; val sy = bh.toFloat() / h
             c.save()
             c.scale(sx, sy)
@@ -2938,12 +3110,25 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                     c.restore()
                 }
             }
+            // Include open overlays (folders, settings sheets, search) if they overlap the banner band.
+            val activeOver = searchOverlay ?: glassOverlay
+            if (activeOver != null && activeOver.visibility == VISIBLE && activeOver.alpha > 0.02f &&
+                activeOver.width > 0 && activeOver.height > 0
+            ) {
+                runCatching {
+                    c.save()
+                    c.translate(activeOver.left.toFloat(), activeOver.top.toFloat())
+                    activeOver.draw(c)
+                    c.restore()
+                }
+            }
             c.restore()
-            // Single light radius-1 pre-filter only on the top 32% band where the banner sits
-            // (~0.3ms!) so fine widget lines stay crisp-soft without muddying the Liquid Glass.
-            val bandH = minOf(bh, maxOf(24, (bh * 0.34f).roundToInt()))
-            val pixels = IntArray(bw * bandH)
-            val scratch = IntArray(bw * bandH)
+            c.restoreToCount(topSave)
+
+            // Single light radius-1 pre-filter strictly on the top 34% band using reusable scratch arrays.
+            val needed = bw * bandH
+            val pixels = bannerPixels?.takeIf { it.size == needed } ?: IntArray(needed).also { bannerPixels = it }
+            val scratch = bannerScratch?.takeIf { it.size == needed } ?: IntArray(needed).also { bannerScratch = it }
             bmp.getPixels(pixels, 0, bw, 0, 0, bw, bandH)
             boxBlurPass(pixels, scratch, bw, bandH, 1)
             boostSaturationInPlace(pixels, 1.12f)
@@ -3302,6 +3487,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         glassOverlay=overlay
         syncJiggleState(animateStop = false)
         addView(overlay,LayoutParams(-1,-1))
+        onBannerBackdropDirty?.invoke(true)
         overlay.animate().alpha(1f).setDuration(150L).start()
         panel.translationY=dp(40).toFloat(); panel.scaleX=.98f; panel.scaleY=.98f; panel.alpha=0f
         if(panel.isHardwareAccelerated && panel.layerType==LAYER_TYPE_NONE) {
@@ -4169,6 +4355,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         glassOverlay=overlay
         syncJiggleState(animateStop = false)
         addView(overlay,LayoutParams(-1,-1))
+        onBannerBackdropDirty?.invoke(true)
         setWorkspaceBlurAmount(0f)
         // Geometry of the emerge transform: centered pivot so the scaled panel
         // starts squarely on top of the folder icon and blooms symmetrically to center.
@@ -5273,6 +5460,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             pager.scaleX=wsScale; pager.scaleY=wsScale; pager.alpha=wsAlpha
             dock.scaleX=dkScale; dock.scaleY=dkScale; dock.alpha=wsAlpha
         }
+        onBannerBackdropDirty?.invoke(animated)
     }
     /** Builds an app label with matched query characters softly tinted in luminous sky-blue. */
     private fun highlightSearchMatch(label: String, query: String): CharSequence {
@@ -5886,6 +6074,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         refreshSearch = { populateSuggestions(); results(input.text.toString(), animateTransition=false) }
         searchOverlay = overlay
         syncJiggleState(animateStop = false)
+        onBannerBackdropDirty?.invoke(true)
         addView(overlay,LayoutParams(-1,-1))
 
         // Elastic Spotlight morph straight from the top-center pull capsule (real SpringAnimation!).
@@ -5935,6 +6124,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             view.animate().cancel()
             removeView(view)
             syncJiggleState(animateStop = false)
+            onBannerBackdropDirty?.invoke(true)
             return
         }
         view.isClickable=false
@@ -5954,6 +6144,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             .withEndAction {
                 removeView(view)
                 syncJiggleState(animateStop = false)
+                onBannerBackdropDirty?.invoke(true)
             }
             .start()
     }
@@ -6695,7 +6886,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
     }
     fun close() { cancelFolderItemDrag(); closeGlassSheet(); cancelPullSearch(); finishWidgetResize(false); resizeSpring?.cancel(); resizeSpring=null; finishDrag(false); reflowMotion.finish(); setActive(false); removeCallbacks(settled); removeCallbacks(tick); removeCallbacks(edgeScroll); pager.stop() }
     init { rebuild() }
-    override fun onDetachedFromWindow() { stopJiggleLoop(animateReset = false); resetMenuAnchorTransform(); cancelFolderItemDrag(); closeGlassSheet(); cancelPullSearch(); finishDrag(false); finishWidgetResize(false); resizeSpring?.cancel(); resizeSpring=null; reflowMotion.finish(); removeCallbacks(settled); cancelReveal(); removeCallbacks(tick); removeCallbacks(edgeScroll); pager.stop(); super.onDetachedFromWindow() }
+    override fun onDetachedFromWindow() { stopJiggleLoop(animateReset = false); releaseBannerBlurBuffers(); resetMenuAnchorTransform(); cancelFolderItemDrag(); closeGlassSheet(); cancelPullSearch(); finishDrag(false); finishWidgetResize(false); resizeSpring?.cancel(); resizeSpring=null; reflowMotion.finish(); removeCallbacks(settled); cancelReveal(); removeCallbacks(tick); removeCallbacks(edgeScroll); pager.stop(); super.onDetachedFromWindow() }
 }
 
 /**

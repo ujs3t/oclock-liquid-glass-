@@ -3,6 +3,7 @@ package com.oclock.liquidglass
 import android.content.Context
 import android.graphics.*
 import android.os.Build
+import android.os.Looper
 import android.util.LruCache
 import android.view.View
 import android.widget.FrameLayout
@@ -20,7 +21,13 @@ import kotlin.math.*
 internal open class HomeGlassFrame(context: Context, private val backdrop: LiquidGlassShaders.BackdropState,
     @Suppress("UNUSED_PARAMETER") perf: PerfMonitor, protected val shell: View, private val radiusDp: Float = 26f,
     private val opticalPower: Float = 1f) : FrameLayout(context) {
-    private val shader by lazy { if(Build.VERSION.SDK_INT>=33) RuntimeShader(HOME_GLASS) else null }
+    private fun activeShader(): RuntimeShader? {
+        if (Build.VERSION.SDK_INT < 33) return null
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            return sharedHomeShader ?: RuntimeShader(HOME_GLASS).also { sharedHomeShader = it }
+        }
+        return RuntimeShader(HOME_GLASS)
+    }
     private val loc=IntArray(2); private val root=IntArray(2)
     private val paint=Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val rect=RectF()
@@ -29,14 +36,18 @@ internal open class HomeGlassFrame(context: Context, private val backdrop: Liqui
     private var innerLight: Bitmap?=null
     // The wallpaper sample is baked into this view's display list, so the lens
     // must know the exact window rectangle and accumulated scale it is part of.
-    private val gm=Matrix(); private val stepM=Matrix(); private val gv=FloatArray(9)
     protected var gx=0f; protected var gy=0f; protected var gsx=1f; protected var gsy=1f
     private var observer: android.view.ViewTreeObserver?=null
     private val transformWatch=android.view.ViewTreeObserver.OnPreDrawListener {
         // Dragging a folder, paging, the folder spring and the widget resize all
-        // move an ancestor without re-recording this child. Re-record it so the
-        // glass never keeps showing the screen area it used to occupy.
-        if(tracksWindowTransform && width>0 && height>0 && transformChanged()) invalidate()
+        // move an ancestor without re-recording this child. Skip hidden / off-screen
+        // cards and tiny rotation-induced jitter to avoid wasting shader passes.
+        if(tracksWindowTransform && isShown && width>0 && height>0 && transformChanged()) {
+            val sw=shell.width.toFloat(); val sh=shell.height.toFloat()
+            val onScreen=sw<=0f || sh<=0f ||
+                (gx + width * gsx >= -12f && gx <= sw + 12f && gy + height * gsy >= -12f && gy <= sh + 12f)
+            if(onScreen) invalidate()
+        }
         true
     }
     /** Translucent overlay glass does not sample screen-space wallpaper, so skip per-frame invalidation. */
@@ -44,20 +55,20 @@ internal open class HomeGlassFrame(context: Context, private val backdrop: Liqui
     protected fun readTransform() {
         getLocationInWindow(loc); shell.getLocationInWindow(root)
         gx=(loc[0]-root[0]).toFloat(); gy=(loc[1]-root[1]).toFloat()
-        // Accumulated scale from every ancestor (springs, pager, folder window).
-        gm.reset()
+        // Direct scalar product of ancestor scaleX/scaleY (fast & unaffected by edit-mode jiggle rotation).
+        var sx=1f; var sy=1f
         var v: View?=this
-        while(v!=null) {
-            stepM.set(v.matrix); stepM.preTranslate(v.left.toFloat(),v.top.toFloat())
-            gm.preConcat(stepM); v=v.parent as? View
+        while(v!=null && v!==shell) {
+            sx *= v.scaleX
+            sy *= v.scaleY
+            v=v.parent as? View
         }
-        gm.getValues(gv)
-        gsx=gv[Matrix.MSCALE_X]; gsy=gv[Matrix.MSCALE_Y]
+        gsx=sx; gsy=sy
     }
     private fun transformChanged(): Boolean {
         val px=gx; val py=gy; val psx=gsx; val psy=gsy
         readTransform()
-        return gx!=px || gy!=py || gsx!=psx || gsy!=psy
+        return abs(gx-px)>0.4f || abs(gy-py)>0.4f || abs(gsx-psx)>0.004f || abs(gsy-psy)>0.004f
     }
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
@@ -83,7 +94,7 @@ internal open class HomeGlassFrame(context: Context, private val backdrop: Liqui
     /** Compile the AGSL program and build the shared inner-light sprite before the reveal. */
     fun prewarm() {
         if(width<=0 || height<=0) return
-        if(Build.VERSION.SDK_INT>=33) shader
+        if(Build.VERSION.SDK_INT>=33) activeShader()
         if(innerLight==null) innerLight=HomeInnerLight.bitmap(width,height,radiusDp*d,d)
         lens.resize(width,height,radiusDp*d,d)
     }
@@ -94,7 +105,7 @@ internal open class HomeGlassFrame(context: Context, private val backdrop: Liqui
         val sx=if(gsx>.02f) gsx else 1f; val sy=if(gsy>.02f) gsy else 1f
         val source=backdrop.compositedShader ?: backdrop.wallShader
         if(Build.VERSION.SDK_INT>=33 && source!=null && canvas.isHardwareAccelerated) {
-            val material=shader ?: return
+            val material=activeShader() ?: return
             material.setInputShader("wall",source)
             val frost=backdrop.blurredShader
             material.setInputShader("frost",frost ?: source)
@@ -121,6 +132,7 @@ internal open class HomeGlassFrame(context: Context, private val backdrop: Liqui
         if(drawsInnerLightSheet) innerLight?.let { canvas.drawBitmap(it,null,rect,paint) }
     }
     companion object {
+        private var sharedHomeShader: RuntimeShader? = null
         private const val HOME_GLASS="""
             uniform shader wall;
             uniform shader frost;

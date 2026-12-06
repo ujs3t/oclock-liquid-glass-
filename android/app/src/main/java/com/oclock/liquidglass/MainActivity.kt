@@ -535,7 +535,9 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         fetchWeatherAsync()
 
         perf.setListener { snap ->
-            mainHandler.post { editorSheet.updatePerfUi(snap) }
+            if (editorSheet.isOpen) {
+                mainHandler.post { if (editorSheet.isOpen) editorSheet.updatePerfUi(snap) }
+            }
         }
         perf.start()
 
@@ -1227,6 +1229,9 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
             snapshotProvider = {
                 if (::homeView.isInitialized && isUnlocked) homeView.captureBannerBlurBackdrop() else null
             },
+            liveSnapshotProvider = {
+                if (::homeView.isInitialized && isUnlocked) homeView.captureBannerLiveBackdrop() else null
+            },
             onOpen = { item ->
                 if (item.isSystem) {
                     OClockNotificationListenerService.sendContentIntent(this, item.id, item.packageName)
@@ -1238,6 +1243,9 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
                 if (cleared && item.isSystem && item.isDismissible) {
                     notifHub.dismiss(item.id)
                 }
+            },
+            onFullyHidden = {
+                if (::homeView.isInitialized) homeView.releaseBannerBlurBuffers()
             }
         ).apply {
             layoutParams = FrameLayout.LayoutParams(
@@ -1246,6 +1254,11 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
                 Gravity.TOP or Gravity.CENTER_HORIZONTAL
             )
             applyTopInset(safeTopPx)
+        }
+        homeView.onBannerBackdropDirty = { settled ->
+            if (::iosNotifBanner.isInitialized && isUnlocked && iosNotifBanner.isBannerVisible) {
+                iosNotifBanner.notifyBackdropChanged(forceImmediate = settled)
+            }
         }
         phoneShell.addView(iosNotifBanner)
         appUpdates = AppUpdateManager(this, onDownloadProgress = { updateBanner.setDownloadProgress(it) }) { message, action, callback ->
@@ -4124,8 +4137,6 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         perf.setVisible(false)
         media.setVisible(false)
         minuteTickRunnable?.let { mainHandler.removeCallbacks(it) }
-        val snapCfg = cfg.copy()
-        bgExecutor.execute { perf.saveReportToDownloads(snapCfg, "OClock-Perf-Latest.json") }
     }
 
     override fun onStop() {

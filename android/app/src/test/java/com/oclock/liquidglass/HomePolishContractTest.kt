@@ -1254,16 +1254,29 @@ class HomePolishContractTest {
         }
     }
     @Test fun longPressMenuExpandsAnchorTileAndSettlesBackInLockstep() {
-        // Pure anchor scale curve checks (open swell -> settle, close catch -> rest).
+        // Pure anchor scale + 3-phase sticky goo/metaball physics checks.
         assertEquals(1f, MenuDragPanel.computeAnchorScale(0f, closing = false, isWidget = false), 0.001f)
-        val openPeak = MenuDragPanel.computeAnchorScale(0.30f, closing = false, isWidget = false)
-        assertTrue("app/folder anchor must swell noticeably while menu emerges (got $openPeak)", openPeak >= 1.20f)
-        val widgetPeak = MenuDragPanel.computeAnchorScale(0.30f, closing = false, isWidget = true)
-        assertTrue("widget swell ($widgetPeak) must be gentler than icon swell ($openPeak)", widgetPeak in 1.05f..1.12f)
         assertEquals(1f, MenuDragPanel.computeAnchorScale(1f, closing = false, isWidget = false), 0.001f)
-        val closeCatch = MenuDragPanel.computeAnchorScale(0.18f, closing = true, isWidget = false)
-        assertTrue("anchor must swell slightly to catch returning menu (got $closeCatch)", closeCatch >= 1.10f)
-        assertEquals(1f, MenuDragPanel.computeAnchorScale(0f, closing = true, isWidget = false), 0.001f)
+        val gEarly = MenuDragPanel.computeGooState(0.20f, closing = false, isWidget = false)
+        val gMid = MenuDragPanel.computeGooState(0.46f, closing = false, isWidget = false)
+        val gSnap = MenuDragPanel.computeGooState(MenuDragPanel.GOO_SNAP_PROGRESS + 0.01f, closing = false, isWidget = false)
+        val gRecoil = MenuDragPanel.computeGooState(0.73f, closing = false, isWidget = false)
+        val gRest = MenuDragPanel.computeGooState(1f, closing = false, isWidget = false)
+        val gClose = MenuDragPanel.computeGooState(0.26f, closing = true, isWidget = false)
+        val gWidget = MenuDragPanel.computeGooState(0.46f, closing = false, isWidget = true)
+
+        assertTrue("adhered phase must build strong circular bottom bulge (got ${gMid.bulge})", gMid.bulge >= 0.90f)
+        assertTrue("adhered phase must keep sticky liquid neck attached", gEarly.neck > 0.5f && gMid.neck > 0.2f)
+        assertTrue("liquid waist must thin under tension as menu moves away (${gEarly.waist} -> ${gMid.waist})", gMid.waist < gEarly.waist)
+        assertEquals("sticky neck must snap free past GOO_SNAP_PROGRESS", 0f, gSnap.neck, 0.001f)
+        assertTrue("retracting droplet buds must appear right after snap (got ${gSnap.retract})", gSnap.retract > 0.7f)
+        assertTrue("bulge must overshoot inward like rubber during elastic snap-back (got ${gRecoil.bulge})", gRecoil.bulge < -0.05f)
+        assertEquals(0f, gRest.bulge, 0.001f)
+        assertEquals(0f, gRest.neck, 0.001f)
+        assertEquals(0f, gRest.retract, 0.001f)
+        assertEquals(1f, gRest.anchorScale, 0.001f)
+        assertTrue("closing must re-adhere icon bottom to catch returning menu", gClose.bulge > 0.25f && gClose.neck > 0.25f)
+        assertTrue("widget distortion (${gWidget.bulge}) must be gentler than icon (${gMid.bulge})", gWidget.bulge < gMid.bulge * 0.5f)
 
         fixture { home, controller, _, traverse ->
             home.setActive(true)
@@ -1274,24 +1287,99 @@ class HomePolishContractTest {
             traverse()
             val overlay = field("glassOverlay").get(home) as FrameLayout
             val panel = overlay.getChildAt(0) as MenuDragPanel
+            val bridge = overlay.findViewWithTag<MenuGooBridgeView>("menuGooBridge")
+            assertNotNull("menu overlay must attach transient MenuGooBridgeView behind contract index 0", bridge)
             assertNotNull("menu panel must wire live onMorphProgress to anchor", panel.onMorphProgress)
 
-            panel.applyMorphProgress(0.30f)
-            assertTrue("anchor tile must expand during early menu emergence (got ${anchor.scaleX})", anchor.scaleX >= 1.20f)
-            assertEquals(anchor.scaleX, anchor.scaleY, 0.001f)
+            panel.applyMorphProgress(0.46f)
+            assertTrue("anchor must stretch anisotropically toward menu (sy=${anchor.scaleY}, sx=${anchor.scaleX})", anchor.scaleY > anchor.scaleX && anchor.scaleY >= 1.22f)
+            assertEquals("liquid bridge must be visible while adhered", View.VISIBLE, bridge.visibility)
+
+            panel.applyMorphProgress(0.73f)
+            assertTrue("rubber recoil must dip scaleY back below scaleX (sy=${anchor.scaleY}, sx=${anchor.scaleX})", anchor.scaleY < anchor.scaleX)
 
             panel.applyMorphProgress(1f)
-            assertEquals("anchor tile must return to 1.0x once menu settles", 1f, anchor.scaleX, 0.002f)
-            assertEquals(1f, anchor.scaleY, 0.002f)
+            assertEquals("anchor scaleX must settle to 1.0x", 1f, anchor.scaleX, 0.002f)
+            assertEquals("anchor scaleY must settle to 1.0x", 1f, anchor.scaleY, 0.002f)
             assertEquals(0f, anchor.translationY, 0.01f)
+            assertEquals("liquid bridge must hide (GONE) at rest", View.GONE, bridge.visibility)
 
             // Hard dismiss mid-morph immediately resets anchor scale/translation.
-            panel.applyMorphProgress(0.28f)
-            assertTrue(anchor.scaleX > 1.15f)
+            panel.applyMorphProgress(0.40f)
+            assertTrue(anchor.scaleY > 1.15f)
             method("closeGlassSheet", Boolean::class.javaPrimitiveType!!).invoke(home, false)
             assertEquals(1f, anchor.scaleX, 0.0001f)
             assertEquals(1f, anchor.scaleY, 0.0001f)
             assertEquals(0f, anchor.translationY, 0.0001f)
+        }
+    }
+    @Test fun topBannerLiveRefractionRefreshesOnPageScrollAndReusesBuffer() {
+        fixtureWithApps(listOf("A", "B", "C")) { home, controller, apps, traverse ->
+            home.setActive(true)
+            controller.layout.items.add(HomeItem("p1", "app", apps[2].key, page = 1, cell = 0))
+            method("rebuild").invoke(home)
+            traverse(); traverse()
+
+            val snap1 = home.captureBannerLiveBackdrop()
+            val snap2 = home.captureBannerLiveBackdrop()
+            assertNotNull("live top-strip banner backdrop must render when laid out", snap1)
+            assertSame("live capture must reuse the same Bitmap buffer with zero allocation", snap1, snap2)
+
+            val banner = IosNotificationBannerView(
+                context = home.context,
+                backdrop = null,
+                shell = home,
+                snapshotProvider = { home.captureBannerBlurBackdrop() },
+                liveSnapshotProvider = { home.captureBannerLiveBackdrop() }
+            )
+            var dirtyEvents = 0
+            var settledEvents = 0
+            home.onBannerBackdropDirty = { settled ->
+                dirtyEvents++
+                if (settled) settledEvents++
+                banner.notifyBackdropChanged(forceImmediate = settled)
+            }
+            val item = LockNotification(
+                id = "n1",
+                packageName = "pkg.A",
+                appName = "AppA",
+                title = "مرحبا",
+                text = "تجربة انكسار حي",
+                timestampMs = System.currentTimeMillis()
+            )
+            banner.show(item, null)
+            assertTrue(banner.isBannerVisible)
+            val before = banner.liveBackdropRefreshCount
+
+            // Force settled refresh (as triggered when flipping Home pages / opening sheets).
+            home.onBannerBackdropDirty?.invoke(true)
+            assertTrue("live backdrop refresh must run on page flip/settle", banner.liveBackdropRefreshCount > before)
+            assertFalse("reused shared live bitmap must NOT be recycled by banner card", snap1!!.isRecycled)
+
+            // Scrolling the workspace pager emits dirty events.
+            val pager = field("pager").get(home) as HomeWorkspacePager
+            pager.onScrolled()
+            assertTrue("pager scroll must notify live banner refraction", dirtyEvents >= 2 && settledEvents >= 1)
+
+            banner.dismiss(animated = false)
+            home.releaseBannerBlurBuffers()
+            assertTrue("releasing banner buffers when hidden must free bitmap RAM", snap1.isRecycled)
+        }
+    }
+    @Test fun perfMonitorStaysIdleUntilSamplingActivated() {
+        val ac = Robolectric.buildActivity(Activity::class.java).setup()
+        val perf = PerfMonitor(ac.get())
+        try {
+            perf.start()
+            assertFalse("PerfMonitor must stay idle by default for zero background CPU drain", perf.isSamplingActive)
+            perf.setSamplingActive(true)
+            assertTrue("PerfMonitor activates sampling when diagnostics/editor opens", perf.isSamplingActive)
+            perf.recordWork("testWork", 1.5)
+            perf.setSamplingActive(false)
+            assertFalse("PerfMonitor stops sampling again when editor closes", perf.isSamplingActive)
+        } finally {
+            perf.shutdown()
+            ac.pause().stop().destroy()
         }
     }
     @Test fun homeSettingsSheetReusesGlassCardAcrossForwardAndBackNavigation() {

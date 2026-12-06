@@ -56,10 +56,9 @@ class LiquidGlassCardHelper(
     private val clockInnerColor: Int = Color.WHITE,
     private val crystalBlur: Float = 0.22f
 ) {
-    // Offscreen notification rows should not compile a shader until their first draw.
-    private val shader: RuntimeShader? by lazy(LazyThreadSafetyMode.NONE) {
-        if (Build.VERSION.SDK_INT >= 33) LiquidGlassShaders.createCardShader() else null
-    }
+    // Share the compiled CARD_AGSL program on the UI thread to avoid per-card SkSL compile hitches.
+    private fun activeShader(): RuntimeShader? =
+        if (Build.VERSION.SDK_INT >= 33) LiquidGlassShaders.acquireCardShader() else null
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val dstRect = RectF()
     private var cpuBmp: Bitmap? = null
@@ -126,9 +125,10 @@ class LiquidGlassCardHelper(
         } else {
             backdrop.compositedShader ?: backdrop.wallShader
         }
-        if (Build.VERSION.SDK_INT >= 33 && shader != null && shaderSrc != null) {
-            val t0 = SystemClock.elapsedRealtimeNanos()
-            val sh = shader!!
+        val sh = activeShader()
+        if (Build.VERSION.SDK_INT >= 33 && sh != null && shaderSrc != null) {
+            val trackPerf = perf.isSamplingActive
+            val t0 = if (trackPerf) SystemClock.elapsedRealtimeNanos() else 0L
             val blurSrc = backdrop.blurredShader ?: shaderSrc
             LiquidGlassShaders.configureCardShader(
                 sh, shaderSrc, originX, originY, localW, localH, radiusPx, bezelPxOverride, thickPxOverride, ior,
@@ -154,7 +154,7 @@ class LiquidGlassCardHelper(
                 canvas.drawRect(0f, 0f, localW, localH, paint)
             }
             paint.shader = null
-            perf.recordWork("cardsDraw", (SystemClock.elapsedRealtimeNanos() - t0) / 1_000_000.0)
+            if (trackPerf) perf.recordWork("cardsDraw", (SystemClock.elapsedRealtimeNanos() - t0) / 1_000_000.0)
         } else {
             val blurBmp = if (useBlurredBackdrop) backdrop.blurredBitmap else null
             val wall = blurBmp ?: backdrop.compositedBitmap ?: backdrop.wallBitmap ?: return

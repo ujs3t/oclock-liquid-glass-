@@ -7,6 +7,7 @@ import android.graphics.Matrix
 import android.graphics.RuntimeShader
 import android.graphics.Shader
 import android.os.Build
+import android.os.Looper
 import androidx.annotation.RequiresApi
 import kotlin.math.cos
 import kotlin.math.max
@@ -649,8 +650,27 @@ object LiquidGlassShaders {
         return bmp
     }
 
+    private val COS_55 = cos(Math.toRadians(55.0)).toFloat()
+    private val SIN_55 = sin(Math.toRadians(55.0)).toFloat()
+    private val COS_76 = cos(Math.toRadians(76.0)).toFloat()
+    private val SIN_76 = sin(Math.toRadians(76.0)).toFloat()
+    private var mainCardShader: RuntimeShader? = null
+
     @RequiresApi(33)
     fun createCardShader(): RuntimeShader = RuntimeShader(CARD_AGSL)
+
+    /**
+     * Reuses a single compiled SkRuntimeEffect-backed RuntimeShader on the UI thread.
+     * Each draw configures all uniforms before Canvas.drawRect, which snapshots the uniform
+     * buffer into the DisplayList immediately, avoiding redundant SkSL compilations per card.
+     */
+    @RequiresApi(33)
+    fun acquireCardShader(): RuntimeShader {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            return mainCardShader ?: RuntimeShader(CARD_AGSL).also { mainCardShader = it }
+        }
+        return createCardShader()
+    }
 
     @RequiresApi(33)
     fun createClockShader(): RuntimeShader = RuntimeShader(CLOCK_AGSL)
@@ -697,8 +717,7 @@ object LiquidGlassShaders {
             Color.alpha(glassBg) / 255f
         )
         shader.setFloatUniform("uShadowInt", shadowInt)
-        val rad = Math.toRadians(55.0)
-        shader.setFloatUniform("uLightDir", cos(rad).toFloat(), sin(rad).toFloat())
+        shader.setFloatUniform("uLightDir", COS_55, SIN_55)
         shader.setFloatUniform("uInnerShadow", innerShadow)
         shader.setFloatUniform("uPreBlurred", if (preBlurred) 1f else 0f)
         shader.setFloatUniform("uCrystalMode", if (crystalMode) 1f else 0f)
@@ -706,8 +725,12 @@ object LiquidGlassShaders {
         shader.setFloatUniform("uClockInnerOp", clockInnerOp)
         shader.setFloatUniform("uClockInnerThick", clockInnerThick)
         shader.setFloatUniform("uClockInnerFade", clockInnerFade)
-        val innerRad = Math.toRadians(clockInnerAngleDeg.toDouble())
-        shader.setFloatUniform("uClockInnerDir", cos(innerRad).toFloat(), sin(innerRad).toFloat())
+        if (clockInnerAngleDeg == 76f) {
+            shader.setFloatUniform("uClockInnerDir", COS_76, SIN_76)
+        } else {
+            val innerRad = Math.toRadians(clockInnerAngleDeg.toDouble())
+            shader.setFloatUniform("uClockInnerDir", cos(innerRad).toFloat(), sin(innerRad).toFloat())
+        }
         shader.setFloatUniform(
             "uClockInnerColor",
             Color.red(clockInnerColor) / 255f,

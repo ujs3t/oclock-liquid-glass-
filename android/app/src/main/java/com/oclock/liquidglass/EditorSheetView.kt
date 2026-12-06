@@ -3099,6 +3099,7 @@ class EditorSheetView(
         ensureBodiesBuilt()
         isOpen = true
         sheetClosing = false
+        perf.setSamplingActive(true)
         clockScrollView.animate().cancel()
         wallScrollView.animate().cancel()
         clockScrollView.abortScrolling()
@@ -3230,6 +3231,7 @@ class EditorSheetView(
         if (afterClose != null) afterSheetClosed = afterClose
         isOpen = false
         sheetClosing = true
+        perf.setSamplingActive(false)
         animateScrimTo(0, 190L)
         val slideOut = max(160f, sheetHeightFor(currentMode).toFloat() * 0.84f + 36f * dens)
         targetSlideY = slideOut
