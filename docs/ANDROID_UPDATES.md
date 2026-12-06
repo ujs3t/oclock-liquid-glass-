@@ -445,7 +445,23 @@ It is replaced by a single sampled scene.
   - Persisted `iconGlyphColor` (`home_icon_glyph_color`), `iconTileColor` (`home_icon_tile_color`), and per-app `iconOverrides` (`home_icon_overrides` JSON) with live `onIconColorsChanged` in-place tint refresh across Home tiles, Dock tiles, folder 2×2 previews, open folder cells, folder picker, Spotlight search, and drag ghosts.
   - Upgraded `showAppearanceMenu()` (keeping both `HomeGlassFrame` mode cards at top, zero `AlertDialog`) with an inline Liquid Glass free-form color studio featuring a live preview strip, two direct independent color buttons (`لون الشعار` & `لون الخلفية`), `AppConstants.CLOCK_COLORS` quick swatches + `تلقائي`, 2D SV pad, rainbow Hue bar, Saturation/Brightness tracks, direct `#RRGGBB` hex field, and `إعادة جميع الألوان للافتراضي`.
   - Added `"لون الأيقونة"` (`MenuGlyph.PALETTE`) to every app's long-press context menu, opening `showSingleIconColorMenu(appKey, appLabel)` for isolated per-app free color styling.
-- **Tests:** Added JVM/Robolectric tests in `HomePolishContractTest`, `HomeAppearanceTest`, `IosNotificationBannerTest`, plus contract test 35 in `scripts/app.test.mjs`.
+- **Tests:** Added JVM/Robolectric tests in `HomePolishContractTest`, `HomeAppearanceTest`, `IosNotificationBannerTest`, plus contract test 35 in `scripts/app.test.mjs` (`41/41` passing).
+
+### 1.7.5 verified in-place release metadata (`v1.4.0-debug`)
+
+| field | value |
+| --- | --- |
+| release | `v1.4.0-debug` (`OClock Liquid Glass v1.7.5 (Android APK)`) |
+| versionCode | `1330` (supersedes `1319`) |
+| versionName | `1.7.5` |
+| apk size | `7,042,782` bytes (`OClock-Liquid-Glass-v1.4.0.apk`, asset `841195427`, `2026-12-06T14:13:41Z`) |
+| zip size | `6,593,977` bytes (`OClock-Liquid-Glass-v1.4.0.zip`, asset `841195429`, `2026-12-06T14:13:41Z`) |
+| update.json | `399` bytes (asset `841195515`, uploaded after APK at `2026-12-06T14:13:43Z`) |
+| sha256 | `2ab4a0c2bc6dda2a267cc966553c5ded6449685c329a188b9b7e316a11e4c7bd` |
+| signerSha256 | `35ec93335665eac40130730f9f7e24e68edc2e483dbea9ab2824b6c0a56a630a` (unchanged) |
+| clean commit | `56ede280794a7f545e9c56c1561a4ddf939a62c5` (PR #8 run `47658124683` `#328`, `success`, `7m0s`) |
+| release build | `937af6ad16f0db378dbd9af3d77970568fe95d88` (`20/merge`, temp PR #20 closed, run `47658908702` `#330`, `success`, `6m43s`) |
+| workflow | `.github/workflows/android.yml` restored to baseline `e90d286` |
 
 ## 1.7.4 — compact, shorter & truly transparent light-blur Liquid Glass notification banner
 
