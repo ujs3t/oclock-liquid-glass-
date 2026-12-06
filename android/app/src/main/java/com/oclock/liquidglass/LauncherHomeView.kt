@@ -55,18 +55,39 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
     private var activeMenuAnchorTile: View?=null
     /** Notifies the unlocked top iOS notification banner whenever content behind it changes. */
     var onBannerBackdropDirty: ((settled: Boolean) -> Unit)? = null
-    // Reusable zero-allocation buffers for fast live top-band notification banner refraction.
-    private var bannerLiveBmp: Bitmap? = null
-    private var bannerLiveCanvas: Canvas? = null
+    // Reusable zero-allocation double-buffered top-band capture for live notification banner refraction
+    // (avoids Skia RenderThread texture race conditions on Android 13–15 Vulkan/GLES).
+    private val bannerLiveBmps = arrayOfNulls<Bitmap>(2)
+    private val bannerLiveCanvases = arrayOfNulls<Canvas>(2)
+    private var bannerLiveSlot = 0
     private var bannerWallCache: Bitmap? = null
     private var bannerWallSrcRef: Bitmap? = null
     private var bannerWallSrcGen: Int = Int.MIN_VALUE
+    private var bannerWallKey: String = ""
     private var bannerPixels: IntArray? = null
     private var bannerScratch: IntArray? = null
     private val bannerFilterPaint = Paint(Paint.FILTER_BITMAP_FLAG)
     private val bannerWallMatrix = Matrix()
-    /** Reusable lookup map avoiding per-frame HashMap allocation during edit-mode jiggle. */
+    /** Reusable lookup map + precomputed per-item oscillation table for zero-alloc edit-mode jiggle. */
     private val jiggleItemsById = HashMap<String, HomeItem>(48)
+    private class JiggleEntry(
+        val id: String,
+        val dir: Float,
+        val phase: Float,
+        val freqRad: Float,
+        val amp: Float
+    )
+    private val jiggleParamsById = HashMap<String, JiggleEntry>(48)
+    private var jiggleParamsDirty = true
+    /** Floating miniature pill shown ONLY while the user actively records a Home perf trace. */
+    private val perfRecChip = TextView(context)
+    private var perfSheetUpdater: ((PerfMonitor.SummarySnapshot) -> Unit)? = null
+    internal val isPerfSheetOpen: Boolean get() = perfSheetUpdater != null && glassOverlay != null
+    private var perfTouchDownMs = 0L
+    private var perfTouchDownX = 0f
+    private var perfTouchDownY = 0f
+    private var perfSwipeStartPage = 0
+    private var perfSwipeStartMs = 0L
     /** Reused unlocked Home settings sheet host so forward/back transitions never rebuild glass shaders. */
     private var activeSettingsSheet: SettingsSheetHost?=null
     /** Single Choreographer driver for iPhone-style alternating jiggle on visible tiles in edit mode. */
@@ -227,22 +248,103 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         if(view is HomeSurfaceFrame) view.prewarm()
         if(view is ViewGroup) for(i in 0 until view.childCount) prewarmTree(view.getChildAt(i))
     }
-    /** Refresh only visible-page glass frames during horizontal scroll (skip static dock, off-screen pages & widgets). */
+    /** Refresh only visible-page glass frames that actually moved (eliminates duplicate invalidates & off-screen work). */
     private fun refreshLiveGlass() {
         if(!active) return
         val count = pager.childCount
         if (count <= 0) return
-        val cur = pager.currentPage
-        val minP = if (pager.isMoving) (cur - 1).coerceAtLeast(0) else cur.coerceIn(0, count - 1)
-        val maxP = if (pager.isMoving) (cur + 1).coerceAtMost(count - 1) else cur.coerceIn(0, count - 1)
+        val timing = perf.isSamplingActive
+        val t0 = if (timing) android.os.SystemClock.elapsedRealtimeNanos() else 0L
+        val pw = pager.width
+        val minP: Int
+        val maxP: Int
+        if (pager.isMoving && pw > 0) {
+            minP = kotlin.math.floor(pager.scrollX.toFloat() / pw).toInt().coerceIn(0, count - 1)
+            maxP = kotlin.math.ceil(pager.scrollX.toFloat() / pw).toInt().coerceIn(0, count - 1)
+        } else {
+            val cur = pager.currentPage.coerceIn(0, count - 1)
+            minP = cur
+            maxP = cur
+        }
         for (p in minP..maxP) {
             refreshGlassFramesOnly(pager.getChildAt(p))
         }
+        if (timing) {
+            perf.recordWork("home.refreshLiveGlass", (android.os.SystemClock.elapsedRealtimeNanos() - t0) / 1_000_000.0)
+        }
     }
     private fun refreshGlassFramesOnly(v: View) {
-        if (v is HomeGlassFrame) v.invalidate()
+        if (v is HomeGlassFrame) v.invalidateIfMoved()
         if (v is ViewGroup) {
             for (i in 0 until v.childCount) refreshGlassFramesOnly(v.getChildAt(i))
+        }
+    }
+    /** Update PerfMonitor's active Home scene/counts without allocation (no-op overhead when idle). */
+    private fun syncPerfHomeContext() {
+        val ovTag = glassOverlay?.tag as? String
+        val isMenu = glassOverlay?.let { it.childCount > 0 && it.getChildAt(0) is MenuDragPanel } == true
+        val isFolder = folderWindow != null && !folderWindow!!.closing
+        val scene = when {
+            !active -> "lock"
+            searchOverlay != null -> "home_search"
+            isFolder -> "home_folder"
+            isMenu -> "home_menu"
+            glassOverlay != null -> "home_sheet"
+            editing -> "home_edit"
+            else -> "home"
+        }
+        var visItems = 0
+        var visGlass = 0
+        var visWidgets = 0
+        if (perf.isSamplingActive && pager.childCount > 0) {
+            val cur = pager.currentPage.coerceIn(0, pager.childCount - 1)
+            val lo = if (pager.isMoving) (cur - 1).coerceAtLeast(0) else cur
+            val hi = if (pager.isMoving) (cur + 1).coerceAtMost(pager.childCount - 1) else cur
+            for (p in lo..hi) {
+                val pg = pager.getChildAt(p) as? ViewGroup ?: continue
+                visItems += pg.childCount
+                for (i in 0 until pg.childCount) {
+                    val c = pg.getChildAt(i)
+                    val id = c.tag as? String ?: continue
+                    val kind = jiggleItemsById[id]?.kind ?: controller.layout.items.firstOrNull { it.id == id }?.kind
+                    if (kind == "folder") visGlass++
+                    else if (kind == "widget") visWidgets++
+                }
+            }
+            visGlass += 1 // dock
+        }
+        perf.setHomeContext(
+            scene = scene,
+            page = pager.currentPage,
+            pageCount = pager.childCount.coerceAtLeast(1),
+            editing = editing,
+            jiggling = jiggleRunning,
+            paging = pager.isMoving,
+            dragging = dragId != null || activeFolderItemDrag != null,
+            resizing = resizeSession != null,
+            menuOpen = isMenu,
+            folderOpen = isFolder || (ovTag?.startsWith("folder:") == true),
+            visibleItems = visItems,
+            visibleGlass = visGlass,
+            visibleWidgets = visWidgets
+        )
+    }
+    /** Refresh the live floating recording badge & open Home perf analyzer sheet (if visible). */
+    internal fun updatePerfUi(snap: PerfMonitor.SummarySnapshot) {
+        val rec = snap.isRecording && active
+        if (rec) {
+            if (perfRecChip.visibility != VISIBLE) {
+                perfRecChip.visibility = VISIBLE
+                requestLayout()
+            }
+            perfRecChip.text = "● ${snap.currentFps} FPS · ${snap.rateDrops} هبوط"
+        } else if (perfRecChip.visibility != GONE) {
+            perfRecChip.visibility = GONE
+        }
+        if (glassOverlay != null) {
+            perfSheetUpdater?.invoke(snap)
+        } else {
+            perfSheetUpdater = null
         }
     }
     // Thicker capsule optics: the dock bends and chromatically splits the
@@ -318,14 +420,53 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         addView(dock)
         // Top-center pull-down lens; invisible until the deliberate gesture.
         addView(pullSearch, LayoutParams(dp(168),dp(54)))
+        // Compact recording chip — strictly GONE unless the user starts a live Home perf trace.
+        perfRecChip.apply {
+            tag = "homePerfRecChip"
+            visibility = GONE
+            text = "● 60 FPS"
+            setTextColor(0xFFFFFFFF.toInt())
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            includeFontPadding = false
+            setPadding(dp(10), dp(4), dp(10), dp(4))
+            background = android.graphics.drawable.GradientDrawable().apply {
+                cornerRadius = 999f
+                setColor(0xCCDC2626.toInt())
+                setStroke(maxOf(1, (1f * d).roundToInt()), 0x66FFFFFF)
+            }
+            elevation = 8f * d
+            contentDescription = "تسجيل الأداء نشط، اضغط لفتح التقرير أو الإيقاف"
+            setOnClickListener { showPerfAnalyzerMenu() }
+        }
+        addView(perfRecChip, LayoutParams(LayoutParams.WRAP_CONTENT, dp(26)))
         setOnLongClickListener { handleEmptySpaceLongPress(); true }
+        pager.perf = perf
         pager.onEmptyLongPress = { handleEmptySpaceLongPress() }
         setOnDragListener { _, event -> handleDrag(event) }
-        pager.onSettled = { removeCallbacks(settled); post(settled) }
+        pager.onMotionStarted = {
+            perfSwipeStartPage = pager.currentPage
+            perfSwipeStartMs = android.os.SystemClock.elapsedRealtime()
+            syncPerfHomeContext()
+            perf.recordInteraction("pager_swipe_start", "from=${pager.currentPage},edit=$editing,jiggle=$jiggleRunning")
+        }
+        pager.onSettled = {
+            removeCallbacks(settled); post(settled)
+            val dur = if (perfSwipeStartMs > 0L) (android.os.SystemClock.elapsedRealtime() - perfSwipeStartMs).toDouble() else Double.NaN
+            perfSwipeStartMs = 0L
+            syncPerfHomeContext()
+            perf.recordInteraction("pager_settle", "$perfSwipeStartPage->${pager.currentPage},edit=$editing", extraMs = dur)
+        }
         pager.onScrolled = {
+            val timing = perf.isSamplingActive
+            val t0 = if (timing) android.os.SystemClock.elapsedRealtimeNanos() else 0L
             refreshLiveGlass()
             updateDotsOverscroll(pager.overscrollFraction)
             onBannerBackdropDirty?.invoke(false)
+            if (timing) {
+                perf.recordWork("home.pagerScroll", (android.os.SystemClock.elapsedRealtimeNanos() - t0) / 1_000_000.0)
+            }
         }
         pager.shouldCachePage = { page ->
             val p=pager.getChildAt(page) as? ViewGroup
@@ -500,8 +641,8 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
     fun setActive(value: Boolean) {
         if (value == active) return
         active = value; controller.setVisible(value); removeCallbacks(tick)
-        if (value) { rebuild(); post(tick); syncJiggleState(animateStop = false) }
-        else { stopJiggleLoop(animateReset = false); releaseBannerBlurBuffers(); closeGlassSheet(); cancelMenuSprings(); cancelSearchSprings(); cancelPullSearch(); finishDrag(false); finishWidgetResize(false); cancelDropSprings(); pendingAbsorbSlot=null; resizeSpring?.cancel(); resizeSpring=null; reflowMotion.finish(); dragGhostMotion.finish(); cancelReveal(); closeSearch(); setSearchPullDepth(0f,false); removeCallbacks(edgeScroll); edgeDirection = 0; dragId = null; dragMovedFromOrigin = false; dragStartedOutsideEdit = false; dragOriginSlot = null; dragGrabOffset = null; setFolderDropTarget(null); pager.stop() }
+        if (value) { rebuild(); post(tick); syncJiggleState(animateStop = false); syncPerfHomeContext(); updatePerfUi(perf.snapshot()) }
+        else { stopJiggleLoop(animateReset = false); releaseBannerBlurBuffers(); closeGlassSheet(); cancelMenuSprings(); cancelSearchSprings(); cancelPullSearch(); finishDrag(false); finishWidgetResize(false); cancelDropSprings(); pendingAbsorbSlot=null; resizeSpring?.cancel(); resizeSpring=null; reflowMotion.finish(); dragGhostMotion.finish(); cancelReveal(); closeSearch(); setSearchPullDepth(0f,false); removeCallbacks(edgeScroll); edgeDirection = 0; dragId = null; dragMovedFromOrigin = false; dragStartedOutsideEdit = false; dragOriginSlot = null; dragGrabOffset = null; setFolderDropTarget(null); pager.stop(); perfRecChip.visibility = GONE; syncPerfHomeContext() }
     }
     fun resetHome() {
         closeGlassSheet(); cancelPullSearch(); closeSearch(); if (editing) setEditing(false); pager.showPage(0)
@@ -911,16 +1052,55 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         return dir * amp * smoothEnv * kotlin.math.sin(angleRad)
     }
 
-    internal fun applyJiggleFrame(elapsedSec: Float) {
-        jiggleItemsById.clear()
+    private fun ensureJiggleParams() {
         val layoutItems = controller.layout.items
+        if (!jiggleParamsDirty && jiggleParamsById.size == layoutItems.size) return
+        jiggleParamsDirty = false
+        jiggleItemsById.clear()
+        jiggleParamsById.clear()
         for (i in 0 until layoutItems.size) {
-            val it = layoutItems[i]
-            jiggleItemsById[it.id] = it
+            val item = layoutItems[i]
+            jiggleItemsById[item.id] = item
+            val seed = item.id.hashCode() and 0x7fffffff
+            val dir = if ((seed and 1) == 0) 1f else -1f
+            val phase = (seed % 628) / 100f
+            val freqHz = 3.55f + ((seed ushr 4) % 61) * 0.01f
+            val maxSpan = maxOf(item.spanX, item.spanY)
+            val area = item.spanX * item.spanY
+            val amp = when {
+                item.kind == "app" || item.kind == "folder" || area <= 1 -> 2.25f
+                maxSpan >= 4 || area >= 6 -> 0.50f
+                maxSpan >= 3 -> 0.72f
+                else -> 1.05f
+            }
+            jiggleParamsById[item.id] = JiggleEntry(
+                id = item.id,
+                dir = dir,
+                phase = phase,
+                freqRad = (freqHz * 2.0 * Math.PI).toFloat(),
+                amp = amp
+            )
         }
-        val curPage = pager.currentPage
-        val minPage = if (pager.isMoving) (curPage - 1).coerceAtLeast(0) else curPage
-        val maxPage = if (pager.isMoving) (curPage + 1).coerceAtMost(pager.childCount - 1) else curPage
+    }
+
+    internal fun applyJiggleFrame(elapsedSec: Float) {
+        val timing = perf.isSamplingActive
+        val t0 = if (timing) android.os.SystemClock.elapsedRealtimeNanos() else 0L
+        ensureJiggleParams()
+        val env = (elapsedSec / 0.14f).coerceIn(0f, 1f)
+        val smoothEnv = env * env * (3f - 2f * env)
+        val count = pager.childCount
+        val pw = pager.width
+        val minPage: Int
+        val maxPage: Int
+        if (pager.isMoving && pw > 0 && count > 0) {
+            minPage = kotlin.math.floor(pager.scrollX.toFloat() / pw).toInt().coerceIn(0, count - 1)
+            maxPage = kotlin.math.ceil(pager.scrollX.toFloat() / pw).toInt().coerceIn(0, count - 1)
+        } else {
+            val curPage = pager.currentPage.coerceIn(0, (count - 1).coerceAtLeast(0))
+            minPage = curPage
+            maxPage = curPage
+        }
         val activeResizeId = resizeSession?.id
         fun updateChild(v: View) {
             val id = v.tag as? String ?: return
@@ -928,14 +1108,21 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                 if (v.rotation != 0f) v.rotation = 0f
                 return
             }
-            val item = jiggleItemsById[id] ?: return
-            if (v.width > 0 && v.height > 0) {
-                v.pivotX = v.width * 0.5f
-                v.pivotY = v.height * 0.46f
+            val entry = jiggleParamsById[id] ?: return
+            val vw = v.width
+            val vh = v.height
+            if (vw > 0 && vh > 0) {
+                val px = vw * 0.5f
+                val py = vh * 0.46f
+                if (kotlin.math.abs(v.pivotX - px) > 0.25f) v.pivotX = px
+                if (kotlin.math.abs(v.pivotY - py) > 0.25f) v.pivotY = py
             }
-            v.rotation = jiggleAngleFor(item, elapsedSec)
+            val target = entry.dir * entry.amp * smoothEnv * kotlin.math.sin(elapsedSec * entry.freqRad + entry.phase)
+            if (kotlin.math.abs(v.rotation - target) >= 0.04f) {
+                v.rotation = target
+            }
         }
-        for (p in 0 until pager.childCount) {
+        for (p in 0 until count) {
             val pageView = pager.getChildAt(p) as? ViewGroup ?: continue
             if (p in minPage..maxPage) {
                 for (i in 0 until pageView.childCount) updateChild(pageView.getChildAt(i))
@@ -947,6 +1134,9 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             }
         }
         for (i in 0 until dock.childCount) updateChild(dock.getChildAt(i))
+        if (timing) {
+            perf.recordWork("home.jiggleFrame", (android.os.SystemClock.elapsedRealtimeNanos() - t0) / 1_000_000.0)
+        }
     }
 
     private fun stopJiggleLoop(animateReset: Boolean) {
@@ -971,11 +1161,16 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             if (!jiggleRunning) {
                 jiggleRunning = true
                 jiggleStartNs = 0L
+                jiggleParamsDirty = true
                 Choreographer.getInstance().postFrameCallback(jiggleCallback)
+                perf.recordInteraction("jiggle_start", "page=${pager.currentPage}")
             }
         } else {
+            val wasRunning = jiggleRunning
             stopJiggleLoop(animateReset = animateStop)
+            if (wasRunning) perf.recordInteraction("jiggle_stop", "page=${pager.currentPage}")
         }
+        syncPerfHomeContext()
     }
     private fun activeDragSourceAlpha(): Float = if(dragMovedFromOrigin) 0.34f else 0.90f
     private fun setEditing(value: Boolean) = setEditing(value, keepFolderWindow = false)
@@ -993,6 +1188,10 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         }
         val wasEditing = editing
         editing=value; workspaceItems().forEach { it.invalidate() }
+        if (wasEditing != value) {
+            perf.recordInteraction(if (value) "edit_mode_enter" else "edit_mode_exit", "page=${pager.currentPage}")
+            syncPerfHomeContext()
+        }
         tools.animate().cancel()
         if (value) {
             tools.visibility = VISIBLE
@@ -1037,6 +1236,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         val snapshot=controller.layout.items.map { it.copy() }
         if (lastLayout==snapshot && pager.childCount>0) { refreshAppIcons(); return }
         lastLayout=snapshot
+        jiggleParamsDirty = true
         cancelDropSprings(); pendingAbsorbSlot=null
         resizeSpring?.cancel(); resizeSpring=null
         reflowMotion.finish(); dragGhostMotion.finish(); cancelReveal()
@@ -1766,6 +1966,8 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         val gooBuf = FloatArray(5)
         panel.onMorphProgress = { progress, isClosing ->
             if (activeMenuAnchor === anchor) {
+                val timing = perf.isSamplingActive
+                val t0 = if (timing) android.os.SystemClock.elapsedRealtimeNanos() else 0L
                 MenuDragPanel.computeGooState(progress, isClosing, isWidget, gooBuf)
                 val bulge = gooBuf[0]
                 val neck = gooBuf[1]
@@ -1796,12 +1998,17 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                     waistFrac = waist,
                     retractAmt = retract
                 )
+                if (timing) {
+                    perf.recordWork("home.menuGooFrame", (android.os.SystemClock.elapsedRealtimeNanos() - t0) / 1_000_000.0)
+                }
             }
         }
         // #1D1E20 Liquid Glass droplet morph glued directly to the distorted icon/folder tile.
         panel.scaleX=1f; panel.scaleY=1f; panel.alpha=1f
         panel.animateLiquidOpen()
         overlay.animate().alpha(1f).setDuration(170L).start()
+        perf.recordInteraction("menu_open", "${latest.kind}:${latest.id}")
+        syncPerfHomeContext()
         onBannerBackdropDirty?.invoke(true)
     }
     /**
@@ -2275,6 +2482,17 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                 showBannerSettingsMenu()
             })
             addView(settingsHairline(indented=true))
+            val perfStatusLabel = if (perf.isRecordingSession) {
+                val ps = perf.snapshot()
+                "يسجّل · ${ps.currentFps} FPS"
+            } else {
+                val ps = perf.snapshot()
+                if (ps.rateDrops > 0L || ps.interactionCount > 0L) "${ps.rateDrops} هبوط" else "متوقف"
+            }
+            addView(settingsActionRow(MenuGlyph.PULSE, 0xFF34D399.toInt(), "محلل الأداء وهبوط الفريمات", perfStatusLabel) {
+                showPerfAnalyzerMenu()
+            })
+            addView(settingsHairline(indented=true))
             addView(settingsActionRow(MenuGlyph.HOME, 0xFF5EEAD4.toInt(), "تعيين كشاشة رئيسية") {
                 closeGlassSheet(); controller.requestDefaultHome()
             })
@@ -2287,6 +2505,309 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         scroll.addView(list)
         body.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
     }
+    /**
+     * In-launcher Performance, Tap & Frame-Drop Analyzer matching the Lock-screen Editor's
+     * performance monitor: lets the user start continuous background recording, navigate/swipe/edit
+     * normally, inspect per-scenario FPS & worst drops, and save/share a JSON report file.
+     */
+    internal fun showPerfAnalyzerMenu() {
+        val body = openGlassSheet(
+            "محلل الأداء وهبوط الفريمات",
+            onBack = {
+                perfSheetUpdater = null
+                showHomeMenu(isBack = true)
+            },
+            maxHeightFraction = 0.80f
+        )
+        val scroll = ScrollView(context).apply {
+            isVerticalScrollBarEnabled = false
+            overScrollMode = OVER_SCROLL_ALWAYS
+        }
+        val list = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutDirection = LAYOUT_DIRECTION_RTL
+            setPadding(0, dp(2), 0, dp(8))
+        }
+
+        val intro = TextView(context).apply {
+            text = "اضغط «بدء التسجيل والتنقل» لإغلاق القائمة وتجربة وضع التخصيص وتقليب الصفحات؛ سيتسجّل كل لمسة وهبوط فريم بدقة ثم يمكنك حفظ أو مشاركة ملف JSON."
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            setTextColor(Color.argb(192, 255, 255, 255))
+            setLineSpacing(dp(2).toFloat(), 1f)
+            setPadding(dp(2), 0, dp(2), dp(8))
+        }
+        list.addView(intro)
+
+        fun makeStatTile(title: String, isLast: Boolean = false): Pair<LinearLayout, TextView> {
+            val box = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                setPadding(dp(6), dp(8), dp(6), dp(8))
+                background = android.graphics.drawable.GradientDrawable().apply {
+                    cornerRadius = 13f * d
+                    setColor(0x1EFFFFFF)
+                    setStroke(maxOf(1, (0.75f * d).roundToInt()), 0x28FFFFFF)
+                }
+                layoutParams = LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply {
+                    if (!isLast) marginEnd = dp(6)
+                }
+            }
+            val valTv = TextView(context).apply {
+                text = "--"
+                setTextColor(Color.WHITE)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                maxLines = 1
+                includeFontPadding = false
+            }
+            val lblTv = TextView(context).apply {
+                text = title
+                setTextColor(Color.argb(165, 255, 255, 255))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+                setPadding(0, dp(3), 0, 0)
+                maxLines = 1
+            }
+            box.addView(valTv)
+            box.addView(lblTv)
+            return box to valTv
+        }
+
+        fun makeActionPill(label: String, bgColor: Int, isLast: Boolean = false, onClick: () -> Unit): TextView =
+            TextView(context).apply {
+                text = label
+                setTextColor(Color.WHITE)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                gravity = Gravity.CENTER
+                setPadding(dp(10), dp(10), dp(10), dp(10))
+                background = android.graphics.drawable.GradientDrawable().apply {
+                    cornerRadius = 14f * d
+                    setColor(bgColor)
+                    setStroke(maxOf(1, (0.8f * d).roundToInt()), 0x33FFFFFF)
+                }
+                layoutParams = LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply {
+                    if (!isLast) marginEnd = dp(6)
+                }
+                setOnClickListener {
+                    performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                    onClick()
+                }
+            }
+
+        val metaTv = TextView(context).apply {
+            setTextColor(Color.argb(200, 255, 255, 255))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            layoutParams = LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val stateBadge = TextView(context).apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            setPadding(dp(8), dp(2), dp(8), dp(2))
+        }
+        val (bFps, vFps) = makeStatTile("FPS (حالي/متوسط)")
+        val (bLow, vLow) = makeStatTile("أدنى 5%")
+        val (bDrop, vDrop) = makeStatTile("هبوط/شديد")
+        val (bRam, vRam) = makeStatTile("RAM", isLast = true)
+        val statusMsgTv = TextView(context).apply {
+            text = ""
+            setTextColor(0xFF93C5FD.toInt())
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            setPadding(dp(2), dp(6), dp(2), 0)
+            visibility = GONE
+        }
+        lateinit var recToggleBtn: TextView
+        val scenBox = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        val topBox = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        val dropsBox = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+
+        fun makeMonoRow(primary: String, secondary: String, accent: Int = 0xFFE2E8F0.toInt()): LinearLayout =
+            LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(4), dp(5), dp(4), dp(5))
+                addView(TextView(context).apply {
+                    text = primary
+                    setTextColor(accent)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                    typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                })
+                if (secondary.isNotEmpty()) {
+                    addView(TextView(context).apply {
+                        text = secondary
+                        setTextColor(Color.argb(175, 255, 255, 255))
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.2f)
+                        setPadding(0, dp(1), 0, 0)
+                    })
+                }
+            }
+
+        fun renderSnapshot(snap: PerfMonitor.SummarySnapshot) {
+            metaTv.text = "${snap.uptimeSec}ث · ${snap.refreshRateHz}Hz · ${snap.interactionCount} نقرة/حركة · أقصى فجوة ${snap.maxFrameGapMs}ms"
+            if (snap.isRecording) {
+                stateBadge.text = "● يسجّل الآن"
+                stateBadge.setTextColor(0xFFFCA5A5.toInt())
+                recToggleBtn.text = "إيقاف التسجيل"
+                (recToggleBtn.background as? android.graphics.drawable.GradientDrawable)?.setColor(0xCCDC2626.toInt())
+            } else {
+                stateBadge.text = "متوقف (صفر حمل)"
+                stateBadge.setTextColor(0xFF86EFAC.toInt())
+                recToggleBtn.text = "بدء التسجيل والتنقل"
+                (recToggleBtn.background as? android.graphics.drawable.GradientDrawable)?.setColor(0xCC2563EB.toInt())
+            }
+            vFps.text = "${snap.currentFps}/${snap.avgFps}"
+            vLow.text = "${snap.low5Fps}"
+            vDrop.text = "${snap.rateDrops}/${snap.rateSevere}"
+            vRam.text = if (snap.totalPssMb > 0.0) "${snap.totalPssMb}MB" else "--"
+
+            scenBox.removeAllViews()
+            val scens = perf.scenarioSummarySnapshot()
+            if (scens.isEmpty()) {
+                scenBox.addView(makeMonoRow("لا توجد بيانات بعد", "ابدأ التسجيل وقلب الصفحات في الوضع العادي ووضع التخصيص."))
+            } else {
+                scens.take(6).forEachIndexed { idx, s ->
+                    if (idx > 0) scenBox.addView(settingsHairline(indented = false))
+                    val color = when {
+                        s.drops > 0 && s.low5Fps < (snap.refreshRateHz * 0.65f) -> 0xFFFCA5A5.toInt()
+                        s.drops > 0 -> 0xFFFDE68A.toInt()
+                        else -> 0xFF86EFAC.toInt()
+                    }
+                    scenBox.addView(makeMonoRow(
+                        "${PerfMonitor.scenarioLabelAr(s.key)} — ${s.avgFps} FPS (أدنى ${s.low5Fps})",
+                        "${s.frames} إطار · ${s.drops} هبوط (${s.severe} شديد) · أقصى ${s.maxMs}ms · زجاج/إطار ${s.avgGlassInvPerFrame}",
+                        accent = color
+                    ))
+                }
+            }
+
+            topBox.removeAllViews()
+            val tops = perf.topConsumersSnapshot(6)
+            if (tops.isEmpty()) {
+                topBox.addView(makeMonoRow("لا توجد عمليات مقاسة بعد", "سيتم قياس الاهتزاز، التمرير، انكسار الزجاج، والتقاط الإشعار."))
+            } else {
+                tops.forEachIndexed { idx, c ->
+                    if (idx > 0) topBox.addView(settingsHairline(indented = false))
+                    topBox.addView(makeMonoRow(
+                        "${c.name}  (${c.totalMs}ms إجمالي)",
+                        "${c.calls} استدعاء · متوسط ${c.avgMs}ms · أقصى ${c.maxMs}ms"
+                    ))
+                }
+            }
+
+            dropsBox.removeAllViews()
+            val drops = perf.worstDropsSnapshot(5)
+            if (drops.isEmpty()) {
+                dropsBox.addView(makeMonoRow("لا يوجد هبوط فريم مسجّل ✓", "ممتاز! لم يتجاوز أي إطار حد الشاشة (${snap.refreshRateHz}Hz)."))
+            } else {
+                drops.forEachIndexed { idx, dr ->
+                    if (idx > 0) dropsBox.addView(settingsHairline(indented = false))
+                    val workPart = if (dr.topWork.isNotEmpty()) " · السبب: ${dr.topWork}" else ""
+                    dropsBox.addView(makeMonoRow(
+                        "عند ${dr.tSec}ث: ${dr.dtMs}ms (${dr.fpsInst} FPS) · صفحة ${dr.page + 1}",
+                        "${PerfMonitor.scenarioLabelAr(dr.scenario)} · آخر حركة: ${dr.lastAction} · زجاج=${dr.glassInvalidates}$workPart",
+                        accent = 0xFFFCA5A5.toInt()
+                    ))
+                }
+            }
+        }
+
+        // Primary live summary & control card
+        list.addView(SettingsGlassSectionCard(context, backdrop, perf, shell, padHdp = 12f, padVdp = 12f).apply {
+            layoutDirection = LAYOUT_DIRECTION_RTL
+            addView(LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                addView(metaTv)
+                addView(stateBadge)
+            })
+            addView(LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(-1, LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) }
+                addView(bFps); addView(bLow); addView(bDrop); addView(bRam)
+            })
+            val startRow = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(-1, LayoutParams.WRAP_CONTENT).apply { topMargin = dp(10) }
+            }
+            recToggleBtn = makeActionPill("بدء التسجيل والتنقل", 0xCC2563EB.toInt(), isLast = true) {
+                if (perf.isRecordingSession) {
+                    perf.stopRecordingSession()
+                    updatePerfUi(perf.snapshot())
+                    renderSnapshot(perf.snapshot())
+                    statusMsgTv.text = "تم إيقاف التسجيل — يمكنك الآن حفظ الملف أو مشاركته لإرساله."
+                    statusMsgTv.visibility = VISIBLE
+                } else {
+                    syncPerfHomeContext()
+                    perf.startRecordingSession(source = "home", resetStats = true)
+                    updatePerfUi(perf.snapshot())
+                    perfSheetUpdater = null
+                    closeGlassSheet()
+                    notify("بدأ تسجيل الأداء والنقرات — اضغط الشارة الحمراء أعلى اليسار للإيقاف والتصدير")
+                }
+            }.apply { tag = "homePerfToggleBtn" }
+            startRow.addView(recToggleBtn)
+            addView(startRow)
+
+            val ioRow = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(-1, LayoutParams.WRAP_CONTENT).apply { topMargin = dp(7) }
+            }
+            ioRow.addView(makeActionPill("حفظ الملف", 0x36FFFFFF) {
+                val saved = perf.saveReportToDownloads(filePrefix = "oclock-home-perf")
+                if (saved != null) {
+                    statusMsgTv.text = "تم الحفظ: $saved"
+                    statusMsgTv.visibility = VISIBLE
+                    notify("تم حفظ تقرير الأداء في $saved ✓")
+                } else {
+                    statusMsgTv.text = "تعذر حفظ الملف في التنزيلات"
+                    statusMsgTv.visibility = VISIBLE
+                }
+            }.apply { tag = "homePerfSaveBtn" })
+            ioRow.addView(makeActionPill("مشاركة الملف", 0x3638BDF8) {
+                val intent = perf.shareReport(filePrefix = "oclock-home-perf")
+                if (intent != null) {
+                    runCatching {
+                        context.startActivity(
+                            android.content.Intent.createChooser(intent, "مشاركة تقرير أداء الشاشة الرئيسية")
+                                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                        )
+                    }.onFailure { notify("تعذر فتح نافذة المشاركة") }
+                } else {
+                    notify("تعذر تجهيز ملف التقرير")
+                }
+            }.apply { tag = "homePerfShareBtn" })
+            ioRow.addView(makeActionPill("تصفير", 0x26FFFFFF, isLast = true) {
+                perf.reset()
+                statusMsgTv.text = "تم تصفير البيانات"
+                statusMsgTv.visibility = VISIBLE
+                renderSnapshot(perf.snapshot())
+            }.apply { tag = "homePerfResetBtn" })
+            addView(ioRow)
+            addView(statusMsgTv)
+        }, LinearLayout.LayoutParams(-1, LayoutParams.WRAP_CONTENT))
+
+        list.addView(settingsSectionHeader("الأداء حسب الحالة"))
+        list.addView(SettingsGlassSectionCard(context, backdrop, perf, shell, padHdp = 10f, padVdp = 6f).apply {
+            layoutDirection = LAYOUT_DIRECTION_RTL
+            addView(scenBox)
+        }, LinearLayout.LayoutParams(-1, LayoutParams.WRAP_CONTENT))
+
+        list.addView(settingsSectionHeader("أكثر العمليات استهلاكاً"))
+        list.addView(SettingsGlassSectionCard(context, backdrop, perf, shell, padHdp = 10f, padVdp = 6f).apply {
+            layoutDirection = LAYOUT_DIRECTION_RTL
+            addView(topBox)
+        }, LinearLayout.LayoutParams(-1, LayoutParams.WRAP_CONTENT))
+
+        list.addView(settingsSectionHeader("أسوأ هبوطات الفريم"))
+        list.addView(SettingsGlassSectionCard(context, backdrop, perf, shell, padHdp = 10f, padVdp = 6f).apply {
+            layoutDirection = LAYOUT_DIRECTION_RTL
+            addView(dropsBox)
+        }, LinearLayout.LayoutParams(-1, LayoutParams.WRAP_CONTENT))
+
+        scroll.addView(list)
+        body.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+        perfSheetUpdater = { snap -> renderSnapshot(snap) }
+        renderSnapshot(perf.snapshot())
+    }
+
     private fun showBannerSettingsMenu() {
         val body=openGlassSheet("إشعارات الآيفون العلوية", onBack = { showHomeMenu(isBack = true) }, maxHeightFraction = 0.64f)
         body.addView(TextView(context).apply {
@@ -2875,6 +3396,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
     }
     private fun closeGlassSheet(animated:Boolean=false) {
         appearanceRefresh=null
+        perfSheetUpdater=null
         controller.cancelWidgetPreviewLoads()
         val overlay=glassOverlay
         if(overlay==null) {
@@ -3007,22 +3529,29 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
      * or the workspace goes inactive so idle RAM stays near zero.
      */
     internal fun releaseBannerBlurBuffers() {
-        bannerLiveCanvas = null
-        bannerLiveBmp?.let { if (!it.isRecycled) it.recycle() }
-        bannerLiveBmp = null
+        for (i in bannerLiveBmps.indices) {
+            bannerLiveCanvases[i] = null
+            bannerLiveBmps[i]?.let { if (!it.isRecycled) it.recycle() }
+            bannerLiveBmps[i] = null
+        }
+        bannerLiveSlot = 0
         bannerWallCache?.let { if (!it.isRecycled) it.recycle() }
         bannerWallCache = null
         bannerWallSrcRef = null
         bannerWallSrcGen = Int.MIN_VALUE
+        bannerWallKey = ""
         bannerPixels = null
         bannerScratch = null
     }
 
     /**
-     * Fast zero-allocation live top-strip capture for the top iOS Liquid Glass notification banner
-     * while the user flips between Home pages, pulls search, drags icons, or opens/closes sheets.
-     * Reuses a pre-scaled wallpaper top band & scratch pixel buffers and clips drawing strictly to
-     * the top 34% band where the banner sits (< 0.35ms per frame).
+     * Fast zero-allocation double-buffered live top-strip capture for the top iOS Liquid Glass
+     * notification banner while the user flips between Home pages, pulls search, drags icons,
+     * or opens/closes sheets.
+     * - Alternates between 2 reused Bitmaps (`bannerLiveBmps[0..1]`) so Skia RenderThread never
+     *   races with in-place CPU `setPixels()` writes on Android 13–15 Vulkan/GLES.
+     * - Matches the exact wallpaper zoom/crop shown on screen (`compositedBitmap` / `wallMatrix`).
+     * - Draws ONLY visible pages intersecting the viewport and skips child rows below the 46% top band.
      */
     internal fun captureBannerLiveBackdrop(): Bitmap? = renderBannerBackdrop(reuseSharedBuffer = true)
 
@@ -3031,44 +3560,57 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
     private fun renderBannerBackdrop(reuseSharedBuffer: Boolean): Bitmap? {
         val w = width; val h = height
         if (w <= 0 || h <= 0) return null
+        val timing = perf.isSamplingActive
+        val t0 = if (timing) android.os.SystemClock.elapsedRealtimeNanos() else 0L
         val maxDim = 540f
         val scale = minOf(1f, maxDim / maxOf(w, h))
         val bw = maxOf(32, (w * scale).roundToInt())
         val bh = maxOf(32, (h * scale).roundToInt())
-        val bandH = minOf(bh, maxOf(24, (bh * 0.34f).roundToInt()))
-        return runCatching {
+        val bandFrac = IosNotificationBannerView.BANNER_CAPTURE_BAND_FRACTION
+        val bandH = minOf(bh, maxOf(28, (bh * bandFrac).roundToInt()))
+        val bandScreenBottom = h * bandFrac + dp(18)
+        val result = runCatching {
             val bmp: Bitmap
             val c: Canvas
             if (reuseSharedBuffer) {
-                val existing = bannerLiveBmp?.takeIf { !it.isRecycled && it.width == bw && it.height == bh }
+                val slot = bannerLiveSlot and 1
+                bannerLiveSlot = slot xor 1
+                val existing = bannerLiveBmps[slot]?.takeIf { !it.isRecycled && it.width == bw && it.height == bh }
                 if (existing != null) {
                     bmp = existing
-                    c = bannerLiveCanvas ?: Canvas(bmp).also { bannerLiveCanvas = it }
+                    c = bannerLiveCanvases[slot] ?: Canvas(bmp).also { bannerLiveCanvases[slot] = it }
                 } else {
-                    bannerLiveBmp?.let { if (!it.isRecycled) it.recycle() }
+                    bannerLiveBmps[slot]?.let { if (!it.isRecycled) it.recycle() }
                     bmp = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
-                    bannerLiveBmp = bmp
+                    bannerLiveBmps[slot] = bmp
                     c = Canvas(bmp)
-                    bannerLiveCanvas = c
+                    bannerLiveCanvases[slot] = c
                 }
             } else {
                 bmp = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
                 c = Canvas(bmp)
             }
 
-            // Clip strictly to the top band so rows 2..6 and lower widgets skip software draw work.
+            // Clip strictly to the top 46% band (covers compact, expanded & downward-dragged banner).
             val topSave = c.save()
             c.clipRect(0, 0, bw, bandH)
             c.drawColor(0xff0b0e14.toInt())
 
-            val rawWall = backdrop.wallBitmap?.takeIf { !it.isRecycled }
-                ?: backdrop.compositedBitmap?.takeIf { !it.isRecycled }
-                ?: backdrop.blurredBitmap?.takeIf { !it.isRecycled }
-            if (rawWall != null && rawWall.width > 0 && rawWall.height > 0) {
+            val compWall = backdrop.compositedBitmap?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
+            val rawWall = compWall
+                ?: backdrop.wallBitmap?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
+                ?: backdrop.blurredBitmap?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
+            if (rawWall != null) {
                 val gen = rawWall.generationId
+                val useWallTransform = (rawWall === backdrop.wallBitmap && backdrop.wallScaleX > 0.001f && backdrop.wallScaleY > 0.001f)
+                val wKey = if (useWallTransform) {
+                    "${bw}x${bandH}:${backdrop.wallScaleX}:${backdrop.wallScaleY}:${backdrop.wallLeft}:${backdrop.wallTop}"
+                } else {
+                    "${bw}x${bandH}:fit:${rawWall === compWall}"
+                }
                 var cachedWall = bannerWallCache?.takeIf {
                     !it.isRecycled && it.width == bw && it.height == bandH &&
-                        bannerWallSrcRef === rawWall && bannerWallSrcGen == gen
+                        bannerWallSrcRef === rawWall && bannerWallSrcGen == gen && bannerWallKey == wKey
                 }
                 if (cachedWall == null) {
                     bannerWallCache?.let { if (!it.isRecycled) it.recycle() }
@@ -3078,10 +3620,19 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                         try {
                             val strip = Bitmap.createBitmap(bw, bandH, Bitmap.Config.ARGB_8888)
                             if (drawWall != null) {
-                                val sc = maxOf(bw.toFloat() / drawWall.width, bh.toFloat() / drawWall.height)
                                 bannerWallMatrix.reset()
-                                bannerWallMatrix.setScale(sc, sc)
-                                bannerWallMatrix.postTranslate((bw - drawWall.width * sc) * 0.5f, (bh - drawWall.height * sc) * 0.5f)
+                                if (useWallTransform) {
+                                    val sxRatio = bw.toFloat() / w
+                                    val syRatio = bh.toFloat() / h
+                                    bannerWallMatrix.setScale(backdrop.wallScaleX * sxRatio, backdrop.wallScaleY * syRatio)
+                                    bannerWallMatrix.postTranslate(backdrop.wallLeft * sxRatio, backdrop.wallTop * syRatio)
+                                } else if (rawWall === compWall) {
+                                    bannerWallMatrix.setScale(bw.toFloat() / drawWall.width, bh.toFloat() / drawWall.height)
+                                } else {
+                                    val sc = maxOf(bw.toFloat() / drawWall.width, bh.toFloat() / drawWall.height)
+                                    bannerWallMatrix.setScale(sc, sc)
+                                    bannerWallMatrix.postTranslate((bw - drawWall.width * sc) * 0.5f, (bh - drawWall.height * sc) * 0.5f)
+                                }
                                 Canvas(strip).drawBitmap(drawWall, bannerWallMatrix, bannerFilterPaint)
                             }
                             strip
@@ -3092,6 +3643,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                     bannerWallCache = cachedWall
                     bannerWallSrcRef = rawWall
                     bannerWallSrcGen = gen
+                    bannerWallKey = wKey
                 }
                 if (cachedWall != null) {
                     c.drawBitmap(cachedWall, 0f, 0f, null)
@@ -3101,13 +3653,45 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             val sx = bw.toFloat() / w; val sy = bh.toFloat() / h
             c.save()
             c.scale(sx, sy)
-            if (pager.visibility == VISIBLE && pager.width > 0 && pager.height > 0) {
+            if (pager.visibility == VISIBLE && pager.alpha > 0.01f && pager.width > 0 && pager.height > 0) {
                 runCatching {
-                    c.save()
-                    c.clipRect(pager.left.toFloat(), pager.top.toFloat(), pager.right.toFloat(), pager.bottom.toFloat())
-                    c.translate(pager.left - pager.scrollX.toFloat(), pager.top.toFloat())
-                    pager.draw(c)
-                    c.restore()
+                    val pSave = c.save()
+                    c.translate(pager.left + pager.translationX, pager.top + pager.translationY)
+                    if (pager.scaleX != 1f || pager.scaleY != 1f) {
+                        c.scale(pager.scaleX, pager.scaleY, pager.pivotX, pager.pivotY)
+                    }
+                    c.clipRect(0f, 0f, pager.width.toFloat(), minOf(pager.height.toFloat(), bandScreenBottom - pager.top + dp(24)))
+                    val scrollX = pager.scrollX
+                    val pw = pager.width
+                    val count = pager.childCount
+                    val firstP = kotlin.math.floor((scrollX - pw * 0.12f) / pw).toInt().coerceIn(0, (count - 1).coerceAtLeast(0))
+                    val lastP = kotlin.math.ceil((scrollX + pw * 0.12f) / pw).toInt().coerceIn(0, (count - 1).coerceAtLeast(0))
+                    val maxLocalChildTop = bandScreenBottom - pager.top + dp(32)
+                    for (p in firstP..lastP) {
+                        val pageView = pager.getChildAt(p) as? ViewGroup ?: continue
+                        if (pageView.visibility != VISIBLE || pageView.alpha <= 0.01f) continue
+                        val pgSave = c.save()
+                        c.translate(pageView.left - scrollX + pageView.translationX, pageView.top + pageView.translationY)
+                        if (pageView.scaleX != 1f || pageView.scaleY != 1f) {
+                            c.scale(pageView.scaleX, pageView.scaleY, pageView.pivotX, pageView.pivotY)
+                        }
+                        // Draw only children intersecting the top banner band (skips lower rows & heavy widgets).
+                        for (ci in 0 until pageView.childCount) {
+                            val child = pageView.getChildAt(ci)
+                            if (child.visibility != VISIBLE || child.alpha <= 0.01f) continue
+                            if (child.top + child.translationY > maxLocalChildTop) continue
+                            val chSave = c.save()
+                            c.translate(child.left + child.translationX, child.top + child.translationY)
+                            if (child.rotation != 0f) c.rotate(child.rotation, child.pivotX, child.pivotY)
+                            if (child.scaleX != 1f || child.scaleY != 1f) {
+                                c.scale(child.scaleX, child.scaleY, child.pivotX, child.pivotY)
+                            }
+                            child.draw(c)
+                            c.restoreToCount(chSave)
+                        }
+                        c.restoreToCount(pgSave)
+                    }
+                    c.restoreToCount(pSave)
                 }
             }
             // Include open overlays (folders, settings sheets, search) if they overlap the banner band.
@@ -3125,16 +3709,25 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             c.restore()
             c.restoreToCount(topSave)
 
-            // Single light radius-1 pre-filter strictly on the top 34% band using reusable scratch arrays.
+            // Single light radius-1 pre-filter strictly on the top band using reusable scratch arrays.
             val needed = bw * bandH
             val pixels = bannerPixels?.takeIf { it.size == needed } ?: IntArray(needed).also { bannerPixels = it }
             val scratch = bannerScratch?.takeIf { it.size == needed } ?: IntArray(needed).also { bannerScratch = it }
             bmp.getPixels(pixels, 0, bw, 0, 0, bw, bandH)
             boxBlurPass(pixels, scratch, bw, bandH, 1)
-            boostSaturationInPlace(pixels, 1.12f)
+            boostSaturationInPlace(pixels, 1.10f)
             bmp.setPixels(pixels, 0, bw, 0, 0, bw, bandH)
+            // Repeat last valid scanline into the next row to guarantee clean edge clamping under bilinear filtering.
+            if (bandH < bh) {
+                bmp.setPixels(pixels, (bandH - 1) * bw, bw, 0, bandH, bw, 1)
+            }
             bmp
         }.getOrNull()
+        if (timing) {
+            perf.noteBannerCapture()
+            perf.recordWork("home.bannerLiveCapture", (android.os.SystemClock.elapsedRealtimeNanos() - t0) / 1_000_000.0)
+        }
+        return result
     }
     private fun captureFolderBlurBackdrop(hiddenAnchor: View? = null): Bitmap? {
         val w=width; val h=height
@@ -6797,6 +7390,9 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         dots.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(dp(22), MeasureSpec.EXACTLY))
         searchButton.measure(MeasureSpec.makeMeasureSpec(dp(112), MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(dp(32), MeasureSpec.EXACTLY))
         pullSearch.measure(MeasureSpec.makeMeasureSpec(dp(168), MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(dp(54), MeasureSpec.EXACTLY))
+        if (perfRecChip.visibility != GONE) {
+            perfRecChip.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.AT_MOST), MeasureSpec.makeMeasureSpec(dp(26), MeasureSpec.EXACTLY))
+        }
         glassOverlay?.measure(MeasureSpec.makeMeasureSpec(width,MeasureSpec.EXACTLY),MeasureSpec.makeMeasureSpec(height,MeasureSpec.EXACTLY))
         searchOverlay?.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY))
         for (i in 0 until childCount) {
@@ -6810,7 +7406,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
     }
     private fun isFloatingOverlayChild(v: View): Boolean =
         v !== pager && v !== dock && v !== tools && v !== dots &&
-            v !== searchButton && v !== pullSearch && v !== glassOverlay && v !== searchOverlay
+            v !== searchButton && v !== pullSearch && v !== perfRecChip && v !== glassOverlay && v !== searchOverlay
 
     /** Measure and lay out a transient floating ghost positioned via translationX/translationY. */
     private fun layoutFloatingChild(child: View, w: Int, h: Int) {
@@ -6825,6 +7421,9 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         searchButton.layout((width - dp(112))/2, dock.top - dp(42), (width + dp(112))/2, dock.top - dp(10))
         dots.layout(0, searchButton.top - dp(23), width, searchButton.top - dp(1))
         tools.layout(width - tools.measuredWidth - dp(12), topSafe + dp(14), width - dp(12), topSafe + dp(48))
+        if (perfRecChip.visibility != GONE) {
+            perfRecChip.layout(dp(12), topSafe + dp(18), dp(12) + perfRecChip.measuredWidth, topSafe + dp(18) + perfRecChip.measuredHeight)
+        }
         pullSearch.layout((width-dp(168))/2, topSafe+dp(10)-dp(74), (width+dp(168))/2, topSafe+dp(10)-dp(20))
         for (i in 0 until dock.childCount) {
             val v = dock.getChildAt(i); val item = controller.layout.items.find { it.id == v.tag } ?: continue
@@ -6858,6 +7457,23 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         if(!active) return false
         lastTouchInHomeX = event.x
         lastTouchInHomeY = event.y
+        if (perf.isSamplingActive) {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    perfTouchDownMs = android.os.SystemClock.elapsedRealtime()
+                    perfTouchDownX = event.x
+                    perfTouchDownY = event.y
+                    perf.recordInteraction("touch_down", "edit=$editing,p=${pager.currentPage}", event.x, event.y)
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    val dur = if (perfTouchDownMs > 0L) (android.os.SystemClock.elapsedRealtime() - perfTouchDownMs).toDouble() else Double.NaN
+                    val dist = kotlin.math.hypot((event.x - perfTouchDownX).toDouble(), (event.y - perfTouchDownY).toDouble()).roundToInt()
+                    val act = if (event.actionMasked == MotionEvent.ACTION_UP) "touch_up" else "touch_cancel"
+                    perf.recordInteraction(act, "dist=${dist}px,p=${pager.currentPage}", event.x, event.y, extraMs = dur)
+                    perfTouchDownMs = 0L
+                }
+            }
+        }
         if (activeFolderItemDrag != null) {
             return handleFolderItemDragEvent(event)
         }

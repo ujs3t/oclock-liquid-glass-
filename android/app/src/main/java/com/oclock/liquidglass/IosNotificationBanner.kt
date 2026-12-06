@@ -309,9 +309,11 @@ internal class IosNotificationBannerCard(
     private var ownsCustomSnap: Boolean = true
     private var customSnapW: Float = 0f
     private var customSnapH: Float = 0f
+    private var customSnapValidFracY: Float = 1f
     private var cachedBmp: Bitmap? = null
     private var cachedGenId: Int = Int.MIN_VALUE
     private var cachedShader: BitmapShader? = null
+    internal var perf: PerfMonitor? = null
 
     private fun acquireBannerShader(): RuntimeShader? {
         if (Build.VERSION.SDK_INT < 33) return null
@@ -358,13 +360,20 @@ internal class IosNotificationBannerCard(
         }
     }
 
-    fun setWorkspaceSnapshot(bmp: Bitmap?, screenW: Int, screenH: Int, owned: Boolean = true) {
+    fun setWorkspaceSnapshot(
+        bmp: Bitmap?,
+        screenW: Int,
+        screenH: Int,
+        owned: Boolean = true,
+        validBandFractionY: Float = 1f
+    ) {
         val old = customSnap
         val oldOwned = ownsCustomSnap
         customSnap = bmp
         ownsCustomSnap = owned
         customSnapW = screenW.coerceAtLeast(1).toFloat()
         customSnapH = screenH.coerceAtLeast(1).toFloat()
+        customSnapValidFracY = validBandFractionY.coerceIn(0.20f, 1f)
         if (old !== bmp) {
             cachedBmp = null
             cachedGenId = Int.MIN_VALUE
@@ -376,7 +385,7 @@ internal class IosNotificationBannerCard(
             ) {
                 old.recycle()
             }
-            invalidateOutline()
+            if (old == null || bmp == null) invalidateOutline()
         } else if (bmp != null && !bmp.isRecycled) {
             // In-place live refresh on a reused buffer: bump shader if pixels changed.
             val gen = bmp.generationId
@@ -405,7 +414,37 @@ internal class IosNotificationBannerCard(
         rect.set(0f, 0f, w.toFloat(), h.toFloat())
     }
 
+    /** Exact physical top-left of local (0, 0) in [shell] coordinates (matches edge-to-edge capture 1:1). */
+    private fun computeOriginInShell(sx: Float, sy: Float): Pair<Float, Float> {
+        val root = shell
+        var px = 0f
+        var py = 0f
+        var v: View? = this
+        while (v != null && v !== root) {
+            val vsx = if (v === this) sx else v.scaleX
+            val vsy = if (v === this) sy else v.scaleY
+            px = (px - v.pivotX) * vsx + v.pivotX + v.left + v.translationX
+            py = (py - v.pivotY) * vsy + v.pivotY + v.top + v.translationY
+            val p = v.parent as? View
+            if (p != null) {
+                px -= p.scrollX
+                py -= p.scrollY
+            }
+            v = p
+        }
+        if (root != null && v === root) return px to py
+        if (root != null && root.width > 0 && isAttachedToWindow) {
+            getLocationInWindow(loc)
+            root.getLocationInWindow(rootLoc)
+            return (loc[0] - rootLoc[0]).toFloat() to (loc[1] - rootLoc[1]).toFloat()
+        }
+        return (left + translationX + pivotX * (1f - sx)) to (top + translationY + pivotY * (1f - sy))
+    }
+
     override fun onDraw(canvas: Canvas) {
+        val pMon = perf
+        val timing = pMon != null && pMon.isSamplingActive
+        val t0 = if (timing) SystemClock.elapsedRealtimeNanos() else 0L
         val wf = width.toFloat()
         val hf = height.toFloat()
         if (wf <= 1f || hf <= 1f) return
@@ -413,16 +452,18 @@ internal class IosNotificationBannerCard(
         val sy = if (scaleY > 0.04f) scaleY else 0.04f
         val root = shell
         val bmp = activeBackdropBitmap()
+        val usingCustom = customSnap != null && !customSnap!!.isRecycled && bmp === customSnap
         val scrW = when {
-            customSnap != null && customSnapW > 1f -> customSnapW
+            usingCustom && customSnapW > 1f -> customSnapW
             root != null && root.width > 0 -> root.width.toFloat()
             else -> resources.displayMetrics.widthPixels.toFloat().coerceAtLeast(1f)
         }
         val scrH = when {
-            customSnap != null && customSnapH > 1f -> customSnapH
+            usingCustom && customSnapH > 1f -> customSnapH
             root != null && root.height > 0 -> root.height.toFloat()
             else -> resources.displayMetrics.heightPixels.toFloat().coerceAtLeast(1f)
         }
+        val validMaxY = if (usingCustom) max(hf + 12f, scrH * customSnapValidFracY) else scrH
         if (bmp != null) {
             val gen = bmp.generationId
             if (cachedBmp !== bmp || cachedGenId != gen) {
@@ -433,15 +474,19 @@ internal class IosNotificationBannerCard(
         }
         val sh = if (bmp != null) cachedShader else null
 
-        // Physical screen-space origin of local (0, 0) under active pivot/scale/translation.
-        val visLeft = left + translationX + pivotX * (1f - sx)
-        val visTop = top + translationY + pivotY * (1f - sy)
+        // Physical shell-space origin of local (0, 0) under active pivot/scale/translation.
+        val (visLeft, visTop) = computeOriginInShell(sx, sy)
 
         if (Build.VERSION.SDK_INT >= 33 && bmp != null && sh != null && canvas.isHardwareAccelerated) {
             val mat = acquireBannerShader()
             if (mat != null) {
                 snapMatrix.reset()
-                snapMatrix.setScale(scrW / bmp.width.toFloat(), scrH / bmp.height.toFloat())
+                if (!usingCustom && backdrop != null && bmp === backdrop.wallBitmap && backdrop.wallScaleX > 0.001f) {
+                    snapMatrix.setScale(backdrop.wallScaleX, backdrop.wallScaleY)
+                    snapMatrix.postTranslate(backdrop.wallLeft, backdrop.wallTop)
+                } else {
+                    snapMatrix.setScale(scrW / bmp.width.toFloat(), scrH / bmp.height.toFloat())
+                }
                 sh.setLocalMatrix(snapMatrix)
                 mat.setInputShader("uSnap", sh)
                 mat.setFloatUniform("uOrigin", visLeft, visTop)
@@ -451,12 +496,16 @@ internal class IosNotificationBannerCard(
                 mat.setFloatUniform("uDensity", d)
                 mat.setFloatUniform("uLightMode", if (isLightGlass) 1f else 0f)
                 mat.setFloatUniform("uLightDir", LIGHT_DIR_X, LIGHT_DIR_Y)
+                mat.setFloatUniform("uSnapBounds", scrW, validMaxY)
                 glassPaint.shader = mat
                 glassPaint.colorFilter = null
                 glassPaint.alpha = 255
                 rect.set(0f, 0f, wf, hf)
                 canvas.drawRect(rect, glassPaint)
                 glassPaint.shader = null
+                if (timing) {
+                    pMon?.recordWork("home.bannerDraw", (SystemClock.elapsedRealtimeNanos() - t0) / 1_000_000.0)
+                }
                 return
             }
         }
@@ -657,6 +706,7 @@ internal class IosNotificationBannerCard(
             uniform float uDensity;
             uniform float uLightMode;
             uniform float2 uLightDir;
+            uniform float2 uSnapBounds;
 
             float sdRoundBox(float2 p, float2 b, float r) {
                 float2 q = abs(p) - b;
@@ -723,35 +773,36 @@ internal class IosNotificationBannerCard(
                 }
 
                 float edgeBand = 1.0 - smoothstep(0.0, uBezel, depthPx);
-                float2 centerWarp = relC * (0.032 * (1.0 - edgeBand));
-                float2 bevelVec = -n * (disp * 1.42);
-                float2 samplePos = uOrigin + physP + bevelVec + centerWarp;
+                float2 centerWarp = relC * (0.026 * (1.0 - edgeBand));
+                float2 bevelVec = -n * (disp * 1.18);
+                float2 maxBound = max(float2(2.0), uSnapBounds - float2(1.5));
+                float2 samplePos = clamp(uOrigin + physP + bevelVec + centerWarp, float2(1.0), maxBound);
 
                 // Crisp optical RGB chromatic dispersion strictly inside the curved Liquid Glass rim.
-                float ca = (0.55 + 0.028 * abs(disp)) * dens * edgeBand * mix(0.35, 1.0, uLightMode);
+                float ca = (0.52 + 0.022 * abs(disp)) * dens * edgeBand * mix(0.35, 1.0, uLightMode);
                 float3 sharpCol = float3(
-                    uSnap.eval(samplePos + n * ca).r,
+                    uSnap.eval(clamp(samplePos + n * ca, float2(1.0), maxBound)).r,
                     uSnap.eval(samplePos).g,
-                    uSnap.eval(samplePos - n * ca).b
+                    uSnap.eval(clamp(samplePos - n * ca, float2(1.0), maxBound)).b
                 );
 
                 // Light, airy 8-tap crystal blur (never heavy opaque fog) so underlying widgets,
                 // wallpaper warmth, and icons remain recognizably translucent behind the glass.
-                float2 blurPos = uOrigin + physP + bevelVec * 0.55 + centerWarp;
+                float2 blurPos = clamp(uOrigin + physP + bevelVec * 0.45 + centerWarp, float2(1.0), maxBound);
                 float bRad = 2.8 * dens;
                 float c1 = 0.9239 * bRad;
                 float s1 = 0.3827 * bRad;
                 float3 blurCol = uSnap.eval(blurPos).rgb * 0.24
-                    + (uSnap.eval(blurPos + float2( c1,  s1)).rgb
-                     + uSnap.eval(blurPos + float2(-c1, -s1)).rgb
-                     + uSnap.eval(blurPos + float2(-s1,  c1)).rgb
-                     + uSnap.eval(blurPos + float2( s1, -c1)).rgb
-                     + uSnap.eval(blurPos + float2( s1,  c1)).rgb
-                     + uSnap.eval(blurPos + float2(-s1, -c1)).rgb
-                     + uSnap.eval(blurPos + float2(-c1,  s1)).rgb
-                     + uSnap.eval(blurPos + float2( c1, -s1)).rgb) * 0.095;
+                    + (uSnap.eval(clamp(blurPos + float2( c1,  s1), float2(1.0), maxBound)).rgb
+                     + uSnap.eval(clamp(blurPos + float2(-c1, -s1), float2(1.0), maxBound)).rgb
+                     + uSnap.eval(clamp(blurPos + float2(-s1,  c1), float2(1.0), maxBound)).rgb
+                     + uSnap.eval(clamp(blurPos + float2( s1, -c1), float2(1.0), maxBound)).rgb
+                     + uSnap.eval(clamp(blurPos + float2( s1,  c1), float2(1.0), maxBound)).rgb
+                     + uSnap.eval(clamp(blurPos + float2(-s1, -c1), float2(1.0), maxBound)).rgb
+                     + uSnap.eval(clamp(blurPos + float2(-c1,  s1), float2(1.0), maxBound)).rgb
+                     + uSnap.eval(clamp(blurPos + float2( c1, -s1), float2(1.0), maxBound)).rgb) * 0.095;
                 // Keep the outer refracting lens rim crisper than the gently blurred core.
-                float blurMix = mix(0.60, 0.22, edgeBand);
+                float blurMix = mix(0.46, 0.14, edgeBand);
                 float3 col = mix(sharpCol, blurCol, blurMix);
 
                 float lum = dot(col, float3(0.2126, 0.7152, 0.0722));
@@ -820,12 +871,13 @@ internal class IosNotificationBannerCard(
 internal class IosNotificationBannerView(
     context: Context,
     private val backdrop: LiquidGlassShaders.BackdropState? = null,
-    shell: View? = null,
+    private val shell: View? = null,
     private val snapshotProvider: (() -> Bitmap?)? = null,
     private val liveSnapshotProvider: (() -> Bitmap?)? = null,
     private val onOpen: (LockNotification) -> Unit = {},
     private val onDismissed: (LockNotification, Boolean) -> Unit = { _, _ -> },
-    private val onFullyHidden: () -> Unit = {}
+    private val onFullyHidden: () -> Unit = {},
+    private val perf: PerfMonitor? = null
 ) : FrameLayout(context) {
 
     private val d = resources.displayMetrics.density
@@ -833,7 +885,11 @@ internal class IosNotificationBannerView(
     private val mainHandler = Handler(Looper.getMainLooper())
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
 
-    internal val card = IosNotificationBannerCard(context, backdrop, shell)
+    internal val card = IosNotificationBannerCard(context, backdrop, shell).also { it.perf = perf }
+    private fun backdropWidthPx(): Int =
+        (shell?.width?.takeIf { it > 0 } ?: width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels).coerceAtLeast(1)
+    private fun backdropHeightPx(): Int =
+        (shell?.height?.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels).coerceAtLeast(1)
     private val contentRow = LinearLayout(context)
     private val iconView = ImageView(context)
     private val iconBg = GradientDrawable()
@@ -1134,10 +1190,17 @@ internal class IosNotificationBannerView(
         } catch (_: Throwable) {
             null
         } ?: return
-        val screenW = resources.displayMetrics.widthPixels.coerceAtLeast(1)
-        val screenH = resources.displayMetrics.heightPixels.coerceAtLeast(1)
+        val screenW = backdropWidthPx()
+        val screenH = backdropHeightPx()
         liveBackdropRefreshCount++
-        card.setWorkspaceSnapshot(snap, screenW, screenH, owned = !usingSharedBuffer)
+        card.setWorkspaceSnapshot(
+            snap,
+            screenW,
+            screenH,
+            owned = !usingSharedBuffer,
+            validBandFractionY = BANNER_CAPTURE_BAND_FRACTION
+        )
+        if (force) perf?.recordInteraction("banner_refresh", "settled")
         if (updateAdaptiveInk) {
             val lightPref = IosNotificationBannerPolicy.isLightGlass(context)
             val lp = card.layoutParams as LayoutParams
@@ -1183,8 +1246,8 @@ internal class IosNotificationBannerView(
         bindContent(item, iconBmp, animateSwap = wasShowing)
         scheduleAutoHide(durationMs)
 
-        val screenW = resources.displayMetrics.widthPixels
-        val screenH = resources.displayMetrics.heightPixels
+        val screenW = backdropWidthPx()
+        val screenH = backdropHeightPx()
         val lp = card.layoutParams as LayoutParams
         val targetW = IosNotificationBannerPolicy.computeBannerWidthPx(screenW, d)
         if (lp.width != targetW) {
@@ -1194,7 +1257,7 @@ internal class IosNotificationBannerView(
 
         // Capture a fresh crisp-light workspace snapshot (wallpaper + live widgets & colorful icons)
         // both on initial bloom and on consecutive banners (after page flips), reusing the fast
-        // zero-allocation live strip buffer whenever available.
+        // zero-allocation live double-buffered strip whenever available.
         var freshSnap: Bitmap? = null
         val liveProv = liveSnapshotProvider
         if (liveProv != null || snapshotProvider != null) {
@@ -1207,9 +1270,17 @@ internal class IosNotificationBannerView(
             visibility = prevVis
             if (freshSnap != null) {
                 lastLiveSnapMs = SystemClock.uptimeMillis()
-                card.setWorkspaceSnapshot(freshSnap, screenW, screenH, owned = !useShared)
+                card.setWorkspaceSnapshot(
+                    freshSnap,
+                    screenW,
+                    screenH,
+                    owned = !useShared,
+                    validBandFractionY = BANNER_CAPTURE_BAND_FRACTION
+                )
             }
         }
+        perf?.setBannerVisibleContext(true)
+        perf?.recordInteraction("banner_show", item.appName)
         val sampleBmp = freshSnap
             ?: if (!wasShowing) (backdrop?.compositedBitmap ?: backdrop?.wallBitmap)?.takeIf { !it.isRecycled } else null
         val estLeft = (screenW - targetW) * 0.5f
@@ -1307,6 +1378,8 @@ internal class IosNotificationBannerView(
             card.scaleY = 1f
             card.alpha = 1f
             card.syncOutlineClipping(settled = true, morphFraction = 1f)
+            perf?.setBannerVisibleContext(false)
+            perf?.recordInteraction("banner_hide", if (clearedByUser) "cleared" else "immediate")
             if (old != null) onDismissed(old, clearedByUser)
             onFullyHidden()
             return
@@ -1339,6 +1412,8 @@ internal class IosNotificationBannerView(
                     card.scaleY = 1f
                     card.alpha = 1f
                     card.syncOutlineClipping(settled = true, morphFraction = 1f)
+                    perf?.setBannerVisibleContext(false)
+                    perf?.recordInteraction("banner_hide", if (clearedByUser) "cleared" else "auto")
                     onFullyHidden()
                 }
             }
@@ -1621,6 +1696,8 @@ internal class IosNotificationBannerView(
         const val EXPANDED_HIDE_MS = 7_500L
         /** Cap live swipe refraction refreshes at ~60fps for smooth motion with minimal CPU load. */
         const val LIVE_REFRESH_MIN_INTERVAL_MS = 16L
+        /** Top fraction of the screen rendered inside the fast live/one-shot banner capture strip. */
+        const val BANNER_CAPTURE_BAND_FRACTION = 0.46f
     }
 }
 

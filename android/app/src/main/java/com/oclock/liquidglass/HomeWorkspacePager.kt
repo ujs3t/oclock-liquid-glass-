@@ -37,8 +37,12 @@ internal class HomeWorkspacePager(
     /** Signed edge overscroll in [-1, 1]: negative before page 0, positive past the last page. */
     var overscrollFraction = 0f; private set
     var onSettled: () -> Unit = {}
+    /** Fired when a swipe or spring snap starts moving pages. */
+    var onMotionStarted: () -> Unit = {}
     /** Fired for every real scroll delta so live glass and page dots can follow the scroll. */
     var onScrolled: () -> Unit = {}
+    /** Optional PerfMonitor for zero-overhead gated parallax timing during active recording sessions. */
+    var perf: PerfMonitor? = null
     /** Fired when the user long-presses an empty area of a page without swiping. */
     var onEmptyLongPress: (() -> Unit)? = null
     /** Pages with live glass must not be frozen into a hardware texture while swiping. */
@@ -141,7 +145,11 @@ internal class HomeWorkspacePager(
         // Live pages stay unfrozen: no full-screen hardware texture is allocated
         // at the first touch (that allocation was the hitch at the start of a
         // swipe) and any layer left over from elsewhere is released now.
-        for (i in 0 until childCount) getChildAt(i).setLayerType(View.LAYER_TYPE_NONE, null)
+        for (i in 0 until childCount) {
+            val c = getChildAt(i)
+            if (c.layerType != View.LAYER_TYPE_NONE) c.setLayerType(View.LAYER_TYPE_NONE, null)
+        }
+        onMotionStarted()
     }
 
     private fun finishMotion() {
@@ -221,6 +229,9 @@ internal class HomeWorkspacePager(
      */
     private fun applyParallax() {
         if (width <= 0) return
+        val pMon = perf
+        val timing = pMon != null && pMon.isSamplingActive
+        val t0 = if (timing) android.os.SystemClock.elapsedRealtimeNanos() else 0L
         val center = scrollX + width * 0.5f
         val maxScroll = ((childCount - 1).coerceAtLeast(0)) * width
         val signedOver = when {
@@ -241,36 +252,56 @@ internal class HomeWorkspacePager(
             }
         }
         val camDist = (width * 10f * density).coerceAtLeast(1280f * density)
+        val halfW = width * 0.5f
+        val halfH = height * 0.5f
+        val paraGain = width * (if (elasticFolderMode) 0.055f else 0.045f)
         for (i in 0 until childCount) {
             val page = getChildAt(i)
-            val pageCenter = i * width + width * 0.5f
+            val pageCenter = i * width + halfW
             val u = ((pageCenter - center) / width).coerceIn(-1.2f, 1.2f)
-            val depth = 1f - 0.045f * abs(u).coerceAtMost(1f)
+            val absU = abs(u).coerceAtMost(1f)
+            val depth = 1f - 0.045f * absU
             val isEdgePage = (signedOver < 0f && i == 0) || (signedOver > 0f && i == childCount - 1)
+            val targetPx: Float
+            val targetPy: Float
+            val targetSx: Float
+            val targetSy: Float
+            val targetRy: Float
+            val targetTx: Float
+            val targetAlpha: Float
             if (isEdgePage && edge > 0.001f) {
-                page.cameraDistance = camDist
-                page.pivotX = if (signedOver > 0f) 0f else width.toFloat()
-                page.pivotY = height * 0.5f
-                page.scaleX = depth * (1f - 0.09f * edge)
-                page.scaleY = depth * (1f - 0.035f * edge)
-                page.rotationY = (if (signedOver > 0f) -5.5f else 5.5f) * edge
-                page.translationX = -signedOver * 0.08f
-                page.alpha = (1f - 0.16f * abs(u).coerceAtMost(1f)) * (1f - 0.16f * edge)
+                if (abs(page.cameraDistance - camDist) > 1f) page.cameraDistance = camDist
+                targetPx = if (signedOver > 0f) 0f else width.toFloat()
+                targetPy = halfH
+                targetSx = depth * (1f - 0.09f * edge)
+                targetSy = depth * (1f - 0.035f * edge)
+                targetRy = (if (signedOver > 0f) -5.5f else 5.5f) * edge
+                targetTx = -signedOver * 0.08f
+                targetAlpha = (1f - 0.16f * absU) * (1f - 0.16f * edge)
             } else {
-                page.pivotX = width * 0.5f
-                page.pivotY = height * 0.5f
-                page.scaleX = depth
-                page.scaleY = depth
-                page.rotationY = 0f
-                // Sinusoidal parallax peaks mid-swipe and returns cleanly to 0 at rest
-                // so adjacent page icons never peek into the resting page's side margin.
+                targetPx = halfW
+                targetPy = halfH
+                targetSx = depth
+                targetSy = depth
+                targetRy = 0f
                 val uClamped = u.coerceIn(-1f, 1f)
-                page.translationX = -sin(uClamped * PI).toFloat() * width * (if (elasticFolderMode) 0.055f else 0.045f)
-                page.alpha = 1f - 0.16f * abs(u).coerceAtMost(1f)
+                targetTx = if (abs(uClamped) >= 0.9999f || abs(uClamped) <= 0.0001f) 0f
+                else -sin(uClamped * PI).toFloat() * paraGain
+                targetAlpha = 1f - 0.16f * absU
             }
+            if (abs(page.pivotX - targetPx) > 0.25f) page.pivotX = targetPx
+            if (abs(page.pivotY - targetPy) > 0.25f) page.pivotY = targetPy
+            if (abs(page.scaleX - targetSx) > 0.0004f) page.scaleX = targetSx
+            if (abs(page.scaleY - targetSy) > 0.0004f) page.scaleY = targetSy
+            if (abs(page.rotationY - targetRy) > 0.01f) page.rotationY = targetRy
+            if (abs(page.translationX - targetTx) > 0.15f) page.translationX = targetTx
+            if (abs(page.alpha - targetAlpha) > 0.001f) page.alpha = targetAlpha
         }
         if (edge > 0.004f || lastEdgeMag > 0.004f) invalidate()
         lastEdgeMag = edge
+        if (timing) {
+            pMon?.recordWork("home.pagerParallax", (android.os.SystemClock.elapsedRealtimeNanos() - t0) / 1_000_000.0)
+        }
     }
 
     private fun ensureGlowShaders() {

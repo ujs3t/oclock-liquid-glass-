@@ -1456,7 +1456,7 @@ test('v1.7.4 compact transparent light-blur Liquid Glass notification banner & p
   const main = readFileSync(root + 'MainActivity.kt', 'utf8');
   const manifest = readFileSync('android/app/src/main/AndroidManifest.xml', 'utf8');
   const gradle = readFileSync('android/app/build.gradle', 'utf8');
-  assert.ok(gradle.includes("versionName '1.7.9'"), 'versionName must be bumped to 1.7.9');
+  assert.ok(gradle.includes("versionName '1.8.0'"), 'versionName must be bumped to 1.8.0');
   // Lock-screen EditorSheetView identity reused across Home settings sheets.
   assert.ok(menu.includes('class SettingsGlassSheetCard'));
   assert.ok(menu.includes('class SettingsGlassSectionCard'));
@@ -1549,7 +1549,7 @@ test('v1.7.5 removes idle top-right chips, adds 2-stage empty long-press + Liqui
   const main = readFileSync('android/app/src/main/java/com/oclock/liquidglass/MainActivity.kt', 'utf8');
   const gradle = readFileSync('android/app/build.gradle', 'utf8');
 
-  assert.match(gradle, /versionName '1\.7\.9'/);
+  assert.match(gradle, /versionName '1\.8\.0'/);
 
   // 1) Idle top-right "تعديل" & "OClock Home  ⌄" removed; 2-stage empty long-press + Liquid Glass "تم".
   assert.ok(!home.includes('chip("OClock Home  ⌄")'), 'OClock Home chip must be removed');
@@ -1635,7 +1635,7 @@ test('v1.7.7 fixes invisible floating folder/remove ghosts, speeds up cached laz
   const controller = readFileSync(root + 'LauncherController.kt', 'utf8');
   const content = readFileSync(root + 'HomeWidgetsContent.kt', 'utf8');
   const gradle = readFileSync('android/app/build.gradle', 'utf8');
-  assert.ok(gradle.includes("versionName '1.7.9'"));
+  assert.ok(gradle.includes("versionName '1.8.0'"));
 
   // 1) Floating overlay ghosts measured & laid out explicitly in onMeasure/onLayout + safe landing reveal.
   assert.ok(home.includes('private fun isFloatingOverlayChild('));
@@ -1674,7 +1674,7 @@ test('v1.7.8 adds iPhone-style edit jiggle, fused anchor-to-menu expansion morph
   const home = readFileSync('android/app/src/main/java/com/oclock/liquidglass/LauncherHomeView.kt', 'utf8');
   const menu = readFileSync('android/app/src/main/java/com/oclock/liquidglass/HomeMenuViews.kt', 'utf8');
   const gradle = readFileSync('android/app/build.gradle', 'utf8');
-  assert.ok(gradle.includes("versionName '1.7.9'"));
+  assert.ok(gradle.includes("versionName '1.8.0'"));
 
   // 1) Single Choreographer iPhone-style edit jiggle loop scoped to visible page + dock.
   assert.ok(home.includes('internal fun jiggleAngleFor(item: HomeItem, elapsedSec: Float): Float'));
@@ -1712,7 +1712,7 @@ test('v1.7.9 adds sticky circular goo icon distortion & rubber snap-back, live t
   const glass = readFileSync('android/app/src/main/java/com/oclock/liquidglass/LauncherGlassViews.kt', 'utf8');
   const main = readFileSync('android/app/src/main/java/com/oclock/liquidglass/MainActivity.kt', 'utf8');
   const gradle = readFileSync('android/app/build.gradle', 'utf8');
-  assert.ok(gradle.includes("versionName '1.7.9'"));
+  assert.ok(gradle.includes("versionName '1.8.0'"));
 
   // 1) Circular bottom icon droplet distortion + concave sticky metaball bridge + rubber snap-back.
   assert.ok(menu.includes('const val GOO_SNAP_PROGRESS: Float = 0.56f'));
@@ -1747,6 +1747,51 @@ test('v1.7.9 adds sticky circular goo icon distortion & rubber snap-back, live t
   assert.ok(home.includes('private val jiggleItemsById = HashMap<String, HomeItem>'));
   assert.ok(menu.includes('private var sharedGlassShader: RuntimeShader? = null'));
   assert.ok(banner.includes('private var sharedBannerShader: RuntimeShader? = null'));
+});
+
+test('v1.8.0 fixes edge-to-edge live banner refraction alignment & double-buffering, eliminates edit-jiggle glass redraw storms, and adds Home tap/frame-drop JSON analyzer', () => {
+  const home = readFileSync('android/app/src/main/java/com/oclock/liquidglass/LauncherHomeView.kt', 'utf8');
+  const banner = readFileSync('android/app/src/main/java/com/oclock/liquidglass/IosNotificationBanner.kt', 'utf8');
+  const glass = readFileSync('android/app/src/main/java/com/oclock/liquidglass/LauncherGlassViews.kt', 'utf8');
+  const pager = readFileSync('android/app/src/main/java/com/oclock/liquidglass/HomeWorkspacePager.kt', 'utf8');
+  const perf = readFileSync('android/app/src/main/java/com/oclock/liquidglass/PerfMonitor.kt', 'utf8');
+  const main = readFileSync('android/app/src/main/java/com/oclock/liquidglass/MainActivity.kt', 'utf8');
+  const gradle = readFileSync('android/app/build.gradle', 'utf8');
+  assert.ok(gradle.includes("versionName '1.8.0'"));
+
+  // 1) Exact shell-space edge-to-edge banner refraction alignment + uSnapBounds clamp + double-buffered top strip.
+  assert.ok(banner.includes('private fun computeOriginInShell('));
+  assert.ok(banner.includes('private fun backdropWidthPx()'));
+  assert.ok(banner.includes('private fun backdropHeightPx()'));
+  assert.ok(banner.includes('uniform float2 uSnapBounds;'));
+  assert.ok(banner.includes('const val BANNER_CAPTURE_BAND_FRACTION = 0.46f'));
+  assert.ok(home.includes('private val bannerLiveBmps = arrayOfNulls<Bitmap>(2)'));
+
+  // 2) Rotation-immune HomeGlassFrame transform walk + duplicate-invalidate guard + cached jiggle params.
+  assert.ok(glass.includes('private var pendingGlassRedraw=false'));
+  assert.ok(glass.includes('internal fun invalidateIfMoved()'));
+  assert.ok(home.includes('private fun ensureJiggleParams()'));
+  assert.ok(home.includes('private class JiggleEntry('));
+  assert.ok(pager.includes('var onMotionStarted: () -> Unit = {}'));
+  assert.ok(!home.includes('setLayerType(View.LAYER_TYPE_HARDWARE,null)'));
+
+  // 3) Full Home tap/gesture/frame-drop diagnostics analyzer matching lock-screen editor & exportable to JSON.
+  assert.ok(perf.includes('fun startRecordingSession('));
+  assert.ok(perf.includes('fun stopRecordingSession()'));
+  assert.ok(perf.includes('fun setEditorSampling('));
+  assert.ok(perf.includes('fun recordInteraction('));
+  assert.ok(perf.includes('fun setHomeContext('));
+  assert.ok(perf.includes('fun updateRefreshRate('));
+  assert.ok(perf.includes('"scenarioBreakdown"'));
+  assert.ok(perf.includes('"frameDrops"'));
+  assert.ok(perf.includes('"interactions"'));
+  assert.ok(perf.includes('"frameHistogram"'));
+  assert.ok(home.includes('internal fun showPerfAnalyzerMenu()'));
+  assert.ok(home.includes('"محلل الأداء وهبوط الفريمات"'));
+  assert.ok(home.includes('tag = "homePerfRecChip"'));
+  assert.ok(home.includes('oclock-home-perf'));
+  assert.ok(main.includes('perf.updateRefreshRate('));
+  assert.ok(main.includes('homeView.updatePerfUi(snap)'));
 });
 
 test('PR validation cannot cache or publish its disposable signer over the stable update key', () => {

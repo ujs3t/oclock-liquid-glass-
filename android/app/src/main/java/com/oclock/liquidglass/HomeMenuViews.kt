@@ -34,7 +34,7 @@ import kotlin.math.sin
  */
 internal enum class MenuGlyph {
     FOLDER, PENCIL, TRASH, REMOVE, PAUSE, INFO, PLUS, SHIELD, RESIZE, CLOSE, BACK,
-    PALETTE, WIDGET, ARRANGE, SEARCH, HOME, WALLPAPER, LOCK, APPS, BELL
+    PALETTE, WIDGET, ARRANGE, SEARCH, HOME, WALLPAPER, LOCK, APPS, BELL, PULSE
 }
 
 internal object MenuGlyphs {
@@ -247,6 +247,15 @@ internal object MenuGlyphs {
                 p.close()
                 p.moveTo(9.8f, 19.2f)
                 p.quadTo(12f, 21.0f, 14.2f, 19.2f)
+            }
+            MenuGlyph.PULSE -> {
+                p.moveTo(2.8f, 12.6f)
+                p.lineTo(6.8f, 12.6f)
+                p.lineTo(9.4f, 6.2f)
+                p.lineTo(13.0f, 17.8f)
+                p.lineTo(15.8f, 10.6f)
+                p.lineTo(17.6f, 12.6f)
+                p.lineTo(21.2f, 12.6f)
             }
         }
         return p

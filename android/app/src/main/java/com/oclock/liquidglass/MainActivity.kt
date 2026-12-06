@@ -534,9 +534,20 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         registerReceivers()
         fetchWeatherAsync()
 
+        perf.setConfigProvider { cfg }
+        val dispHz = runCatching {
+            if (Build.VERSION.SDK_INT >= 30) display?.refreshRate
+            else @Suppress("DEPRECATION") windowManager.defaultDisplay?.refreshRate
+        }.getOrNull() ?: 60f
+        perf.updateRefreshRate(dispHz)
         perf.setListener { snap ->
-            if (editorSheet.isOpen) {
-                mainHandler.post { if (editorSheet.isOpen) editorSheet.updatePerfUi(snap) }
+            val needEditor = editorSheet.isOpen
+            val needHome = ::homeView.isInitialized && (perf.isRecordingSession || homeView.isPerfSheetOpen)
+            if (needEditor || needHome) {
+                mainHandler.post {
+                    if (editorSheet.isOpen) editorSheet.updatePerfUi(snap)
+                    if (::homeView.isInitialized) homeView.updatePerfUi(snap)
+                }
             }
         }
         perf.start()
@@ -1246,7 +1257,8 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
             },
             onFullyHidden = {
                 if (::homeView.isInitialized) homeView.releaseBannerBlurBuffers()
-            }
+            },
+            perf = perf
         ).apply {
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
@@ -2810,6 +2822,12 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         if (!unlocked && ::iosNotifBanner.isInitialized) {
             iosNotifBanner.dismiss(animated = false)
         }
+        if (unlocked) {
+            perf.recordInteraction("unlock", "to_home")
+        } else {
+            perf.setHomeContext(scene = "lock", editing = false, jiggling = false, paging = false, dragging = false, resizing = false)
+            perf.recordInteraction("lock", "to_lock")
+        }
         if (::homeView.isInitialized) {
             homeView.setActive(unlocked)
             if (unlocked) {
@@ -2819,6 +2837,12 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
                 homeView.prepareUnlockReveal()
                 homeView.revealFromUnlock()
                 entranceArmed = true
+                // Refresh banner refraction once unlock entrance settles if a notice is visible.
+                homeView.postDelayed({
+                    if (isUnlocked && ::iosNotifBanner.isInitialized && iosNotifBanner.isBannerVisible) {
+                        iosNotifBanner.notifyBackdropChanged(forceImmediate = true)
+                    }
+                }, 260L)
             }
         }
         if (unlocked && ::resizeOverlay.isInitialized && resizeOverlay.isOpen) {

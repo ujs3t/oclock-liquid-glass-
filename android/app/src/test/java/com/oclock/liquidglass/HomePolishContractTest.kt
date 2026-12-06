@@ -1322,8 +1322,13 @@ class HomePolishContractTest {
 
             val snap1 = home.captureBannerLiveBackdrop()
             val snap2 = home.captureBannerLiveBackdrop()
+            val snap3 = home.captureBannerLiveBackdrop()
+            val snap4 = home.captureBannerLiveBackdrop()
             assertNotNull("live top-strip banner backdrop must render when laid out", snap1)
-            assertSame("live capture must reuse the same Bitmap buffer with zero allocation", snap1, snap2)
+            assertNotNull("live double-buffer slot 1 must render when laid out", snap2)
+            assertNotSame("double-buffer must alternate two Bitmaps to avoid RenderThread races", snap1, snap2)
+            assertSame("live capture must reuse double-buffer slot 0 with zero allocation", snap1, snap3)
+            assertSame("live capture must reuse double-buffer slot 1 with zero allocation", snap2, snap4)
 
             val banner = IosNotificationBannerView(
                 context = home.context,
@@ -1354,7 +1359,8 @@ class HomePolishContractTest {
             // Force settled refresh (as triggered when flipping Home pages / opening sheets).
             home.onBannerBackdropDirty?.invoke(true)
             assertTrue("live backdrop refresh must run on page flip/settle", banner.liveBackdropRefreshCount > before)
-            assertFalse("reused shared live bitmap must NOT be recycled by banner card", snap1!!.isRecycled)
+            assertFalse("reused shared live bitmap slot 0 must NOT be recycled by banner card", snap1!!.isRecycled)
+            assertFalse("reused shared live bitmap slot 1 must NOT be recycled by banner card", snap2!!.isRecycled)
 
             // Scrolling the workspace pager emits dirty events.
             val pager = field("pager").get(home) as HomeWorkspacePager
@@ -1363,7 +1369,110 @@ class HomePolishContractTest {
 
             banner.dismiss(animated = false)
             home.releaseBannerBlurBuffers()
-            assertTrue("releasing banner buffers when hidden must free bitmap RAM", snap1.isRecycled)
+            assertTrue("releasing banner buffers when hidden must free slot 0 RAM", snap1.isRecycled)
+            assertTrue("releasing banner buffers when hidden must free slot 1 RAM", snap2.isRecycled)
+        }
+    }
+    @Test fun jiggleRotationDoesNotTriggerFalseHomeGlassFrameInvalidates() {
+        fixtureWithApps(listOf("A", "B")) { home, controller, apps, traverse ->
+            home.setActive(true)
+            controller.layout.items.add(
+                HomeItem("f1", "folder", apps.take(2).joinToString("\n") { it.key }, page = 0, cell = 3)
+            )
+            method("rebuild").invoke(home)
+            traverse(); traverse()
+
+            val folderWrapper = descendants(home).first { it.tag == "f1" }
+            val glassFrame = descendants(folderWrapper).first { it is HomeGlassFrame } as HomeGlassFrame
+            val perf = field("perf").get(home) as PerfMonitor
+            val gxField = HomeGlassFrame::class.java.getDeclaredField("gx").apply { isAccessible = true }
+            val gyField = HomeGlassFrame::class.java.getDeclaredField("gy").apply { isAccessible = true }
+            val pendingField = HomeGlassFrame::class.java.getDeclaredField("pendingGlassRedraw").apply { isAccessible = true }
+            val readTransformMethod = HomeGlassFrame::class.java.getDeclaredMethod("readTransform").apply { isAccessible = true }
+            // Prime un-rotated transform BEFORE starting recording, then clear pending flag so every check evaluates transformChanged().
+            readTransformMethod.invoke(glassFrame)
+            pendingField.setBoolean(glassFrame, false)
+            val gx0 = gxField.getFloat(glassFrame)
+            val gy0 = gyField.getFloat(glassFrame)
+            perf.startRecordingSession(source = "home", resetStats = true)
+
+            // Simulate continuous ±2.25° edit-mode jiggle rotation — un-rotated shell bounds must stay identical.
+            for (angle in floatArrayOf(2.25f, -2.25f, 1.8f, -1.5f, 0f)) {
+                folderWrapper.rotation = angle
+                glassFrame.invalidateIfMoved()
+                assertEquals("rotation must not perturb HomeGlassFrame gx", gx0, gxField.getFloat(glassFrame), 0.01f)
+                assertEquals("rotation must not perturb HomeGlassFrame gy", gy0, gyField.getFloat(glassFrame), 0.01f)
+            }
+            val json = org.json.JSONObject(perf.buildReportJson())
+            val invalidates = json.getJSONObject("summary").getLong("totalGlassInvalidates")
+            assertEquals("pure edit-mode rotation wobble must cause ZERO false glass invalidates", 0L, invalidates)
+            perf.stopRecordingSession()
+        }
+    }
+    @Test fun homePerfAnalyzerRecordsInteractionsDropsScenariosAndExportsJson() {
+        fixture { home, _, _, traverse ->
+            home.setActive(true)
+            traverse()
+            val perf = field("perf").get(home) as PerfMonitor
+            val recChip = home.findViewWithTag<View>("homePerfRecChip")
+            assertNotNull("recording status chip must exist inside LauncherHomeView", recChip)
+            assertEquals("recording chip must stay GONE when idle", View.GONE, recChip.visibility)
+
+            perf.start()
+            perf.updateRefreshRate(120f)
+            perf.startRecordingSession(source = "home", resetStats = true)
+            // Closing lock-screen editor sampling must NOT interrupt an active Home recording session.
+            perf.setEditorSampling(true)
+            perf.setEditorSampling(false)
+            assertTrue("active Home recording session must stay active after editor closes", perf.isSamplingActive && perf.isRecordingSession)
+
+            home.updatePerfUi(perf.snapshot())
+            assertEquals("recording chip must become VISIBLE while recording", View.VISIBLE, recChip.visibility)
+
+            perf.setHomeContext(scene = "home_edit", page = 1, pageCount = 3, editing = true, jiggling = true, paging = true)
+            perf.recordInteraction("pager_swipe_start", "from=0,edit=true", 540f, 900f)
+            // Feed deterministic frame timestamps: smooth 8.3ms frame, then severe 42.0ms drop with glass invalidates.
+            val t0 = 1_000_000_000L
+            perf.doFrame(t0)
+            perf.doFrame(t0 + 8_300_000L)
+            perf.noteGlassInvalidate()
+            perf.noteGlassInvalidate()
+            perf.recordWork("home.jiggleFrame", 3.4)
+            perf.doFrame(t0 + 8_300_000L + 42_000_000L)
+
+            val root = org.json.JSONObject(perf.buildReportJson())
+            assertEquals("oclock.liquidglass.perf.v1", root.getString("schema"))
+            assertEquals(2, root.getInt("schemaVersion"))
+            assertEquals(120.0, root.getDouble("refreshRateHz"), 0.1)
+            assertTrue(root.has("frameHistogram"))
+            val drops = root.getJSONArray("frameDrops")
+            assertEquals("expected 1 recorded 42ms frame drop", 1, drops.length())
+            val d0 = drops.getJSONObject(0)
+            assertEquals("home_edit_jiggle_scroll", d0.getString("scenario"))
+            assertEquals(42.0, d0.getDouble("dtMs"), 0.2)
+            assertEquals(2, d0.getInt("glassInvalidates"))
+            assertTrue(d0.getString("lastAction").contains("pager_swipe_start"))
+            assertEquals(3.4, d0.getJSONObject("frameWorkMs").getDouble("home.jiggleFrame"), 0.1)
+
+            val scens = root.getJSONArray("scenarioBreakdown")
+            assertTrue("scenarioBreakdown must report home_edit_jiggle_scroll", (0 until scens.length()).any {
+                scens.getJSONObject(it).getString("scenario") == "home_edit_jiggle_scroll"
+            })
+            assertTrue("interactions must contain session_start and pager_swipe_start", root.getJSONArray("interactions").length() >= 2)
+
+            // Open the in-launcher analyzer sheet and verify all control pills exist.
+            home.showPerfAnalyzerMenu()
+            traverse()
+            val overlay = field("glassOverlay").get(home) as FrameLayout
+            assertNotNull(overlay.findViewWithTag<View>("homePerfToggleBtn"))
+            assertNotNull(overlay.findViewWithTag<View>("homePerfSaveBtn"))
+            assertNotNull(overlay.findViewWithTag<View>("homePerfShareBtn"))
+            assertNotNull(overlay.findViewWithTag<View>("homePerfResetBtn"))
+
+            perf.stopRecordingSession()
+            home.updatePerfUi(perf.snapshot())
+            assertFalse("sampling must return to zero-overhead idle once recording stops", perf.isSamplingActive)
+            assertEquals("recording chip must hide when recording stops", View.GONE, recChip.visibility)
         }
     }
     @Test fun perfMonitorStaysIdleUntilSamplingActivated() {

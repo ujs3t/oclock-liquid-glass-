@@ -19,7 +19,7 @@ import kotlin.math.*
  * prepared soft backdrop keeps scrolling and resizing on the RenderThread.
  */
 internal open class HomeGlassFrame(context: Context, private val backdrop: LiquidGlassShaders.BackdropState,
-    @Suppress("UNUSED_PARAMETER") perf: PerfMonitor, protected val shell: View, private val radiusDp: Float = 26f,
+    private val perf: PerfMonitor, protected val shell: View, private val radiusDp: Float = 26f,
     private val opticalPower: Float = 1f) : FrameLayout(context) {
     private fun activeShader(): RuntimeShader? {
         if (Build.VERSION.SDK_INT < 33) return null
@@ -37,31 +37,63 @@ internal open class HomeGlassFrame(context: Context, private val backdrop: Liqui
     // The wallpaper sample is baked into this view's display list, so the lens
     // must know the exact window rectangle and accumulated scale it is part of.
     protected var gx=0f; protected var gy=0f; protected var gsx=1f; protected var gsy=1f
+    private var pendingGlassRedraw=false
     private var observer: android.view.ViewTreeObserver?=null
     private val transformWatch=android.view.ViewTreeObserver.OnPreDrawListener {
         // Dragging a folder, paging, the folder spring and the widget resize all
         // move an ancestor without re-recording this child. Skip hidden / off-screen
-        // cards and tiny rotation-induced jitter to avoid wasting shader passes.
-        if(tracksWindowTransform && isShown && width>0 && height>0 && transformChanged()) {
-            val sw=shell.width.toFloat(); val sh=shell.height.toFloat()
-            val onScreen=sw<=0f || sh<=0f ||
-                (gx + width * gsx >= -12f && gx <= sw + 12f && gy + height * gsy >= -12f && gy <= sh + 12f)
-            if(onScreen) invalidate()
+        // cards, already-queued redraws, and pure rotation wobble during edit jiggle.
+        if(tracksWindowTransform && isShown && width>0 && height>0 && !pendingGlassRedraw) {
+            perf.notePreDrawCheck()
+            if(transformChanged() && isWithinShellViewport()) {
+                pendingGlassRedraw=true
+                perf.noteGlassInvalidate()
+                invalidate()
+            }
         }
         true
     }
     /** Translucent overlay glass does not sample screen-space wallpaper, so skip per-frame invalidation. */
     protected open val tracksWindowTransform: Boolean get()=true
+    private fun isWithinShellViewport(): Boolean {
+        val sw=shell.width.toFloat(); val sh=shell.height.toFloat()
+        return sw<=0f || sh<=0f ||
+            (gx + width * gsx >= -12f && gx <= sw + 12f && gy + height * gsy >= -12f && gy <= sh + 12f)
+    }
+    /** Invalidate only if this card is visible, actually moved/scaled, and not already queued for this frame. */
+    internal fun invalidateIfMoved() {
+        if(!tracksWindowTransform || !isShown || width<=0 || height<=0 || pendingGlassRedraw) return
+        if(transformChanged() && isWithinShellViewport()) {
+            pendingGlassRedraw=true
+            perf.noteGlassInvalidate()
+            invalidate()
+        }
+    }
     protected fun readTransform() {
-        getLocationInWindow(loc); shell.getLocationInWindow(root)
-        gx=(loc[0]-root[0]).toFloat(); gy=(loc[1]-root[1]).toFloat()
-        // Direct scalar product of ancestor scaleX/scaleY (fast & unaffected by edit-mode jiggle rotation).
+        // Compute un-rotated sub-pixel bounds relative to shell so edit-mode jiggle
+        // rotation (±2.25°) never shifts corner (0,0) and never causes false 120Hz shader redraws.
+        var px=0f; var py=0f
         var sx=1f; var sy=1f
         var v: View?=this
         while(v!=null && v!==shell) {
+            val vsx = v.scaleX
+            val vsy = v.scaleY
+            px = (px - v.pivotX) * vsx + v.pivotX + v.left + v.translationX
+            py = (py - v.pivotY) * vsy + v.pivotY + v.top + v.translationY
             sx *= v.scaleX
             sy *= v.scaleY
-            v=v.parent as? View
+            val p = v.parent as? View
+            if (p != null) {
+                px -= p.scrollX
+                py -= p.scrollY
+            }
+            v = p
+        }
+        if (v === shell) {
+            gx = px; gy = py
+        } else {
+            getLocationInWindow(loc); shell.getLocationInWindow(root)
+            gx=(loc[0]-root[0]).toFloat(); gy=(loc[1]-root[1]).toFloat()
         }
         gsx=sx; gsy=sy
     }
@@ -99,6 +131,9 @@ internal open class HomeGlassFrame(context: Context, private val backdrop: Liqui
         lens.resize(width,height,radiusDp*d,d)
     }
     override fun onDraw(canvas: Canvas) {
+        pendingGlassRedraw=false
+        val timing = perf.isSamplingActive
+        val t0 = if (timing) android.os.SystemClock.elapsedRealtimeNanos() else 0L
         super.onDraw(canvas)
         readTransform()
         val x=gx; val y=gy
@@ -122,6 +157,10 @@ internal open class HomeGlassFrame(context: Context, private val backdrop: Liqui
         } else {
             paint.shader=null; paint.color=0x30ffffff
             canvas.drawRoundRect(rect,radiusDp*d,radiusDp*d,paint)
+        }
+        if (timing) {
+            perf.noteGlassDraw()
+            perf.recordWork("home.glassDraw", (android.os.SystemClock.elapsedRealtimeNanos() - t0) / 1_000_000.0)
         }
     }
     /** The crystal variant owns its own inner rim inside the shader. */
