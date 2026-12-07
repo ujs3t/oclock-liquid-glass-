@@ -424,6 +424,38 @@ It is replaced by a single sampled scene.
   ordering, symmetry, preview always below the settle). Node source contracts:
   38/38. Kotlin unit tests, lint and APK build remain CI-verified.
 
+## 1.8.6 — Seamless unlock entrance, instant lock-screen clock/chrome persistence & lock-screen spring parity for Home settings sheet
+
+- **Eliminated post-unlock widget/icon size jump and frame drops (`LauncherHomeView.kt`, `MainActivity.kt`).**
+  - Added `revealDeferRest` handoff so when `UnlockTransitionDriver.finish(true)` emits `progress = 1f` immediately before `onUnlockSettled(true)`, `setUnlockReveal(1f, 1f)` holds the smooth `previewLocal(1f, w)` endpoint (`scale = 0.97`, `alpha = 0.94`) until `playEntrance()` smoothly glides every item to `1.00` (short-circuiting if already at rest), eliminating the abrupt 1-frame `0.97 → 1.00` scale jump.
+  - Replaced per-frame `workspaceItems()` + per-child `getLocationOnScreen()` + `Pair` allocations with `syncRevealCache()` that caches **only** the current visible page's children in static resting layout coordinates relative to `homeView` (0 allocations/frame), skips off-screen hidden pages, and keeps `dock` children at `1.0×` inside the scaled `dock` container (eliminating `0.90²` dock icon double-scaling).
+  - Enforced explicit centered pivots (`ensureCenteredPivot`) on animated tiles, `dock`, and `homeView`; raised `setRevealRadius()` threshold to `1.5px` (preserving exact `<= 0.5px` outline clear); guarded `applyInsets()` and visibility flag writes against no-op churn.
+  - Overrode `hasOverlappingRendering(): Boolean = alpha >= 0.995f` on `LauncherHomeView` to avoid full-screen off-screen `saveLayer` FBO allocation during unlock alpha fade; replaced recursive end-of-entrance `refreshMaterial` with targeted `refreshLiveGlass()` + `dock`/`searchButton` invalidation; throttled `interactiveBakeLimit = 1` during unlock entrance; added idle lock-screen `prewarmSpritesIdle()` (`2` tiles/frame on page 0 + dock); deferred `controller.setVisible(true)` (`AppWidgetHost.startListening()`) until after the unlock spring settles (with `360ms` safety fallback) so `RemoteViews` Binder IPC never drops unlock frames.
+- **Eliminated brief lock-screen clock and chrome blank flash on wake & recreate (`MainActivity.kt`, `AppState.kt`, `WallpaperEngine.kt`, `LiquidGlassShaders.kt`, `ClockLayerView.kt`).**
+  - Changed `ACTION_SCREEN_OFF` handling to `snapUnlocked(false)` (calling `unlockDriver.snapTo(0f)` synchronously while preserving the `ACTION_SCREEN_OFF` contract check) and added a wake guard in `onResume()` that snaps to `0f` if `!isUnlocked && (unlockDriver.isRunning || unlockedFrac > 0.005f)` so Choreographer pausing on screen-off can never leave the lock screen frozen at `alpha = 0` on wake.
+  - Added process-level RAM caches for custom wallpaper & depth subject in `StateStore` (`peekCachedCustomWall()`, `peekCachedCustomSubject()`), cached `WallpaperEngine.makeInstantBackdropPlaceholder()` (`64×128` frame-0 gradient seed while an uncached custom wallpaper decodes off-thread), and cached `LiquidGlassShaders.peekSoftBlurredBackdrop()` so warm reopens have `wallShader` and `blurredShader` on frame 0 without flashing.
+  - Added process-level `ClockLayerView.peekLastArtifact()` for warm reopen continuity, `drawColdStartFallback()` frosted numeral fallback when `activeArtifact == null`, tinted `alphaBmp` fallback if `wallShader == null`, and skipped redundant `requestLayout()` when committed clock dimensions are unchanged.
+- **Matched post-unlock Home settings sheet animation to lock-screen `EditorSheetView` (`HomeMenuViews.kt`, `LauncherHomeView.kt`).**
+  - Replaced `ViewPropertyAnimator` open/close and per-frame `lp.height` relayout `ValueAnimator` with `Choreographer` damped-spring physics in `SettingsSheetHost` (`omegaOpen = 23.5 / zeta = 0.86`, `omegaClose = 26.0 / zeta = 0.94`, `omegaMorph = 22.0 / zeta = 0.87`, open from `visH * 0.44 + 22dp` at `-120dp/s` and `scale 0.96 → 1.0`, close to `visH * 0.84 + 36dp` at `>= 160dp/s` and `scale 0.965`, bottom-center pivot, quadratic position-coupled `slideFade`, independent scrim alpha `0 ↔ 44` over `230ms/190ms`).
+  - Added `topInsetPx` + touch pass-through above `topInsetPx` to `SettingsGlassSheetCard` (passing `drawTopOffsetPx`) for zero-relayout spring height morphing across sub-pages paired with `EditorSheetView`-identical `20dp` cross-slide (`155ms` out / `235ms` in), `VelocityTracker` swipe-down fling handoff, interruptible mid-close reopen via `closingSettingsSheet`, and cached flat `host.syncGlass()`.
+- **Tests:** Added 4 Robolectric unit tests in `HomePolishContractTest` (`v186_unlockRevealHandoffPreventsSnapAndDockDoubleScale`, `v186_hasOverlappingRenderingSkipsSaveLayerOnlyDuringUnlockFade`, `v186_settingsSheetUsesBottomCenterSpringAndZeroRelayoutTopInsetMorph`, `v186_lockScreenWallpaperAndBlurRamCachesPreserveInstantFrameZero`; 174 total Android unit tests) and `v1.8.6` source contract test #46 in `scripts/app.test.mjs` (`52/52`).
+
+### 1.8.6 verified in-place release metadata (`v1.4.0-debug`)
+
+| field | value |
+| --- | --- |
+| release | `v1.4.0-debug` (`OClock Liquid Glass v1.8.6 (Android APK)`) |
+| versionCode | `1427` (supersedes `1420`) |
+| versionName | `1.8.6` |
+| apk size | `7,623,177` bytes (`OClock-Liquid-Glass-v1.4.0.apk`, asset `845961786`, `2026-12-07T14:38:04Z`) |
+| zip size | `7,172,943` bytes (`OClock-Liquid-Glass-v1.4.0.zip`, asset `845961787`, `2026-12-07T14:38:04Z`) |
+| update.json | `399` bytes (asset `845961937`, uploaded after APK at `2026-12-07T14:38:06Z`) |
+| sha256 | `d5b1559f82f52b68b185f5c30bd8f185785bd38b967426301cec5eff93be989d` |
+| signerSha256 | `35ec93335665eac40130730f9f7e24e68edc2e483dbea9ab2824b6c0a56a630a` (unchanged) |
+| clean commit | `885e2af2639be333ce7ce4d010b709ee1c8f1ea8` (PR #8 run `47840467482` `#425`, `success`) |
+| release build | `ada46d218ab0cd7055a30c73d4c03f4227ea509f` (`31/merge`, temp PR #31 closed, run `47842302796` `#427`, `success`) |
+| workflow | `.github/workflows/android.yml` restored to baseline `e90d286` |
+
 ## 1.8.5 — Lock-screen-smooth Home screen performance with zero visual or animation changes
 
 - **Bit-identical AGSL interior fast paths (`LiquidGlassShaders.kt`, `LauncherGlassViews.kt`).**
