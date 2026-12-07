@@ -122,15 +122,215 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
     private class SettingsSheetHost(
         val overlay: FrameLayout,
         val panel: SettingsGlassSheetCard,
+        val grabberWrap: View,
+        val header: View,
+        val headerDivider: View,
         val titleView: TextView,
         val backSlot: FrameLayout,
         var backAction: (() -> Unit)?,
         val bodySlot: FrameLayout,
         var currentBody: LinearLayout,
+        val maxSheetH: Int,
+        val dens: Float,
+        var targetH: Int,
         var heightAnim: ValueAnimator? = null,
         val cachedGlass: ArrayList<View> = ArrayList(12),
         var glassDirty: Boolean = true
     ) {
+        // Choreographer damped-spring state matching lock-screen EditorSheetView 1:1
+        // (open: omega=23.5/zeta=0.86, close: omega=26.0/zeta=0.94, morph: omega=22.0/zeta=0.87).
+        var sheetSlideY: Float = 0f
+        var velSlideY: Float = 0f
+        var targetSlideY: Float = 0f
+        var sheetScale: Float = 1f
+        var velScale: Float = 0f
+        var targetScale: Float = 1f
+        var morphTopPx: Float = (maxSheetH - targetH).coerceAtLeast(0).toFloat()
+        var velMorphTop: Float = 0f
+        var targetMorphTop: Float = morphTopPx
+        var lastOutlineMorphTop: Float = -1f
+        var isClosing: Boolean = false
+        var isDragging: Boolean = false
+        var scrimAlpha: Int = 0
+        var scrimAnim: ValueAnimator? = null
+        var onClosed: (() -> Unit)? = null
+        private var springRunning: Boolean = false
+        private var lastFrameNs: Long = 0L
+
+        private val springCallback = object : Choreographer.FrameCallback {
+            override fun doFrame(frameTimeNanos: Long) {
+                if (!springRunning) return
+                val dt = if (lastFrameNs == 0L) 1f / 60f
+                else ((frameTimeNanos - lastFrameNs) / 1_000_000_000f).coerceIn(1f / 240f, 1f / 30f)
+                lastFrameNs = frameTimeNanos
+
+                val omegaSlide = if (isClosing) 26.0f else 23.5f
+                val zetaSlide = if (isClosing) 0.94f else 0.86f
+                val axSlide = -omegaSlide * omegaSlide * (sheetSlideY - targetSlideY) - 2f * zetaSlide * omegaSlide * velSlideY
+                velSlideY += axSlide * dt
+                sheetSlideY += velSlideY * dt
+
+                val omegaScale = if (isClosing) 24.0f else 22.0f
+                val zetaScale = 0.88f
+                val axScale = -omegaScale * omegaScale * (sheetScale - targetScale) - 2f * zetaScale * omegaScale * velScale
+                velScale += axScale * dt
+                sheetScale += velScale * dt
+
+                val omegaMorph = 22.0f
+                val zetaMorph = 0.87f
+                val axMorph = -omegaMorph * omegaMorph * (morphTopPx - targetMorphTop) - 2f * zetaMorph * omegaMorph * velMorphTop
+                velMorphTop += axMorph * dt
+                morphTopPx += velMorphTop * dt
+
+                applyVisualState()
+
+                if (isClosing) {
+                    val visH = currentVisibleHeight()
+                    val offscreen = sheetSlideY >= maxOf(120f * dens, visH * 0.72f) || panel.alpha <= 0.03f
+                    if (offscreen) {
+                        stopSpring()
+                        val cb = onClosed
+                        onClosed = null
+                        cb?.invoke()
+                        return
+                    }
+                    Choreographer.getInstance().postFrameCallback(this)
+                    return
+                }
+
+                val settledSlide = kotlin.math.abs(sheetSlideY - targetSlideY) < 0.35f && kotlin.math.abs(velSlideY) < 8f
+                val settledScale = kotlin.math.abs(sheetScale - targetScale) < 0.0005f && kotlin.math.abs(velScale) < 0.01f
+                val settledMorph = kotlin.math.abs(morphTopPx - targetMorphTop) < 0.35f && kotlin.math.abs(velMorphTop) < 8f
+                if (settledSlide && settledScale && settledMorph) {
+                    sheetSlideY = targetSlideY; velSlideY = 0f
+                    sheetScale = targetScale; velScale = 0f
+                    morphTopPx = targetMorphTop; velMorphTop = 0f
+                    stopSpring()
+                    applyVisualState()
+                    glassDirty = true
+                    syncGlass()
+                } else {
+                    Choreographer.getInstance().postFrameCallback(this)
+                }
+            }
+        }
+
+        fun currentVisibleHeight(): Float {
+            val totalH = (panel.height.takeIf { it > 0 } ?: maxSheetH).toFloat()
+            return (totalH - morphTopPx).coerceAtLeast(180f * dens)
+        }
+
+        fun ensureSpringRunning() {
+            if (springRunning) return
+            springRunning = true
+            lastFrameNs = 0L
+            Choreographer.getInstance().postFrameCallback(springCallback)
+        }
+
+        fun stopSpring() {
+            springRunning = false
+            lastFrameNs = 0L
+            Choreographer.getInstance().removeFrameCallback(springCallback)
+        }
+
+        fun dispose() {
+            stopSpring()
+            scrimAnim?.cancel()
+            scrimAnim = null
+            heightAnim?.cancel()
+            heightAnim = null
+            onClosed = null
+        }
+
+        fun animateScrimTo(targetAlpha: Int, durationMs: Long) {
+            scrimAnim?.cancel()
+            val clamped = targetAlpha.coerceIn(0, 255)
+            if (scrimAlpha == clamped) return
+            scrimAnim = ValueAnimator.ofInt(scrimAlpha, clamped).apply {
+                duration = durationMs
+                interpolator = android.view.animation.DecelerateInterpolator(1.4f)
+                addUpdateListener { anim ->
+                    scrimAlpha = anim.animatedValue as Int
+                    overlay.setBackgroundColor(Color.argb(scrimAlpha, 0, 0, 0))
+                }
+                start()
+            }
+        }
+
+        fun setScrimImmediate(alpha: Int) {
+            scrimAnim?.cancel()
+            scrimAlpha = alpha.coerceIn(0, 255)
+            overlay.setBackgroundColor(Color.argb(scrimAlpha, 0, 0, 0))
+        }
+
+        fun applyVisualState() {
+            val clampedTop = morphTopPx.coerceIn(0f, maxOf(0f, (maxSheetH - (200f * dens).roundToInt()).toFloat()))
+            panel.topInsetPx = clampedTop
+            if (lastOutlineMorphTop < 0f || kotlin.math.abs(clampedTop - lastOutlineMorphTop) >= 0.5f) {
+                lastOutlineMorphTop = clampedTop
+                panel.invalidateOutline()
+            }
+            grabberWrap.translationY = clampedTop
+            header.translationY = clampedTop
+            headerDivider.translationY = clampedTop
+            bodySlot.translationY = clampedTop
+
+            val pw = (panel.width.takeIf { it > 0 } ?: overlay.width.takeIf { it > 0 } ?: (360f * dens).roundToInt()).toFloat()
+            val ph = (panel.height.takeIf { it > 0 } ?: maxSheetH).toFloat()
+            panel.pivotX = pw * 0.5f
+            panel.pivotY = ph
+            panel.translationY = sheetSlideY
+            panel.scaleX = sheetScale
+            panel.scaleY = sheetScale
+
+            val visH = currentVisibleHeight()
+            val slideFade = (1f - (sheetSlideY / (visH * 0.78f)).coerceIn(0f, 1f)).let { it * it }
+            panel.alpha = if (isClosing || sheetSlideY > 0.5f) slideFade else 1f
+            syncGlass()
+        }
+
+        fun setTargetHeight(newTargetH: Int, animate: Boolean) {
+            targetH = newTargetH.coerceAtMost(maxSheetH)
+            val newTop = (maxSheetH - targetH).coerceAtLeast(0).toFloat()
+            targetMorphTop = newTop
+            val padBot = newTop.roundToInt()
+            if (bodySlot.paddingBottom != padBot) bodySlot.setPadding(0, 0, 0, padBot)
+            if (animate) {
+                ensureSpringRunning()
+            } else {
+                morphTopPx = newTop
+                velMorphTop = 0f
+                applyVisualState()
+            }
+        }
+
+        fun startOpenSpring(startSlideY: Float, startScale: Float, initVelY: Float) {
+            isClosing = false
+            isDragging = false
+            onClosed = null
+            sheetSlideY = startSlideY
+            sheetScale = startScale
+            velSlideY = initVelY
+            velScale = 0f
+            targetSlideY = 0f
+            targetScale = 1f
+            applyVisualState()
+            animateScrimTo(44, 230L)
+            ensureSpringRunning()
+        }
+
+        fun startCloseSpring(initialVelocityY: Float, onDone: () -> Unit) {
+            isClosing = true
+            isDragging = false
+            onClosed = onDone
+            val visH = currentVisibleHeight()
+            targetSlideY = maxOf(160f * dens, visH * 0.84f + 36f * dens)
+            targetScale = 0.965f
+            velSlideY = maxOf(initialVelocityY, 160f * dens)
+            animateScrimTo(0, 190L)
+            ensureSpringRunning()
+        }
+
         fun syncGlass() {
             if (glassDirty) {
                 glassDirty = false
@@ -154,6 +354,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             }
         }
     }
+    private var closingSettingsSheet: SettingsSheetHost? = null
     private val sheetSansBold: Typeface by lazy { Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD) }
     private val sheetSansNormal: Typeface by lazy { Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL) }
     private val folderSnapMatrix = Matrix()
@@ -565,7 +766,10 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         }
         setOnClickListener { click() }
     }
-    fun applyInsets(top: Int, bottom: Int) { topSafe = top; bottomSafe = bottom; requestLayout() }
+    fun applyInsets(top: Int, bottom: Int) {
+        if (topSafe == top && bottomSafe == bottom) return
+        topSafe = top; bottomSafe = bottom; requestLayout()
+    }
     fun applyInk(color: Int) {
         if (ink == color) return
         ink = color; dots.setTextColor(color); searchButton.setTextColor(color)
@@ -781,11 +985,54 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             }
         }
     }
+    private var idlePrewarmPosted = false
+    /**
+     * Gentle lock-screen idle sprite prewarm: bakes dock + page-0 1:1 app icon sprites
+     * in 2-tile animation chunks before the user unlocks, eliminating first-unlock stalls.
+     */
+    fun prewarmSpritesIdle() {
+        if (idlePrewarmPosted || active || !isAttachedToWindow) return
+        idlePrewarmPosted = true
+        postOnAnimation {
+            idlePrewarmPosted = false
+            if (active || !isAttachedToWindow || pager.childCount <= 0) return@postOnAnimation
+            var baked = 0
+            val budget = 2
+            for (i in 0 until dock.childCount) {
+                val ev = dock.getChildAt(i) as? HomeEditItemView ?: continue
+                if (ev.prebakeAppSpriteIfNeeded() && ++baked >= budget) { prewarmSpritesIdle(); return@postOnAnimation }
+            }
+            val page0 = pager.getChildAt(pager.currentPage.coerceIn(0, pager.childCount - 1)) as? ViewGroup
+            if (page0 != null) {
+                for (i in 0 until page0.childCount) {
+                    val ev = page0.getChildAt(i) as? HomeEditItemView ?: continue
+                    if (ev.prebakeAppSpriteIfNeeded() && ++baked >= budget) { prewarmSpritesIdle(); return@postOnAnimation }
+                }
+            }
+        }
+    }
+    private val deferredWidgetListen = Runnable {
+        if (active) controller.setVisible(true)
+    }
     fun setActive(value: Boolean) {
         if (value == active) return
-        active = value; controller.setVisible(value); removeCallbacks(tick)
-        if (value) { HomeEditItemView.interactiveBakeLimit = HomeEditItemView.MAX_SPRITE_BAKES_PER_FRAME; rebuild(); post(tick); syncJiggleState(animateStop = false); syncPerfHomeContext(); updatePerfUi(perf.snapshot()); scheduleSpritePrewarm() }
-        else { HomeEditItemView.interactiveBakeLimit = HomeEditItemView.MAX_SPRITE_BAKES_PER_FRAME; stopJiggleLoop(animateReset = false); releaseBannerBlurBuffers(); closeGlassSheet(); cancelMenuSprings(); cancelSearchSprings(); cancelPullSearch(); finishDrag(false); finishWidgetResize(false); cancelDropSprings(); pendingAbsorbSlot=null; resizeSpring?.cancel(); resizeSpring=null; reflowMotion.finish(); dragGhostMotion.finish(); cancelReveal(); closeSearch(); setSearchPullDepth(0f,false); removeCallbacks(edgeScroll); edgeDirection = 0; dragId = null; dragMovedFromOrigin = false; dragStartedOutsideEdit = false; dragOriginSlot = null; dragGrabOffset = null; setFolderDropTarget(null); pager.stop(); perfRecChip.visibility = GONE; syncPerfHomeContext() }
+        active = value
+        removeCallbacks(deferredWidgetListen)
+        removeCallbacks(tick)
+        if (value) {
+            if (isAttachedToWindow) {
+                // Defer AppWidgetHost.startListening() Binder IPC until after the unlock
+                // spring finishes so RemoteViews re-inflation never drops unlock frames.
+                postDelayed(deferredWidgetListen, 360L)
+            } else {
+                controller.setVisible(true)
+            }
+            HomeEditItemView.interactiveBakeLimit = HomeEditItemView.MAX_SPRITE_BAKES_PER_FRAME
+            rebuild(); post(tick); syncJiggleState(animateStop = false); syncPerfHomeContext(); updatePerfUi(perf.snapshot()); scheduleSpritePrewarm()
+        } else {
+            controller.setVisible(false)
+            HomeEditItemView.interactiveBakeLimit = HomeEditItemView.MAX_SPRITE_BAKES_PER_FRAME; stopJiggleLoop(animateReset = false); releaseBannerBlurBuffers(); closeGlassSheet(); cancelMenuSprings(); cancelSearchSprings(); cancelPullSearch(); finishDrag(false); finishWidgetResize(false); cancelDropSprings(); pendingAbsorbSlot=null; resizeSpring?.cancel(); resizeSpring=null; reflowMotion.finish(); dragGhostMotion.finish(); cancelReveal(); closeSearch(); setSearchPullDepth(0f,false); removeCallbacks(edgeScroll); edgeDirection = 0; dragId = null; dragMovedFromOrigin = false; dragStartedOutsideEdit = false; dragOriginSlot = null; dragGrabOffset = null; setFolderDropTarget(null); pager.stop(); perfRecChip.visibility = GONE; syncPerfHomeContext()
+        }
     }
     fun resetHome() {
         closeGlassSheet(); cancelPullSearch(); closeSearch(); if (editing) setEditing(false); pager.showPage(0)
@@ -932,6 +1179,19 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
     private var revealDockCascade = -1f
     /** True while the reveal owns item transforms; only then may it restore them. */
     private var revealApplied = false
+    /**
+     * Holds the smooth preview endpoint (scale 0.97 / alpha 0.94) when UnlockTransitionDriver
+     * emits progress=1f right before onUnlockSettled() hands off to playEntrance(), preventing
+     * the 1-frame 0.97 -> 1.00 size jump on widgets and icons.
+     */
+    private var revealDeferRest = false
+    /** Cached active-page reveal items & layout-space weights (zero per-frame alloc / no off-screen pages / no dock double-scale). */
+    private val revealViews = ArrayList<View>(24)
+    private var revealWeights = FloatArray(24)
+    private var revealCachePage = -1
+    private var revealCacheOriginX = Float.NaN
+    private var revealCacheOriginY = Float.NaN
+    private var revealCacheChildCount = -1
     /** Optical dim of the wallpaper while the home card expands over the lock screen. */
     private var sceneDim = 0f
     private var entranceRunning = false
@@ -943,6 +1203,8 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             outline.setRoundRect(0, 0, view.width, view.height, revealRadiusPx)
         }
     }
+    /** Avoid full-screen off-screen saveLayer FBO allocation during unlock alpha fade. */
+    override fun hasOverlappingRendering(): Boolean = alpha >= 0.995f
     /** Wallpaper dimming owned by the unlock scene; fades out as the card settles. */
     fun setSceneDim(value: Float) {
         val alpha = value.coerceIn(0f, 0.35f)
@@ -959,29 +1221,93 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
     /** The home stage is a rounded card that expands into the full display. */
     fun setRevealRadius(px: Float) {
         val radius = px.coerceAtLeast(0f)
-        if (kotlin.math.abs(radius - revealRadiusPx) < 0.25f) return
-        revealRadiusPx = radius
         if (radius <= 0.5f) {
+            revealRadiusPx = 0f
             if (clipToOutline) { clipToOutline = false; outlineProvider = ViewOutlineProvider.BACKGROUND }
-        } else {
-            outlineProvider = revealOutline
-            if (!clipToOutline) clipToOutline = true
-            invalidateOutline()
+            return
         }
+        if (kotlin.math.abs(radius - revealRadiusPx) < 1.5f) return
+        revealRadiusPx = radius
+        outlineProvider = revealOutline
+        if (!clipToOutline) clipToOutline = true
+        invalidateOutline()
     }
     private fun cascadeSpanX(): Float = width.coerceAtLeast(1).toFloat()
     private fun cascadeSpanY(): Float = height.coerceAtLeast(1).toFloat()
-    private fun cascadeWeight(v: View, originX: Float, originY: Float): Float {
-        v.getLocationOnScreen(entranceLoc)
-        val cx = entranceLoc[0] + v.width * 0.5f
-        val cy = entranceLoc[1] + v.height * 0.5f
-        // Screen origin goes into the same space as the view centres.
-        val originInSpace = if (originX < 0f || originY < 0f) Pair(-1f, -1f) else Pair(originX, originY)
-        return HomeEntrance.weight(cx, cy, originInSpace.first, originInSpace.second, cascadeSpanX(), cascadeSpanY())
+    private fun ensureCenteredPivot(v: View) {
+        val w = v.width
+        val h = v.height
+        if (w > 0 && h > 0) {
+            val px = w * 0.5f
+            val py = h * 0.5f
+            if (v.pivotX != px) v.pivotX = px
+            if (v.pivotY != py) v.pivotY = py
+        }
+    }
+    private fun invalidateRevealCache() {
+        revealViews.clear()
+        revealCachePage = -1
+        revealCacheChildCount = -1
+        revealCacheOriginX = Float.NaN
+        revealCacheOriginY = Float.NaN
+    }
+    /**
+     * Collects ONLY the currently visible page's children (skipping off-screen hidden pages
+     * and keeping dock children at rest inside the scaled dock container to eliminate
+     * double-scaling) with static resting layout-space cascade weights (0 allocations per frame).
+     */
+    private fun syncRevealCache(originX: Float, originY: Float) {
+        val pc = pager.childCount
+        val cur = if (pc > 0) pager.currentPage.coerceIn(0, pc - 1) else -1
+        val page = if (cur >= 0) pager.getChildAt(cur) as? ViewGroup else null
+        val cnt = page?.childCount ?: 0
+        if (cur == revealCachePage && cnt == revealCacheChildCount &&
+            ((originX.isNaN() && revealCacheOriginX.isNaN()) || kotlin.math.abs(originX - revealCacheOriginX) < 4f) &&
+            ((originY.isNaN() && revealCacheOriginY.isNaN()) || kotlin.math.abs(originY - revealCacheOriginY) < 4f)
+        ) {
+            return
+        }
+        revealViews.clear()
+        revealCachePage = cur
+        revealCacheChildCount = cnt
+        revealCacheOriginX = originX
+        revealCacheOriginY = originY
+        if (page == null || cnt <= 0) return
+        if (revealWeights.size < cnt) revealWeights = FloatArray(maxOf(cnt, revealWeights.size * 2))
+        val spanX = cascadeSpanX()
+        val spanY = cascadeSpanY()
+        val localOx: Float
+        val localOy: Float
+        if (originX < 0f || originY < 0f) {
+            localOx = -1f
+            localOy = -1f
+        } else {
+            getLocationOnScreen(entranceLoc)
+            localOx = originX - entranceLoc[0]
+            localOy = originY - entranceLoc[1]
+        }
+        val baseX = pager.left.toFloat()
+        val baseY = pager.top.toFloat()
+        for (i in 0 until cnt) {
+            val child = page.getChildAt(i)
+            val cx = baseX + child.left + child.width * 0.5f
+            val cy = baseY + child.top + child.height * 0.5f
+            revealViews.add(child)
+            revealWeights[i] = HomeEntrance.weight(cx, cy, localOx, localOy, spanX, spanY)
+        }
+        // Keep dock icons strictly at 1.0x so scaling the dock container never double-scales them.
+        for (i in 0 until dock.childCount) {
+            val dc = dock.getChildAt(i)
+            if (dc.alpha != 1f) dc.alpha = 1f
+            if (dc.scaleX != 1f) dc.scaleX = 1f
+            if (dc.scaleY != 1f) dc.scaleY = 1f
+            if (dc.translationY != 0f) dc.translationY = 0f
+        }
     }
     /**
      * Live reveal while the lock screen is still moving. Deliberately stops at
-     * HomeEntrance.PREVIEW_LIMIT so the settle spring owns the final stretch.
+     * HomeEntrance.PREVIEW_LIMIT so the settle spring owns the final stretch without
+     * snapping 0.97 -> 1.00 before playEntrance() takes over.
      */
     fun setUnlockReveal(iconCascade: Float, dockCascade: Float, originScreenX: Float, originScreenY: Float) {
         if (entranceRunning) return
@@ -989,34 +1315,65 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             kotlin.math.abs(dockCascade - revealDockCascade) < 0.0015f) return
         revealCascade = iconCascade
         revealDockCascade = dockCascade
-        if (iconCascade >= 0.999f && dockCascade >= 0.999f) {
+        if (iconCascade >= 0.999f && dockCascade >= 0.999f && !revealDeferRest) {
             // Never fight a drag, a resize or the edit session for item ownership.
             if (revealApplied && dragId == null && resizeSession == null && !editing) restoreHomeRestState()
             revealApplied = false
             return
         }
+        if (iconCascade < 0.999f || dockCascade < 0.999f) {
+            revealDeferRest = true
+        }
         revealApplied = true
-        for (v in workspaceItems()) {
-            val local = HomeEntrance.previewLocal(iconCascade, cascadeWeight(v, originScreenX, originScreenY))
+        HomeEditItemView.interactiveBakeLimit = 1
+        syncRevealCache(originScreenX, originScreenY)
+        val n = revealViews.size
+        for (i in 0 until n) {
+            val v = revealViews[i]
+            ensureCenteredPivot(v)
+            val local = HomeEntrance.previewLocal(iconCascade, revealWeights[i])
             v.alpha = HomeEntrance.previewAlpha(local)
             val scale = HomeEntrance.previewScale(local)
             v.scaleX = scale; v.scaleY = scale
             v.translationY = HomeEntrance.previewLiftDp(local) * d
         }
+        ensureCenteredPivot(dock)
         val dockLocal = HomeEntrance.previewLocal(dockCascade, 1f)
         dock.alpha = HomeEntrance.previewAlpha(dockLocal)
         dock.translationY = HomeEntrance.previewLiftDp(dockLocal) * d
-        dock.scaleX = HomeEntrance.previewScale(dockLocal); dock.scaleY = dock.scaleX
+        val dScale = HomeEntrance.previewScale(dockLocal)
+        dock.scaleX = dScale; dock.scaleY = dScale
         dots.alpha = HomeEntrance.previewAlpha(HomeEntrance.previewLocal(dockCascade, 0.85f))
         searchButton.alpha = HomeEntrance.previewAlpha(HomeEntrance.previewLocal(dockCascade, 0.7f))
     }
-    /** The settle: continues from whatever the drag preview left on screen. */
+    /** The settle: continues smoothly from the exact preview endpoint with zero size jump. */
     fun playEntrance(originScreenX: Float, originScreenY: Float) {
         stopEntranceLoop()
+        revealDeferRest = false
         if (!active) return
-        val items = ArrayList<HomeEntranceItem>(workspaceItems().size + 3)
-        for (v in workspaceItems()) {
-            items.add(HomeEntranceItem(v, cascadeWeight(v, originScreenX, originScreenY), v.alpha, v.scaleX, v.translationY))
+        syncRevealCache(originScreenX, originScreenY)
+        val n = revealViews.size
+        val items = ArrayList<HomeEntranceItem>(n + 3)
+        var anyMoving = false
+        for (i in 0 until n) {
+            val v = revealViews[i]
+            ensureCenteredPivot(v)
+            if (v.alpha < 0.998f || kotlin.math.abs(v.scaleX - 1f) > 0.002f || kotlin.math.abs(v.translationY) > 0.5f) {
+                anyMoving = true
+            }
+            items.add(HomeEntranceItem(v, revealWeights[i], v.alpha, v.scaleX, v.translationY))
+        }
+        ensureCenteredPivot(dock)
+        if (dock.alpha < 0.998f || kotlin.math.abs(dock.scaleX - 1f) > 0.002f || kotlin.math.abs(dock.translationY) > 0.5f ||
+            dots.alpha < 0.998f || searchButton.alpha < 0.998f) {
+            anyMoving = true
+        }
+        if (!anyMoving) {
+            restoreHomeRestState()
+            HomeEditItemView.interactiveBakeLimit = HomeEditItemView.MAX_SPRITE_BAKES_PER_FRAME
+            removeCallbacks(deferredWidgetListen)
+            controller.setVisible(true)
+            return
         }
         items.add(HomeEntranceItem(dock, 1f, dock.alpha, dock.scaleX, dock.translationY))
         items.add(HomeEntranceItem(dots, 0.85f, dots.alpha, dots.scaleX, 0f))
@@ -1024,11 +1381,13 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         entranceItems = items
         entranceStartNs = 0L
         entranceRunning = true
+        HomeEditItemView.interactiveBakeLimit = 1
         revealCascade = 1f; revealDockCascade = 1f
         Choreographer.getInstance().postFrameCallback(entranceCallback)
     }
     fun cancelEntrance() {
         stopEntranceLoop()
+        revealDeferRest = false
         restoreHomeRestState()
     }
     private fun stopEntranceLoop() {
@@ -1040,6 +1399,9 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
     private fun restoreHomeRestState() {
         revealCascade = 1f; revealDockCascade = 1f
         revealApplied = false
+        revealDeferRest = false
+        invalidateRevealCache()
+        HomeEditItemView.interactiveBakeLimit = HomeEditItemView.MAX_SPRITE_BAKES_PER_FRAME
         for (v in workspaceItems() + listOf(dock, dots, searchButton)) {
             v.animate().cancel()
             v.alpha = 1f
@@ -1053,16 +1415,28 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             if (entranceStartNs == 0L) entranceStartNs = frameTimeNanos
             val elapsedMs = (frameTimeNanos - entranceStartNs) / 1_000_000f
             var finished = true
-            for (item in entranceItems) {
+            val list = entranceItems
+            for (i in 0 until list.size) {
+                val item = list[i]
                 val t = HomeEntrance.progress(elapsedMs, item.weight)
                 if (t < 1f) finished = false
                 applyEntranceStep(item, t)
             }
             if (finished) {
                 revealCascade = 1f; revealDockCascade = 1f
-                entranceItems.forEach { refreshMaterial(it.view) }
+                revealApplied = false
+                revealDeferRest = false
+                invalidateRevealCache()
                 stopEntranceLoop()
-                refreshMaterial(pager); refreshMaterial(dock)
+                HomeEditItemView.interactiveBakeLimit = HomeEditItemView.MAX_SPRITE_BAKES_PER_FRAME
+                refreshLiveGlass()
+                dock.invalidate()
+                searchButton.invalidate()
+                if (active) {
+                    removeCallbacks(deferredWidgetListen)
+                    controller.setVisible(true)
+                    scheduleSpritePrewarm()
+                }
                 return
             }
             Choreographer.getInstance().postFrameCallback(this)
@@ -1082,6 +1456,8 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         // Item transforms are NOT reset here: the lock scene still owns them and any
         // reset would flash every icon opaque for one frame.
         stopEntranceLoop()
+        revealDeferRest = true
+        invalidateRevealCache()
         revealCascade = -1f
         revealDockCascade = -1f
     }
@@ -1089,6 +1465,9 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         stopEntranceLoop()
         revealCascade = -1f; revealDockCascade = -1f
         revealApplied = false
+        revealDeferRest = false
+        invalidateRevealCache()
+        HomeEditItemView.interactiveBakeLimit = HomeEditItemView.MAX_SPRITE_BAKES_PER_FRAME
         for(v in workspaceItems()+listOf(dock,dots,searchButton)) {
             v.animate().cancel(); v.animate().setStartDelay(0L).setUpdateListener(null); v.setLayerType(View.LAYER_TYPE_NONE,null); v.alpha=1f; v.translationX=0f; v.translationY=0f; v.scaleX=1f; v.scaleY=1f
         }
@@ -3914,6 +4293,9 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         overlay.releaseBlurSnapshot()
     }
     private fun closeGlassSheet(animated:Boolean=false) {
+        closeGlassSheetInternal(animated, initialVelocityY = 0f)
+    }
+    private fun closeGlassSheetInternal(animated:Boolean, initialVelocityY:Float) {
         appearanceRefresh=null
         perfSheetUpdater=null
         controller.cancelWidgetPreviewLoads()
@@ -3921,8 +4303,13 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         if(overlay==null) {
             if(!animated) {
                 resetMenuAnchorTransform()
-                activeSettingsSheet?.heightAnim?.cancel()
+                activeSettingsSheet?.dispose()
                 activeSettingsSheet=null
+                closingSettingsSheet?.let { cs ->
+                    cs.dispose()
+                    if (cs.overlay.parent === this) removeView(cs.overlay)
+                }
+                closingSettingsSheet=null
                 folderDrag=null
                 folderWindow?.let { disposeFolderWindow(it) }
             }
@@ -3931,16 +4318,21 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         cancelMenuSprings()
         glassOverlay=null; overlay.animate().cancel()
         val tag=overlay.tag as? String
-        if(activeSettingsSheet?.overlay===overlay) {
-            activeSettingsSheet?.heightAnim?.cancel()
-            activeSettingsSheet=null
-        }
+        val closingHost=if(activeSettingsSheet?.overlay===overlay) {
+            activeSettingsSheet.also { activeSettingsSheet=null }
+        } else null
         if(tag=="menuSpring") {
             hideSoftKeyboard(overlay)
             menuDismissRevert?.let { revert -> menuDismissRevert=null; revert() }
         }
         if(tag?.startsWith("folder:")==true && folderWindow?.overlay!==overlay) setWorkspaceBlurred(false)
         if(!animated) {
+            closingHost?.dispose()
+            closingSettingsSheet?.let { cs ->
+                cs.dispose()
+                if (cs.overlay.parent === this) removeView(cs.overlay)
+            }
+            closingSettingsSheet=null
             resetMenuAnchorTransform()
             folderDrag=null
             val window=folderWindow?.takeIf { it.overlay===overlay }
@@ -3984,27 +4376,32 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         }
         if(panel is SettingsGlassSheetCard && tag=="settingsSheet") {
             overlay.isClickable=false
-            val slideOut=(panel.height.takeIf { it>0 }?.toFloat() ?: dp(320).toFloat())*0.28f+dp(36).toFloat()
             panel.animate().cancel()
             // Keep panel unfrozen (no LAYER_TYPE_HARDWARE cache) so live Liquid Glass refraction
-            // tracks every animated translationY frame smoothly without lagging or jumping.
+            // tracks every spring frame smoothly without lagging or jumping.
             if(panel.layerType!=LAYER_TYPE_NONE) panel.setLayerType(LAYER_TYPE_NONE,null)
-            panel.animate().translationY(slideOut).scaleX(0.975f).scaleY(0.975f).alpha(0f)
-                .setDuration(160L).setInterpolator(sheetExitEase)
-                .setUpdateListener { syncSettingsGlassTree(panel) }
-                .setListener(object : AnimatorListenerAdapter() {
-                    private fun clear() {
-                        panel.animate().setUpdateListener(null)
-                        panel.animate().setListener(null)
+            if(closingHost!=null && overlay.isAttachedToWindow) {
+                closingSettingsSheet?.let { prev ->
+                    if (prev !== closingHost) {
+                        prev.dispose()
+                        if (prev.overlay.parent === this) removeView(prev.overlay)
                     }
-                    override fun onAnimationEnd(animation: Animator) = clear()
-                    override fun onAnimationCancel(animation: Animator) = clear()
-                }).start()
-            overlay.animate().alpha(0f).setDuration(155L).withEndAction {
-                removeView(overlay)
+                }
+                closingSettingsSheet=closingHost
+                closingHost.startCloseSpring(initialVelocityY) {
+                    if (closingSettingsSheet === closingHost) closingSettingsSheet = null
+                    closingHost.dispose()
+                    if (overlay.parent === this) removeView(overlay)
+                    syncJiggleState(animateStop = false)
+                    onBannerBackdropDirty?.invoke(true)
+                }
+            } else {
+                closingHost?.dispose()
+                syncSettingsGlassTree(panel)
+                if (overlay.parent === this) removeView(overlay)
                 syncJiggleState(animateStop = false)
                 onBannerBackdropDirty?.invoke(true)
-            }.start()
+            }
             return
         }
         if(tag!=null && tag.startsWith("folder:")) {
@@ -4376,6 +4773,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
     ): LinearLayout {
         val availableH=(height-topSafe-bottomSafe-dp(28)).coerceAtLeast(dp(340))
         val targetH=(availableH*maxHeightFraction).roundToInt().coerceIn(dp(320),availableH)
+        val maxSheetH=maxOf(targetH,(availableH*0.88f).roundToInt().coerceIn(dp(340),availableH))
         val existing=activeSettingsSheet
         if(existing!=null && glassOverlay===existing.overlay && existing.overlay.parent===this) {
             // Reuse the open SettingsGlassSheetCard & header pills in place so forward/back
@@ -4391,7 +4789,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                 existing.backSlot.alpha=0f
                 existing.backSlot.scaleX=0.90f; existing.backSlot.scaleY=0.90f
                 existing.backSlot.animate().alpha(1f).scaleX(1f).scaleY(1f)
-                    .setDuration(140L).setInterpolator(sheetEase).start()
+                    .setDuration(155L).setInterpolator(sheetEase).start()
             } else if(!showBack && backWasVisible) {
                 existing.backSlot.visibility=GONE
                 existing.backSlot.alpha=1f; existing.backSlot.scaleX=1f; existing.backSlot.scaleY=1f
@@ -4403,7 +4801,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                     existing.titleView.alpha=0.25f
                     existing.titleView.translationX=dp(if(isBack) 10 else -10).toFloat()
                     existing.titleView.animate().alpha(1f).translationX(0f)
-                        .setDuration(150L).setInterpolator(sheetEase).start()
+                        .setDuration(175L).setInterpolator(sheetEase).start()
                 } else {
                     existing.titleView.alpha=1f; existing.titleView.translationX=0f
                 }
@@ -4432,10 +4830,9 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
 
             val canAnimate=active && slot.isAttachedToWindow && slot.width>0
             if(canAnimate) {
-                // RTL navigation: forward glides in from left (-32dp -> 0), back returns from right (+32dp -> 0).
-                // Keep both bodies unfrozen (no LAYER_TYPE_HARDWARE snapshot) so inner SettingsGlassSectionCards
-                // refract live sub-pixel coordinates on every animation frame with zero freeze or snap lag.
-                val shift=dp(32).toFloat()*(if(isBack) 1f else -1f)
+                // Exact EditorSheetView.switchMode() cross-slide (20dp, 155ms out / 235ms in) +
+                // zero-relayout spring topInsetPx morph (omega=22, zeta=0.87).
+                val shift=dp(20).toFloat()*(if(isBack) 1f else -1f)
                 prevBody.animate().setUpdateListener(null)
                 prevBody.animate().setListener(null)
                 prevBody.animate().cancel()
@@ -4444,9 +4841,9 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                 prevBody.animate()
                     .alpha(0f)
                     .translationX(-shift*0.65f)
-                    .setDuration(125L)
-                    .setInterpolator(sheetExitEase)
-                    .setUpdateListener { syncSettingsGlassTree(prevBody) }
+                    .setDuration(155L)
+                    .setInterpolator(android.view.animation.DecelerateInterpolator(1.4f))
+                    .setUpdateListener { existing.syncGlass() }
                     .setListener(object : AnimatorListenerAdapter() {
                         private fun done() {
                             prevBody.animate().setUpdateListener(null)
@@ -4454,6 +4851,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                             if(existing.currentBody!==prevBody && prevBody.parent===slot) {
                                 slot.removeView(prevBody)
                             }
+                            existing.glassDirty=true
                         }
                         override fun onAnimationEnd(animation: Animator) = done()
                         override fun onAnimationCancel(animation: Animator) = done()
@@ -4465,38 +4863,22 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                 nextBody.animate()
                     .alpha(1f)
                     .translationX(0f)
-                    .setDuration(190L)
-                    .setInterpolator(sheetEase)
-                    .setUpdateListener { syncSettingsGlassTree(nextBody) }
+                    .setDuration(235L)
+                    .setInterpolator(android.view.animation.PathInterpolator(0.22f,1f,0.36f,1f))
+                    .setUpdateListener { existing.syncGlass() }
                     .setListener(object : AnimatorListenerAdapter() {
                         private fun done() {
                             nextBody.translationZ=0f
                             nextBody.animate().setUpdateListener(null)
                             nextBody.animate().setListener(null)
-                            syncSettingsGlassTree(existing.panel)
+                            existing.glassDirty=true
+                            existing.syncGlass()
                         }
                         override fun onAnimationEnd(animation: Animator) = done()
                         override fun onAnimationCancel(animation: Animator) = done()
                     }).start()
 
-                val curH=existing.panel.height.takeIf { it>0 } ?: existing.panel.layoutParams.height
-                existing.heightAnim?.cancel()
-                if(curH>0 && curH!=targetH) {
-                    existing.heightAnim=ValueAnimator.ofInt(curH,targetH).apply {
-                        duration=190L
-                        interpolator=sheetEase
-                        addUpdateListener { anim ->
-                            val lp=existing.panel.layoutParams
-                            lp.height=anim.animatedValue as Int
-                            existing.panel.layoutParams=lp
-                            existing.syncGlass()
-                        }
-                        start()
-                    }
-                } else {
-                    val lp=existing.panel.layoutParams
-                    if(lp.height!=targetH) { lp.height=targetH; existing.panel.layoutParams=lp }
-                }
+                existing.setTargetHeight(targetH, animate = true)
             } else {
                 prevBody.animate().setUpdateListener(null)
                 prevBody.animate().setListener(null)
@@ -4504,20 +4886,31 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                 prevBody.setLayerType(LAYER_TYPE_NONE,null)
                 if(prevBody.parent===slot) slot.removeView(prevBody)
                 nextBody.translationZ=0f
-                existing.heightAnim?.cancel()
-                val lp=existing.panel.layoutParams
-                if(lp.height!=targetH) { lp.height=targetH; existing.panel.layoutParams=lp }
+                existing.setTargetHeight(targetH, animate = false)
+                existing.glassDirty=true
                 syncSettingsGlassTree(existing.panel)
             }
             return nextBody
+        }
+
+        // Capture mid-close spring state so reopening mid-dismiss catches smoothly (like EditorSheetView).
+        val midClose = closingSettingsSheet
+        val startFromMidClose = midClose != null && midClose.isClosing
+        val resumeSlideY = midClose?.sheetSlideY ?: 0f
+        val resumeScale = midClose?.sheetScale ?: 0.96f
+        val resumeScrim = midClose?.scrimAlpha ?: 0
+        if (midClose != null) {
+            closingSettingsSheet = null
+            midClose.dispose()
+            if (midClose.overlay.parent === this) removeView(midClose.overlay)
         }
 
         closeGlassSheet(); closeSearch()
         val overlay=FrameLayout(context).apply {
             isClickable=true
             tag="settingsSheet"
-            setBackgroundColor(0x42000000)
-            alpha=0f
+            setBackgroundColor(Color.argb(resumeScrim,0,0,0))
+            alpha=1f
             setOnClickListener { closeGlassSheet(true) }
         }
         val panel=SettingsGlassSheetCard(context,backdrop,perf,shell).apply {
@@ -4578,42 +4971,61 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT,dp(32))
         )
 
-        // Elastic swipe-down-to-dismiss on grabber & header (matching EditorSheetView feel).
+        // Elastic swipe-down-to-dismiss with VelocityTracker spring handoff (exact EditorSheetView feel).
         var sheetDragStartY=0f
+        var sheetDragBaseSlide=0f
         var sheetDragging=false
+        var sheetVelTracker: android.view.VelocityTracker? = null
         val dragSlop=ViewConfiguration.get(context).scaledTouchSlop
         val dragListener=OnTouchListener { _, ev ->
+            val h = hostRef ?: return@OnTouchListener false
             when(ev.actionMasked) {
-                MotionEvent.ACTION_DOWN -> { sheetDragStartY=ev.rawY; sheetDragging=false; false }
+                MotionEvent.ACTION_DOWN -> {
+                    sheetDragStartY=ev.rawY
+                    sheetDragBaseSlide=h.sheetSlideY
+                    sheetDragging=false
+                    sheetVelTracker?.recycle()
+                    sheetVelTracker=android.view.VelocityTracker.obtain()?.also { it.addMovement(ev) }
+                    false
+                }
                 MotionEvent.ACTION_MOVE -> {
+                    sheetVelTracker?.addMovement(ev)
                     val dy=ev.rawY-sheetDragStartY
-                    if(!sheetDragging && dy>dragSlop) sheetDragging=true
+                    if(!sheetDragging && dy>dragSlop) {
+                        sheetDragging=true
+                        h.isDragging=true
+                        h.stopSpring()
+                    }
                     if(sheetDragging) {
-                        val pull=if(dy>=0f) dy else dy*0.18f
-                        panel.translationY=pull
-                        syncSettingsGlassTree(panel)
-                        val hRef=(panel.height.takeIf { it>0 } ?: dp(380)).toFloat()
-                        overlay.alpha=(1f-(pull/hRef)*0.65f).coerceIn(0.25f,1f)
+                        val raw=sheetDragBaseSlide+dy
+                        val pull=if(raw>=0f) raw else raw*0.18f
+                        h.sheetSlideY=pull
+                        h.velSlideY=0f
+                        val visH=h.currentVisibleHeight()
+                        h.sheetScale=(1f-(pull/visH).coerceIn(0f,1f)*0.035f)
+                        h.applyVisualState()
+                        val frac=(1f-(pull/(visH*0.85f)).coerceIn(0f,1f))
+                        h.setScrimImmediate((44f*frac).roundToInt())
                         true
                     } else false
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    sheetVelTracker?.addMovement(ev)
+                    sheetVelTracker?.computeCurrentVelocity(1000)
+                    val vy=sheetVelTracker?.yVelocity ?: 0f
+                    sheetVelTracker?.recycle()
+                    sheetVelTracker=null
                     if(sheetDragging) {
                         val dy=ev.rawY-sheetDragStartY
-                        val hRef=(panel.height.takeIf { it>0 } ?: dp(380)).toFloat()
+                        val visH=h.currentVisibleHeight()
                         sheetDragging=false
-                        if(ev.actionMasked==MotionEvent.ACTION_UP && dy>minOf(dp(110).toFloat(),hRef*0.26f)) {
-                            closeGlassSheet(true)
+                        h.isDragging=false
+                        val shouldDismiss=ev.actionMasked==MotionEvent.ACTION_UP &&
+                            (dy>minOf(dp(110).toFloat(),visH*0.24f) || vy>750f*d)
+                        if(shouldDismiss) {
+                            closeGlassSheetInternal(animated=true, initialVelocityY=maxOf(vy,160f*d))
                         } else {
-                            panel.animate().cancel()
-                            panel.animate().translationY(0f).setDuration(200L)
-                                .setInterpolator(sheetEase)
-                                .setUpdateListener { syncSettingsGlassTree(panel) }
-                                .withEndAction {
-                                    panel.animate().setUpdateListener(null)
-                                    syncSettingsGlassTree(panel)
-                                }.start()
-                            overlay.animate().alpha(1f).setDuration(150L).start()
+                            h.startOpenSpring(h.sheetSlideY, h.sheetScale, vy*0.55f)
                         }
                         true
                     } else false
@@ -4628,10 +5040,12 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             setBackgroundColor(Color.argb(24,255,255,255))
             layoutParams=LinearLayout.LayoutParams(-1,maxOf(1,(0.6f*d).roundToInt())).apply { bottomMargin=dp(6) }
         }
+        val initMorphTop=(maxSheetH-targetH).coerceAtLeast(0)
         val bodySlot=FrameLayout(context).apply {
             clipChildren=true
             clipToPadding=false
             layoutDirection=LAYOUT_DIRECTION_RTL
+            setPadding(0,0,0,initMorphTop)
         }
         val body=LinearLayout(context).apply {
             orientation=LinearLayout.VERTICAL
@@ -4643,10 +5057,14 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         panel.addView(headerDivider)
         panel.addView(bodySlot,LinearLayout.LayoutParams(-1,0,1f))
 
-        overlay.addView(panel,LayoutParams(-1,targetH,Gravity.BOTTOM).apply {
+        overlay.addView(panel,LayoutParams(-1,maxSheetH,Gravity.BOTTOM).apply {
             setMargins(dp(8),0,dp(8),bottomSafe+dp(6))
         })
-        val host=SettingsSheetHost(overlay,panel,titleView,backSlot,onBack,bodySlot,body)
+        val host=SettingsSheetHost(
+            overlay,panel,grabberWrap,header,headerDivider,
+            titleView,backSlot,onBack,bodySlot,body,maxSheetH,d,targetH
+        )
+        host.scrimAlpha=resumeScrim
         hostRef=host
         activeSettingsSheet=host
         glassOverlay=overlay
@@ -4676,22 +5094,14 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         })
         if (panel.isAttachedToWindow) attachScrollSync(panel)
         onBannerBackdropDirty?.invoke(true)
-        overlay.animate().alpha(1f).setDuration(150L).start()
-        panel.translationY=dp(40).toFloat(); panel.scaleX=.98f; panel.scaleY=.98f; panel.alpha=0f
         if(panel.layerType!=LAYER_TYPE_NONE) panel.setLayerType(LAYER_TYPE_NONE,null)
-        panel.animate().translationY(0f).scaleX(1f).scaleY(1f).alpha(1f)
-            .setDuration(215L).setInterpolator(sheetEase)
-            .setUpdateListener { host.syncGlass() }
-            .setListener(object : AnimatorListenerAdapter() {
-                private fun clear() {
-                    panel.animate().setUpdateListener(null)
-                    panel.animate().setListener(null)
-                    host.glassDirty = true
-                    host.syncGlass()
-                }
-                override fun onAnimationEnd(animation: Animator) = clear()
-                override fun onAnimationCancel(animation: Animator) = clear()
-            }).start()
+        // Exact EditorSheetView Choreographer spring launch (visH*0.44 + 22dp, vel=-120dp/s, scale 0.96 -> 1.0,
+        // bottom-center pivot, quadratic position-coupled slideFade, independent 0->44 scrim over 230ms).
+        val visH=targetH.toFloat().coerceAtLeast(180f*d)
+        val initSlide=if(startFromMidClose) resumeSlideY else (visH*0.44f+22f*d)
+        val initScale=if(startFromMidClose) resumeScale else 0.96f
+        val initVel=if(startFromMidClose) -160f*d else -120f*d
+        host.startOpenSpring(initSlide, initScale, initVel)
         requestLayout(); return body
     }
     /** Exact EditorSheetView.secHeader: 12sp bold muted white section caption. */
@@ -8298,7 +8708,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
     }
     fun close() { cancelFolderItemDrag(); closeGlassSheet(); cancelPullSearch(); finishWidgetResize(false); resizeSpring?.cancel(); resizeSpring=null; finishDrag(false); reflowMotion.finish(); setActive(false); removeCallbacks(settled); removeCallbacks(tick); removeCallbacks(edgeScroll); pager.stop() }
     init { rebuild() }
-    override fun onDetachedFromWindow() { stopJiggleLoop(animateReset = false); releaseBannerBlurBuffers(); resetMenuAnchorTransform(); cancelFolderItemDrag(); closeGlassSheet(); cancelPullSearch(); finishDrag(false); finishWidgetResize(false); resizeSpring?.cancel(); resizeSpring=null; reflowMotion.finish(); removeCallbacks(settled); cancelReveal(); removeCallbacks(tick); removeCallbacks(edgeScroll); pager.stop(); super.onDetachedFromWindow() }
+    override fun onDetachedFromWindow() { stopJiggleLoop(animateReset = false); removeCallbacks(deferredWidgetListen); idlePrewarmPosted = false; releaseBannerBlurBuffers(); resetMenuAnchorTransform(); cancelFolderItemDrag(); closeGlassSheet(); cancelPullSearch(); finishDrag(false); finishWidgetResize(false); resizeSpring?.cancel(); resizeSpring=null; reflowMotion.finish(); removeCallbacks(settled); cancelReveal(); removeCallbacks(tick); removeCallbacks(edgeScroll); pager.stop(); super.onDetachedFromWindow() }
 }
 
 /**

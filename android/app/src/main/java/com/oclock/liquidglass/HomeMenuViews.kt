@@ -576,6 +576,8 @@ internal class SettingsGlassSheetCard(
     private val rect = RectF()
     private val drawOrigin = FloatArray(2)
     internal val originTracker = SettingsGlassOriginTracker(this, backdrop, shell, moveThresholdPx = 1.0f)
+    /** Dynamic top inset matching EditorSheetView.GlassSheetCard for zero-relayout spring height morphing. */
+    var topInsetPx: Float = 0f
 
     init {
         orientation = VERTICAL
@@ -583,9 +585,17 @@ internal class SettingsGlassSheetCard(
         clipToOutline = true
         outlineProvider = object : ViewOutlineProvider() {
             override fun getOutline(v: View, outline: Outline) {
-                outline.setRoundRect(0, 0, v.width, v.height, 30f * d)
+                val topY = topInsetPx.roundToInt().coerceIn(0, maxOf(0, v.height - 8))
+                outline.setRoundRect(0, topY, v.width, v.height, 30f * d)
             }
         }
+    }
+
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (ev.actionMasked == MotionEvent.ACTION_DOWN && ev.y < topInsetPx) {
+            return false
+        }
+        return super.dispatchTouchEvent(ev)
     }
 
     internal fun syncLiveRefraction(): Boolean = originTracker.syncIfMoved()
@@ -601,14 +611,15 @@ internal class SettingsGlassSheetCard(
     }
 
     override fun onDraw(canvas: Canvas) {
+        val topOff = topInsetPx.coerceIn(0f, maxOf(0f, height - 8f))
         if (!canvas.isHardwareAccelerated) {
-            rect.set(0.5f, 0.5f, width - 0.5f, height - 0.5f)
+            rect.set(0.5f, topOff + 0.5f, width - 0.5f, height - 0.5f)
             canvas.drawRoundRect(rect, 30f * d, 30f * d, fallbackPaint)
             canvas.drawRoundRect(rect, 30f * d, 30f * d, fallbackRim)
             return
         }
         originTracker.readAndCommitForDraw(drawOrigin)
-        glassHelper.draw(this, canvas, Color.argb(198, 12, 14, 22), drawOrigin[0], drawOrigin[1])
+        glassHelper.draw(this, canvas, Color.argb(198, 12, 14, 22), drawOrigin[0], drawOrigin[1], drawTopOffsetPx = topOff)
     }
 }
 

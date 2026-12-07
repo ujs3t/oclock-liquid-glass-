@@ -578,6 +578,39 @@ object LiquidGlassShaders {
         }
     }
 
+    private val blurCacheLock = Any()
+    private var cachedBlurKey: String = ""
+    private var cachedBlurBmp: Bitmap? = null
+
+    private fun blurCacheKeyFor(
+        wall: Bitmap,
+        subject: Bitmap?,
+        depthEnabled: Boolean,
+        screenW: Int,
+        screenH: Int
+    ): String {
+        val safeW = max(1, screenW)
+        val safeH = max(1, screenH)
+        val targetW = 240
+        val targetH = ((targetW.toFloat() * safeH / safeW).toInt()).coerceIn(140, 560)
+        val subjGen = if (depthEnabled && subject != null && !subject.isRecycled) subject.generationId else -1
+        return "${wall.generationId}|$subjGen|$depthEnabled|$targetW|$targetH"
+    }
+
+    /** Instant RAM lookup so Activity reopen gets a live blurred shader on frame 0 without flashing. */
+    fun peekSoftBlurredBackdrop(
+        wall: Bitmap,
+        subject: Bitmap?,
+        depthEnabled: Boolean,
+        screenW: Int,
+        screenH: Int
+    ): Bitmap? {
+        val key = blurCacheKeyFor(wall, subject, depthEnabled, screenW, screenH)
+        return synchronized(blurCacheLock) {
+            if (cachedBlurKey == key) cachedBlurBmp?.takeIf { !it.isRecycled } else null
+        }
+    }
+
     fun createSoftBlurredBackdrop(
         wall: Bitmap,
         subject: Bitmap?,
@@ -585,6 +618,12 @@ object LiquidGlassShaders {
         screenW: Int,
         screenH: Int
     ): Bitmap {
+        val key = blurCacheKeyFor(wall, subject, depthEnabled, screenW, screenH)
+        synchronized(blurCacheLock) {
+            if (cachedBlurKey == key) {
+                cachedBlurBmp?.takeIf { !it.isRecycled }?.let { return it }
+            }
+        }
         val safeW = max(1, screenW)
         val safeH = max(1, screenH)
         val targetW = 240
@@ -657,6 +696,10 @@ object LiquidGlassShaders {
             }
         }
         bmp.setPixels(px, 0, targetW, 0, 0, targetW, targetH)
+        synchronized(blurCacheLock) {
+            cachedBlurKey = key
+            cachedBlurBmp = bmp
+        }
         return bmp
     }
 

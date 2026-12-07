@@ -48,6 +48,20 @@ class ClockGlassView(
     private val perf: PerfMonitor
 ) : View(context) {
 
+    companion object {
+        @Volatile private var lastArtifact: ClockArtifact? = null
+        @Volatile private var lastArtifactMinuteKey: String = ""
+        @Volatile private var lastArtifactFont: String = ""
+        @Volatile private var lastArtifactLayout: String = ""
+
+        fun peekLastArtifact(minuteKey: String, font: String, layout: String): ClockArtifact? {
+            val art = lastArtifact ?: return null
+            if (art.alphaBmp.isRecycled || art.fieldBmp.isRecycled) return null
+            if (lastArtifactMinuteKey != minuteKey || lastArtifactFont != font || lastArtifactLayout != layout) return null
+            return art
+        }
+    }
+
     var activeArtifact: ClockArtifact? = null
         private set
 
@@ -60,6 +74,11 @@ class ClockGlassView(
 
     private var clockShader: RuntimeShader? = null
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val fallbackTextPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
+        textAlign = Paint.Align.CENTER
+    }
+    private val fallbackMaskPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private var cachedFallbackTint: Int = Int.MIN_VALUE
     private val dstRect = RectF()
     private var cpuFallbackBmp: Bitmap? = null
     private var cpuFallbackKey: String = ""
@@ -151,6 +170,12 @@ class ClockGlassView(
 
         activeArtifact = art
         lastMinuteKey = art.minuteKey
+        if (!art.alphaBmp.isRecycled && !art.fieldBmp.isRecycled) {
+            lastArtifact = art
+            lastArtifactMinuteKey = art.minuteKey
+            lastArtifactFont = snapCfg.font
+            lastArtifactLayout = snapCfg.clockLayout
+        }
         lastCommittedSize = snapCfg.size
         lastCommittedSx = snapCfg.sx
         lastCommittedSy = snapCfg.sy
@@ -208,7 +233,12 @@ class ClockGlassView(
             ghostView?.clear()
         }
 
-        requestLayout()
+        val dens = resources.displayMetrics.density
+        val newW = (art.wDp * dens).roundToInt().coerceAtLeast(8)
+        val newH = (art.hDp * dens).roundToInt().coerceAtLeast(8)
+        if (prevArt == null || newW != measuredWidth || newH != measuredHeight) {
+            requestLayout()
+        }
         invalidate()
         onArtifactCommitted?.invoke(art, isFontSwitch)
     }
@@ -247,6 +277,19 @@ class ClockGlassView(
             ++latestScheduledSeq
             commitArtifactOnUi(memHit, snapCfg, bootKey, availH)
             return
+        }
+
+        // Warm reopen safety net: even if insets shifted availH by a few dp, keep the last
+        // committed full-quality artifact visible synchronously while the exact match builds.
+        if (curArt == null) {
+            val warmArt = peekLastArtifact(minuteKey, snapCfg.font, snapCfg.clockLayout)
+            if (warmArt != null) {
+                activeArtifact = warmArt
+                lastMinuteKey = warmArt.minuteKey
+                lastCommittedFont = snapCfg.font
+                requestLayout()
+                invalidate()
+            }
         }
 
         val needFastBootstrap = curArt == null || minuteKey != lastMinuteKey || committedBootKey != bootKey
@@ -332,15 +375,61 @@ class ClockGlassView(
         setMeasuredDimension(w, h)
     }
 
-    override fun onDraw(canvas: Canvas) {
-        val art = activeArtifact ?: return
-        val cols = colors ?: return
-        val wallShader = backdrop.wallShader ?: return
+    private fun drawColdStartFallback(canvas: Canvas) {
         val dstW = width.toFloat().coerceAtLeast(1f)
         val dstH = height.toFloat().coerceAtLeast(1f)
-        val dens = resources.displayMetrics.density
+        val alphaByte = (fontInAlpha.coerceIn(0f, 1f) * 218f).roundToInt()
+        if (alphaByte <= 1) return
+        val lines = currentTimeLines(config)
+        if (lines.isEmpty()) return
+        val baseTint = colors?.clockTintTop ?: Color.WHITE
+        val tint = Color.argb(alphaByte, Color.red(baseTint), Color.green(baseTint), Color.blue(baseTint))
+        fallbackTextPaint.typeface = renderer.getTypeface(config.font)
+        fallbackTextPaint.color = tint
+        val lineCount = lines.size
+        val targetH = if (lineCount > 1) dstH * 0.44f else dstH * 0.68f
+        fallbackTextPaint.textSize = targetH.coerceAtLeast(24f)
+        val fm = fallbackTextPaint.fontMetrics
+        val textH = (fm.descent - fm.ascent).coerceAtLeast(1f)
+        val lineStep = if (lineCount > 1) textH * 0.86f else textH
+        val totalH = lineStep * lineCount
+        val startY = (dstH - totalH) * 0.5f - fm.ascent
+        val cx = dstW * 0.5f
+        for (i in lines.indices) {
+            canvas.drawText(lines[i], cx, startY + i * lineStep, fallbackTextPaint)
+        }
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val art = activeArtifact
+        if (art == null) {
+            drawColdStartFallback(canvas)
+            return
+        }
+        val cols = colors
+        val dstW = width.toFloat().coerceAtLeast(1f)
+        val dstH = height.toFloat().coerceAtLeast(1f)
         val alphaByte = (fontInAlpha.coerceIn(0f, 1f) * 255f).roundToInt()
         if (alphaByte <= 1) return
+        val wallShader = backdrop.wallShader
+        if (cols == null || wallShader == null) {
+            if (!art.alphaBmp.isRecycled) {
+                val baseTint = cols?.clockTintTop ?: Color.WHITE
+                val tint = Color.rgb(Color.red(baseTint), Color.green(baseTint), Color.blue(baseTint))
+                if (cachedFallbackTint != tint) {
+                    cachedFallbackTint = tint
+                    fallbackMaskPaint.colorFilter = android.graphics.PorterDuffColorFilter(tint, android.graphics.PorterDuff.Mode.SRC_IN)
+                }
+                fallbackMaskPaint.alpha = (alphaByte * 0.85f).roundToInt()
+                dstRect.set(0f, 0f, dstW, dstH)
+                canvas.drawBitmap(art.alphaBmp, null, dstRect, fallbackMaskPaint)
+                fallbackMaskPaint.alpha = 255
+            } else {
+                drawColdStartFallback(canvas)
+            }
+            return
+        }
+        val dens = resources.displayMetrics.density
 
         // Compute top-left in parent lock-screen coordinates (clockContainer.y already includes pullOffset)
         val originX = (parent as? View)?.x?.plus(x) ?: x

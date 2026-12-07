@@ -28,6 +28,30 @@ object WallpaperEngine {
         return GradientDrawable(GradientDrawable.Orientation.TL_BR, cols)
     }
 
+    private val placeholderCache = HashMap<String, Bitmap>(6)
+
+    /**
+     * Ultra-light cached gradient bitmap (~32 KB, <0.1ms) used strictly as an instant
+     * frame-0 BackdropState shader seed while a custom wallpaper decodes off the main thread,
+     * so the lock-screen clock and Liquid Glass cards never disappear on cold start.
+     */
+    fun makeInstantBackdropPlaceholder(name: String): Bitmap {
+        val key = PresetWall.fromId(name).id
+        synchronized(placeholderCache) {
+            placeholderCache[key]?.takeIf { !it.isRecycled }?.let { return it }
+        }
+        val bmp = Bitmap.createBitmap(64, 128, Bitmap.Config.ARGB_8888)
+        bmp.setHasAlpha(false)
+        val c = Canvas(bmp)
+        val d = makePlaceholderDrawable(key)
+        d.setBounds(0, 0, 64, 128)
+        d.draw(c)
+        synchronized(placeholderCache) {
+            placeholderCache[key] = bmp
+        }
+        return bmp
+    }
+
     fun peekPreset(name: String): Bitmap? {
         val key = PresetWall.fromId(name).id
         return synchronized(cache) { cache[key] }

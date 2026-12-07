@@ -1456,7 +1456,7 @@ test('v1.7.4 compact transparent light-blur Liquid Glass notification banner & p
   const main = readFileSync(root + 'MainActivity.kt', 'utf8');
   const manifest = readFileSync('android/app/src/main/AndroidManifest.xml', 'utf8');
   const gradle = readFileSync('android/app/build.gradle', 'utf8');
-  assert.ok(gradle.includes("versionName '1.8.5'"), 'versionName must be bumped to 1.8.5');
+  assert.ok(gradle.includes("versionName '1.8.6'"), 'versionName must be bumped to 1.8.6');
   // Lock-screen EditorSheetView identity reused across Home settings sheets.
   assert.ok(menu.includes('class SettingsGlassSheetCard'));
   assert.ok(menu.includes('class SettingsGlassSectionCard'));
@@ -1549,7 +1549,7 @@ test('v1.7.5 removes idle top-right chips, adds 2-stage empty long-press + Liqui
   const main = readFileSync('android/app/src/main/java/com/oclock/liquidglass/MainActivity.kt', 'utf8');
   const gradle = readFileSync('android/app/build.gradle', 'utf8');
 
-  assert.match(gradle, /versionName '1\.8\.5'/);
+  assert.match(gradle, /versionName '1\.8\.6'/);
 
   // 1) Idle top-right "تعديل" & "OClock Home  ⌄" removed; 2-stage empty long-press + Liquid Glass "تم".
   assert.ok(!home.includes('chip("OClock Home  ⌄")'), 'OClock Home chip must be removed');
@@ -1635,7 +1635,7 @@ test('v1.7.7 fixes invisible floating folder/remove ghosts, speeds up cached laz
   const controller = readFileSync(root + 'LauncherController.kt', 'utf8');
   const content = readFileSync(root + 'HomeWidgetsContent.kt', 'utf8');
   const gradle = readFileSync('android/app/build.gradle', 'utf8');
-  assert.ok(gradle.includes("versionName '1.8.5'"));
+  assert.ok(gradle.includes("versionName '1.8.6'"));
 
   // 1) Floating overlay ghosts measured & laid out explicitly in onMeasure/onLayout + safe landing reveal.
   assert.ok(home.includes('private fun isFloatingOverlayChild('));
@@ -1674,7 +1674,7 @@ test('v1.7.8 adds iPhone-style edit jiggle, fused anchor-to-menu expansion morph
   const home = readFileSync('android/app/src/main/java/com/oclock/liquidglass/LauncherHomeView.kt', 'utf8');
   const menu = readFileSync('android/app/src/main/java/com/oclock/liquidglass/HomeMenuViews.kt', 'utf8');
   const gradle = readFileSync('android/app/build.gradle', 'utf8');
-  assert.ok(gradle.includes("versionName '1.8.5'"));
+  assert.ok(gradle.includes("versionName '1.8.6'"));
 
   // 1) Single Choreographer iPhone-style edit jiggle loop scoped to visible page + dock.
   assert.ok(home.includes('internal fun jiggleAngleFor(item: HomeItem, elapsedSec: Float): Float'));
@@ -1711,7 +1711,7 @@ test('v1.7.9 adds sticky circular goo icon distortion & rubber snap-back, live t
   const glass = readFileSync('android/app/src/main/java/com/oclock/liquidglass/LauncherGlassViews.kt', 'utf8');
   const main = readFileSync('android/app/src/main/java/com/oclock/liquidglass/MainActivity.kt', 'utf8');
   const gradle = readFileSync('android/app/build.gradle', 'utf8');
-  assert.ok(gradle.includes("versionName '1.8.5'"));
+  assert.ok(gradle.includes("versionName '1.8.6'"));
 
   // 1) Circular bottom icon droplet distortion + concave sticky metaball bridge + rubber snap-back.
   assert.ok(menu.includes('const val GOO_SNAP_PROGRESS: Float = 0.56f'));
@@ -1756,7 +1756,7 @@ test('v1.8.0 fixes edge-to-edge live banner refraction alignment & double-buffer
   const perf = readFileSync('android/app/src/main/java/com/oclock/liquidglass/PerfMonitor.kt', 'utf8');
   const main = readFileSync('android/app/src/main/java/com/oclock/liquidglass/MainActivity.kt', 'utf8');
   const gradle = readFileSync('android/app/build.gradle', 'utf8');
-  assert.ok(gradle.includes("versionName '1.8.5'"));
+  assert.ok(gradle.includes("versionName '1.8.6'"));
 
   // 1) Exact shell-space edge-to-edge banner refraction alignment + uSnapBounds clamp + double-buffered top strip.
   assert.ok(banner.includes('private fun computeOriginInShell('));
@@ -1869,7 +1869,7 @@ test('v1.8.3 eliminates dense edit-mode entry & left/right scroll/drag lag witho
   const home = readFileSync('android/app/src/main/java/com/oclock/liquidglass/LauncherHomeView.kt', 'utf8');
   const gradle = readFileSync('android/app/build.gradle', 'utf8');
 
-  assert.ok(gradle.includes("versionName '1.8.5'"));
+  assert.ok(gradle.includes("versionName '1.8.6'"));
 
   // 1) 1:1 flattened app-tile sprite cache (with per-frame bake budget) + non-overlapping app tile rendering + shared matte plate.
   assert.ok(editItem.includes('private val isAppTile: Boolean = false'));
@@ -1913,7 +1913,7 @@ test('v1.8.4 eliminates widget-resize frame drops and adds zero-copy GPU live-sc
   const main = readFileSync('android/app/src/main/java/com/oclock/liquidglass/MainActivity.kt', 'utf8');
   const gradle = readFileSync('android/app/build.gradle', 'utf8');
 
-  assert.ok(gradle.includes("versionName '1.8.5'"));
+  assert.ok(gradle.includes("versionName '1.8.6'"));
 
   // 1) Widget resize: GPU-direct HomeInnerLight.draw (zero multi-MB CPU spike) + border-only bitmap scan + static offsets.
   assert.ok(glass.includes('INNER_LIGHT_AGSL'));
@@ -1965,7 +1965,7 @@ test('v1.8.5 locks Home to lock-screen-smooth rendering with zero visual or anim
   const main = readFileSync('android/app/src/main/java/com/oclock/liquidglass/MainActivity.kt', 'utf8');
   const home = readFileSync('android/app/src/main/java/com/oclock/liquidglass/LauncherHomeView.kt', 'utf8');
 
-  assert.ok(gradle.includes("versionName '1.8.5'"));
+  assert.ok(gradle.includes("versionName '1.8.6'"));
 
   // 1) AGSL GPU flat-interior fast paths (bit-identical output, skips bezel Snell/pow/inversesqrt on ~70% of pixels).
   assert.ok(shaders.includes('depthPx >= max(2.5, max(uBezel, max(fallLimit, innerSpan) + 0.75))'));
@@ -2021,6 +2021,50 @@ test('v1.8.5 locks Home to lock-screen-smooth rendering with zero visual or anim
   assert.ok(home.includes('dragPanel.releaseBackdrop()'));
   assert.ok(home.includes('fun trimMemoryCaches(aggressive: Boolean = false)'));
   assert.ok(main.includes('override fun onTrimMemory(level: Int)'));
+});
+
+test('v1.8.6 fixes unlock size jump & frame drops, preserves lock screen clock/chrome on wake & reopen, and matches lock-screen EditorSheetView spring for Home settings', () => {
+  const home = readFileSync('android/app/src/main/java/com/oclock/liquidglass/LauncherHomeView.kt', 'utf8');
+  const menu = readFileSync('android/app/src/main/java/com/oclock/liquidglass/HomeMenuViews.kt', 'utf8');
+  const main = readFileSync('android/app/src/main/java/com/oclock/liquidglass/MainActivity.kt', 'utf8');
+  const appState = readFileSync('android/app/src/main/java/com/oclock/liquidglass/AppState.kt', 'utf8');
+  const wall = readFileSync('android/app/src/main/java/com/oclock/liquidglass/WallpaperEngine.kt', 'utf8');
+  const shaders = readFileSync('android/app/src/main/java/com/oclock/liquidglass/LiquidGlassShaders.kt', 'utf8');
+  const clock = readFileSync('android/app/src/main/java/com/oclock/liquidglass/ClockLayerView.kt', 'utf8');
+  const gradle = readFileSync('android/app/build.gradle', 'utf8');
+  assert.ok(gradle.includes("versionName '1.8.6'"));
+
+  // 1) Seamless unlock handoff (no 0.97->1.00 snap), active-page-only static reveal cache (no dock double-scale),
+  //    skip full-screen saveLayer during unlock fade, deferred widget startListening, idle lock-screen sprite prewarm.
+  assert.ok(home.includes('private var revealDeferRest = false'));
+  assert.ok(home.includes('private fun syncRevealCache(originX: Float, originY: Float)'));
+  assert.ok(home.includes('private fun ensureCenteredPivot(v: View)'));
+  assert.ok(home.includes('override fun hasOverlappingRendering(): Boolean = alpha >= 0.995f'));
+  assert.ok(home.includes('fun prewarmSpritesIdle()'));
+  assert.ok(home.includes('private val deferredWidgetListen = Runnable'));
+
+  // 2) Lock screen clock & chrome persistence (zero blank flash on screen wake or warm/cold recreate).
+  assert.ok(main.includes('private fun snapUnlocked(unlocked: Boolean)'));
+  assert.ok(main.includes('Intent.ACTION_SCREEN_OFF && ::cfg.isInitialized && isUnlocked) snapUnlocked(false)'));
+  assert.ok(appState.includes('fun peekCachedCustomWall(): Bitmap?'));
+  assert.ok(appState.includes('fun peekCachedCustomSubject(): Bitmap?'));
+  assert.ok(wall.includes('fun makeInstantBackdropPlaceholder(name: String): Bitmap'));
+  assert.ok(shaders.includes('fun peekSoftBlurredBackdrop('));
+  assert.ok(clock.includes('private fun drawColdStartFallback(canvas: Canvas)'));
+  assert.ok(clock.includes('fun peekLastArtifact(minuteKey: String, font: String, layout: String): ClockArtifact?'));
+
+  // 3) Post-unlock Home settings sheet Choreographer spring parity with lock-screen EditorSheetView
+  //    + zero-relayout topInsetPx height morph + VelocityTracker swipe-down dismiss + interruptible reopen.
+  assert.ok(menu.includes('var topInsetPx: Float = 0f'));
+  assert.ok(menu.includes('drawTopOffsetPx = topOff'));
+  assert.ok(home.includes('val omegaSlide = if (isClosing) 26.0f else 23.5f'));
+  assert.ok(home.includes('val zetaSlide = if (isClosing) 0.94f else 0.86f'));
+  assert.ok(home.includes('val omegaMorph = 22.0f'));
+  assert.ok(home.includes('fun startOpenSpring(startSlideY: Float, startScale: Float, initVelY: Float)'));
+  assert.ok(home.includes('fun startCloseSpring(initialVelocityY: Float, onDone: () -> Unit)'));
+  assert.ok(home.includes('android.view.VelocityTracker'));
+  assert.ok(home.includes('private var closingSettingsSheet: SettingsSheetHost? = null'));
+  assert.ok(!home.includes('ValueAnimator.ofInt(curH,targetH)'), 'per-frame lp.height relayout animator must stay removed');
 });
 
 test('PR validation cannot cache or publish its disposable signer over the stable update key', () => {

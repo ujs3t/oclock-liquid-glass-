@@ -1978,6 +1978,127 @@ class HomePolishContractTest {
             ac.pause().stop().destroy()
         }
     }
+    @Test
+    fun v186_unlockRevealHandoffPreventsSnapAndDockDoubleScale() {
+        fixture { home, controller, apps, traverse ->
+            controller.layout.items.add(HomeItem("p1", "app", apps[0].key, page = 1, cell = 0))
+            controller.layout.items.add(HomeItem("d0", "app", apps[1].key, page = -1, cell = 0))
+            field("lastLayout").set(home, null)
+            method("rebuild").invoke(home)
+            traverse()
+
+            val pager = field("pager").get(home) as HomeWorkspacePager
+            val dock = field("dock").get(home) as ViewGroup
+            val page0 = pager.getChildAt(0) as ViewGroup
+            val page1 = pager.getChildAt(1) as ViewGroup
+            val p0Tile = page0.getChildAt(0)
+            val p1Tile = page1.getChildAt(0)
+            val dockChild = dock.getChildAt(0)
+
+            home.setActive(true)
+            home.revealFromUnlock()
+            home.setUnlockReveal(0.6f, 0.6f, 200f, 760f)
+            assertTrue("visible page tile should scale during reveal", p0Tile.scaleX < 0.99f)
+            assertEquals("visible tile pivotX must be centered", p0Tile.width * 0.5f, p0Tile.pivotX, 0.5f)
+            assertEquals("visible tile pivotY must be centered", p0Tile.height * 0.5f, p0Tile.pivotY, 0.5f)
+            assertTrue("dock container should scale during reveal", dock.scaleX < 0.99f)
+            assertEquals("dock child must NOT double-scale inside scaled dock", 1f, dockChild.scaleX, 0.001f)
+            assertEquals("dock child alpha must stay at 1.0 inside faded dock", 1f, dockChild.alpha, 0.001f)
+            assertEquals("off-screen page tile must remain untouched at rest", 1f, p1Tile.scaleX, 0.001f)
+
+            // UnlockTransitionDriver emits progress=1f before onSettled(true) calls playEntrance():
+            // items must hold the smooth preview endpoint (~0.97) instead of snapping to 1.00.
+            home.setUnlockReveal(1f, 1f, 200f, 760f)
+            assertTrue("setUnlockReveal(1f,1f) must defer rest snap until playEntrance()", p0Tile.scaleX < 0.99f)
+            assertTrue("dock must hold preview scale before playEntrance()", dock.scaleX < 0.99f)
+
+            home.playEntrance(200f, 760f)
+            assertTrue("playEntrance must smoothly drive from preview scale to 1.0", field("entranceRunning").getBoolean(home))
+            home.cancelEntrance()
+            assertEquals("cancelEntrance restores rest scale", 1f, p0Tile.scaleX, 0.001f)
+            assertEquals("cancelEntrance restores rest dock scale", 1f, dock.scaleX, 0.001f)
+            assertEquals("bake limit restored at rest", HomeEditItemView.MAX_SPRITE_BAKES_PER_FRAME, HomeEditItemView.interactiveBakeLimit)
+        }
+    }
+
+    @Test
+    fun v186_hasOverlappingRenderingSkipsSaveLayerOnlyDuringUnlockFade() {
+        fixture { home, _, _, _ ->
+            home.alpha = 1f
+            assertTrue("opaque home keeps default overlapping rendering", home.hasOverlappingRendering())
+            home.alpha = 0.5f
+            assertFalse("fading home skips full-screen saveLayer FBO during unlock", home.hasOverlappingRendering())
+            home.alpha = 1f
+        }
+    }
+
+    @Test
+    fun v186_settingsSheetUsesBottomCenterSpringAndZeroRelayoutTopInsetMorph() {
+        fixture { home, _, _, traverse ->
+            home.setActive(true)
+            method("showHomeMenu").invoke(home)
+            traverse()
+            val overlay = field("glassOverlay").get(home) as FrameLayout
+            val sheet = overlay.getChildAt(0) as SettingsGlassSheetCard
+            val initialLpH = sheet.layoutParams.height
+            val initialInset = sheet.topInsetPx
+
+            assertEquals("overlay stays alpha=1 with independent scrim alpha", 1f, overlay.alpha, 0.001f)
+            assertEquals("open spring starts at 0.96 scale like EditorSheetView", 0.96f, sheet.scaleX, 0.005f)
+            assertTrue("open spring starts lifted below rest like EditorSheetView", sheet.translationY > 80f)
+            assertEquals("pivotY pinned to bottom edge like EditorSheetView", sheet.height.toFloat(), sheet.pivotY, 1f)
+            assertTrue("shorter root sheet uses positive topInsetPx inside fixed maxSheetH", initialInset > 0f)
+
+            // Touch above topInsetPx must pass through to the overlay scrim to dismiss.
+            val aboveEv = android.view.MotionEvent.obtain(0L, 0L, android.view.MotionEvent.ACTION_DOWN, sheet.width * 0.5f, 1f, 0)
+            try {
+                assertFalse("touch above topInsetPx must pass through to scrim", sheet.dispatchTouchEvent(aboveEv))
+            } finally {
+                aboveEv.recycle()
+            }
+
+            // Switching to a taller sub-page keeps layoutParams.height constant (zero relayout morph).
+            method("showProviderGallery").invoke(home)
+            traverse()
+            assertEquals("sub-page morph must NOT mutate layoutParams.height", initialLpH, sheet.layoutParams.height)
+            method("closeGlassSheet", Boolean::class.javaPrimitiveType!!).invoke(home, false)
+            assertNull(field("activeSettingsSheet").get(home))
+        }
+    }
+
+    @Test
+    fun v186_lockScreenWallpaperAndBlurRamCachesPreserveInstantFrameZero() {
+        val ac = Robolectric.buildActivity(Activity::class.java).setup()
+        try {
+            val ctx = ac.get()
+            val store = StateStore(ctx)
+            val wall = android.graphics.Bitmap.createBitmap(16, 32, android.graphics.Bitmap.Config.ARGB_8888)
+            val subj = android.graphics.Bitmap.createBitmap(16, 32, android.graphics.Bitmap.Config.ARGB_8888)
+            store.saveCustomWall(wall)
+            store.saveCustomSubject(subj)
+            assertSame("custom wall must persist in process RAM cache", wall, store.peekCachedCustomWall())
+            assertSame("custom subject must persist in process RAM cache", subj, store.peekCachedCustomSubject())
+
+            val placeholder = WallpaperEngine.makeInstantBackdropPlaceholder("angel")
+            assertEquals(64, placeholder.width)
+            assertEquals(128, placeholder.height)
+            assertSame("placeholder bitmap must be cached", placeholder, WallpaperEngine.makeInstantBackdropPlaceholder("angel"))
+
+            val blurred = LiquidGlassShaders.createSoftBlurredBackdrop(wall, subj, true, 400, 860)
+            assertSame(
+                "soft blurred backdrop must hit synchronous RAM cache on reopen",
+                blurred,
+                LiquidGlassShaders.peekSoftBlurredBackdrop(wall, subj, true, 400, 860)
+            )
+            store.clearCustomWall()
+            store.clearCustomSubject()
+            assertNull(store.peekCachedCustomWall())
+            assertNull(store.peekCachedCustomSubject())
+        } finally {
+            ac.pause().stop().destroy()
+        }
+    }
+
     private fun field(name:String)=LauncherHomeView::class.java.getDeclaredField(name).apply { isAccessible=true }
     private fun method(name:String,vararg args:Class<*>)=LauncherHomeView::class.java.getDeclaredMethod(name,*args).apply { isAccessible=true }
     private fun fixture(test:(LauncherHomeView,LauncherController,List<LaunchableApp>,()->Unit)->Unit) = fixtureWithApps(listOf("A","B"),test)

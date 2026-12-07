@@ -333,7 +333,19 @@ class StateStore(private val context: Context) {
         prefs.edit().putString("config", j.toString()).apply()
     }
 
+    companion object {
+        @Volatile private var cachedCustomWall: Bitmap? = null
+        @Volatile private var cachedCustomSubject: Bitmap? = null
+
+        fun peekCachedCustomWall(): Bitmap? = cachedCustomWall?.takeIf { !it.isRecycled }
+        fun peekCachedCustomSubject(): Bitmap? = cachedCustomSubject?.takeIf { !it.isRecycled }
+    }
+
+    fun peekCachedCustomWall(): Bitmap? = Companion.peekCachedCustomWall()
+    fun peekCachedCustomSubject(): Bitmap? = Companion.peekCachedCustomSubject()
+
     fun saveCustomWall(bmp: Bitmap): Boolean {
+        cachedCustomWall = bmp
         return try {
             FileOutputStream(wallFile).use { fos ->
                 bmp.compress(Bitmap.CompressFormat.JPEG, 90, fos)
@@ -345,15 +357,17 @@ class StateStore(private val context: Context) {
     }
 
     fun loadCustomWall(): Bitmap? {
+        cachedCustomWall?.takeIf { !it.isRecycled }?.let { return it }
         if (!wallFile.exists()) return null
         return try {
-            BitmapFactory.decodeFile(wallFile.absolutePath)
+            BitmapFactory.decodeFile(wallFile.absolutePath)?.also { cachedCustomWall = it }
         } catch (_: Throwable) {
             null
         }
     }
 
     fun saveCustomSubject(bmp: Bitmap): Boolean {
+        cachedCustomSubject = bmp
         return try {
             FileOutputStream(subjectFile).use { fos ->
                 bmp.compress(Bitmap.CompressFormat.PNG, 95, fos)
@@ -365,19 +379,22 @@ class StateStore(private val context: Context) {
     }
 
     fun loadCustomSubject(): Bitmap? {
+        cachedCustomSubject?.takeIf { !it.isRecycled }?.let { return it }
         if (!subjectFile.exists()) return null
         return try {
-            BitmapFactory.decodeFile(subjectFile.absolutePath)
+            BitmapFactory.decodeFile(subjectFile.absolutePath)?.also { cachedCustomSubject = it }
         } catch (_: Throwable) {
             null
         }
     }
 
     fun clearCustomSubject() {
+        cachedCustomSubject = null
         if (subjectFile.exists()) subjectFile.delete()
     }
 
     fun clearCustomWall() {
+        cachedCustomWall = null
         if (wallFile.exists()) wallFile.delete()
     }
 
