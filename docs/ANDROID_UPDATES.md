@@ -424,6 +424,42 @@ It is replaced by a single sampled scene.
   ordering, symmetry, preview always below the settle). Node source contracts:
   38/38. Kotlin unit tests, lint and APK build remain CI-verified.
 
+## 1.8.9 — Liquid Glass search pill, lighter iOS 26 Spotlight search, fixed pull-down search & widget teardrop menu with inline free-form color studio
+
+- **Upgraded Home screen search button to real crystal Liquid Glass (`LauncherHomeView.kt`, `HomeMenuViews.kt`).**
+  - Replaced plain `TextView` `chip("⌕  بحث")` (`112dp × 32dp`) with a sleek `98dp × 32dp` `SettingsGlassPill(..., isCrystal = true)` (`tag="homeSearchPill"`) carrying a leading monochrome SF-Symbol vector `MenuIconTile(MenuGlyph.SEARCH)` via `SettingsGlassPill.setLeadingGlyph(...)` and label `"بحث"`.
+  - Synced live wallpaper adaptive ink (`applyInk`), live GPU refraction (`syncLiveRefraction()` in `refreshGlass()`), unlock entrance animations, and elastic duck/rebound recoil when opening/closing Spotlight from tap.
+- **Redesigned Search into a lighter iOS 26 iPhone Spotlight glass sheet (`LauncherHomeView.kt`, `HomeSearchPullView.kt`).**
+  - Replaced the heavy opaque `Color.argb(234,29,30,32)` dark slab and dark double-blackout scrim with a single optical `HomeGlassFrame(context,backdrop,perf,shell,30f,1.08f)` coated with translucent vertical smoked crystal glass (`Color.argb(126,18,22,32)` → `Color.argb(148,14,17,26)`) + crisp specular rim (`Color.argb(92,255,255,255)`) over a soft translucent bokeh scrim (`0x2e080a12`).
+  - Removed all 3 nested AGSL `SettingsGlassSectionCard` shaders inside Spotlight (`suggestionsCard`, `resultsCard`, `emptyCard`) and replaced them with lightweight `GradientDrawable` iOS 26 frosted glass groups (`spotlightCardBg()`), a `46dp` floating crystal search bar pill, and a frosted `"إلغاء"` pill.
+  - Switched the sheet to dynamic top-aligned `WRAP_CONTENT` with a `maxScrollHeightPx`-clamped `ScrollView` (respecting IME bottom insets) so it shrinks gracefully around filtered matches.
+  - Kept the signature `SpringAnimation` morph (`fromPull` morphs smoothly from the top pull capsule; button tap lifts with recoil and mirrors on dismiss), FLIP live filtering, and swipe-up grabber dismiss. Also lightened `HomeSearchPullView` pull capsule (`Color.argb(122, 18, 20, 28)`).
+- **Fixed pull-down-to-search gesture across the Home screen (`HomePullSearchGesture.kt`, `LauncherHomeView.kt`).**
+  - Fixed two bugs in `handlePullSearch()`: sub-slop `ACTION_MOVE` events while in `State.TRACKING` no longer abort tracking (only `State.IDLE` rejection on horizontal/upward moves cancels), and `pullGesture.move()` is now called continuously while in `State.PULLING` so `progress` tracks the finger 1:1.
+  - Expanded the eligible downward swipe lane across the Home screen above the dock (`dock.top - 12dp`, `edgeMarginFraction = 0.06f` default-parameterized to keep `0.20f` unit test compatibility), added `VelocityTracker` brisk downward flick support (`vy >= 820 dp/s`, `rawDistance >= 36dp`) with proper `recyclePullVelocity()` cleanup, and guarded against stealing open folders (`folderWindow == null && folderDrag == null`) or downward pulls starting directly on a closed folder tile (`isPointOnFolderTile`).
+- **Enabled anchored Liquid Glass teardrop popup menu + inline free-form color studio for all widgets (`LauncherHomeView.kt`, `HomeAppearance.kt`, `HomeBuiltinView.kt`, `LauncherController.kt`).**
+  - Removed the `latest.kind !in listOf("app","folder")` long-press block on `makeItem()` and `finishDrag()` so stationary long-press on any built-in or external widget opens the exact same fused `MenuDragPanel` teardrop glass menu (`openAnchoredItemMenu`) with metaball goo bridge and edit-mode tap support. Added long-press interception in `ExternalWidgetGlassFrame.onInterceptTouchEvent()` so interactive third-party Android widgets also open the menu cleanly while keeping normal taps intact.
+  - Added `"لون الويدجت"` (`MenuGlyph.PALETTE`) to every widget's primary menu actions and updated widget headers (`"ويدجت OClock"` / `"ويدجت خارجي"` with `MenuGlyph.WIDGET`).
+  - Added `HomeWidgetColorOverride(contentColor, backgroundColor)` persisted under `"home_widget_overrides"` JSON in `LauncherController` (auto-cleaned on widget removal), wired live into `HomeSurfaceFrame.setCustomFillColor()`, `HomeBuiltinView.setCustomContentColor()` across all 12 built-in widget kinds, and `ExternalWidgetGlassFrame.setCustomColors()` (with cached `LinearGradient` shader while strictly preserving the directional white `HomeInnerLight` inner shadow).
+  - Built `buildInlineWidgetColorEditorBody()` (`tag="widgetFreeColorStudio"`) morphing smoothly **in place** inside the same `MenuDragPanel` via `morphTo(..., dragEnabled = false)` with `"لون المحتوى"` / `"لون الخلفية"` tabs, 2D `FreeColorSvPadView`, 360° `FreeColorHueBarView`, 8 quick swatches (including clear/auto), live `#RRGGBB` hex input, real-time preview on the placed widget, `"حفظ"` / `"افتراضي"`, and automatic `menuDismissRevert` on back or outside tap.
+- **Tests:** Added 4 Robolectric unit tests in `HomePolishContractTest` (`v189_homeSearchButtonIsCrystalLiquidGlassPillAndAdaptsInk`, `v189_pullDownGestureHandlesSubSlopAndOpensSpotlight`, `v189_pullDownDoesNotStealHorizontalSwipeOrFolderTile`, `v189_widgetLongPressOpensTeardropMenuAndInlineColorEditorPersistsAndReverts`) and `v1.8.9` Node contract test #51 in `scripts/app.test.mjs` (`55/55`).
+
+### 1.8.9 verified in-place release metadata (`v1.4.0-debug`)
+
+| field | value |
+| --- | --- |
+| release | `v1.4.0-debug` (`OClock Liquid Glass v1.8.9 (Android APK)`) |
+| versionCode | `1456` (supersedes `1443`) |
+| versionName | `1.8.9` |
+| apk size | `7,651,621` bytes (`OClock-Liquid-Glass-v1.4.0.apk`, asset `847190802`, `2026-12-07T20:12:39Z`) |
+| zip size | `7,202,423` bytes (`OClock-Liquid-Glass-v1.4.0.zip`, asset `847190800`, `2026-12-07T20:12:39Z`) |
+| update.json | `399` bytes (asset `847191060`, uploaded after APK at `2026-12-07T20:12:42Z`) |
+| sha256 | `4787b41c0cba45c622a6335457aa1e671097ffa77eefae704fe053423ed060c4` |
+| signerSha256 | `35ec93335665eac40130730f9f7e24e68edc2e483dbea9ab2824b6c0a56a630a` (unchanged) |
+| clean commit | `1df8edf99916a3119e910b64ceffa8e7c97f938c` (PR #8 run `47905842026` `#452`, `success`) |
+| release build | `d7e91c1d012a45f45d8cd083dc202871811f54ff` (`34/merge`, temp PR #34 closed, run `47907137301` `#456`, `success`) |
+| workflow | `.github/workflows/android.yml` restored to baseline `e90d286` |
+
 ## 1.8.8 — Fix stuck drag opacity, settings header pill desync, instant original icon refresh, un-folder cancel animation & lightweight blur in settings
 
 - **Fixed icons staying stuck at low opacity when exiting edit mode via Home settings (`LauncherHomeView.kt`, `HomeEditItemView.kt`).**
