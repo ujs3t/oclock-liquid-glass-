@@ -424,6 +424,39 @@ It is replaced by a single sampled scene.
   ordering, symmetry, preview always below the settle). Node source contracts:
   38/38. Kotlin unit tests, lint and APK build remain CI-verified.
 
+## 1.8.3 — Ultra-light dense edit mode entry, smooth left/right scrolling & drag reflow with many apps
+
+- **1-quad 1:1 flattened app icon sprites during edit/jiggle with zero visual changes (`HomeEditItemView.kt`, `HomeAppearance.kt`).**
+  - Added optional `isAppTile: Boolean = false` on `HomeEditItemView` (preserving backward-compatible 7-arg constructor), returned `hasOverlappingRendering() = !isAppTile` so Android never allocates transient off-screen save-layers during alpha/rotation animations, and introduced a 1:1 pixel-exact `appSpriteCache` (`MAX_SPRITE_BAKES_PER_FRAME = 4` via `postOnAnimation`, zero-alloc `resolveSpriteKey()`, `suppressAppSprite` during sticky menu goo distortion) to replace per-frame rotated rounded-rect clip + matte plate + icon + label + drop-shadow rasterization with a single textured quad.
+  - Added a 4 MiB shared `mattePlateCache` (`sharedMattePlate()`, `w <= 384 && h <= 384`, `prepareToDraw()`) and software-canvas anti-aliased `BitmapShader` rounded-rect icon cropping (skipping `HARDWARE` bitmaps) inside `HomeSurfaceFrame`, eliminating jagged edges and redundant per-tile matte gradients.
+- **Eliminated edit-mode entry hitch & full-pager traversal (`LauncherHomeView.kt`).**
+  - Added `bodyAnimActive` guarding body-property animations, scoped `setEditing()` invalidation and `refreshLiveGlass()` strictly to visible pages (`HomePageView.glassFrames`), added lazy `syncPageEditingState()` when hidden pages enter the viewport, and dropped the redundant `tools.animate().setUpdateListener` (already tracked by `SettingsGlassPill.originTracker`).
+  - Cached direct `jiggleEntryRef` / `jiggleEntryGen` per tile, widened jiggle `dt` clamping (`0.001f..0.060f`), and applied dense idle `stride = 2` alongside paging stride staggering so large 30+ app pages stay smooth without changing jiggle look or feel.
+- **O(1) page sync, off-screen culling & gated measure/layout (`LauncherHomeView.kt`, `HomeWorkspacePager.kt`).**
+  - Culled off-screen pager pages to `View.INVISIBLE` in `HomeWorkspacePager.applyParallax()` / `markRest()`, skipped `onMeasure()` for unchanged `INVISIBLE` pages, cleared `isMoving` before `applyParallax()` in `land()` / `showPage(..., false)`, and wired `onPageBecameVisible`.
+  - Tracked `layoutRevision`, `lastPopulatedItemCount`, and `HomePageView.populatedChildCount` for O(1) `populateVisiblePages()` fast paths (while still detecting direct child/list mutations and purging stale children), reduced idle `schedulePrebuild()` budget to 6 tiles per frame, turned `layoutCells()` into O(N) via `layoutItemsById`, gated `layoutCells()` / `pager.measure()` / `prewarmTree()` behind dirty flags, set `renderedEditing = editing` in `ensurePages()`, and cleared `prewarmDirty` in `prepareUnlockReveal()`.
+- **Smoother drag/reorder reflow & leaner glass shader (`HomeReflowMotion.kt`, `LauncherGlassViews.kt`, `LauncherHomeView.kt`).**
+  - Made `HomeReflowMotion.bounds(view)` un-rotated and parent-relative when `rotation != 0f` (reusing `loc = IntArray(2)`), made `reset()` rotation-safe, and skipped redundant `pivotX/Y = 0` and scale writes on `sameSize` tiles.
+  - Dropped redundant root `invalidate()` calls in `previewDrag()` / `finishDrag()` / `handleDrag()`, scoped `reflowMotion.capture()` in `applyEditLayout()`, and synced dock↔page labels and `invalidateAppSprite()` cleanly.
+  - Deduplicated `wall.eval(basePos)` and gated chromatic aberration behind `(ca > 0.02)` inside the `HOME_GLASS` AGSL shader.
+- **Tests:** Added `v183_denseEditModeUsesFlattenedAppSpritesOffscreenCullingAndRotationSafeReflow` in `HomePolishContractTest` (`164/164` Android unit tests passing on CI, incl. `LauncherHomeViewTest.editingPageNeverDropsCurrentAndStaleChildrenAreRemoved`) and `v1.8.3` contract checks in `scripts/app.test.mjs` (`49/49`).
+
+### 1.8.3 verified in-place release metadata (`v1.4.0-debug`)
+
+| field | value |
+| --- | --- |
+| release | `v1.4.0-debug` (`OClock Liquid Glass v1.8.3 (Android APK)`) |
+| versionCode | `1395` (supersedes `1387`) |
+| versionName | `1.8.3` |
+| apk size | `7,587,393` bytes (`OClock-Liquid-Glass-v1.4.0.apk`, asset `845000576`, `2026-12-07T10:18:50Z`) |
+| zip size | `7,136,934` bytes (`OClock-Liquid-Glass-v1.4.0.zip`, asset `845000574`, `2026-12-07T10:18:50Z`) |
+| update.json | `399` bytes (asset `845000772`, uploaded after APK at `2026-12-07T10:18:53Z`) |
+| sha256 | `856eb6015d6c1c663dd1957124510caff1016a4aab7dd69dd3c326a1c6ead1ce` |
+| signerSha256 | `35ec93335665eac40130730f9f7e24e68edc2e483dbea9ab2824b6c0a56a630a` (unchanged) |
+| clean commit | `1497e0f9b3cb7261e1b0a58812194b2e20057f15` (PR #8 run `47796146289` `#394`, `success`) |
+| release build | `dbeb9c639918f062941a13eb0a673c201bab7f87` (`28/merge`, temp PR #28 closed, run `47797671880` `#395`, `success`) |
+| workflow | `.github/workflows/android.yml` restored to baseline `e90d286` |
+
 ## 1.8.2 — Crisp lock-screen Liquid Glass for Home notification banner & ultra-smooth GPU frame pacing
 
 - **Replaced pixelated software-captured Home notification banner glass with exact lock-screen notification Liquid Glass (`IosNotificationBanner.kt`, `MainActivity.kt`).**
