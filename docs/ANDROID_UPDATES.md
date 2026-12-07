@@ -424,6 +424,38 @@ It is replaced by a single sampled scene.
   ordering, symmetry, preview always below the settle). Node source contracts:
   38/38. Kotlin unit tests, lint and APK build remain CI-verified.
 
+## 1.8.5 — Lock-screen-smooth Home screen performance with zero visual or animation changes
+
+- **Bit-identical AGSL interior fast paths (`LiquidGlassShaders.kt`, `LauncherGlassViews.kt`).**
+  - Added flat-interior early returns in `CARD_AGSL` (`uCrystalMode <= 0.5 && uPreBlurred > 0.5 && depthPx >= max(2.5, max(uBezel, max(fallLimit, innerSpan) + 0.75))`) and `LIVE_CARD_AGSL` (`depthPx >= max(2.5, max(uBezel, fallLimit + 0.75))`), skipping 4× RGSS AA, analytical normal `normalize()`, Snell `pow()`/`sqrt()`, and outer rim passes on interior pixels while keeping every pixel bit-for-bit identical.
+  - Guarded `HOME_GLASS` Snell bevel math (`depth < band`) and directional specular (`depth < specBand`) while preserving `half3 color=(ca>0.02)` and all visuals unchanged.
+- **Eliminated redundant `OnPreDrawListener`, pager settle, and icon-sprite churn (`LauncherGlassViews.kt`, `HomeMenuViews.kt`, `HomeWorkspacePager.kt`, `HomeAppearance.kt`, `HomeEditItemView.kt`, `LauncherHomeView.kt`).**
+  - Cached `cachedPager`/`cachedPagerPage` for O(1) `isOnOffscreenPagerPage()`, added same-frame `lastTransformCheckMs` deduplication and unit-scale `readTransform()` fast path on `HomeGlassFrame`, plus same-frame `lastSyncFrameMs` deduplication on `SettingsGlassOriginTracker.syncIfMoved(fromPreDraw)`.
+  - Fixed duplicate `pager_settle` `applyParallax()`/`onScrolled()`/`refreshLiveGlass()` invocations in `HomeWorkspacePager.integrateSnap()` by clearing `snapRunning`/`snapLastNs`/`overscrollFraction`/`isMoving` *before* `scrollTo(snapTargetPx, 0)` and only calling `applyParallax(); onScrolled()` when `snapTargetPx == prevX` (removing unused `land()`).
+  - Fixed unconditional `invalidateAppSprite()` cache wipes in `applyAppIconStyle()` and `refreshAppIcons()` (invalidating strictly on real drawable, padding, `colorFilter`, or label changes) and added a 48-entry `LruCache<Long, ColorFilter>` inside `HomeIconTint.glyphFilterFor()` so tinted/monochrome icon refreshes get O(1) identity hits.
+  - Added `HomeEditItemView.interactiveBakeLimit` (throttled to `1` during active pager swipe and widget resize, restored to `MAX_SPRITE_BAKES_PER_FRAME = 4` on settle), gentle idle `scheduleSpritePrewarm()` (`2` tiles/frame across dock, current, and adjacent pages), `jigglePivotW`/`jigglePivotH` caching, and `cachedAppSpriteIfReady()` zero-allocation reuse in `SafeDragShadowBuilder` outside edit mode.
+  - Replaced the per-frame capturing `updateChild` closure in `applyJiggleFrame()` with private `updateJiggleChild()`, added zero-allocation `findWorkspaceView(id)` and a `finishDrag()` no-op fast path (`suppressPersistRebuild` across `controller.persist()` when layout changed; skipping `persist()`/`layoutRevision++`/`populateVisiblePages()`/`requestLayout()` on no-op hold release), added `layoutIfNeeded()` and child-measurement guards in `onMeasure()`/`onLayout()` + `perfRecChip` `minWidth = dp(132)`, cached `sheetSansBold`/`sheetSansNormal` `Typeface` and flat `SettingsSheetHost.cachedGlass` (`syncGlass()`), and wrapped `captureFolderBlurBackdrop()` with `HomeGlassFrame.fastBlurSnapshotMode = true` plus reusable `folderSnapMatrix`/`folderSnapPaint`.
+- **Dirty-tracked API 33+ live banner scene & active memory lifecycle (`IosNotificationBanner.kt`, `MainActivity.kt`, `HomeMenuViews.kt`, `LauncherHomeView.kt`).**
+  - Dirty-tracked `OClockBannerScene` in `UnlockSwipeShell` (`bannerSceneDirty`, `bannerSceneW`, `bannerSceneH`, `bannerBandGen`, `ShellBannerSceneRecorder.hasDisplayList()`), forwarding `setLiveSceneGeneration(bannerBandGen)` on banner-band overlap (`onDescendantInvalidated` & `onBannerBackdropDirty`), added `rec.clipRect(0f, 0f, bufW.toFloat(), bufH.toFloat())` for Skia quick-reject of off-band Home views, and skipped `lensNode` re-recording in `LiveSceneGlassRenderer.draw()` when scene, generation, bounds, position, and uniforms are unchanged.
+  - Added `MenuDragPanel.releaseBackdrop()` (called in `onDetachedFromWindow()` and `closeGlassSheet()` to recycle transient menu backdrop snapshots immediately), `HomeSurfaceFrame.clearMattePlateCache()`, `HomeInnerLight.clearCache()`, `LauncherHomeView.trimMemoryCaches(aggressive)`, and `MainActivity.onTrimMemory(level)`.
+- **Tests:** Added 5 Robolectric unit tests in `HomePolishContractTest` (`v185_appIconRefreshPreservesSpriteCacheAndTrimMemoryClearsIt`, `v185_glyphFilterCacheReusesInstanceForIdenticalStyles`, `v185_menuDragPanelReleaseBackdropRecyclesBitmap`, `v185_bannerSceneGenerationAndSettingsTrackerPreDrawDedup`, `v185_pagerSettleFiresCallbacksWithoutDuplicateInvocation`; 170 total Android unit tests) and `v1.8.5` source contract test #45 in `scripts/app.test.mjs` (`51/51`).
+
+### 1.8.5 verified in-place release metadata (`v1.4.0-debug`)
+
+| field | value |
+| --- | --- |
+| release | `v1.4.0-debug` (`OClock Liquid Glass v1.8.5 (Android APK)`) |
+| versionCode | `1420` (supersedes `1407`) |
+| versionName | `1.8.5` |
+| apk size | `7,610,365` bytes (`OClock-Liquid-Glass-v1.4.0.apk`, asset `845691371`, `2026-12-07T13:28:30Z`) |
+| zip size | `7,159,514` bytes (`OClock-Liquid-Glass-v1.4.0.zip`, asset `845691369`, `2026-12-07T13:28:30Z`) |
+| update.json | `399` bytes (asset `845691531`, uploaded after APK at `2026-12-07T13:28:32Z`) |
+| sha256 | `e2db2b498bf42926a6c40f3e6246c7ad5201095b2c6ab2efa5059578ad03dd9a` |
+| signerSha256 | `35ec93335665eac40130730f9f7e24e68edc2e483dbea9ab2824b6c0a56a630a` (unchanged) |
+| clean commit | `56f969e30f41a1697b3b5bc883caf48c57eeb85d` (PR #8 run `47828062910` `#416`, `success`) |
+| release build | `07210fa1ecb8793ba3c48d4ee8ae43c2db773566` (`30/merge`, temp PR #30 closed, run `47829736876` `#420`, `success`) |
+| workflow | `.github/workflows/android.yml` restored to baseline `e90d286` |
+
 ## 1.8.4 — Smooth widget resizing (zero frame drops) & zero-copy GPU live-scene refraction for post-lockscreen notification banner
 
 - **Eliminated widget-resize frame drops with zero visual or animation changes (`LauncherGlassViews.kt`, `HomeAppearance.kt`, `HomeEditSession.kt`, `HomeResizeSpring.kt`, `HomeEditItemView.kt`, `HomeBuiltinView.kt`, `LauncherHomeView.kt`).**
