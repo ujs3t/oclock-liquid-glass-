@@ -137,7 +137,9 @@ internal class HomeSurfaceFrame(context: Context, radiusDp: Float = 22f, private
         fillPlate = null
         if (drawsSurface && width > 0 && height > 0) {
             rebuildFill(width, height)
-            if (light == null) light = HomeInnerLight.bitmap(width, height, radius, d)
+            if (light == null && (!HomeInnerLight.usesGpuShader() || (width <= 384 && height <= 384))) {
+                light = HomeInnerLight.bitmap(width, height, radius, d)
+            }
         }
         (parent as? HomeEditItemView)?.invalidateAppSprite()
         invalidate()
@@ -152,7 +154,9 @@ internal class HomeSurfaceFrame(context: Context, radiusDp: Float = 22f, private
         fillPlate = null
         if (drawsSurface && width > 0 && height > 0) {
             rebuildFill(width, height)
-            if (light == null) light = HomeInnerLight.bitmap(width, height, radius, d)
+            if (light == null && (!HomeInnerLight.usesGpuShader() || (width <= 384 && height <= 384))) {
+                light = HomeInnerLight.bitmap(width, height, radius, d)
+            }
         }
         (parent as? HomeEditItemView)?.invalidateAppSprite()
         invalidate()
@@ -172,14 +176,25 @@ internal class HomeSurfaceFrame(context: Context, radiusDp: Float = 22f, private
         rect.set(0f,0f,w.toFloat(),h.toFloat())
         if(drawsSurface) {
             rebuildFill(w, h)
-            light=HomeInnerLight.bitmap(w,h,radius,d)
+            light = if (!HomeInnerLight.usesGpuShader() || (w <= 384 && h <= 384)) {
+                HomeInnerLight.bitmap(w, h, radius, d)
+            } else {
+                null
+            }
         }
     }
     /** Build the fixed matte fill and shared inner-light sprite before first reveal. */
     fun prewarm() {
         if(!drawsSurface || width<=0 || height<=0) return
         if(fill==null && fillPlate==null) rebuildFill(width, height)
-        if(light==null) light=HomeInnerLight.bitmap(width,height,radius,d)
+        if (HomeInnerLight.usesGpuShader()) {
+            HomeInnerLight.prewarmGpuShader()
+            if (width <= 384 && height <= 384 && light == null) {
+                light = HomeInnerLight.bitmap(width, height, radius, d)
+            }
+        } else if (light == null) {
+            light = HomeInnerLight.bitmap(width, height, radius, d)
+        }
     }
     override fun onDraw(canvas: Canvas) {
         if(!drawsSurface) return
@@ -214,7 +229,17 @@ internal class HomeSurfaceFrame(context: Context, radiusDp: Float = 22f, private
             }
         }
         super.dispatchDraw(canvas)
-        if(drawsSurface) light?.let { canvas.drawBitmap(it,null,rect,paint) }
+        if(drawsSurface && width > 0 && height > 0) {
+            val cached = light
+            if (cached != null && !cached.isRecycled) {
+                canvas.drawBitmap(cached, null, rect, paint)
+            } else if (!HomeInnerLight.draw(canvas, rect, radius, d, paint)) {
+                HomeInnerLight.bitmap(width, height, radius, d)?.let {
+                    light = it
+                    canvas.drawBitmap(it, null, rect, paint)
+                }
+            }
+        }
     }
     companion object {
         private val mattePlateCache = object : android.util.LruCache<String, Bitmap>(4 * 1024 * 1024) {
@@ -251,12 +276,45 @@ internal class ExternalWidgetGlassFrame(context: Context) : FrameLayout(context)
     private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val contentRect = RectF()
     private val tmpRect = Rect()
+    private var cachedRadius = -1f
+    private var cachedW = -1
+    private var cachedH = -1
+    private var boundsDirty = true
+    private var cachedLightBmp: Bitmap? = null
+    private var cachedLightKey = ""
 
     init {
         setWillNotDraw(true)
         clipChildren = false
         clipToPadding = false
         setBackgroundColor(Color.TRANSPARENT)
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        boundsDirty = true
+    }
+
+    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        super.onLayout(changed, left, top, right, bottom)
+        boundsDirty = true
+    }
+
+    override fun onViewAdded(child: View?) {
+        super.onViewAdded(child)
+        boundsDirty = true
+    }
+
+    override fun onViewRemoved(child: View?) {
+        super.onViewRemoved(child)
+        boundsDirty = true
+        cachedLightBmp = null
+        cachedLightKey = ""
+    }
+
+    override fun requestLayout() {
+        boundsDirty = true
+        super.requestLayout()
     }
 
     /** Detect tightest visible inner widget surface (e.g. pill bar inside AppWidgetHostView). */
@@ -350,11 +408,26 @@ internal class ExternalWidgetGlassFrame(context: Context) : FrameLayout(context)
     override fun dispatchDraw(canvas: Canvas) {
         super.dispatchDraw(canvas)
         if (width <= 4 || height <= 4) return
-        val radius = resolveVisualBounds(contentRect)
+        if (boundsDirty || cachedW != width || cachedH != height || cachedRadius < 0f) {
+            cachedRadius = resolveVisualBounds(contentRect)
+            cachedW = width
+            cachedH = height
+            boundsDirty = false
+        }
+        val radius = cachedRadius
         val bw = contentRect.width().toInt()
         val bh = contentRect.height().toInt()
         if (bw <= 4 || bh <= 4) return
-        val lightBmp = HomeInnerLight.bitmap(bw, bh, radius, d) ?: return
+        if (HomeInnerLight.draw(canvas, contentRect, radius, d, glowPaint, alpha = 235)) return
+        val key = "$bw:$bh:${(radius * 10f).toInt()}"
+        val lightBmp = if (cachedLightKey == key && cachedLightBmp?.isRecycled == false) {
+            cachedLightBmp
+        } else {
+            HomeInnerLight.bitmap(bw, bh, radius, d).also {
+                cachedLightBmp = it
+                cachedLightKey = key
+            }
+        } ?: return
         glowPaint.alpha = 235
         canvas.drawBitmap(lightBmp, null, contentRect, glowPaint)
     }

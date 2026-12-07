@@ -234,40 +234,140 @@ internal class HomeEditSession(layout: LauncherLayout, val id: String) {
     }
 
     companion object {
+        private val CELL_ORDER_BY_ORIGIN: Array<IntArray> = Array(24) { origin ->
+            val oc = origin % 4
+            val or = origin / 4
+            (0 until 24).sortedBy { abs(it % 4 - oc) + abs(it / 4 - or) }.toIntArray()
+        }
+
+        private fun spanMask(cell: Int, sx: Int, sy: Int): Int {
+            if (cell !in 0..23 || sx !in 1..4 || sy !in 1..6) return 0
+            val col = cell % 4
+            val row = cell / 4
+            if (col + sx > 4 || row + sy > 6) return 0
+            val rowBits = ((1 shl sx) - 1) shl col
+            var mask = 0
+            var shift = row * 4
+            for (r in 0 until sy) {
+                mask = mask or (rowBits shl shift)
+                shift += 4
+            }
+            return mask
+        }
+
         /** Keep unaffected neighbors in place first, rehome displaced items without deletion/overlap. */
         fun reflow(baseline: List<HomeItem>, id: String, page: Int, cell: Int, sx: Int, sy: Int): List<HomeItem>? {
-            val active = baseline.find { it.id == id }?.copy(page = page, cell = cell, spanX = sx, spanY = sy) ?: return null
-            val out = LauncherLayout()
-            if (!out.fits(active, page, cell)) return null
-            out.items.add(active)
-            val neighbors = baseline.filter { it.id != id && it.page == page }.map { it.copy() }
-            if (page >= 0 && neighbors.sumOf { it.spanX * it.spanY } + sx * sy > 24) return null
-            out.items.addAll(baseline.filter { it.id != id && it.page != page }.map { it.copy() })
-            val displaced = mutableListOf<HomeItem>()
-            for (item in neighbors) {
-                if (out.fits(item, page, item.cell)) out.items.add(item) else displaced.add(item)
-            }
-            // Same-page placement only: resizing never silently spills widgets onto another page.
-            var budget = 1500
-            fun place(items: List<HomeItem>, index: Int): Boolean {
-                if (index == items.size) return true
-                if (--budget < 0) return false
-                val item = items[index]
-                val cells = (0 until 24).sortedBy { abs(it % 4 - item.cell % 4) + abs(it / 4 - item.cell / 4) }
-                for (candidate in cells) if (out.fits(item, page, candidate)) {
-                    val copy = item.copy(page = page, cell = candidate); out.items.add(copy)
-                    if (place(items, index + 1)) return true
-                    out.items.remove(copy)
+            val activeSrc = baseline.firstOrNull { it.id == id } ?: return null
+            if (page == -1) {
+                if (activeSrc.kind !in listOf("app", "folder") || cell !in 0..3 || sx != 1 || sy != 1) return null
+                val dockOcc = BooleanArray(4)
+                dockOcc[cell] = true
+                val out = ArrayList<HomeItem>(baseline.size)
+                out.add(activeSrc.copy(page = -1, cell = cell, spanX = 1, spanY = 1))
+                val displaced = ArrayList<HomeItem>(4)
+                for (i in 0 until baseline.size) {
+                    val it = baseline[i]
+                    if (it.id == id) continue
+                    if (it.page != -1) out.add(it.copy())
+                    else if (it.cell in 0..3 && !dockOcc[it.cell]) { dockOcc[it.cell] = true; out.add(it.copy()) }
+                    else displaced.add(it)
                 }
-                return false
+                for (it in displaced) {
+                    val free = (0..3).firstOrNull { !dockOcc[it] } ?: return null
+                    dockOcc[free] = true
+                    out.add(it.copy(page = -1, cell = free))
+                }
+                return out
             }
-            val ordered = displaced.sortedByDescending { it.spanX * it.spanY }
-            if (!place(ordered, 0)) {
+            if (page !in 0 until LauncherLayout.MAX_PAGES) return null
+            val activeMask = spanMask(cell, sx, sy)
+            if (activeMask == 0) return null
+
+            // Single-page 24-bit occupancy bitmask solver: avoids copying off-page items or
+            // allocating sorted cell lists during backtracking across smart-fallback candidates.
+            val neighbors = ArrayList<HomeItem>(24)
+            var totalArea = sx * sy
+            for (i in 0 until baseline.size) {
+                val it = baseline[i]
+                if (it.id != id && it.page == page) {
+                    neighbors.add(it)
+                    totalArea += it.spanX * it.spanY
+                    if (totalArea > 24) return null
+                }
+            }
+            var occ = activeMask
+            val fixed = ArrayList<HomeItem>(neighbors.size)
+            val displaced = ArrayList<HomeItem>(neighbors.size)
+            for (i in 0 until neighbors.size) {
+                val it = neighbors[i]
+                val m = spanMask(it.cell, it.spanX, it.spanY)
+                if (m != 0 && (occ and m) == 0) {
+                    occ = occ or m
+                    fixed.add(it)
+                } else {
+                    displaced.add(it)
+                }
+            }
+
+            fun solve(items: List<HomeItem>, startOcc: Int): IntArray? {
+                val n = items.size
+                if (n == 0) return IntArray(0)
+                val placedCells = IntArray(n)
+                val spansX = IntArray(n) { items[it].spanX }
+                val spansY = IntArray(n) { items[it].spanY }
+                val orders = Array(n) { idx ->
+                    CELL_ORDER_BY_ORIGIN[items[idx].cell.coerceIn(0, 23)]
+                }
+                var budget = 1500
+                fun place(index: Int, curOcc: Int): Boolean {
+                    if (index == n) return true
+                    if (--budget < 0) return false
+                    val isx = spansX[index]
+                    val isy = spansY[index]
+                    val order = orders[index]
+                    for (k in 0 until 24) {
+                        val cand = order[k]
+                        val m = spanMask(cand, isx, isy)
+                        if (m != 0 && (curOcc and m) == 0) {
+                            placedCells[index] = cand
+                            if (place(index + 1, curOcc or m)) return true
+                        }
+                    }
+                    return false
+                }
+                return if (place(0, startOcc)) placedCells else null
+            }
+
+            // Same-page placement only: resizing never silently spills widgets onto another page.
+            val orderedDisplaced = if (displaced.size > 1) displaced.sortedByDescending { it.spanX * it.spanY } else displaced
+            val displacedCells = solve(orderedDisplaced, occ)
+            val resultFixed: List<HomeItem>
+            val resultMoved: List<HomeItem>
+            val resultMovedCells: IntArray
+            if (displacedCells != null) {
+                resultFixed = fixed
+                resultMoved = orderedDisplaced
+                resultMovedCells = displacedCells
+            } else {
                 // Fragmented pages may need to move a larger neighbor before smaller icons.
-                out.items.removeAll { it.page == page && it.id != id }; budget = 1500
-                if (!place(neighbors.sortedByDescending { it.spanX * it.spanY }, 0)) return null
+                val allOrdered = neighbors.sortedByDescending { it.spanX * it.spanY }
+                val allCells = solve(allOrdered, activeMask) ?: return null
+                resultFixed = emptyList()
+                resultMoved = allOrdered
+                resultMovedCells = allCells
             }
-            return out.items.toList()
+
+            val out = ArrayList<HomeItem>(baseline.size)
+            out.add(activeSrc.copy(page = page, cell = cell, spanX = sx, spanY = sy))
+            for (i in 0 until baseline.size) {
+                val it = baseline[i]
+                if (it.id != id && it.page != page) out.add(it.copy())
+            }
+            for (i in 0 until resultFixed.size) out.add(resultFixed[i].copy())
+            for (i in 0 until resultMoved.size) {
+                out.add(resultMoved[i].copy(page = page, cell = resultMovedCells[i]))
+            }
+            return out
         }
     }
 }

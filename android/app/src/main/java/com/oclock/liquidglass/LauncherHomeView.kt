@@ -44,6 +44,8 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         (it.parent as? View)?.invalidate()
     }
     private var resizeSpring: HomeResizeSpring?=null
+    private var resizeTargetView: HomeEditItemView?=null
+    private var resizeTargetItem: HomeItem?=null
     private var resizeDelta=0f to 0f
     private var resizeBlocked=false
     private var resizeBlockedSeq=0
@@ -1165,16 +1167,18 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                 visibleCount += (pager.getChildAt(p) as? ViewGroup)?.childCount ?: 0
             }
         }
+        val isResizing = resizeSession != null
         val alternateDensePages = visibleCount > 24
         val jiggleStride = when {
             !continuousFrame -> 1
             isPaging && alternateDensePages -> 3
             isPaging && visibleCount > 14 -> 2
+            isResizing && visibleCount > 10 -> 3
             !isPaging && dt < 0.012f && visibleCount >= 16 -> 2
             else -> 1
         }
         val activeSlot = if (jiggleStride > 1) (++jiggleScrollTick % jiggleStride) else 0
-        val minRotDelta = if (isPaging) 0.16f else 0.05f
+        val minRotDelta = if (isPaging || isResizing) 0.16f else 0.05f
         val activeResizeId = resizeSession?.id
         val gen = jiggleParamsGen
         fun updateChild(v: View) {
@@ -7628,7 +7632,18 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         resizeSpring?.cancel(); reflowMotion.finish(); dragGhostMotion.finish(); cancelReveal(); resizeDelta=0f to 0f
         controller.beginWorkspaceEdit(); resizeSession=HomeEditSession(controller.layout,id)
         resizeBlocked=false; resizeBlockedSeq=0; resizeEngaged=false
-        workspaceItems().find { it.tag==id }?.apply {
+        resizeTargetItem = controller.layout.items.firstOrNull { it.id == id }
+        val activePage = pager.getChildAt(pager.currentPage.coerceIn(0, (pager.childCount - 1).coerceAtLeast(0))) as? ViewGroup
+        val foundView = activePage?.let { p ->
+            var match: View? = null
+            for (i in 0 until p.childCount) {
+                val c = p.getChildAt(i)
+                if (c.tag == id) { match = c; break }
+            }
+            match
+        } ?: workspaceItems().find { it.tag == id }
+        resizeTargetView = foundView as? HomeEditItemView
+        foundView?.apply {
             animate().cancel()
             translationX=0f; translationY=0f
             scaleX=1f; scaleY=1f
@@ -7637,10 +7652,14 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             // The card itself is what follows the finger: no counter-scaled
             // content (which made the widget shrink into its own corner and
             // vanish) and no hardware layer (which blanked for a frame whenever
-            // the layer was reallocated). The glass re-records at the live size.
+            // the layer was reallocated). Only real HomeGlassFrame descendants
+            // re-record on scale; matte HomeBuiltinView & AppWidgetHostView stay
+            // on pure RenderThread scaling (no 60–120Hz CPU Canvas redraws!).
             val resizing=this
+            val body = (resizing as? ViewGroup)?.getChildAt(0)
+            val needsGlassUpdate = body != null && body !is HomeSurfaceFrame && body !is ExternalWidgetGlassFrame
             resizeSpring=HomeResizeSpring(resizing).apply { onPresentation={ _, _ ->
-                refreshMaterial(resizing)
+                if (needsGlassUpdate) refreshGlassFramesOnly(resizing)
             } }
             (this as? HomeEditItemView)?.apply {
                 resetBodyMotion()
@@ -7648,6 +7667,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                 setResizeCaption("${resizeSession?.anchor?.spanX ?: 1} × ${resizeSession?.anchor?.spanY ?: 1}")
             }
         }
+        if (perf.isSamplingActive) syncPerfHomeContext()
     }
     private fun previewWidgetResize(dx: Float,dy: Float) {
         val session=resizeSession ?: return
@@ -7656,20 +7676,29 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             resizeEngaged=true
         }
         resizeDelta=dx to dy
-        session.preview(dx,dy,pager.width/4f,pager.height/6f)?.let { applyEditLayout(it) }
+        val pw = pager.width
+        val ph = pager.height
+        val cw=pw/4f; val ch=ph/6f
+        val previewLayout = session.preview(dx,dy,cw,ch)
+        if (previewLayout != null) {
+            applyEditLayout(previewLayout)
+            resizeTargetItem = controller.layout.items.firstOrNull { it.id == session.id }
+        }
         // No larger cell fits: bounce the frame along the blocked pull direction
         // whenever entering a blocked state or crossing into a deeper blocked step.
         val blockedNow=session.blocked
         val blockedSeqNow=session.blockedSeq
-        val targetView=workspaceItems().firstOrNull { it.tag==session.id } as? HomeEditItemView
+        val targetView = resizeTargetView?.takeIf { it.isAttachedToWindow && it.tag == session.id }
+            ?: (workspaceItems().firstOrNull { it.tag==session.id } as? HomeEditItemView).also { resizeTargetView = it }
         if(blockedNow && (!resizeBlocked || blockedSeqNow!=resizeBlockedSeq)) {
             targetView?.bounceBlocked(session.blockedDirX.toFloat(),session.blockedDirY.toFloat())
         }
         resizeBlocked=blockedNow
         resizeBlockedSeq=blockedSeqNow
         targetView?.setResizeBlocked(blockedNow)
-        val item=controller.layout.items.first { it.id==session.id }
-        val cw=pager.width/4f; val ch=pager.height/6f; val gap=dp(12)
+        val item = resizeTargetItem?.takeIf { it.id == session.id }
+            ?: controller.layout.items.first { it.id==session.id }.also { resizeTargetItem = it }
+        val gap=dp(12)
         val minW=cw-gap; val minH=ch-gap
         val maxW=item.spanX*cw-gap; val maxH=item.spanY*ch-gap
         val shiftCols=(session.anchor.cell%4)-(item.cell%4)
@@ -7729,7 +7758,17 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             (oldParent as? HomePageView)?.glassFramesDirty = true
         }
         controller.layout.items.clear(); controller.layout.items.addAll(result.map { it.copy() })
-        layoutRevision++; cellsDirty = true; prewarmDirty = true; jiggleParamsDirty = true
+        layoutRevision++; cellsDirty = true; jiggleParamsDirty = true
+        if (resizeSession == null) prewarmDirty = true
+        val resizedOnlyCurrentPage = resizeSession != null && movedIds.isNotEmpty() && run {
+            val cur = pager.currentPage
+            var samePage = true
+            for (i in 0 until result.size) {
+                val next = result[i]
+                if (next.id in movedIds && next.page != cur) { samePage = false; break }
+            }
+            samePage
+        }
         ensurePages(controller.layout.pageCount)
         for(item in controller.layout.items) {
             val existing=views[item.id]
@@ -7756,7 +7795,14 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                 }
             }
         }
-        layoutCells(); requestLayout()
+        if (resizedOnlyCurrentPage) {
+            layoutCells(onlyPageIndex = pager.currentPage)
+            pager.getChildAt(pager.currentPage)?.requestLayout()
+            pager.requestLayout()
+        } else {
+            layoutCells()
+        }
+        requestLayout()
     }
     private fun finishWidgetResize(commit: Boolean) {
         val session=resizeSession ?: return
@@ -7785,23 +7831,46 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
     }
     private fun completeWidgetResize(result:List<HomeItem>,commit:Boolean) {
         val resizedId=resizeSession?.id
+        val cachedTarget = resizeTargetView?.takeIf { it.tag == resizedId }
         resizeSpring?.cancel(); resizeSpring=null
         resizeBlocked=false; resizeBlockedSeq=0; resizeEngaged=false
-        applyEditLayout(result); resizeSession=null; pendingResizeCommit=null
-        workspaceItems().forEach { it.elevation=0f }
-        if(resizedId!=null) workspaceItems().firstOrNull { it.tag==resizedId }?.let { view ->
+        val layoutAlreadyApplied = controller.layout.items == result
+        if (!layoutAlreadyApplied) {
+            applyEditLayout(result)
+        }
+        pendingResizeCommit=null
+        val targetView: View? = cachedTarget ?: resizedId?.let { id -> workspaceItems().firstOrNull { it.tag == id } }
+        targetView?.let { view ->
+            view.elevation = 0f
             (view as? HomeEditItemView)?.apply { setResizeBlocked(false); resetBodyMotion() }
             val card=(view as? ViewGroup)?.getChildAt(0) as? ViewGroup
             card?.getChildAt(0)?.apply { scaleX=1f; scaleY=1f }
         }
+        resizeTargetView = null
+        resizeTargetItem = null
         lastLayout=controller.layout.items.map { it.copy() }
-        layoutRevision++; cellsDirty = true; prewarmDirty = true; jiggleParamsDirty = true
+        if (!layoutAlreadyApplied) {
+            layoutRevision++; cellsDirty = true; jiggleParamsDirty = true
+        }
         controller.endWorkspaceEdit()
         if(commit) {
-            workspaceItems().forEach { v -> findWidget(v)?.updateAppWidgetSize(Bundle(),(v.layoutParams.width/d).toInt(),(v.layoutParams.height/d).toInt(),(v.layoutParams.width/d).toInt(),(v.layoutParams.height/d).toInt()) }
+            // Notify ONLY the single resized AppWidget via Binder IPC instead of every widget on all pages.
+            targetView?.let { v ->
+                findWidget(v)?.updateAppWidgetSize(
+                    Bundle(),
+                    (v.layoutParams.width/d).toInt(), (v.layoutParams.height/d).toInt(),
+                    (v.layoutParams.width/d).toInt(), (v.layoutParams.height/d).toInt()
+                )
+            }
+            // Keep resizeSession non-null across persist() so controller.onChanged skips a redundant rebuild().
             controller.persist()
         }
-        populateVisiblePages(); requestLayout(); refreshGlass()
+        resizeSession=null
+        if (!layoutAlreadyApplied) {
+            populateVisiblePages(); requestLayout()
+        }
+        refreshLiveGlass()
+        if (perf.isSamplingActive) syncPerfHomeContext()
     }
     private fun dropTarget(item: HomeItem, x: Float, y: Float): Pair<Int, Int> {
         if (y >= dock.top && item.kind in listOf("app", "folder")) return -1 to ((x - dock.left) / (dock.width / 4f).coerceAtLeast(1f)).toInt().coerceIn(0,3)
@@ -7821,7 +7890,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         val row = ((y - pager.top) / ch).toInt().coerceIn(0, 6 - item.spanY)
         return pager.currentPage to row * 4 + col
     }
-    private fun layoutCells(pageWidth: Int = pager.width, pageHeight: Int = pager.height) {
+    private fun layoutCells(pageWidth: Int = pager.width, pageHeight: Int = pager.height, onlyPageIndex: Int = -1) {
         if (pageWidth <= 0 || pageHeight <= 0) return
         val cw = pageWidth / 4f; val ch = pageHeight / 6f; val gap = dp(6)
         val maxIcon = dp(64); val labelH = dp(20); val minIcon = dp(24)
@@ -7829,9 +7898,11 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         val allItems = controller.layout.items
         for (k in 0 until allItems.size) {
             val it = allItems[k]
-            if (it.page >= 0) layoutItemsById[it.id] = it
+            if (it.page >= 0 && (onlyPageIndex < 0 || it.page == onlyPageIndex)) layoutItemsById[it.id] = it
         }
-        for (pageIndex in 0 until pager.childCount) {
+        val startP = if (onlyPageIndex in 0 until pager.childCount) onlyPageIndex else 0
+        val endP = if (onlyPageIndex in 0 until pager.childCount) onlyPageIndex else pager.childCount - 1
+        for (pageIndex in startP..endP) {
             val page = pager.getChildAt(pageIndex) as FrameLayout
             for (i in 0 until page.childCount) {
                 val v = page.getChildAt(i)
@@ -7852,9 +7923,11 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                 }
             }
         }
-        cellsDirty = false
-        lastCellsPageW = pageWidth
-        lastCellsPageH = pageHeight
+        if (onlyPageIndex < 0 || (pageWidth == lastCellsPageW && pageHeight == lastCellsPageH)) {
+            cellsDirty = false
+            lastCellsPageW = pageWidth
+            lastCellsPageH = pageHeight
+        }
     }
     private fun findWidget(v: View): AppWidgetHostView? {
         if (v is AppWidgetHostView) return v

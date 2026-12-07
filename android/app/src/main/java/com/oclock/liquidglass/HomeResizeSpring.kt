@@ -20,6 +20,8 @@ internal class HomeResizeSpring(private val view:View) : Choreographer.FrameCall
     private var releaseStarted=0L
     private var lastViewW=0f; private var lastViewH=0f; private var presentedW=0f; private var presentedH=0f
     private var previousPresentedW=0f; private var previousPresentedH=0f
+    private var lastCallbackSx = Float.NaN; private var lastCallbackSy = Float.NaN
+    private var lastCallbackVw = -1; private var lastCallbackVh = -1
     var onSettled: () -> Unit = {}
     /**
      * Applies the elastic frame scale while the host keeps the widget content
@@ -81,11 +83,18 @@ internal class HomeResizeSpring(private val view:View) : Choreographer.FrameCall
         w=w.coerceIn(1f,maxW); h=h.coerceIn(1f,maxH)
         view.pivotX=0f; view.pivotY=0f
         val scaleCap=if(released) 4f else 1.36f
-        view.scaleX=(w/view.width).coerceIn(.05f,scaleCap)
-        view.scaleY=(h/view.height).coerceIn(.05f,scaleCap)
+        val nextSx=(w/view.width).coerceIn(.05f,scaleCap)
+        val nextSy=(h/view.height).coerceIn(.05f,scaleCap)
+        if(view.scaleX!=nextSx) view.scaleX=nextSx
+        if(view.scaleY!=nextSy) view.scaleY=nextSy
         previousPresentedW=presentedW; previousPresentedH=presentedH
         presentedW=view.width*view.scaleX; presentedH=view.height*view.scaleY
-        onPresentation(view.scaleX,view.scaleY)
+        if(lastCallbackVw!=view.width || lastCallbackVh!=view.height ||
+            abs(view.scaleX-lastCallbackSx)>0.0005f || abs(view.scaleY-lastCallbackSy)>0.0005f) {
+            lastCallbackVw=view.width; lastCallbackVh=view.height
+            lastCallbackSx=view.scaleX; lastCallbackSy=view.scaleY
+            onPresentation(view.scaleX,view.scaleY)
+        }
     }
 
     override fun doFrame(time:Long) {
@@ -115,6 +124,7 @@ internal class HomeResizeSpring(private val view:View) : Choreographer.FrameCall
 
     fun cancel() {
         Choreographer.getInstance().removeFrameCallback(this); scheduled=false; cancelled=true
+        lastCallbackVw=-1; lastCallbackVh=-1; lastCallbackSx=Float.NaN; lastCallbackSy=Float.NaN
         view.scaleX=1f; view.scaleY=1f; view.pivotX=view.width/2f; view.pivotY=view.height/2f
         onPresentation(1f,1f)
     }

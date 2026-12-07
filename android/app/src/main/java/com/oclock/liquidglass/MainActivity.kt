@@ -17,6 +17,7 @@ import android.graphics.ImageDecoder
 import android.graphics.Paint
 import android.graphics.RadialGradient
 import android.graphics.RectF
+import android.graphics.RenderNode
 import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -54,7 +55,9 @@ import android.view.animation.PathInterpolator
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
+import androidx.annotation.RequiresApi
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
@@ -1257,6 +1260,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
             },
             onFullyHidden = {
                 if (::homeView.isInitialized) homeView.releaseBannerBlurBuffers()
+                (phoneShell as? UnlockSwipeShell)?.releaseBannerSceneNode()
             },
             perf = perf
         ).apply {
@@ -1268,8 +1272,12 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
             applyTopInset(safeTopPx)
         }
         homeView.onBannerBackdropDirty = { settled ->
-            if (::iosNotifBanner.isInitialized && isUnlocked && iosNotifBanner.isBannerVisible) {
-                iosNotifBanner.notifyBackdropChanged(forceImmediate = settled)
+            if (::iosNotifBanner.isInitialized && isUnlocked && (iosNotifBanner.isBannerVisible || iosNotifBanner.visibility == View.VISIBLE)) {
+                if (Build.VERSION.SDK_INT >= 33 && !settled) {
+                    iosNotifBanner.noteLiveSceneDirty()
+                } else {
+                    iosNotifBanner.notifyBackdropChanged(forceImmediate = settled)
+                }
             }
         }
         phoneShell.addView(iosNotifBanner)
@@ -2990,6 +2998,102 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         private var pullingNotifShade = false
         private var ccStartPullY = 0f
         private var vt: VelocityTracker? = null
+        private var bannerSceneRecorder: Any? = null
+        private var inBannerSceneDispatchDraw = false
+        private val tmpBannerBand = FloatArray(2)
+
+        fun releaseBannerSceneNode() {
+            if (Build.VERSION.SDK_INT >= 33) {
+                (bannerSceneRecorder as? ShellBannerSceneRecorder)?.discard()
+            }
+            if (::iosNotifBanner.isInitialized) iosNotifBanner.clearLiveSceneNode()
+            invalidate()
+        }
+
+        override fun dispatchDraw(canvas: Canvas) {
+            if (Build.VERSION.SDK_INT >= 33 &&
+                canvas.isHardwareAccelerated &&
+                isUnlocked &&
+                ::iosNotifBanner.isInitialized &&
+                iosNotifBanner.visibility == VISIBLE &&
+                width > 0 && height > 0
+            ) {
+                val recorder = (bannerSceneRecorder as? ShellBannerSceneRecorder)
+                    ?: ShellBannerSceneRecorder().also { bannerSceneRecorder = it }
+                inBannerSceneDispatchDraw = true
+                try {
+                    val dt = drawingTime
+                    val rec = recorder.begin(width, height)
+                    try {
+                        for (i in 0 until childCount) {
+                            val child = getChildAt(i)
+                            if (child === iosNotifBanner || (child.visibility != VISIBLE && child.animation == null)) continue
+                            drawChild(rec, child, dt)
+                        }
+                    } finally {
+                        recorder.end()
+                    }
+                    iosNotifBanner.setLiveSceneNode(recorder.node, width, height)
+                    recorder.enableZ(canvas)
+                    try {
+                        recorder.drawScene(canvas)
+                        drawChild(canvas, iosNotifBanner, dt)
+                    } finally {
+                        recorder.disableZ(canvas)
+                    }
+                } finally {
+                    inBannerSceneDispatchDraw = false
+                }
+                return
+            }
+            if (Build.VERSION.SDK_INT >= 33 && bannerSceneRecorder != null) {
+                (bannerSceneRecorder as? ShellBannerSceneRecorder)?.discard()
+                if (::iosNotifBanner.isInitialized && iosNotifBanner.hasLiveSceneNode()) {
+                    iosNotifBanner.clearLiveSceneNode()
+                }
+            }
+            super.dispatchDraw(canvas)
+        }
+
+        override fun onDescendantInvalidated(child: View, target: View) {
+            super.onDescendantInvalidated(child, target)
+            if (inBannerSceneDispatchDraw ||
+                Build.VERSION.SDK_INT < 33 ||
+                !isUnlocked ||
+                !::iosNotifBanner.isInitialized ||
+                child === iosNotifBanner ||
+                iosNotifBanner.visibility != VISIBLE ||
+                iosNotifBanner.isLiveSceneRefreshPending()
+            ) return
+            if (targetOverlapsBannerBand(target)) {
+                iosNotifBanner.noteLiveSceneDirty()
+            }
+        }
+
+        private fun targetOverlapsBannerBand(target: View): Boolean {
+            if (target === this || target === wallView ||
+                (::homeView.isInitialized && target === homeView) ||
+                target is HomeWorkspacePager || target is ScrollView
+            ) return true
+            if (!iosNotifBanner.getCardScreenBandY(tmpBannerBand)) return true
+            val margin = 48f * dens
+            val bandTop = tmpBannerBand[0] - margin
+            val bandBot = tmpBannerBand[1] + margin
+            var topY = 0f
+            var scaleAcc = 1f
+            var v: View? = target
+            while (v != null && v !== this) {
+                val vsy = v.scaleY
+                topY = (topY - v.pivotY) * vsy + v.pivotY + v.top + v.translationY
+                scaleAcc *= vsy
+                val p = v.parent as? View
+                if (p != null) topY -= p.scrollY
+                v = p
+            }
+            if (v !== this) return true
+            val h = target.height * abs(scaleAcc)
+            return topY <= bandBot && topY + h >= bandTop
+        }
 
         private fun trackRaw(ev: MotionEvent) {
             val copy = MotionEvent.obtain(ev)
@@ -4219,7 +4323,51 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         media.shutdown()
         notifHub.shutdown()
         aiDepth.shutdown()
+        if (::phoneShell.isInitialized) (phoneShell as? UnlockSwipeShell)?.releaseBannerSceneNode()
         perf.shutdown()
         bgExecutor.shutdownNow()
+    }
+}
+
+/**
+ * Isolates API 29+/33+ [RenderNode] calls from [MainActivity] bytecode verification on API 26–28.
+ * Records all visible shell children beneath `iosNotifBanner` once as GPU display-list references
+ * (zero CPU redraw of clean views) so the unlocked notification banner refracts every app, widget,
+ * folder, status bar, and open sheet behind it at full 1:1 native screen resolution.
+ */
+@RequiresApi(33)
+private class ShellBannerSceneRecorder {
+    val node = RenderNode("OClockBannerScene")
+    private var activeRec: Canvas? = null
+
+    fun begin(w: Int, h: Int): Canvas {
+        node.setPosition(0, 0, w, h)
+        node.setClipToBounds(true)
+        val rec = node.beginRecording(w, h)
+        rec.enableZ()
+        activeRec = rec
+        return rec
+    }
+
+    fun end() {
+        activeRec?.disableZ()
+        activeRec = null
+        node.endRecording()
+    }
+
+    fun enableZ(canvas: Canvas) {
+        canvas.enableZ()
+    }
+
+    fun drawScene(canvas: Canvas) {
+        canvas.drawRenderNode(node)
+    }
+
+    fun disableZ(canvas: Canvas) {
+        canvas.disableZ()
+    }
+
+    fun discard() {
+        if (node.hasDisplayList()) node.discardDisplayList()
     }
 }

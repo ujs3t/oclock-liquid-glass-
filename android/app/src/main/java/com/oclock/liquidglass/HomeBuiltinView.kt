@@ -27,6 +27,8 @@ internal class HomeBuiltinView(
 ) : View(context) {
     companion object {
         private val photoLoader = Executors.newSingleThreadExecutor()
+        private val sansBold: Typeface by lazy { Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD) }
+        private val sansNormal: Typeface by lazy { Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL) }
     }
 
     var ink = Color.WHITE
@@ -39,6 +41,11 @@ internal class HomeBuiltinView(
     private val arcRect = RectF()
     private val tmpPath = Path()
     private val clearXfer = PorterDuffXfermode(PorterDuff.Mode.CLEAR)
+    private var batteryMgr: BatteryManager? = null
+    private var cachedBatteryPct = Int.MIN_VALUE
+    private var cachedBatteryAtMs = 0L
+    private var cachedArabicLayoutKey = ""
+    private var cachedArabicLayout: StaticLayout? = null
     @Volatile private var photoLoading = false
     private var photoMissing = false
 
@@ -65,7 +72,7 @@ internal class HomeBuiltinView(
     private fun text(c: Canvas, value: String, x: Float, y: Float, size: Float, bold: Boolean = false) {
         p.style = Paint.Style.FILL; p.color = ink; p.textSize = size * sp
         p.textAlign = Paint.Align.LEFT
-        p.typeface = Typeface.create(Typeface.SANS_SERIF, if (bold) Typeface.BOLD else Typeface.NORMAL)
+        p.typeface = if (bold) sansBold else sansNormal
         c.drawText(value, x, y, p)
     }
 
@@ -95,8 +102,16 @@ internal class HomeBuiltinView(
                 p.style = Paint.Style.FILL; c.drawCircle(cx, cy, 3 * d, p)
             }
             "battery" -> {
-                val battery = context.getSystemService(Context.BATTERY_SERVICE) as BatteryManager
-                val capacity = battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+                val nowMs = android.os.SystemClock.uptimeMillis()
+                val capacity = if (cachedBatteryPct != Int.MIN_VALUE && nowMs - cachedBatteryAtMs < 15_000L) {
+                    cachedBatteryPct
+                } else {
+                    val mgr = batteryMgr ?: (context.getSystemService(Context.BATTERY_SERVICE) as BatteryManager).also { batteryMgr = it }
+                    mgr.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY).also {
+                        cachedBatteryPct = it
+                        cachedBatteryAtMs = nowMs
+                    }
+                }
                 text(c, "البطارية", pad, pad + 15 * d, 14f, true)
                 val cx = w / 2; val cy = h * 0.57f; val r = minOf(w, h) * 0.27f
                 p.color = (ink and 0xffffff) or 0x30000000; p.style = Paint.Style.STROKE; p.strokeWidth = 7 * d
@@ -625,6 +640,8 @@ internal class HomeBuiltinView(
         maxLines: Int,
         lineMult: Float
     ): StaticLayout {
+        val key = "$maxWidthPx|${maxHeightPx.toInt()}|$color|${minSp.toInt()}|${maxSp.toInt()}|$maxLines|${(lineMult * 100).toInt()}|${System.identityHashCode(typeface)}|$text"
+        cachedArabicLayout?.let { if (cachedArabicLayoutKey == key) return it }
         tp.typeface = typeface
         tp.color = color
         var best: StaticLayout? = null
@@ -641,13 +658,20 @@ internal class HomeBuiltinView(
                 .build()
             best = sl
             val truncated = sl.lineCount > 0 && sl.getEllipsisCount(sl.lineCount - 1) > 0
-            if (sl.height <= maxHeightPx && !truncated) return sl
+            if (sl.height <= maxHeightPx && !truncated) {
+                cachedArabicLayoutKey = key
+                cachedArabicLayout = sl
+                return sl
+            }
             cur -= 1.0f
         }
-        return best ?: StaticLayout.Builder.obtain(text, 0, text.length, tp, maxWidthPx)
+        return (best ?: StaticLayout.Builder.obtain(text, 0, text.length, tp, maxWidthPx)
             .setAlignment(Layout.Alignment.ALIGN_CENTER)
             .setTextDirection(TextDirectionHeuristics.RTL)
             .setIncludePad(false)
-            .build()
+            .build()).also {
+            cachedArabicLayoutKey = key
+            cachedArabicLayout = it
+        }
     }
 }

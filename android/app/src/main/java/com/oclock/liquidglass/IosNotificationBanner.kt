@@ -18,6 +18,7 @@ import android.graphics.Paint
 import android.graphics.PixelFormat
 import android.graphics.RectF
 import android.graphics.RenderEffect
+import android.graphics.RenderNode
 import android.graphics.RuntimeShader
 import android.graphics.Shader
 import android.graphics.Typeface
@@ -45,11 +46,13 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.annotation.RequiresApi
 import androidx.dynamicanimation.animation.DynamicAnimation
 import androidx.dynamicanimation.animation.SpringAnimation
 import androidx.dynamicanimation.animation.SpringForce
 import java.util.ArrayDeque
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
@@ -343,6 +346,47 @@ internal class IosNotificationBannerCard(
     private val lockRadiusPx = 24f * d
     private var lockGlassHelper: LiquidGlassCardHelper? = null
     private var fallbackPerf: PerfMonitor? = null
+    /** Opaque handle to API 33+ [RenderNode] recorded by the host shell (everything behind the banner). */
+    private var liveSceneNode: Any? = null
+    private var liveSceneW: Int = 0
+    private var liveSceneH: Int = 0
+    /** Opaque handle to API 33+ [LiveSceneGlassRenderer] so API 26–32 never resolves RenderNode. */
+    private var liveSceneRenderer: Any? = null
+    internal var liveSceneDirtyPending: Boolean = false
+    internal var liveSceneDrawCount: Int = 0
+        private set
+
+    internal fun hasLiveSceneNode(): Boolean = liveSceneNode != null && liveSceneW > 0 && liveSceneH > 0
+
+    internal fun setLiveSceneNode(node: Any?, width: Int, height: Int) {
+        liveSceneNode = node
+        liveSceneW = width.coerceAtLeast(0)
+        liveSceneH = height.coerceAtLeast(0)
+        if (node == null && Build.VERSION.SDK_INT >= 33) {
+            (liveSceneRenderer as? LiveSceneGlassRenderer)?.release()
+        }
+    }
+
+    internal fun clearLiveSceneNode() {
+        liveSceneNode = null
+        liveSceneW = 0
+        liveSceneH = 0
+        liveSceneDirtyPending = false
+        if (Build.VERSION.SDK_INT >= 33) {
+            (liveSceneRenderer as? LiveSceneGlassRenderer)?.release()
+        }
+    }
+
+    internal fun computeScreenBandY(outTopBottom: FloatArray): Boolean {
+        val hf = height.toFloat()
+        if (hf <= 1f || visibility != VISIBLE) return false
+        val sx = if (scaleX > 0.04f) scaleX else 0.04f
+        val sy = if (scaleY > 0.04f) scaleY else 0.04f
+        val (_, visTop) = computeOriginInShell(sx, sy)
+        outTopBottom[0] = visTop
+        outTopBottom[1] = visTop + hf * sy
+        return true
+    }
 
     private fun acquireLockGlassHelper(): LiquidGlassCardHelper? {
         val bd = backdrop ?: return null
@@ -502,6 +546,7 @@ internal class IosNotificationBannerCard(
     }
 
     override fun onDraw(canvas: Canvas) {
+        liveSceneDirtyPending = false
         val pMon = perf
         val timing = pMon != null && pMon.isSamplingActive
         val t0 = if (timing) SystemClock.elapsedRealtimeNanos() else 0L
@@ -537,24 +582,68 @@ internal class IosNotificationBannerCard(
         // Physical shell-space origin of local (0, 0) under active pivot/scale/translation.
         val (visLeft, visTop) = computeOriginInShell(sx, sy)
 
-        // Exact lock-screen notification Liquid Glass (full-resolution backdrop, zero pixelation,
+        // Exact lock-screen notification Liquid Glass (full-resolution 1:1 GPU optics, zero pixelation,
         // zero software snapshot capture) while preserving smooth aspect-accurate bloom scaling.
+        // On API 33+ unlocked Home, refracts the live GPU RenderNode scene of EVERYTHING behind the
+        // banner (apps, widgets, folders, status bar, open sheets, wallpaper) with zero CPU draw copies.
         if (useLockScreenGlass && customSnap == null && backdrop != null) {
-            val helper = acquireLockGlassHelper()
-            val hasSource = backdrop.compositedShader != null || backdrop.wallShader != null ||
-                backdrop.compositedBitmap != null || backdrop.wallBitmap != null
-            if (helper != null && hasSource) {
-                val bgTint = if (isLightGlass) lockScreenGlassBg else Color.argb(204, 29, 30, 32)
-                val physW = wf * sx
-                val physH = hf * sy
-                if (physW > 2f && physH > 2f) {
-                    val isScaled = abs(sx - 1f) > 0.001f || abs(sy - 1f) > 0.001f
+            val bgTint = if (isLightGlass) lockScreenGlassBg else Color.argb(204, 29, 30, 32)
+            val physW = wf * sx
+            val physH = hf * sy
+            if (physW > 2f && physH > 2f) {
+                val isScaled = abs(sx - 1f) > 0.001f || abs(sy - 1f) > 0.001f
+                val rPhys: Float
+                val bezelPhys: Float
+                val thickPhys: Float
+                if (isScaled) {
+                    val minScale = min(sx, sy)
+                    val radScale = (0.44f + 0.56f * ((minScale - 0.10f) / 0.75f).coerceIn(0f, 1f))
+                    rPhys = min(lockRadiusPx * radScale, min(physW, physH) * 0.49f)
+                    bezelPhys = min(20f * d, min(physW, physH) * 0.48f)
+                    thickPhys = min(16f * d, min(physW, physH) * 0.42f)
+                } else {
+                    rPhys = min(lockRadiusPx, min(wf, hf) * 0.5f)
+                    bezelPhys = 20f * d
+                    thickPhys = 16f * d
+                }
+                val sceneRef = liveSceneNode
+                if (Build.VERSION.SDK_INT >= 33 && canvas.isHardwareAccelerated &&
+                    sceneRef != null && liveSceneW > 0 && liveSceneH > 0
+                ) {
+                    val renderer = (liveSceneRenderer as? LiveSceneGlassRenderer)
+                        ?: LiveSceneGlassRenderer().also { liveSceneRenderer = it }
+                    val drewLive = renderer.draw(
+                        canvas = canvas,
+                        sceneAny = sceneRef,
+                        sceneW = liveSceneW,
+                        sceneH = liveSceneH,
+                        visLeft = visLeft,
+                        visTop = visTop,
+                        physW = physW,
+                        physH = physH,
+                        radiusPx = rPhys,
+                        bezelPx = bezelPhys,
+                        thickPx = thickPhys,
+                        ior = 1.48f,
+                        glassBgColor = bgTint,
+                        density = d,
+                        isScaled = isScaled,
+                        scaleX = sx,
+                        scaleY = sy
+                    )
+                    if (drewLive) {
+                        liveSceneDrawCount++
+                        if (timing) {
+                            pMon?.recordWork("home.bannerDraw", (SystemClock.elapsedRealtimeNanos() - t0) / 1_000_000.0)
+                        }
+                        return
+                    }
+                }
+                val helper = acquireLockGlassHelper()
+                val hasSource = backdrop.compositedShader != null || backdrop.wallShader != null ||
+                    backdrop.compositedBitmap != null || backdrop.wallBitmap != null
+                if (helper != null && hasSource) {
                     if (isScaled) {
-                        val minScale = min(sx, sy)
-                        val radScale = (0.44f + 0.56f * ((minScale - 0.10f) / 0.75f).coerceIn(0f, 1f))
-                        val rPhys = min(lockRadiusPx * radScale, min(physW, physH) * 0.49f)
-                        val bezelPhys = min(20f * d, min(physW, physH) * 0.48f)
-                        val thickPhys = min(16f * d, min(physW, physH) * 0.42f)
                         val sv = canvas.save()
                         canvas.scale(1f / sx, 1f / sy)
                         helper.drawRect(
@@ -581,7 +670,7 @@ internal class IosNotificationBannerCard(
                             localTop = 0f,
                             localW = wf,
                             localH = hf,
-                            radiusPx = min(lockRadiusPx, min(wf, hf) * 0.5f),
+                            radiusPx = rPhys,
                             originX = visLeft,
                             originY = visTop
                         )
@@ -1048,8 +1137,34 @@ internal class IosNotificationBannerView(
     private var downRawX = 0f
     private var downRawY = 0f
     private var velocityTracker: VelocityTracker? = null
+    internal fun setLiveSceneNode(node: Any?, width: Int, height: Int) {
+        card.setLiveSceneNode(node, width, height)
+    }
+
+    internal fun clearLiveSceneNode() {
+        card.clearLiveSceneNode()
+    }
+
+    internal fun hasLiveSceneNode(): Boolean = card.hasLiveSceneNode()
+
+    internal fun isLiveSceneRefreshPending(): Boolean = card.liveSceneDirtyPending
+
+    /** Schedule at most one GPU banner refraction redraw for the current frame (zero software capture). */
+    internal fun noteLiveSceneDirty() {
+        if (visibility != VISIBLE || !useLockScreenGlass || card.liveSceneDirtyPending) return
+        card.liveSceneDirtyPending = true
+        card.invalidate()
+    }
+
+    internal fun getCardScreenBandY(outTopBottom: FloatArray): Boolean {
+        if (visibility != VISIBLE) return false
+        return card.computeScreenBandY(outTopBottom)
+    }
+
     private var topInsetPx = 0
     private var hasMotionBlur = false
+    private var lastMotionBlurX = -1f
+    private var lastMotionBlurY = -1f
 
     private val queue = ArrayDeque<Pair<LockNotification, Bitmap?>>(6)
     private val activeSprings = ArrayList<SpringAnimation>(4)
@@ -1465,12 +1580,13 @@ internal class IosNotificationBannerView(
         if (wasShowing) {
             // Smooth rubbery horizontal/vertical breath in place for consecutive incoming alerts.
             cancelSprings()
-            card.animate().cancel()
+            card.animate().setUpdateListener(null).cancel()
             card.alpha = 1f
             card.translationX = 0f
             card.translationY = -dp(8f).toFloat()
             card.scaleX = 0.90f
             card.scaleY = 0.92f
+            (parent as? View)?.invalidate()
             syncVisualMotionState()
             launchSpring(card, DynamicAnimation.TRANSLATION_Y, 0f, 390f, 0.68f, startVelocity = 140f * d)
             launchSpring(card, DynamicAnimation.SCALE_X, 1f, 270f, 0.64f)
@@ -1483,8 +1599,9 @@ internal class IosNotificationBannerView(
         // Tiny miniature banner spawns directly below the status-bar clock, dives down vertically
         // quickly while unrolling horizontally across the full width of the screen.
         cancelSprings()
-        card.animate().cancel()
+        card.animate().setUpdateListener(null).cancel()
         visibility = VISIBLE
+        (parent as? View)?.invalidate()
         card.translationX = 0f
         card.translationY = -dp(16f).toFloat()
         card.scaleX = ORIGIN_SCALE_X
@@ -1517,9 +1634,10 @@ internal class IosNotificationBannerView(
         if (!animated) {
             cancelScheduledLiveRefresh()
             cancelSprings()
-            card.animate().cancel()
+            card.animate().setUpdateListener(null).cancel()
             clearContentMotionBlur()
             card.clearWorkspaceSnapshot()
+            card.clearLiveSceneNode()
             queue.clear()
             showing = false
             expanded = false
@@ -1543,7 +1661,7 @@ internal class IosNotificationBannerView(
         dragging = false
         cancelScheduledLiveRefresh()
         cancelSprings()
-        card.animate().cancel()
+        card.animate().setUpdateListener(null).cancel()
         val w = (if (card.width > 0) card.width else card.measuredWidth).coerceAtLeast(dp(260f)).toFloat()
         card.pivotX = computeClockPivotX(w)
         card.pivotY = 0f
@@ -1559,6 +1677,7 @@ internal class IosNotificationBannerView(
                     show(next.first, next.second)
                 } else {
                     card.clearWorkspaceSnapshot()
+                    card.clearLiveSceneNode()
                     visibility = GONE
                     card.translationX = 0f
                     card.translationY = 0f
@@ -1581,7 +1700,11 @@ internal class IosNotificationBannerView(
                 .scaleY(0.88f)
                 .alpha(0f)
                 .setDuration(200L)
-                .withEndAction { finishAction() }
+                .setUpdateListener { noteLiveSceneDirty() }
+                .withEndAction {
+                    card.animate().setUpdateListener(null)
+                    finishAction()
+                }
                 .start()
         } else {
             // Reverse iOS 27 clock-corner collapse: fold smoothly back into the miniature card
@@ -1659,10 +1782,14 @@ internal class IosNotificationBannerView(
                 val bx = ((1f - card.scaleX).coerceIn(0f, 0.88f) * 5.2f * d).coerceAtMost(14f * d)
                 val by = ((1f - card.scaleY).coerceIn(0f, 0.88f) * 1.6f * d).coerceAtMost(4.5f * d)
                 if (bx > 0.4f || by > 0.4f) {
-                    contentRow.setRenderEffect(
-                        RenderEffect.createBlurEffect(max(0.1f, bx), max(0.1f, by), Shader.TileMode.CLAMP)
-                    )
-                    hasMotionBlur = true
+                    if (!hasMotionBlur || abs(bx - lastMotionBlurX) >= 0.25f || abs(by - lastMotionBlurY) >= 0.25f) {
+                        contentRow.setRenderEffect(
+                            RenderEffect.createBlurEffect(max(0.1f, bx), max(0.1f, by), Shader.TileMode.CLAMP)
+                        )
+                        lastMotionBlurX = bx
+                        lastMotionBlurY = by
+                        hasMotionBlur = true
+                    }
                 } else {
                     clearContentMotionBlur()
                 }
@@ -1670,7 +1797,10 @@ internal class IosNotificationBannerView(
                 clearContentMotionBlur()
             }
         }
-        card.invalidate()
+        if (!card.liveSceneDirtyPending) {
+            card.liveSceneDirtyPending = true
+            card.invalidate()
+        }
     }
 
     private fun clearContentMotionBlur() {
@@ -1678,6 +1808,8 @@ internal class IosNotificationBannerView(
             contentRow.setRenderEffect(null)
         }
         hasMotionBlur = false
+        lastMotionBlurX = -1f
+        lastMotionBlurY = -1f
     }
 
     private fun handleCardTouch(ev: MotionEvent): Boolean {
@@ -1837,6 +1969,8 @@ internal class IosNotificationBannerView(
         cancelAutoHide()
         cancelScheduledLiveRefresh()
         cancelSprings()
+        card.animate().setUpdateListener(null).cancel()
+        card.clearLiveSceneNode()
         clearContentMotionBlur()
         velocityTracker?.recycle()
         velocityTracker = null
@@ -2003,5 +2137,135 @@ internal object IosNotificationBannerOverlay {
         val resId = context.resources.getIdentifier("status_bar_height", "dimen", "android")
         val fallback = (28f * context.resources.displayMetrics.density).roundToInt()
         return if (resId > 0) context.resources.getDimensionPixelSize(resId).coerceAtLeast(fallback) else fallback
+    }
+}
+
+/**
+ * Pure GPU API 33+ live-scene refraction renderer for the unlocked notification banner.
+ * Clips the shell's shared [RenderNode] strictly to the banner's physical rectangle and applies
+ * [LiquidGlassShaders.LIVE_CARD_AGSL] via [RenderEffect.createRuntimeShaderEffect], caching the
+ * [RenderEffect] whenever card geometry/tint stays unchanged (e.g. scrolling pages behind a settled banner).
+ */
+@RequiresApi(33)
+private class LiveSceneGlassRenderer {
+    private val lensNode = RenderNode("OClockBannerLiveLens")
+    private var lastPhysW = Float.NaN
+    private var lastPhysH = Float.NaN
+    private var lastMinX = Float.NaN
+    private var lastMinY = Float.NaN
+    private var lastMaxX = Float.NaN
+    private var lastMaxY = Float.NaN
+    private var lastRadius = Float.NaN
+    private var lastBezel = Float.NaN
+    private var lastThick = Float.NaN
+    private var lastBg = 0
+    private var lastDensity = Float.NaN
+    private var hasEffect = false
+
+    fun draw(
+        canvas: Canvas,
+        sceneAny: Any,
+        sceneW: Int,
+        sceneH: Int,
+        visLeft: Float,
+        visTop: Float,
+        physW: Float,
+        physH: Float,
+        radiusPx: Float,
+        bezelPx: Float,
+        thickPx: Float,
+        ior: Float,
+        glassBgColor: Int,
+        density: Float,
+        isScaled: Boolean,
+        scaleX: Float,
+        scaleY: Float
+    ): Boolean {
+        val scene = sceneAny as? RenderNode ?: return false
+        if (!scene.hasDisplayList() || sceneW <= 0 || sceneH <= 0) return false
+        if (physW <= 2f || physH <= 2f) return false
+        // Completely off-screen (e.g. end of horizontal/vertical swipe dismiss): nothing to draw.
+        if (visLeft + physW <= 1f || visLeft >= sceneW - 1f || visTop + physH <= 1f || visTop >= sceneH - 1f) {
+            return true
+        }
+        val bufW = ceil(physW).toInt().coerceAtLeast(2)
+        val bufH = ceil(physH).toInt().coerceAtLeast(2)
+        val minX = max(0.5f, -visLeft + 0.5f).coerceAtMost(physW - 0.5f)
+        val minY = max(0.5f, -visTop + 0.5f).coerceAtMost(physH - 0.5f)
+        val maxX = min(physW - 0.5f, sceneW - visLeft - 0.5f).coerceAtLeast(minX)
+        val maxY = min(physH - 0.5f, sceneH - visTop - 0.5f).coerceAtLeast(minY)
+
+        val uniformsChanged = !hasEffect ||
+            abs(physW - lastPhysW) > 0.05f || abs(physH - lastPhysH) > 0.05f ||
+            abs(minX - lastMinX) > 0.05f || abs(minY - lastMinY) > 0.05f ||
+            abs(maxX - lastMaxX) > 0.05f || abs(maxY - lastMaxY) > 0.05f ||
+            abs(radiusPx - lastRadius) > 0.05f || abs(bezelPx - lastBezel) > 0.05f ||
+            abs(thickPx - lastThick) > 0.05f || glassBgColor != lastBg ||
+            density != lastDensity
+        if (uniformsChanged) {
+            val sh = try {
+                LiquidGlassShaders.acquireLiveCardShader()
+            } catch (_: Throwable) {
+                return false
+            }
+            LiquidGlassShaders.configureLiveCardShader(
+                shader = sh,
+                cardW = physW,
+                cardH = physH,
+                clampMinX = minX,
+                clampMinY = minY,
+                clampMaxX = maxX,
+                clampMaxY = maxY,
+                radiusPx = radiusPx,
+                bezelPx = bezelPx,
+                thickPx = thickPx,
+                ior = ior,
+                glassBg = glassBgColor,
+                density = density
+            )
+            lensNode.setRenderEffect(RenderEffect.createRuntimeShaderEffect(sh, "uBackdrop"))
+            lastPhysW = physW
+            lastPhysH = physH
+            lastMinX = minX
+            lastMinY = minY
+            lastMaxX = maxX
+            lastMaxY = maxY
+            lastRadius = radiusPx
+            lastBezel = bezelPx
+            lastThick = thickPx
+            lastBg = glassBgColor
+            lastDensity = density
+            hasEffect = true
+        }
+
+        lensNode.setPosition(0, 0, bufW, bufH)
+        lensNode.setClipToBounds(true)
+        val rec = lensNode.beginRecording(bufW, bufH)
+        try {
+            rec.translate(-visLeft, -visTop)
+            rec.drawRenderNode(scene)
+        } finally {
+            lensNode.endRecording()
+        }
+
+        if (isScaled) {
+            val sv = canvas.save()
+            canvas.scale(1f / scaleX, 1f / scaleY)
+            canvas.drawRenderNode(lensNode)
+            canvas.restoreToCount(sv)
+        } else {
+            canvas.drawRenderNode(lensNode)
+        }
+        return true
+    }
+
+    fun release() {
+        if (hasEffect) {
+            lensNode.setRenderEffect(null)
+            hasEffect = false
+        }
+        lensNode.discardDisplayList()
+        lastPhysW = Float.NaN
+        lastPhysH = Float.NaN
     }
 }

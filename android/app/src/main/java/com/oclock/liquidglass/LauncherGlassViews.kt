@@ -150,13 +150,18 @@ internal open class HomeGlassFrame(context: Context, private val backdrop: Liqui
         super.onSizeChanged(w,h,oldw,oldh)
         rect.set(0f,0f,w.toFloat(),h.toFloat())
         if(tracksWindowTransform) lens.resize(w,h,radiusDp*d,d)
-        innerLight=if(drawsInnerLightSheet) HomeInnerLight.bitmap(w,h,radiusDp*d,d) else null
+        innerLight=if(drawsInnerLightSheet && !HomeInnerLight.usesGpuShader()) HomeInnerLight.bitmap(w,h,radiusDp*d,d) else null
     }
     /** Compile the AGSL program and build the shared inner-light sprite before the reveal. */
     fun prewarm() {
         if(width<=0 || height<=0) return
-        if(Build.VERSION.SDK_INT>=33) activeShader()
-        if(innerLight==null) innerLight=HomeInnerLight.bitmap(width,height,radiusDp*d,d)
+        if(Build.VERSION.SDK_INT>=33) {
+            activeShader()
+            HomeInnerLight.prewarmGpuShader()
+        }
+        if(drawsInnerLightSheet && !HomeInnerLight.usesGpuShader() && innerLight==null) {
+            innerLight=HomeInnerLight.bitmap(width,height,radiusDp*d,d)
+        }
         lens.resize(width,height,radiusDp*d,d)
     }
     override fun onDraw(canvas: Canvas) {
@@ -201,7 +206,15 @@ internal open class HomeGlassFrame(context: Context, private val backdrop: Liqui
     override fun dispatchDraw(canvas: Canvas) {
         super.dispatchDraw(canvas)
         // Soft, directional INSIDE light with transparent outermost edge. No closed outline.
-        if(drawsInnerLightSheet) innerLight?.let { canvas.drawBitmap(it,null,rect,paint) }
+        if(drawsInnerLightSheet && width>0 && height>0) {
+            val cached = innerLight
+            if (cached != null && !cached.isRecycled && !canvas.isHardwareAccelerated) {
+                canvas.drawBitmap(cached, null, rect, paint)
+            } else if (!HomeInnerLight.draw(canvas, rect, radiusDp*d, d, paint)) {
+                (cached ?: HomeInnerLight.bitmap(width, height, radiusDp*d, d).also { innerLight = it })
+                    ?.let { canvas.drawBitmap(it, null, rect, paint) }
+            }
+        }
     }
     companion object {
         private var sharedHomeShader: RuntimeShader? = null
@@ -688,6 +701,110 @@ internal object ShortcutInnerLight {
 /** Shared, size-bounded soft-light sprites. Generated only for a new geometry, never per frame. */
 internal object HomeInnerLight {
     private val cache=object: LruCache<String,Bitmap>(16*1024*1024) { override fun sizeOf(key:String,value:Bitmap)=value.allocationByteCount }
+    private val SAMPLE_OFFSETS = floatArrayOf(-.375f, 0f, .375f)
+    private val DIR_X = cos(Math.toRadians(ShortcutInnerLight.ANGLE.toDouble())).toFloat()
+    private val DIR_Y = sin(Math.toRadians(ShortcutInnerLight.ANGLE.toDouble())).toFloat()
+    private var sharedLightShader: RuntimeShader? = null
+    private const val INNER_LIGHT_AGSL = """
+        uniform float2 uSize;
+        uniform float uRadius;
+        uniform float uDensity;
+        uniform float2 uDir;
+        uniform float uAlpha;
+
+        float sampleAlphaAt(float2 pt, float2 halfSz, float r, float limit) {
+            float2 p = pt - halfSz;
+            float2 q = abs(p) - halfSz + r;
+            float2 e = max(q, 0.0);
+            float dist = length(e) + min(max(q.x, q.y), 0.0) - r;
+            float depth = -dist;
+            if (depth <= 0.0 || depth >= limit) return 0.0;
+            float2 sgn = float2(p.x < 0.0 ? -1.0 : 1.0, p.y < 0.0 ? -1.0 : 1.0);
+            float2 n = (q.x > 0.0 && q.y > 0.0)
+                ? sgn * (e / max(0.001, length(e)))
+                : (q.x > q.y ? float2(sgn.x, 0.0) : float2(0.0, sgn.y));
+            float fill = 18.0 / 255.0;
+            float exponent = 2.40 + (1.72 - 2.40) * fill;
+            float decay = pow(max(0.0001, clamp(1.0 - depth / limit, 0.0, 1.0)), exponent);
+            float k = abs(dot(n, uDir));
+            float lit = pow(max(0.0001, clamp((k - 0.24) / 0.76, 0.0, 1.0)), 1.75);
+            float rim = clamp(lit * decay * (0.96 + 0.04 * fill), 0.0, 0.94);
+            float scA = clamp(rim + rim * 0.28 * 0.18, 0.0, 0.94);
+            float u = clamp(pt.x / max(1.0, uSize.x), 0.0, 1.0);
+            float v = clamp(pt.y / max(1.0, uSize.y), 0.0, 1.0);
+            float corner = pow(max(0.0001, (1.0 - u) * (1.0 - v) + u * v), 0.7);
+            return clamp(scA * (0.55 + 0.45 * corner), 0.0, 240.0 / 255.0);
+        }
+
+        half4 main(float2 fragCoord) {
+            float2 halfSz = uSize * 0.5;
+            float r = min(uRadius, min(halfSz.x, halfSz.y));
+            float limit = (0.3 * 4.8 + 0.45) * max(1.0, uDensity);
+            float2 p = fragCoord - halfSz;
+            float2 q = abs(p) - halfSz + r;
+            float dd = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+            if (dd > 1.2 || -dd > limit + 1.2) return half4(0.0);
+            float sum =
+                sampleAlphaAt(fragCoord + float2(-0.375, -0.375), halfSz, r, limit) +
+                sampleAlphaAt(fragCoord + float2( 0.0,   -0.375), halfSz, r, limit) +
+                sampleAlphaAt(fragCoord + float2( 0.375, -0.375), halfSz, r, limit) +
+                sampleAlphaAt(fragCoord + float2(-0.375,  0.0  ), halfSz, r, limit) +
+                sampleAlphaAt(fragCoord,                          halfSz, r, limit) +
+                sampleAlphaAt(fragCoord + float2( 0.375,  0.0  ), halfSz, r, limit) +
+                sampleAlphaAt(fragCoord + float2(-0.375,  0.375), halfSz, r, limit) +
+                sampleAlphaAt(fragCoord + float2( 0.0,    0.375), halfSz, r, limit) +
+                sampleAlphaAt(fragCoord + float2( 0.375,  0.375), halfSz, r, limit);
+            float a = (sum * (1.0 / 9.0)) * uAlpha;
+            return half4(half(a), half(a), half(a), half(a));
+        }
+    """
+    fun usesGpuShader(): Boolean = Build.VERSION.SDK_INT >= 33
+    private fun acquireGpuShader(): RuntimeShader? {
+        if (Build.VERSION.SDK_INT < 33) return null
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            return sharedLightShader ?: runCatching { RuntimeShader(INNER_LIGHT_AGSL) }.getOrNull()
+                ?.also { sharedLightShader = it }
+        }
+        return runCatching { RuntimeShader(INNER_LIGHT_AGSL) }.getOrNull()
+    }
+    fun prewarmGpuShader() {
+        if (Build.VERSION.SDK_INT >= 33) acquireGpuShader()
+    }
+    /**
+     * Draw exact 3x3 supersampled directional white inner light directly on GPU on API 33+
+     * (zero CPU pixel loop, zero multi-megabyte bitmap allocation during widget resize),
+     * falling back to the cached border-scanned sprite on software canvases or API 26–32.
+     */
+    fun draw(canvas: Canvas, rect: RectF, radius: Float, density: Float, paint: Paint, alpha: Int = 255): Boolean {
+        val rw = rect.width(); val rh = rect.height()
+        if (rw <= 1f || rh <= 1f || alpha <= 0) return true
+        if (Build.VERSION.SDK_INT >= 33 && canvas.isHardwareAccelerated) {
+            val sh = acquireGpuShader()
+            if (sh != null) {
+                sh.setFloatUniform("uSize", rw, rh)
+                sh.setFloatUniform("uRadius", radius)
+                sh.setFloatUniform("uDensity", density)
+                sh.setFloatUniform("uDir", DIR_X, DIR_Y)
+                sh.setFloatUniform("uAlpha", alpha.coerceIn(0, 255) / 255f)
+                val prevShader = paint.shader
+                val prevAlpha = paint.alpha
+                paint.shader = sh
+                paint.alpha = 255
+                if (rect.left != 0f || rect.top != 0f) {
+                    val sv = canvas.save()
+                    canvas.translate(rect.left, rect.top)
+                    canvas.drawRect(0f, 0f, rw, rh, paint)
+                    canvas.restoreToCount(sv)
+                } else {
+                    canvas.drawRect(0f, 0f, rw, rh, paint)
+                }
+                paint.shader = prevShader
+                paint.alpha = prevAlpha
+                return true
+            }
+        }
+        return false
+    }
     fun alphaAt(x:Float,y:Float,w:Float,h:Float,radius:Float,softness:Float): Int {
         val r=min(radius,min(w,h)*.5f)
         val px=x-w*.5f; val py=y-h*.5f
@@ -709,9 +826,10 @@ internal object HomeInnerLight {
     /** Pixel-area integration (3x3 supersampling): a noticeably softer, jaggies-free white inner light. */
     fun sampledAlpha(x:Float,y:Float,w:Float,h:Float,r:Float,density:Float,footprint:Float=1f):Int {
         var sum=0
-        val offsets=floatArrayOf(-.375f,0f,.375f)
+        val soft = .65f * density
+        val offsets = SAMPLE_OFFSETS
         for(oy in offsets) for(ox in offsets) {
-            sum+=alphaAt(x+ox*footprint,y+oy*footprint,w,h,r,.65f*density)
+            sum+=alphaAt(x+ox*footprint,y+oy*footprint,w,h,r,soft)
         }
         return (sum/9f).roundToInt()
     }
@@ -725,18 +843,43 @@ internal object HomeInnerLight {
     fun bitmap(width:Int,height:Int,r:Float,density:Float): Bitmap? {
         if(width<=0 || height<=0) return null
         val key="v4:$width:$height:${r.roundToInt()}:${(density*100).roundToInt()}"
-        cache.get(key)?.let { return it }
+        cache.get(key)?.takeIf { !it.isRecycled }?.let { return it }
         // Full-resolution sprites (no downscale below view size); the 2048px cap only bounds huge frames.
         val scale=min(1f,2048f/max(width,height)); val w=max(1,(width*scale).roundToInt()); val h=max(1,(height*scale).roundToInt())
         val pixels=IntArray(w*h)
-        val span=(ShortcutInnerLight.THICKNESS*4.8f+.45f)*density+1f/scale
-        for(y in 0 until h) for(x in 0 until w) {
-            val px=(x+.5f)/scale; val py=(y+.5f)/scale
-            val a=if(nearEdge(px,py,width.toFloat(),height.toFloat(),r,span))
-                sampledAlpha(px,py,width.toFloat(),height.toFloat(),r,density,1f/scale) else 0
-            pixels[y*w+x]=(a shl 24) or 0x00ffffff
+        val wf = width.toFloat(); val hf = height.toFloat()
+        val effR = min(r, min(wf, hf) * 0.5f)
+        val invScale = 1f / scale
+        val span=(ShortcutInnerLight.THICKNESS*4.8f+.45f)*density+invScale
+        val edgeSkipPx = ceil((span + 0.5f) * scale).toInt()
+        val cornerSkipPx = ceil((effR + span + 0.5f) * scale).toInt()
+        for(y in 0 until h) {
+            val py = (y + .5f) * invScale
+            val rowOff = y * w
+            val inTopOrBottomEdge = py <= span + 0.5f || py >= hf - span - 0.5f
+            val skipMargin = when {
+                inTopOrBottomEdge -> w
+                py < effR + span || py > hf - effR - span -> cornerSkipPx
+                else -> edgeSkipPx
+            }
+            var x = 0
+            while (x < w) {
+                if (x >= skipMargin && x < w - skipMargin) {
+                    x = w - skipMargin
+                    continue
+                }
+                val px = (x + .5f) * invScale
+                if (nearEdge(px, py, wf, hf, effR, span)) {
+                    val a = sampledAlpha(px,py,wf,hf,effR,density,invScale)
+                    if (a != 0) pixels[rowOff + x] = (a shl 24) or 0x00ffffff
+                }
+                x++
+            }
         }
-        return Bitmap.createBitmap(pixels,w,h,Bitmap.Config.ARGB_8888).also { cache.put(key,it) }
+        return Bitmap.createBitmap(pixels,w,h,Bitmap.Config.ARGB_8888).also {
+            it.prepareToDraw()
+            cache.put(key,it)
+        }
     }
 }
 

@@ -532,7 +532,7 @@ internal class HomeEditItemView(context: Context, private val editing: () -> Boo
                 val label=resizeCaption
                 paint.textSize=12f*d
                 paint.textAlign=Paint.Align.CENTER
-                paint.typeface=Typeface.create(Typeface.SANS_SERIF,Typeface.BOLD)
+                paint.typeface=boldCaptionTypeface
                 val tw=paint.measureText(label)
                 val padPx=10*d; val pillW=tw+padPx*2; val pillH=25*d
                 val cx=width/2f; val top=10*d
@@ -547,6 +547,7 @@ internal class HomeEditItemView(context: Context, private val editing: () -> Boo
     }
 
     companion object {
+        private val boldCaptionTypeface: Typeface by lazy { Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD) }
         private var cachedBadgeDensity = 0f
         private var cachedBadgeBmp: android.graphics.Bitmap? = null
         private val badgePaint = Paint(Paint.FILTER_BITMAP_FLAG)

@@ -2,6 +2,8 @@ package com.oclock.liquidglass
 
 import android.app.Activity
 import android.content.ComponentName
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.view.Gravity
@@ -1741,6 +1743,110 @@ class HomePolishContractTest {
             traverse()
             assertEquals(0f, stationary.rotation, 0.0001f)
             HomeEditItemView.clearAppSpriteCache()
+        }
+    }
+
+    @Test fun v184_fastInnerLightBorderScanBitmaskReflowAndBannerLiveSceneHooks() {
+        // 1) Border-scanned HomeInnerLight.bitmap matches sampledAlpha across corners, edges & zero interior.
+        val bmp = HomeInnerLight.bitmap(96, 64, 18f, 2f)!!
+        for (y in 0 until 64) {
+            for (x in 0 until 96) {
+                val expected = HomeInnerLight.sampledAlpha(x + 0.5f, y + 0.5f, 96f, 64f, 18f, 2f)
+                val actual = Color.alpha(bmp.getPixel(x, y))
+                assertEquals("HomeInnerLight pixel mismatch at ($x,$y)", expected, actual)
+            }
+        }
+        assertEquals("center must stay completely transparent", 0, Color.alpha(bmp.getPixel(48, 32)))
+
+        // 2) 24-bit bitmask HomeEditSession.reflow preserves off-page items and rehomes same-page neighbors.
+        val items = mutableListOf(
+            HomeItem("w", "clock", page = 0, cell = 0, spanX = 2, spanY = 2),
+            HomeItem("n1", "app", "pkg.n1/Main", page = 0, cell = 2, spanX = 1, spanY = 1),
+            HomeItem("n2", "app", "pkg.n2/Main", page = 0, cell = 6, spanX = 1, spanY = 1),
+            HomeItem("n3", "weather", page = 0, cell = 8, spanX = 2, spanY = 2)
+        )
+        for (p in 1..5) for (c in 0 until 20) {
+            items.add(HomeItem("p${p}_$c", "app", "pkg.x/Main", page = p, cell = c))
+        }
+        val reflowed = HomeEditSession.reflow(items, "w", 0, 0, 4, 2)
+        assertNotNull("bitmask reflow must fit 4x2 widget by rehoming displaced neighbors", reflowed)
+        assertEquals("all off-page + on-page items must be retained", items.size, reflowed!!.size)
+        val wNew = reflowed.first { it.id == "w" }
+        assertEquals(4, wNew.spanX); assertEquals(2, wNew.spanY)
+        val page0 = reflowed.filter { it.page == 0 }
+        val occupied = HashSet<Int>()
+        for (it in page0) {
+            val col = it.cell % 4; val row = it.cell / 4
+            assertTrue(col + it.spanX <= 4 && row + it.spanY <= 6)
+            for (dy in 0 until it.spanY) for (dx in 0 until it.spanX) {
+                assertTrue("no overlap on page 0", occupied.add((row + dy) * 4 + (col + dx)))
+            }
+        }
+        assertNull("dock 2x2 reflow must remain rejected", HomeEditSession.reflow(items, "w", -1, 0, 2, 2))
+
+        // 3) ExternalWidgetGlassFrame retains white inner glow while caching bounds across draws.
+        fixture { home, _, _, _ ->
+            val activity = home.context as Activity
+            val root = home.parent as FrameLayout
+            val extFrame = ExternalWidgetGlassFrame(activity)
+            val pill = View(activity).apply {
+                background = android.graphics.drawable.GradientDrawable().apply { cornerRadius = 30f; setColor(Color.DKGRAY) }
+            }
+            val host = FrameLayout(activity).apply { addView(pill, FrameLayout.LayoutParams(240, 60)) }
+            extFrame.addView(host, FrameLayout.LayoutParams(260, 80))
+            extFrame.measure(View.MeasureSpec.makeMeasureSpec(260, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(80, View.MeasureSpec.EXACTLY))
+            extFrame.layout(0, 0, 260, 80)
+            val outBmp = Bitmap.createBitmap(260, 80, Bitmap.Config.ARGB_8888)
+            val c = Canvas(outBmp)
+            extFrame.draw(c)
+            extFrame.draw(c)
+            val boundsDirtyField = ExternalWidgetGlassFrame::class.java.getDeclaredField("boundsDirty").apply { isAccessible = true }
+            assertFalse("ExternalWidgetGlassFrame should cache resolved bounds after first draw", boundsDirtyField.getBoolean(extFrame))
+            outBmp.recycle()
+
+            // 4) IosNotificationBannerView tracks live GPU scene node and deduplicates dirty signals with 0 software captures.
+            val bd = LiquidGlassShaders.BackdropState()
+            var staticCaptures = 0; var liveCaptures = 0
+            val banner = IosNotificationBannerView(
+                context = activity, backdrop = bd, shell = root,
+                snapshotProvider = { staticCaptures++; home.captureBannerBlurBackdrop() },
+                liveSnapshotProvider = { liveCaptures++; home.captureBannerLiveBackdrop() }
+            )
+            root.addView(banner, FrameLayout.LayoutParams(400, FrameLayout.LayoutParams.WRAP_CONTENT))
+            val notif = LockNotification(
+                id = "v184-1",
+                packageName = "com.demo.chat",
+                appName = "Chat",
+                title = "مرحباً",
+                text = "اختبار الانكسار الحي",
+                timestampMs = 1000L
+            )
+            banner.show(notif, null)
+            banner.measure(View.MeasureSpec.makeMeasureSpec(400, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(860, View.MeasureSpec.AT_MOST))
+            banner.layout(0, 0, 400, banner.measuredHeight)
+            val cardChild = banner.getChildAt(0)
+            cardChild.alpha = 1f
+            cardChild.scaleX = 1f
+            cardChild.scaleY = 1f
+            assertFalse(banner.hasLiveSceneNode())
+            banner.setLiveSceneNode(Any(), 400, 860)
+            assertTrue(banner.hasLiveSceneNode())
+            // noteLiveSceneDirty marks dirty once; drawing clears pending dirty flag with zero software captures.
+            banner.noteLiveSceneDirty()
+            assertTrue("noteLiveSceneDirty must schedule one banner redraw", banner.isLiveSceneRefreshPending())
+            banner.noteLiveSceneDirty()
+            assertTrue(banner.isLiveSceneRefreshPending())
+            val drawBmp = Bitmap.createBitmap(400, cardChild.height.coerceAtLeast(16), Bitmap.Config.ARGB_8888)
+            cardChild.draw(Canvas(drawBmp))
+            assertFalse("draw must clear pending live scene dirty flag", banner.isLiveSceneRefreshPending())
+            val band = FloatArray(2)
+            assertTrue("visible banner must report vertical screen band for overlap filtering", banner.getCardScreenBandY(band))
+            assertTrue("band bottom must exceed band top", band[1] > band[0])
+            banner.dismiss(animated = false)
+            assertFalse("dismiss must clear live scene node reference", banner.hasLiveSceneNode())
+            assertEquals(0, staticCaptures)
+            assertEquals(0, liveCaptures)
+            drawBmp.recycle()
         }
     }
     private fun field(name:String)=LauncherHomeView::class.java.getDeclaredField(name).apply { isAccessible=true }
