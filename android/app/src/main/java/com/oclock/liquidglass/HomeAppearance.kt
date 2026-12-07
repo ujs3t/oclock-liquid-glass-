@@ -115,7 +115,10 @@ internal class HomeSurfaceFrame(context: Context, radiusDp: Float = 22f, private
     private val radius=radiusDp*d
     private val paint=Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val rect=RectF()
+    private val softSrcRect=RectF()
+    private val softMatrix=Matrix()
     private var fill: Shader?=null
+    private var fillPlate: Bitmap?=null
     private var light: Bitmap?=null
     private var customColor: Int = 0
     private val drawsSurface: Boolean get() = matte || customColor != 0
@@ -131,10 +134,12 @@ internal class HomeSurfaceFrame(context: Context, radiusDp: Float = 22f, private
         matte = enabled
         setWillNotDraw(!drawsSurface)
         fill = null
+        fillPlate = null
         if (drawsSurface && width > 0 && height > 0) {
             rebuildFill(width, height)
             if (light == null) light = HomeInnerLight.bitmap(width, height, radius, d)
         }
+        (parent as? HomeEditItemView)?.invalidateAppSprite()
         invalidate()
     }
     /** Apply a free-form custom background color (`0` restores default matte/transparent state). */
@@ -144,15 +149,23 @@ internal class HomeSurfaceFrame(context: Context, radiusDp: Float = 22f, private
         customColor = normalized
         setWillNotDraw(!drawsSurface)
         fill = null
+        fillPlate = null
         if (drawsSurface && width > 0 && height > 0) {
             rebuildFill(width, height)
             if (light == null) light = HomeInnerLight.bitmap(width, height, radius, d)
         }
+        (parent as? HomeEditItemView)?.invalidateAppSprite()
         invalidate()
     }
     private fun rebuildFill(w: Int, h: Int) {
-        val (top, bottom) = HomeIconTint.tileGradientColors(customColor)
-        fill = LinearGradient(0f, 0f, w * .65f, h.toFloat(), top, bottom, Shader.TileMode.CLAMP)
+        if (w <= 384 && h <= 384) {
+            fillPlate = sharedMattePlate(w, h, radius, customColor)
+            fill = null
+        } else {
+            fillPlate = null
+            val (top, bottom) = HomeIconTint.tileGradientColors(customColor)
+            fill = LinearGradient(0f, 0f, w * .65f, h.toFloat(), top, bottom, Shader.TileMode.CLAMP)
+        }
     }
     override fun onSizeChanged(w:Int,h:Int,oldw:Int,oldh:Int) {
         super.onSizeChanged(w,h,oldw,oldh)
@@ -165,17 +178,64 @@ internal class HomeSurfaceFrame(context: Context, radiusDp: Float = 22f, private
     /** Build the fixed matte fill and shared inner-light sprite before first reveal. */
     fun prewarm() {
         if(!drawsSurface || width<=0 || height<=0) return
-        if(fill==null) rebuildFill(width, height)
+        if(fill==null && fillPlate==null) rebuildFill(width, height)
         if(light==null) light=HomeInnerLight.bitmap(width,height,radius,d)
     }
     override fun onDraw(canvas: Canvas) {
         if(!drawsSurface) return
-        if(fill==null && width>0 && height>0) rebuildFill(width, height)
+        if(fill==null && fillPlate==null && width>0 && height>0) rebuildFill(width, height)
+        val plate = fillPlate
+        if (plate != null && !plate.isRecycled) {
+            canvas.drawBitmap(plate, null, rect, paint)
+            return
+        }
         paint.shader=fill; canvas.drawRoundRect(rect,radius,radius,paint); paint.shader=null
     }
     override fun dispatchDraw(canvas: Canvas) {
+        if (!drawsSurface && !canvas.isHardwareAccelerated && childCount == 1 && width > 0 && height > 0) {
+            val iv = getChildAt(0) as? android.widget.ImageView
+            val bd = iv?.drawable as? android.graphics.drawable.BitmapDrawable
+            val src = bd?.bitmap?.takeIf {
+                !it.isRecycled && it.width > 0 && it.height > 0 &&
+                    !(android.os.Build.VERSION.SDK_INT >= 26 && it.config == Bitmap.Config.HARDWARE)
+            }
+            if (src != null && iv.paddingLeft == 0 && iv.paddingTop == 0 && iv.paddingRight == 0 && iv.paddingBottom == 0) {
+                // Smooth anti-aliased rounded-rect crop matching hardware clipToOutline = true when baking sprites.
+                val sh = BitmapShader(src, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+                softSrcRect.set(0f, 0f, src.width.toFloat(), src.height.toFloat())
+                softMatrix.setRectToRect(softSrcRect, rect, Matrix.ScaleToFit.CENTER)
+                sh.setLocalMatrix(softMatrix)
+                paint.shader = sh
+                paint.colorFilter = iv.colorFilter
+                canvas.drawRoundRect(rect, radius, radius, paint)
+                paint.shader = null
+                paint.colorFilter = null
+                return
+            }
+        }
         super.dispatchDraw(canvas)
         if(drawsSurface) light?.let { canvas.drawBitmap(it,null,rect,paint) }
+    }
+    companion object {
+        private val mattePlateCache = object : android.util.LruCache<String, Bitmap>(4 * 1024 * 1024) {
+            override fun sizeOf(key: String, value: Bitmap): Int = value.allocationByteCount
+        }
+        internal fun sharedMattePlate(w: Int, h: Int, radius: Float, customColor: Int): Bitmap? {
+            if (w <= 0 || h <= 0) return null
+            val key = "$w:$h:${(radius * 10f).toInt()}:$customColor"
+            mattePlateCache.get(key)?.takeIf { !it.isRecycled }?.let { return it }
+            return runCatching {
+                val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                val c = Canvas(bmp)
+                val (top, bottom) = HomeIconTint.tileGradientColors(customColor)
+                val p = Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG)
+                p.shader = LinearGradient(0f, 0f, w * .65f, h.toFloat(), top, bottom, Shader.TileMode.CLAMP)
+                c.drawRoundRect(0f, 0f, w.toFloat(), h.toFloat(), radius, radius, p)
+                bmp.prepareToDraw()
+                mattePlateCache.put(key, bmp)
+                bmp
+            }.getOrNull()
+        }
     }
 }
 

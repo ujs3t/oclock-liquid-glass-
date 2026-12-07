@@ -1456,7 +1456,7 @@ test('v1.7.4 compact transparent light-blur Liquid Glass notification banner & p
   const main = readFileSync(root + 'MainActivity.kt', 'utf8');
   const manifest = readFileSync('android/app/src/main/AndroidManifest.xml', 'utf8');
   const gradle = readFileSync('android/app/build.gradle', 'utf8');
-  assert.ok(gradle.includes("versionName '1.8.2'"), 'versionName must be bumped to 1.8.2');
+  assert.ok(gradle.includes("versionName '1.8.3'"), 'versionName must be bumped to 1.8.3');
   // Lock-screen EditorSheetView identity reused across Home settings sheets.
   assert.ok(menu.includes('class SettingsGlassSheetCard'));
   assert.ok(menu.includes('class SettingsGlassSectionCard'));
@@ -1549,7 +1549,7 @@ test('v1.7.5 removes idle top-right chips, adds 2-stage empty long-press + Liqui
   const main = readFileSync('android/app/src/main/java/com/oclock/liquidglass/MainActivity.kt', 'utf8');
   const gradle = readFileSync('android/app/build.gradle', 'utf8');
 
-  assert.match(gradle, /versionName '1\.8\.2'/);
+  assert.match(gradle, /versionName '1\.8\.3'/);
 
   // 1) Idle top-right "تعديل" & "OClock Home  ⌄" removed; 2-stage empty long-press + Liquid Glass "تم".
   assert.ok(!home.includes('chip("OClock Home  ⌄")'), 'OClock Home chip must be removed');
@@ -1635,7 +1635,7 @@ test('v1.7.7 fixes invisible floating folder/remove ghosts, speeds up cached laz
   const controller = readFileSync(root + 'LauncherController.kt', 'utf8');
   const content = readFileSync(root + 'HomeWidgetsContent.kt', 'utf8');
   const gradle = readFileSync('android/app/build.gradle', 'utf8');
-  assert.ok(gradle.includes("versionName '1.8.2'"));
+  assert.ok(gradle.includes("versionName '1.8.3'"));
 
   // 1) Floating overlay ghosts measured & laid out explicitly in onMeasure/onLayout + safe landing reveal.
   assert.ok(home.includes('private fun isFloatingOverlayChild('));
@@ -1674,7 +1674,7 @@ test('v1.7.8 adds iPhone-style edit jiggle, fused anchor-to-menu expansion morph
   const home = readFileSync('android/app/src/main/java/com/oclock/liquidglass/LauncherHomeView.kt', 'utf8');
   const menu = readFileSync('android/app/src/main/java/com/oclock/liquidglass/HomeMenuViews.kt', 'utf8');
   const gradle = readFileSync('android/app/build.gradle', 'utf8');
-  assert.ok(gradle.includes("versionName '1.8.2'"));
+  assert.ok(gradle.includes("versionName '1.8.3'"));
 
   // 1) Single Choreographer iPhone-style edit jiggle loop scoped to visible page + dock.
   assert.ok(home.includes('internal fun jiggleAngleFor(item: HomeItem, elapsedSec: Float): Float'));
@@ -1711,7 +1711,7 @@ test('v1.7.9 adds sticky circular goo icon distortion & rubber snap-back, live t
   const glass = readFileSync('android/app/src/main/java/com/oclock/liquidglass/LauncherGlassViews.kt', 'utf8');
   const main = readFileSync('android/app/src/main/java/com/oclock/liquidglass/MainActivity.kt', 'utf8');
   const gradle = readFileSync('android/app/build.gradle', 'utf8');
-  assert.ok(gradle.includes("versionName '1.8.2'"));
+  assert.ok(gradle.includes("versionName '1.8.3'"));
 
   // 1) Circular bottom icon droplet distortion + concave sticky metaball bridge + rubber snap-back.
   assert.ok(menu.includes('const val GOO_SNAP_PROGRESS: Float = 0.56f'));
@@ -1756,7 +1756,7 @@ test('v1.8.0 fixes edge-to-edge live banner refraction alignment & double-buffer
   const perf = readFileSync('android/app/src/main/java/com/oclock/liquidglass/PerfMonitor.kt', 'utf8');
   const main = readFileSync('android/app/src/main/java/com/oclock/liquidglass/MainActivity.kt', 'utf8');
   const gradle = readFileSync('android/app/build.gradle', 'utf8');
-  assert.ok(gradle.includes("versionName '1.8.2'"));
+  assert.ok(gradle.includes("versionName '1.8.3'"));
 
   // 1) Exact shell-space edge-to-edge banner refraction alignment + uSnapBounds clamp + double-buffered top strip.
   assert.ok(banner.includes('private fun computeOriginInShell('));
@@ -1858,6 +1858,47 @@ test('v1.8.2 gives Home notification banner exact lock-screen Liquid Glass (zero
   assert.ok(home.includes('private var jiggleStopAnim: ValueAnimator? = null'));
   assert.ok(home.includes('HomeEditItemView.sharedDeleteBadge(d)'));
   assert.ok(menu.includes('private val moveThresholdPx: Float = 0.25f'));
+});
+
+test('v1.8.3 eliminates dense edit-mode entry & left/right scroll/drag lag without visual or animation changes', () => {
+  const editItem = readFileSync('android/app/src/main/java/com/oclock/liquidglass/HomeEditItemView.kt', 'utf8');
+  const appearance = readFileSync('android/app/src/main/java/com/oclock/liquidglass/HomeAppearance.kt', 'utf8');
+  const pager = readFileSync('android/app/src/main/java/com/oclock/liquidglass/HomeWorkspacePager.kt', 'utf8');
+  const reflow = readFileSync('android/app/src/main/java/com/oclock/liquidglass/HomeReflowMotion.kt', 'utf8');
+  const glass = readFileSync('android/app/src/main/java/com/oclock/liquidglass/LauncherGlassViews.kt', 'utf8');
+  const home = readFileSync('android/app/src/main/java/com/oclock/liquidglass/LauncherHomeView.kt', 'utf8');
+  const gradle = readFileSync('android/app/build.gradle', 'utf8');
+
+  assert.ok(gradle.includes("versionName '1.8.3'"));
+
+  // 1) 1:1 flattened app-tile sprite cache (with per-frame bake budget) + non-overlapping app tile rendering + shared matte plate.
+  assert.ok(editItem.includes('private val isAppTile: Boolean = false'));
+  assert.ok(editItem.includes('private fun drawCachedAppSprite(canvas: Canvas): Boolean'));
+  assert.ok(editItem.includes('MAX_SPRITE_BAKES_PER_FRAME = 4'));
+  assert.ok(editItem.includes('override fun hasOverlappingRendering(): Boolean = !isAppTile'));
+  assert.ok(editItem.includes('internal var suppressAppSprite: Boolean = false'));
+  assert.ok(editItem.includes('internal fun invalidateAppSprite()'));
+  assert.ok(editItem.includes('private var bodyAnimActive=false'));
+  assert.ok(appearance.includes('internal fun sharedMattePlate('));
+  assert.ok(home.includes('isAppTile=(item.kind == "app")'));
+
+  // 2) Off-screen pager pages culled to View.INVISIBLE with lazy edit-badge sync and flat glass-frame cache.
+  assert.ok(pager.includes('var onPageBecameVisible: ((Int) -> Unit)? = null'));
+  assert.ok(pager.includes('page.visibility = View.INVISIBLE'));
+  assert.ok(home.includes('private fun syncPageEditingState(pageIndex: Int)'));
+  assert.ok(home.includes('var renderedEditing: Boolean = false'));
+  assert.ok(home.includes('val glassFrames = ArrayList<HomeGlassFrame>(4)'));
+
+  // 3) O(1) layout/populate fast paths, incremental idle prebuild, direct cached jiggleEntryRef, and recovery-safe stride.
+  assert.ok(home.includes('private val layoutItemsById = HashMap<String, HomeItem>'));
+  assert.ok(home.includes('val continuousFrame = dt in 0.001f..0.060f'));
+  assert.ok(home.includes('editView.jiggleEntryGen == gen'));
+  assert.ok(home.includes('val maxPerSlice = 6'));
+
+  // 4) Rotation-safe FLIP reflow bounds (zero jiggle pivot fighting) & eliminated duplicate wall.eval() in HOME_GLASS.
+  assert.ok(reflow.includes('if (view.rotation != 0f)'));
+  assert.ok(reflow.includes('val sameSize ='));
+  assert.ok(glass.includes('half3 color=(ca>0.02)'));
 });
 
 test('PR validation cannot cache or publish its disposable signer over the stable update key', () => {

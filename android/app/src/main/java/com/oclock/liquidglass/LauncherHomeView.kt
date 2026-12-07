@@ -39,7 +39,8 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
     private val reflowMotion=HomeReflowMotion()
     /** Dedicated rubbery spring with velocity-coupled jelly stretch for the drag target-slot ghost. */
     private val dragGhostMotion=HomeReflowMotion(omega=12.6f,zeta=.60f,jellyStretch=.14f,maxOvershoot=1.14f) {
-        refreshMaterial(it)
+        val body = (it as? ViewGroup)?.getChildAt(0)
+        if (body !is HomeSurfaceFrame) refreshMaterial(it)
         (it.parent as? View)?.invalidate()
     }
     private var resizeSpring: HomeResizeSpring?=null
@@ -79,6 +80,16 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
     )
     private val jiggleParamsById = HashMap<String, JiggleEntry>(48)
     private var jiggleParamsDirty = true
+    private var jiggleParamsGen = 0
+    /** Reusable O(1) item lookup and layout-revision guards to avoid O(N²) scans on edit toggle & swipes. */
+    private val layoutItemsById = HashMap<String, HomeItem>(64)
+    private var layoutRevision = 1
+    private var pagesCleanRevision = -1
+    private var lastPopulatedItemCount = -1
+    private var cellsDirty = true
+    private var lastCellsPageW = -1
+    private var lastCellsPageH = -1
+    private var prewarmDirty = true
     /** Floating miniature pill shown ONLY while the user actively records a Home perf trace. */
     private val perfRecChip = TextView(context)
     private var perfSheetUpdater: ((PerfMonitor.SummarySnapshot) -> Unit)? = null
@@ -240,6 +251,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             return
         }
         prewarmed=true
+        prewarmDirty=false
         HomeEditItemView.sharedDeleteBadge(d)
         prewarmTree(this)
         refreshMaterial(pager)
@@ -269,7 +281,14 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             maxP = cur
         }
         for (p in minP..maxP) {
-            refreshGlassFramesOnly(pager.getChildAt(p))
+            val page = pager.getChildAt(p)
+            if (page is HomePageView) {
+                if (page.glassFramesDirty) page.syncGlassFrames()
+                val frames = page.glassFrames
+                for (i in 0 until frames.size) frames[i].invalidateIfMoved()
+            } else {
+                refreshGlassFramesOnly(page)
+            }
         }
         if (timing) {
             perf.recordWork("home.refreshLiveGlass", (android.os.SystemClock.elapsedRealtimeNanos() - t0) / 1_000_000.0)
@@ -454,6 +473,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         pager.perf = perf
         pager.onEmptyLongPress = { handleEmptySpaceLongPress() }
         setOnDragListener { _, event -> handleDrag(event) }
+        pager.onPageBecameVisible = { pageIdx -> syncPageEditingState(pageIdx) }
         pager.onMotionStarted = {
             perfSwipeStartPage = pager.currentPage
             perfSwipeStartMs = android.os.SystemClock.elapsedRealtime()
@@ -492,6 +512,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             workspaceItems().firstOrNull { it.tag == itemId }?.let { findBuiltinView(it)?.refreshPhoto() }
         }
         controller.onAppearanceChanged = {
+            HomeEditItemView.clearAppSpriteCache()
             finishWidgetResize(false); cancelReveal(); lastLayout=null; rebuild(); refreshSearch?.invoke(); appearanceRefresh?.invoke()
         }
         // Prepare persisted page views while the PIN is visible, without showing home.
@@ -510,6 +531,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
     fun applyInk(color: Int) {
         if (ink == color) return
         ink = color; dots.setTextColor(color); searchButton.setTextColor(color)
+        HomeEditItemView.clearAppSpriteCache()
         for (i in 0 until tools.childCount) {
             val child = tools.getChildAt(i)
             if (child is TextView) child.setTextColor(color)
@@ -646,6 +668,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             image.setPadding(pad, pad, pad, pad)
         }
         image.colorFilter = HomeIconTint.glyphFilterFor(style)
+        (tile?.parent as? HomeEditItemView)?.invalidateAppSprite()
     }
     fun setActive(value: Boolean) {
         if (value == active) return
@@ -701,7 +724,11 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                 val tile=wrapper.getChildAt(0) as? HomeSurfaceFrame
                 val image=(wrapper.getChildAt(0) as? ViewGroup)?.getChildAt(0) as? ImageView ?: continue
                 applyAppIconStyle(app, item.target, image, tile, padDp = 7)
-                (wrapper.getChildAt(1) as? TextView)?.text=app.label
+                val labelView = wrapper.getChildAt(1) as? TextView
+                if (labelView != null && labelView.text != app.label) {
+                    labelView.text = app.label
+                }
+                (wrapper as? HomeEditItemView)?.invalidateAppSprite()
                 view.contentDescription=app.label+"؛ اضغط مطولًا للنقل"
             } else if(item.kind=="folder") {
                 updateFolderTileInPlace(wrapper,item,apps)
@@ -1002,6 +1029,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         activeMenuAnchorTile = null
         val anchor = activeMenuAnchor ?: return
         activeMenuAnchor = null
+        (anchor as? HomeEditItemView)?.suppressAppSprite = false
         anchor.animate().cancel()
         anchor.scaleX = 1f
         anchor.scaleY = 1f
@@ -1071,6 +1099,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         val layoutItems = controller.layout.items
         if (!jiggleParamsDirty && jiggleParamsById.size == layoutItems.size) return
         jiggleParamsDirty = false
+        jiggleParamsGen++
         jiggleItemsById.clear()
         jiggleParamsById.clear()
         for (i in 0 until layoutItems.size) {
@@ -1124,34 +1153,47 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             minPage = curPage
             maxPage = curPage
         }
-        // During multi-page swipes, cull horizontally off-screen icons and stagger remaining visible
-        // rotation updates (stride 2 for 15..24 items, stride 3 for >24) so single-core Mali GPUs
-        // stay comfortably inside the 16.67ms 60Hz budget with zero visible change to the 3.7Hz wobble.
+        // Cull horizontally off-screen icons during swipes and stagger visible rotation writes
+        // (including across 33ms recovery frames up to 60ms so a single drop never causes a burst,
+        // and interleaving dense pages on 90/120Hz displays for an effective smooth 60Hz wobble).
         val dt = if (jiggleLastElapsedSec >= 0f) elapsedSec - jiggleLastElapsedSec else 1f
         jiggleLastElapsedSec = elapsedSec
+        val continuousFrame = dt in 0.001f..0.060f
         var visibleCount = 0
-        if (isPaging && dt in 0.001f..0.024f) {
+        if (continuousFrame && count > 0) {
             for (p in minPage..maxPage) {
                 visibleCount += (pager.getChildAt(p) as? ViewGroup)?.childCount ?: 0
             }
         }
         val alternateDensePages = visibleCount > 24
         val jiggleStride = when {
-            !isPaging || dt !in 0.001f..0.024f -> 1
-            alternateDensePages -> 3
-            visibleCount > 14 -> 2
+            !continuousFrame -> 1
+            isPaging && alternateDensePages -> 3
+            isPaging && visibleCount > 14 -> 2
+            !isPaging && dt < 0.012f && visibleCount >= 16 -> 2
             else -> 1
         }
         val activeSlot = if (jiggleStride > 1) (++jiggleScrollTick % jiggleStride) else 0
-        val minRotDelta = if (isPaging) 0.14f else 0.04f
+        val minRotDelta = if (isPaging) 0.16f else 0.05f
         val activeResizeId = resizeSession?.id
+        val gen = jiggleParamsGen
         fun updateChild(v: View) {
             val id = v.tag as? String ?: return
             if (id == dragId || id == activeResizeId || v.visibility != VISIBLE) {
                 if (v.rotation != 0f) v.rotation = 0f
                 return
             }
-            val entry = jiggleParamsById[id] ?: return
+            val editView = v as? HomeEditItemView
+            val entry: JiggleEntry = if (editView != null && editView.jiggleEntryGen == gen) {
+                editView.jiggleEntryRef as? JiggleEntry ?: return
+            } else {
+                val resolved = jiggleParamsById[id] ?: return
+                if (editView != null) {
+                    editView.jiggleEntryRef = resolved
+                    editView.jiggleEntryGen = gen
+                }
+                resolved
+            }
             val vw = v.width
             val vh = v.height
             if (vw > 0 && vh > 0) {
@@ -1279,21 +1321,73 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         syncPerfHomeContext()
     }
     private fun activeDragSourceAlpha(): Float = if(dragMovedFromOrigin) 0.34f else 0.90f
+    /** Lazily invalidate an off-screen page's edit badges the first time it scrolls into view. */
+    private fun syncPageEditingState(pageIndex: Int) {
+        if (pageIndex !in 0 until pager.childCount) return
+        val page = pager.getChildAt(pageIndex) as? HomePageView ?: return
+        if (page.renderedEditing == editing) return
+        page.renderedEditing = editing
+        for (i in 0 until page.childCount) {
+            val child = page.getChildAt(i)
+            if (!editing && child.rotation != 0f) child.rotation = 0f
+            child.invalidate()
+        }
+    }
+    private fun needsVisibilityRestore(v: View): Boolean =
+        v.alpha != 1f || v.scaleX != 1f || v.scaleY != 1f ||
+            v.translationX != 0f || v.translationY != 0f || v.translationZ != 0f ||
+            (!jiggleRunning && v.rotation != 0f)
     private fun setEditing(value: Boolean) = setEditing(value, keepFolderWindow = false)
     private fun setEditing(value: Boolean, keepFolderWindow: Boolean) {
+        val count = pager.childCount
+        val pw = pager.width
+        val minVis: Int
+        val maxVis: Int
+        if (count <= 0) {
+            minVis = 0; maxVis = -1
+        } else if (pager.isMoving && pw > 0) {
+            minVis = kotlin.math.floor(pager.scrollX.toFloat() / pw).toInt().coerceIn(0, count - 1)
+            maxVis = kotlin.math.ceil(pager.scrollX.toFloat() / pw).toInt().coerceIn(0, count - 1)
+        } else {
+            val cur = pager.currentPage.coerceIn(0, count - 1)
+            minVis = cur; maxVis = cur
+        }
         if(value) {
             if(!keepFolderWindow && (folderDrag!=null || folderWindow!=null)) closeGlassSheet(false)
-            workspaceItems().forEach { (it as? HomeEditItemView)?.cancelPullOpen() }
+            for (p in minVis..maxVis) {
+                val pg = pager.getChildAt(p) as? ViewGroup ?: continue
+                for (i in 0 until pg.childCount) (pg.getChildAt(i) as? HomeEditItemView)?.cancelPullOpen()
+            }
+            for (i in 0 until dock.childCount) (dock.getChildAt(i) as? HomeEditItemView)?.cancelPullOpen()
         } else {
             finishWidgetResize(false)
             stopJiggleLoop(animateReset = true)
             if(dragId==null) {
                 val hiddenFolderId=folderWindow?.item?.id
-                workspaceItems().forEach { if(it.tag!=hiddenFolderId) restoreItemVisibility(it) }
+                for (p in 0 until count) {
+                    val pg = pager.getChildAt(p) as? ViewGroup ?: continue
+                    for (i in 0 until pg.childCount) {
+                        val c = pg.getChildAt(i)
+                        if (c.tag != hiddenFolderId && needsVisibilityRestore(c)) restoreItemVisibility(c)
+                    }
+                }
+                for (i in 0 until dock.childCount) {
+                    val c = dock.getChildAt(i)
+                    if (c.tag != hiddenFolderId && needsVisibilityRestore(c)) restoreItemVisibility(c)
+                }
             }
         }
         val wasEditing = editing
-        editing=value; workspaceItems().forEach { it.invalidate() }
+        editing = value
+        // Only invalidate currently visible page(s) + dock immediately so entering edit mode
+        // with 100+ apps never re-records off-screen page display lists on the tap frame.
+        // Hidden pages sync their delete badges lazily via pager.onPageBecameVisible.
+        for (p in minVis..maxVis) {
+            val pg = pager.getChildAt(p) as? ViewGroup ?: continue
+            if (pg is HomePageView) pg.renderedEditing = value
+            for (i in 0 until pg.childCount) pg.getChildAt(i).invalidate()
+        }
+        for (i in 0 until dock.childCount) dock.getChildAt(i).invalidate()
         if (wasEditing != value) {
             perf.recordInteraction(if (value) "edit_mode_enter" else "edit_mode_exit", "page=${pager.currentPage}")
             syncPerfHomeContext()
@@ -1306,13 +1400,11 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                 tools.scaleX = 0.78f
                 tools.scaleY = 0.78f
                 tools.translationY = -dp(6).toFloat()
+                // SettingsGlassPill.originTracker tracks scale/translation on PreDraw automatically.
                 tools.animate()
                     .alpha(1f).scaleX(1f).scaleY(1f).translationY(0f)
                     .setDuration(260L)
                     .setInterpolator(OvershootInterpolator(1.35f))
-                    .setUpdateListener {
-                        for (i in 0 until tools.childCount) tools.getChildAt(i).invalidate()
-                    }
                     .start()
             } else {
                 tools.alpha = 1f; tools.scaleX = 1f; tools.scaleY = 1f; tools.translationY = 0f
@@ -1323,14 +1415,38 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             tools.alpha = 1f; tools.scaleX = 1f; tools.scaleY = 1f; tools.translationY = 0f
         }
         syncJiggleState(animateStop = true)
-        requestLayout()
+        if (!isLayoutRequested) requestLayout()
     }
     /**
      * Non-overlapping workspace page container so page-transition alpha (`page.alpha < 1f`)
-     * avoids full-screen HWUI offscreen `saveLayerAlpha` FBOs across up to 60 rotated edit tiles.
+     * avoids full-screen HWUI offscreen `saveLayerAlpha` FBOs across up to 60 rotated edit tiles,
+     * while caching its edit-badge sync flag, population revision, and flat glass-frame list.
      */
     private class HomePageView(context: Context) : FrameLayout(context) {
+        var renderedEditing: Boolean = false
+        var populatedRevision: Int = -1
+        var populatedChildCount: Int = -1
+        var glassFramesDirty: Boolean = true
+        val glassFrames = ArrayList<HomeGlassFrame>(4)
         override fun hasOverlappingRendering(): Boolean = false
+        fun syncGlassFrames() {
+            glassFramesDirty = false
+            glassFrames.clear()
+            collectGlass(this)
+        }
+        private fun collectGlass(v: View) {
+            if (v is HomeSurfaceFrame) return
+            if (v is HomeGlassFrame) {
+                glassFrames.add(v)
+                return
+            }
+            if (v is ViewGroup) {
+                for (i in 0 until v.childCount) {
+                    val c = v.getChildAt(i)
+                    if (c is ViewGroup && c !is HomeSurfaceFrame) collectGlass(c)
+                }
+            }
+        }
     }
 
     private fun ensurePages(count: Int) {
@@ -1341,7 +1457,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         val target = maxOf(count.coerceIn(1, LauncherLayout.MAX_PAGES),interactiveFloor)
             .coerceIn(1, LauncherLayout.MAX_PAGES)
         while (pager.childCount < target) pager.addView(HomePageView(context).apply {
-            clipChildren = false; clipToPadding = false
+            clipChildren = false; clipToPadding = false; renderedEditing = editing
         })
         while (pager.childCount > target) pager.removeViewAt(pager.childCount - 1)
     }
@@ -1350,6 +1466,9 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         val snapshot=controller.layout.items.map { it.copy() }
         if (lastLayout==snapshot && pager.childCount>0) { refreshAppIcons(); return }
         lastLayout=snapshot
+        layoutRevision++
+        cellsDirty = true
+        prewarmDirty = true
         jiggleParamsDirty = true
         cancelDropSprings(); pendingAbsorbSlot=null
         resizeSpring?.cancel(); resizeSpring=null
@@ -1365,61 +1484,170 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
      * Pages are never torn down any more: destroying a neighbour's children on
      * every page change was both the "icons disappear" flash and the hitch at
      * the start of a swipe. Distant pages are simply filled in during the next
-     * idle frame.
+     * idle frame in small micro-batches.
      */
     private fun populateVisiblePages() {
-        if (pager.childCount == 0) return
-        for (i in 0 until pager.childCount) {
+        val pageCount = pager.childCount
+        if (pageCount == 0) return
+        val cur = pager.currentPage.coerceIn(0, pageCount - 1)
+        val lo = (cur - 1).coerceAtLeast(0)
+        val hi = (cur + 1).coerceAtMost(pageCount - 1)
+        val rev = layoutRevision
+        val allItems = controller.layout.items
+        val layoutClean = pagesCleanRevision == rev && lastPopulatedItemCount == allItems.size
+        val canResetAlpha = dragId==null && !revealApplied && !entranceRunning && activeDropSprings.isEmpty()
+        if (layoutClean) {
+            var allNearReady = true
+            for (i in lo..hi) {
+                val hp = pager.getChildAt(i) as? HomePageView
+                if (hp == null || hp.populatedRevision != rev || hp.populatedChildCount != hp.childCount) {
+                    allNearReady = false; break
+                }
+            }
+            if (allNearReady) {
+                // Fast O(1) path on repeated page swipes / settles when layout didn't change.
+                schedulePrebuild()
+                return
+            }
+        }
+        val itemsByPage = Array<ArrayList<HomeItem>?>(pageCount) { null }
+        for (k in 0 until allItems.size) {
+            val it = allItems[k]
+            if (it.page in 0 until pageCount) {
+                val bucket = itemsByPage[it.page] ?: ArrayList<HomeItem>(16).also { b -> itemsByPage[it.page] = b }
+                bucket.add(it)
+            }
+        }
+        var mutated = false
+        val needFullSweep = !layoutClean
+        val hiddenFolderId = folderWindow?.item?.id
+        for (i in 0 until pageCount) {
+            val near = i in lo..hi
+            if (!needFullSweep && !near) continue
             val page = pager.getChildAt(i) as FrameLayout
-            val pageItems=controller.layout.items.filter { it.page==i }.associateBy { it.id }
-            val expected=pageItems.keys
+            val hp = page as? HomePageView
+            if (!needFullSweep && hp != null && hp.populatedRevision == rev && hp.populatedChildCount == page.childCount) continue
+            val bucket = itemsByPage[i]
+            val pageItems = if (bucket == null || bucket.isEmpty()) emptyMap()
+            else HashMap<String, HomeItem>(bucket.size * 2).also { m ->
+                for (b in 0 until bucket.size) { val it = bucket[b]; m[it.id] = it }
+            }
+            val expected = pageItems.keys
             // Remove stale children left behind by page moves/folder previews or folder target edits;
             // otherwise an invisible orphan or outdated mini-icon grid can linger on screen.
-            for(child in (0 until page.childCount).map { page.getChildAt(it) }) {
-                if(child.tag !in expected) {
-                    page.removeView(child)
+            for (c in page.childCount - 1 downTo 0) {
+                val child = page.getChildAt(c)
+                if (child.tag !in expected) {
+                    page.removeViewAt(c)
+                    hp?.glassFramesDirty = true
+                    mutated = true
                 } else {
-                    val item=pageItems[child.tag]
-                    if(item!=null && shouldRebuildFolderTile(child,item) && child is ViewGroup) {
-                        updateFolderTileInPlace(child,item)
+                    val item = pageItems[child.tag]
+                    if (item != null && shouldRebuildFolderTile(child, item) && child is ViewGroup) {
+                        updateFolderTileInPlace(child, item)
                     }
                 }
             }
-            if(kotlin.math.abs(i - pager.currentPage) > 1) continue
-            val present=(0 until page.childCount).map { page.getChildAt(it).tag }.toSet()
-            controller.layout.items.filter { it.page==i && it.id !in present }.forEach { item ->
-                page.addView(makeItem(item).apply { if(item.id==dragId) alpha=activeDragSourceAlpha() },FrameLayout.LayoutParams(1,1))
+            if (!near) {
+                if (hp != null && page.childCount == (bucket?.size ?: 0)) {
+                    hp.populatedRevision = rev
+                    hp.populatedChildCount = page.childCount
+                }
+                continue
             }
-            if(dragId==null && !revealApplied && !entranceRunning && activeDropSprings.isEmpty()) {
-                val hiddenFolderId=folderWindow?.item?.id
-                for(c in 0 until page.childCount) {
-                    val child=page.getChildAt(c)
-                    if(child.tag!=hiddenFolderId && child.alpha<0.99f) {
-                        child.animate().cancel(); child.alpha=1f
+            if (bucket != null && page.childCount < bucket.size) {
+                val present = HashSet<Any?>(page.childCount * 2 + 4)
+                for (c in 0 until page.childCount) present.add(page.getChildAt(c).tag)
+                for (b in 0 until bucket.size) {
+                    val item = bucket[b]
+                    if (item.id !in present) {
+                        page.addView(
+                            makeItem(item).apply { if (item.id == dragId) alpha = activeDragSourceAlpha() },
+                            FrameLayout.LayoutParams(1, 1)
+                        )
+                        hp?.glassFramesDirty = true
+                        mutated = true
+                    }
+                }
+            }
+            hp?.populatedRevision = rev
+            hp?.populatedChildCount = page.childCount
+            hp?.renderedEditing = editing
+            if (canResetAlpha) {
+                for (c in 0 until page.childCount) {
+                    val child = page.getChildAt(c)
+                    if (child.tag != hiddenFolderId && child.alpha < 0.99f) {
+                        child.animate().cancel(); child.alpha = 1f
                     }
                 }
             }
         }
-        layoutCells()
+        pagesCleanRevision = rev
+        lastPopulatedItemCount = allItems.size
+        if (mutated) {
+            cellsDirty = true
+            prewarmDirty = true
+            layoutCells()
+        }
         schedulePrebuild()
     }
-    /** Warm the neighbouring pages while the finger is idle, never during a swipe. */
+    /** Warm distant pages in tiny 6-tile idle slices (including idle edit mode), never during a swipe. */
     private fun schedulePrebuild() {
-        if(prebuildPosted) return
-        prebuildPosted=true
+        if (prebuildPosted) return
+        val rev = layoutRevision
+        val pageCount = pager.childCount
+        var anyPending = false
+        for (i in 0 until pageCount) {
+            val hp = pager.getChildAt(i) as? HomePageView
+            if (hp != null && hp.populatedRevision != rev) { anyPending = true; break }
+        }
+        if (!anyPending) return
+        prebuildPosted = true
         postDelayed({
-            prebuildPosted=false
-            if(!active || pager.isMoving || editing || resizeSession!=null || dragId!=null) return@postDelayed
-            var added=false
-            for (i in 0 until pager.childCount) {
-                val page=pager.getChildAt(i) as FrameLayout
-                val present=(0 until page.childCount).map { page.getChildAt(it).tag }.toSet()
-                controller.layout.items.filter { it.page==i && it.id !in present }.forEach { item ->
-                    page.addView(makeItem(item),FrameLayout.LayoutParams(1,1)); added=true
+            prebuildPosted = false
+            if (!active || pager.isMoving || resizeSession != null || dragId != null) return@postDelayed
+            val pc = pager.childCount
+            if (pc <= 0) return@postDelayed
+            val curRev = layoutRevision
+            val cur = pager.currentPage.coerceIn(0, pc - 1)
+            val order = (0 until pc).sortedBy { kotlin.math.abs(it - cur) }
+            var added = 0
+            var moreRemain = false
+            val maxPerSlice = 6
+            for (i in order) {
+                val page = pager.getChildAt(i) as FrameLayout
+                val hp = page as? HomePageView
+                if (hp != null && hp.populatedRevision == curRev) continue
+                val present = HashSet<Any?>(page.childCount * 2 + 4)
+                for (c in 0 until page.childCount) present.add(page.getChildAt(c).tag)
+                var pageComplete = true
+                val allItems = controller.layout.items
+                for (k in 0 until allItems.size) {
+                    val item = allItems[k]
+                    if (item.page != i || item.id in present) continue
+                    if (added >= maxPerSlice) {
+                        pageComplete = false
+                        moreRemain = true
+                        break
+                    }
+                    page.addView(makeItem(item), FrameLayout.LayoutParams(1, 1))
+                    hp?.glassFramesDirty = true
+                    added++
                 }
+                if (pageComplete) {
+                    hp?.populatedRevision = curRev
+                    hp?.populatedChildCount = page.childCount
+                    hp?.renderedEditing = editing
+                }
+                if (moreRemain) break
             }
-            if(added) layoutCells()
-        },260L)
+            if (added > 0) {
+                cellsDirty = true
+                prewarmDirty = true
+                layoutCells()
+            }
+            if (moreRemain) schedulePrebuild()
+        }, if (editing) 90L else 180L)
     }
     private fun rebuildDock() {
         val items=controller.layout.items.filter { it.inDock }
@@ -1447,13 +1675,14 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         dots.contentDescription = "صفحة ${pager.currentPage + 1} من ${pager.childCount}"
     }
     private fun makeItem(item: HomeItem): View {
-        val wrapper = HomeEditItemView(context, { editing }, item.kind !in listOf("app","folder"),
+        val wrapper = HomeEditItemView(context, { editing }, item.kind != "app" && item.kind != "folder",
             beginResize={ beginWidgetResize(item.id) }, resize={ dx,dy -> previewWidgetResize(dx,dy) },
             endResize={ commit -> finishWidgetResize(commit) }, remove={
                 val latest=liveItem(item)
                 if(latest.kind=="app") showItemMenu(latest) else animateRemoveItem(latest)
             },
-            dragOpen=folderDragCallbacks(item))
+            dragOpen=folderDragCallbacks(item),
+            isAppTile=(item.kind == "app"))
         wrapper.tag = item.id; wrapper.clipChildren = false; wrapper.clipToPadding = false; wrapper.isClickable = true
         val app = controller.apps.find { it.key == item.target }
         if (item.kind == "app") {
@@ -2060,6 +2289,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         resetMenuAnchorTransform()
         activeMenuAnchor = anchor
         activeMenuAnchorTile = tileView
+        (anchor as? HomeEditItemView)?.suppressAppSprite = true
         anchor.animate().cancel()
         anchor.rotation = 0f
         if (anchor.width > 0 && anchor.height > 0) {
@@ -5700,6 +5930,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         dragMovedFromOrigin = false; dragStartedOutsideEdit = false; dragOriginSlot = null; dragGrabOffset = null
         queuedDrop = null; queuedDragEnd = null
         lastLayout = null
+        layoutRevision++; cellsDirty = true; prewarmDirty = true; jiggleParamsDirty = true
         controller.endWorkspaceEdit()
         if (commit) controller.persist() else rebuild()
         if (movedToOtherPage && placedItem != null) {
@@ -7256,7 +7487,6 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             pendingAbsorbSlot=candidate.id to item.target
             val merged=session.previewFolder(candidate.id,candidate.id)
             if(merged!=null) applyEditLayout(merged) else pendingAbsorbSlot=null
-            invalidate()
             return
         }
         if(!dropping && candidate!=null) {
@@ -7288,7 +7518,6 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                 (ghost as? HomeEditItemView)?.playGhostAppearBounce(0.88f)
             }
         }
-        invalidate()
     }
     private fun finishDrag(commit:Boolean) {
         val session=dragSession ?: return
@@ -7326,10 +7555,11 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         queuedDrop=null; queuedDragEnd=null
         edgeDirection=0; removeCallbacks(edgeScroll)
         lastLayout=controller.layout.items.map { it.copy() }
+        layoutRevision++; cellsDirty = true; prewarmDirty = true; jiggleParamsDirty = true
         controller.endWorkspaceEdit()
         if(commit) controller.persist()
         if(openMenuAfterHold) setEditing(false)
-        populateVisiblePages(); requestLayout(); invalidate()
+        populateVisiblePages(); requestLayout()
         if(folderId!=null) {
             if(intoExisting) {
                 if(active) post { playFolderAbsorbAnimation(folderId,absorbedKey,dropPt) }
@@ -7378,13 +7608,12 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                     // Resolve on the settled page. The drag shadow may be released
                     // during the edge-scroll animation.
                     queuedDrop=event.x to event.y
-                    invalidate()
                 } else previewDrag(event.x,event.y,true)
                 return true
             }
             DragEvent.ACTION_DRAG_EXITED -> {
                 clearFolderHover(true); lastDragPoint=null; queuedDrop=null
-                edgeDirection=0; removeCallbacks(edgeScroll); invalidate()
+                edgeDirection=0; removeCallbacks(edgeScroll)
             }
             DragEvent.ACTION_DRAG_ENDED -> {
                 val commit=dragCommitted && event.result
@@ -7469,13 +7698,38 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
     }
     private fun applyEditLayout(result: List<HomeItem>) {
         val views=workspaceItems().associateBy { it.tag }
-        reflowMotion.capture(views.values.filter { it.tag!=resizeSession?.id && it.tag!=dragId })
+        val activePageView = pager.getChildAt(pager.currentPage.coerceIn(0, (pager.childCount - 1).coerceAtLeast(0)))
+        val prevById = HashMap<String, HomeItem>(controller.layout.items.size * 2 + 4)
+        for (i in 0 until controller.layout.items.size) {
+            val prev = controller.layout.items[i]
+            prevById[prev.id] = prev
+        }
+        val movedIds = HashSet<Any?>(16)
+        for (i in 0 until result.size) {
+            val next = result[i]
+            val old = prevById[next.id]
+            if (old == null || old.page != next.page || old.cell != next.cell || old.spanX != next.spanX || old.spanY != next.spanY) {
+                movedIds.add(next.id)
+            }
+        }
+        // Scope FLIP reflow capture strictly to dock/active-page or actually-moved tiles
+        // instead of measuring & resetting 100+ stationary icons on hidden off-screen pages.
+        reflowMotion.capture(views.values.filter {
+            it.tag != resizeSession?.id && it.tag != dragId &&
+                (it.tag in movedIds || it.parent === activePageView || it.parent === dock)
+        })
         val activeGhost=if(dragId!=null) views[dragId] else null
         if(activeGhost!=null && result.any { it.id==dragId }) dragGhostMotion.capture(listOf(activeGhost))
         else dragGhostMotion.finish()
         val retained=result.map { it.id }.toSet()
-        views.filterKeys { it !in retained }.values.forEach { it.animate().cancel(); (it.parent as? ViewGroup)?.removeView(it) }
+        views.filterKeys { it !in retained }.values.forEach {
+            it.animate().cancel()
+            val oldParent = it.parent as? ViewGroup
+            oldParent?.removeView(it)
+            (oldParent as? HomePageView)?.glassFramesDirty = true
+        }
         controller.layout.items.clear(); controller.layout.items.addAll(result.map { it.copy() })
+        layoutRevision++; cellsDirty = true; prewarmDirty = true; jiggleParamsDirty = true
         ensurePages(controller.layout.pageCount)
         for(item in controller.layout.items) {
             val existing=views[item.id]
@@ -7490,7 +7744,17 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                 else continue
             val parent=if(item.inDock) dock else pager.getChildAt(item.page) as? FrameLayout
             if(parent==null) continue
-            if(view.parent!==parent) { (view.parent as? ViewGroup)?.removeView(view); parent.addView(view,LayoutParams(1,1)) }
+            if(view.parent!==parent) {
+                val oldParent = view.parent as? ViewGroup
+                oldParent?.removeView(view)
+                (oldParent as? HomePageView)?.glassFramesDirty = true
+                parent.addView(view,LayoutParams(1,1))
+                (parent as? HomePageView)?.glassFramesDirty = true
+                if (item.kind == "app") {
+                    ((view as? ViewGroup)?.getChildAt(1) as? TextView)?.visibility = if (item.inDock) GONE else VISIBLE
+                    (view as? HomeEditItemView)?.invalidateAppSprite()
+                }
+            }
         }
         layoutCells(); requestLayout()
     }
@@ -7531,6 +7795,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             card?.getChildAt(0)?.apply { scaleX=1f; scaleY=1f }
         }
         lastLayout=controller.layout.items.map { it.copy() }
+        layoutRevision++; cellsDirty = true; prewarmDirty = true; jiggleParamsDirty = true
         controller.endWorkspaceEdit()
         if(commit) {
             workspaceItems().forEach { v -> findWidget(v)?.updateAppWidgetSize(Bundle(),(v.layoutParams.width/d).toInt(),(v.layoutParams.height/d).toInt(),(v.layoutParams.width/d).toInt(),(v.layoutParams.height/d).toInt()) }
@@ -7558,14 +7823,21 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
     }
     private fun layoutCells(pageWidth: Int = pager.width, pageHeight: Int = pager.height) {
         if (pageWidth <= 0 || pageHeight <= 0) return
+        val cw = pageWidth / 4f; val ch = pageHeight / 6f; val gap = dp(6)
+        val maxIcon = dp(64); val labelH = dp(20); val minIcon = dp(24)
+        layoutItemsById.clear()
+        val allItems = controller.layout.items
+        for (k in 0 until allItems.size) {
+            val it = allItems[k]
+            if (it.page >= 0) layoutItemsById[it.id] = it
+        }
         for (pageIndex in 0 until pager.childCount) {
             val page = pager.getChildAt(pageIndex) as FrameLayout
             for (i in 0 until page.childCount) {
                 val v = page.getChildAt(i)
                 // A transiently missing item must never delete its icon; the
                 // populate pass owns removal, and a real removal rebuilds anyway.
-                val item = controller.layout.items.find { it.id == v.tag && it.page == pageIndex } ?: continue
-                val cw = pageWidth / 4f; val ch = pageHeight / 6f; val gap = dp(6)
+                val item = layoutItemsById[v.tag]?.takeIf { it.page == pageIndex } ?: continue
                 val lp = v.layoutParams as FrameLayout.LayoutParams
                 val nw = (cw * item.spanX).toInt() - gap * 2; val nh = (ch * item.spanY).toInt() - gap * 2
                 val left = (item.cell % 4 * cw).toInt() + gap; val top = (item.cell / 4 * ch).toInt() + gap
@@ -7573,13 +7845,16 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                     lp.width = nw; lp.height = nh; lp.leftMargin = left; lp.topMargin = top; v.layoutParams = lp
                     if (item.kind == "widget" && resizeSession==null) findWidget(v)?.updateAppWidgetSize(Bundle(), (nw/d).toInt(), (nh/d).toInt(), (nw/d).toInt(), (nh/d).toInt())
                 }
-                if (item.kind in listOf("app", "folder")) {
-                    val icon = (v as ViewGroup).getChildAt(0); val size = minOf(dp(64), nw, nh - dp(20)).coerceAtLeast(dp(24))
+                if (item.kind == "app" || item.kind == "folder") {
+                    val icon = (v as ViewGroup).getChildAt(0); val size = minOf(maxIcon, nw, nh - labelH).coerceAtLeast(minIcon)
                     val ilp = icon.layoutParams as FrameLayout.LayoutParams
                     if (ilp.width != size) { ilp.width = size; ilp.height = size; icon.layoutParams = ilp }
                 }
             }
         }
+        cellsDirty = false
+        lastCellsPageW = pageWidth
+        lastCellsPageH = pageHeight
     }
     private fun findWidget(v: View): AppWidgetHostView? {
         if (v is AppWidgetHostView) return v
@@ -7593,8 +7868,12 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         val pageW = (width - dp(24)).coerceAtLeast(1)
         // Assign grid geometry BEFORE the page's children are measured. Updating
         // LayoutParams after FrameLayout.onLayout otherwise leaves 1px first frames.
-        layoutCells(pageW, pageH)
-        pager.measure(MeasureSpec.makeMeasureSpec(pageW, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(pageH, MeasureSpec.EXACTLY))
+        if (cellsDirty || pageW != lastCellsPageW || pageH != lastCellsPageH) {
+            layoutCells(pageW, pageH)
+        }
+        if (pager.isLayoutRequested || pager.measuredWidth != pageW || pager.measuredHeight != pageH) {
+            pager.measure(MeasureSpec.makeMeasureSpec(pageW, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(pageH, MeasureSpec.EXACTLY))
+        }
         dock.measure(MeasureSpec.makeMeasureSpec((width - dp(32)).coerceAtLeast(1), MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(dp(96), MeasureSpec.EXACTLY))
         tools.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.AT_MOST), MeasureSpec.makeMeasureSpec(dp(34), MeasureSpec.EXACTLY))
         dots.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(dp(22), MeasureSpec.EXACTLY))
@@ -7641,7 +7920,10 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             v.measure(MeasureSpec.makeMeasureSpec(size, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(size, MeasureSpec.EXACTLY))
             v.layout(item.cell * cw + (cw-size)/2, (dock.height-size)/2, item.cell*cw + (cw+size)/2, (dock.height+size)/2)
         }
-        layoutCells(); searchOverlay?.layout(0,0,width,height)
+        if (cellsDirty || pager.width != lastCellsPageW || pager.height != lastCellsPageH) {
+            layoutCells()
+        }
+        searchOverlay?.layout(0,0,width,height)
         reflowMotion.afterLayout(); dragGhostMotion.afterLayout(); resizeSpring?.apply()
         glassOverlay?.layout(0,0,width,height)
         for (i in 0 until childCount) {
@@ -7655,7 +7937,10 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             }
             child.layout(0, 0, mw, mh)
         }
-        if(prewarmed) prewarmTree(this)
+        if (prewarmed && prewarmDirty) {
+            prewarmDirty = false
+            prewarmTree(this)
+        }
     }
     override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
         // Pull claiming is handled in dispatchTouchEvent so a child (including

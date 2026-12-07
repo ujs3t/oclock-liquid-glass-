@@ -235,11 +235,12 @@ internal open class HomeGlassFrame(context: Context, private val backdrop: Liqui
                 float disp=(-band*pow(base,0.25)/(-eta+fac*snz))*(-fac*slope*snz)*max(0.65,power);
                 float edge=1.0-smoothstep(band*0.78,band,-dd);
                 float2 basePos=origin+p*scl-n*disp*edge+(p-h)*0.045*(1.0-edge);
-                half3 color=wall.eval(basePos).rgb;
+                half3 sharp=wall.eval(basePos).rgb;
                 // Chromatic separation is optical, confined to the refracting rim.
                 float ca=(0.55+0.018*abs(disp))*density*edge;
-                half3 sharp=wall.eval(basePos).rgb;
-                color=half3(wall.eval(basePos+n*ca).r,sharp.g,wall.eval(basePos-n*ca).b);
+                half3 color=(ca>0.02)
+                    ? half3(wall.eval(basePos+n*ca).r,sharp.g,wall.eval(basePos-n*ca).b)
+                    : sharp;
                 // The prepared soft backdrop gives small cards an iOS-like body
                 // without paying for a blur kernel per card per frame.
                 if(hasFrost>0.5) {

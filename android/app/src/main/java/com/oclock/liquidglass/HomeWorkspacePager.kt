@@ -41,6 +41,8 @@ internal class HomeWorkspacePager(
     var onMotionStarted: () -> Unit = {}
     /** Fired for every real scroll delta so live glass and page dots can follow the scroll. */
     var onScrolled: () -> Unit = {}
+    /** Fired when a previously off-screen page switches back to VISIBLE so pending edit badges sync lazily. */
+    var onPageBecameVisible: ((Int) -> Unit)? = null
     /** Optional PerfMonitor for zero-overhead gated parallax timing during active recording sessions. */
     var perf: PerfMonitor? = null
     /** Fired when the user long-presses an empty area of a page without swiping. */
@@ -136,12 +138,14 @@ internal class HomeWorkspacePager(
     }
 
     private fun land() {
+        val wasMoving = isMoving
         snapRunning = false
         snapLastNs = 0L
         overscrollFraction = 0f
+        isMoving = false
         applyParallax()
         onScrolled()
-        finishMotion()
+        if (wasMoving) onSettled()
     }
 
     private fun beginMotion() {
@@ -208,16 +212,28 @@ internal class HomeWorkspacePager(
             snapLastNs = 0L
             Choreographer.getInstance().postFrameCallback(snapCallback)
         } else {
+            val wasMoving = isMoving
+            isMoving = false
             releaseVelocity = 0f
             scrollTo(target, 0)
             applyParallax()
-            finishMotion()
+            if (wasMoving) onSettled()
         }
     }
 
     override fun onMeasure(w: Int, h: Int) {
         setMeasuredDimension(MeasureSpec.getSize(w), MeasureSpec.getSize(h))
-        for (i in 0 until childCount) getChildAt(i).measure(MeasureSpec.makeMeasureSpec(measuredWidth, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(measuredHeight, MeasureSpec.EXACTLY))
+        val cwSpec = MeasureSpec.makeMeasureSpec(measuredWidth, MeasureSpec.EXACTLY)
+        val chSpec = MeasureSpec.makeMeasureSpec(measuredHeight, MeasureSpec.EXACTLY)
+        for (i in 0 until childCount) {
+            val child = getChildAt(i)
+            // Skip re-measuring already-sized off-screen pages when nothing inside them requested layout.
+            if (child.visibility == View.INVISIBLE && !child.isLayoutRequested &&
+                child.measuredWidth == measuredWidth && child.measuredHeight == measuredHeight) {
+                continue
+            }
+            child.measure(cwSpec, chSpec)
+        }
     }
 
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
@@ -260,8 +276,29 @@ internal class HomeWorkspacePager(
         val halfW = width * 0.5f
         val halfH = height * 0.5f
         val paraGain = width * (if (elasticFolderMode) 0.055f else 0.045f)
+        val minVis: Int
+        val maxVis: Int
+        if (childCount <= 0) {
+            minVis = 0; maxVis = -1
+        } else if (!isMoving && scrollX == currentPage * width) {
+            val cur = currentPage.coerceIn(0, childCount - 1)
+            minVis = cur; maxVis = cur
+        } else {
+            minVis = kotlin.math.floor(scrollX.toFloat() / width).toInt().coerceIn(0, childCount - 1)
+            maxVis = kotlin.math.ceil(scrollX.toFloat() / width).toInt().coerceIn(0, childCount - 1)
+        }
         for (i in 0 until childCount) {
             val page = getChildAt(i)
+            if (i !in minVis..maxVis) {
+                // Keep off-screen pages laid out (INVISIBLE, never GONE) so HWUI skips their
+                // RenderNode draw/sync and OnPreDrawListener short-circuits on isShown == false.
+                if (page.visibility != View.INVISIBLE) page.visibility = View.INVISIBLE
+                continue
+            }
+            if (page.visibility != View.VISIBLE) {
+                page.visibility = View.VISIBLE
+                onPageBecameVisible?.invoke(i)
+            }
             val pageCenter = i * width + halfW
             val u = ((pageCenter - center) / width).coerceIn(-1.2f, 1.2f)
             val absU = abs(u).coerceAtMost(1f)
@@ -482,11 +519,19 @@ internal class HomeWorkspacePager(
 
     private fun markRest() {
         lastEdgeMag = 0f
+        val cur = currentPage.coerceIn(0, (childCount - 1).coerceAtLeast(0))
         for (i in 0 until childCount) {
             val page = getChildAt(i)
-            page.pivotX = width * 0.5f; page.pivotY = height * 0.5f
-            page.scaleX = 1f; page.scaleY = 1f; page.rotationY = 0f
-            page.translationX = 0f; page.alpha = 1f
+            val vis = if (i == cur) View.VISIBLE else View.INVISIBLE
+            if (page.visibility != vis) {
+                page.visibility = vis
+                if (vis == View.VISIBLE) onPageBecameVisible?.invoke(i)
+            }
+            if (vis == View.VISIBLE) {
+                page.pivotX = width * 0.5f; page.pivotY = height * 0.5f
+                page.scaleX = 1f; page.scaleY = 1f; page.rotationY = 0f
+                page.translationX = 0f; page.alpha = 1f
+            }
         }
         invalidate()
     }

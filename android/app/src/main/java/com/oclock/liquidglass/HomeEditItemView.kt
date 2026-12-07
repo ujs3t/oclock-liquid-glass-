@@ -25,7 +25,8 @@ internal interface FolderDragCallbacks {
 internal class HomeEditItemView(context: Context, private val editing: () -> Boolean, private val widget: Boolean,
     private val beginResize: () -> Unit, private val resize: (Float, Float) -> Unit,
     private val endResize: (Boolean) -> Unit, private val remove: () -> Unit,
-    private val dragOpen: FolderDragCallbacks? = null) : FrameLayout(context) {
+    private val dragOpen: FolderDragCallbacks? = null,
+    private val isAppTile: Boolean = false) : FrameLayout(context) {
     private val d=resources.displayMetrics.density
     private val paint=Paint(Paint.ANTI_ALIAS_FLAG)
     private val rect=RectF()
@@ -33,6 +34,39 @@ internal class HomeEditItemView(context: Context, private val editing: () -> Boo
     private val longPressTimeoutMs=ViewConfiguration.getLongPressTimeout().toLong().coerceAtLeast(300L)
     private var x0=0f; private var y0=0f; private var downTimeMs=0L
     private var resizing=false; private var deleting=false; private var dragging=false; private var cancelled=false
+    private var bodyAnimActive=false
+    /** Direct jiggle-parameter slot cached per tile to avoid HashMap lookups every edit frame. */
+    internal var jiggleEntryRef: Any? = null
+    internal var jiggleEntryGen: Int = -1
+    /** Suppresses the flattened 1-quad app sprite while live AGSL RenderEffect (menu goo) runs on the icon. */
+    internal var suppressAppSprite: Boolean = false
+        set(value) {
+            if (field == value) return
+            field = value
+            invalidate()
+        }
+    private val spriteInstanceId = if (isAppTile) nextSpriteId.incrementAndGet() else 0
+    private var spriteVersion = 0
+    private var lastSpriteKey: String? = null
+    private var lastSpriteW = 0
+    private var lastSpriteH = 0
+    private var lastSpriteBw = 0
+    private var lastSpriteBh = 0
+    private var lastSpriteVer = -1
+    private var lastSpriteLabelVis = -1
+    private var lastSpriteLabelColor = 0
+    private var spriteBakeScheduled = false
+    private val spritePadPx = kotlin.math.ceil(4f * d).toInt().coerceIn(2, 16)
+    /** Invalidates the cached 1:1 flattened app tile sprite after icon/tint/label changes. */
+    internal fun invalidateAppSprite() {
+        if (!isAppTile) return
+        spriteVersion++
+        lastSpriteKey?.let { appSpriteCache.remove(it) }
+        lastSpriteKey = null
+        invalidate()
+    }
+    /** App tiles render as a single non-overlapping flattened quad, avoiding per-tile saveLayerAlpha FBOs during page swipe fades. */
+    override fun hasOverlappingRendering(): Boolean = !isAppTile
     /** True while this tile is actively driving a vertical pull-to-open folder gesture. */
     val isPullingFolder: Boolean get() = pulling
     /** Exact local fingertip offset recorded on ACTION_DOWN so widget drags never jump toward the finger. */
@@ -48,7 +82,11 @@ internal class HomeEditItemView(context: Context, private val editing: () -> Boo
         pulling=false
         pullVelocity?.recycle(); pullVelocity=null
         if(wasPulling) parent?.requestDisallowInterceptTouchEvent(false)
-        resetBodyMotion()
+        if(wasPulling || bodyAnimActive || hasBodyTransform()) resetBodyMotion()
+    }
+    private fun hasBodyTransform(): Boolean {
+        val tile = body() ?: return false
+        return tile.scaleX != 1f || tile.scaleY != 1f || tile.translationX != 0f || tile.translationY != 0f
     }
     /** Called by the grid preview with the elastic size, e.g. "2 × 2". */
     fun setResizeCaption(value:String) {
@@ -89,17 +127,21 @@ internal class HomeEditItemView(context: Context, private val editing: () -> Boo
     }
     /** Reset any temporary rubber transform on the inner tile/card. */
     fun resetBodyMotion() {
-        body()?.let {
-            it.animate().setUpdateListener(null).cancel()
-            if(it.width>0 && it.height>0) { it.pivotX=it.width*0.5f; it.pivotY=it.height*0.5f }
-            it.scaleX=1f; it.scaleY=1f
-            it.translationX=0f; it.translationY=0f
-            invalidateOverflow()
-        }
+        val it = body() ?: return
+        val wasAnimated = bodyAnimActive
+        val transformed = it.scaleX != 1f || it.scaleY != 1f || it.translationX != 0f || it.translationY != 0f
+        if (!wasAnimated && !transformed) return
+        bodyAnimActive = false
+        if (wasAnimated) it.animate().setUpdateListener(null).cancel()
+        if(it.width>0 && it.height>0) { it.pivotX=it.width*0.5f; it.pivotY=it.height*0.5f }
+        it.scaleX=1f; it.scaleY=1f
+        it.translationX=0f; it.translationY=0f
+        invalidateOverflow()
     }
     /** Soft rubbery pop-in when the drag slot placeholder ghost first appears or re-emerges. */
     fun playGhostAppearBounce(fromScale: Float = 0.84f) {
         withCenteredBody { tile ->
+            bodyAnimActive = true
             tile.animate().setUpdateListener(null).cancel()
             tile.scaleX=fromScale; tile.scaleY=fromScale
             tile.animate()
@@ -108,6 +150,7 @@ internal class HomeEditItemView(context: Context, private val editing: () -> Boo
                 .setInterpolator(OvershootInterpolator(2.15f))
                 .setUpdateListener { invalidateOverflow() }
                 .withEndAction {
+                    bodyAnimActive = false
                     tile.animate().setUpdateListener(null)
                     invalidateOverflow()
                 }.start()
@@ -116,7 +159,10 @@ internal class HomeEditItemView(context: Context, private val editing: () -> Boo
     /** Prepare the inner body at frame-0 for a soft liquid-glass drop cushion (no 1-frame flash). */
     fun prepareDropSettleBody(startScaleX: Float, startScaleY: Float, nudgeX: Float, nudgeY: Float): View? {
         val tile=body() ?: return null
-        tile.animate().setUpdateListener(null).cancel()
+        if (bodyAnimActive) {
+            bodyAnimActive = false
+            tile.animate().setUpdateListener(null).cancel()
+        }
         if(tile.width>0 && tile.height>0) {
             tile.pivotX=tile.width*0.5f; tile.pivotY=tile.height*0.5f
         }
@@ -130,6 +176,7 @@ internal class HomeEditItemView(context: Context, private val editing: () -> Boo
     /** Elastic liquid-glass hover bloom when dragging an app over a folder or grouping candidate. */
     fun setDropTargetExpanded(expanded: Boolean) {
         withCenteredBody { tile ->
+            bodyAnimActive = true
             tile.animate().setUpdateListener(null).cancel()
             val target=if(expanded) 1.18f else 1f
             val duration=if(expanded) 260L else 250L
@@ -140,6 +187,7 @@ internal class HomeEditItemView(context: Context, private val editing: () -> Boo
                 .setInterpolator(interp)
                 .setUpdateListener { invalidateOverflow() }
                 .withEndAction {
+                    bodyAnimActive = false
                     tile.animate().setUpdateListener(null)
                     invalidateOverflow()
                 }.start()
@@ -148,6 +196,7 @@ internal class HomeEditItemView(context: Context, private val editing: () -> Boo
     /** Lock-screen-style anisotropic jelly gulp played when a dropped app merges into this folder. */
     fun playFolderAbsorbBounce() {
         withCenteredBody { tile ->
+            bodyAnimActive = true
             tile.animate().setUpdateListener(null).cancel()
             tile.translationX=0f; tile.translationY=0f
             tile.animate()
@@ -168,6 +217,7 @@ internal class HomeEditItemView(context: Context, private val editing: () -> Boo
                                 .setInterpolator(OvershootInterpolator(2.05f))
                                 .setUpdateListener { invalidateOverflow() }
                                 .withEndAction {
+                                    bodyAnimActive = false
                                     tile.animate().setUpdateListener(null)
                                     invalidateOverflow()
                                 }.start()
@@ -190,9 +240,11 @@ internal class HomeEditItemView(context: Context, private val editing: () -> Boo
                 // Tactile press feedback: the folder tile visibly squishes under
                 // the finger like liquid glass before the window emerges.
                 body()?.let {
+                    bodyAnimActive = true
                     it.animate().cancel()
                     it.animate().scaleX(.89f).scaleY(.89f).translationY(1.2f*d)
-                        .setDuration(110L).setInterpolator(DecelerateInterpolator(1.6f)).start()
+                        .setDuration(110L).setInterpolator(DecelerateInterpolator(1.6f))
+                        .withEndAction { bodyAnimActive = false }.start()
                 }
             }
             MotionEvent.ACTION_MOVE -> {
@@ -220,9 +272,10 @@ internal class HomeEditItemView(context: Context, private val editing: () -> Boo
                             cancelLongPress()
                             isPressed=false
                             body()?.let {
+                                bodyAnimActive = true
                                 it.animate().cancel()
                                 it.animate().scaleX(1f).scaleY(1f).translationX(0f).translationY(0f)
-                                    .setDuration(120L).start()
+                                    .setDuration(120L).withEndAction { bodyAnimActive = false }.start()
                             }
                             parent?.requestDisallowInterceptTouchEvent(true)
                             performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
@@ -243,9 +296,11 @@ internal class HomeEditItemView(context: Context, private val editing: () -> Boo
                     return true
                 }
                 body()?.let {
+                    bodyAnimActive = true
                     it.animate().cancel()
                     it.animate().scaleX(1f).scaleY(1f).translationX(0f).translationY(0f)
-                        .setDuration(290L).setInterpolator(OvershootInterpolator(2.3f)).start()
+                        .setDuration(290L).setInterpolator(OvershootInterpolator(2.3f))
+                        .withEndAction { bodyAnimActive = false }.start()
                 }
             }
         }
@@ -328,6 +383,7 @@ internal class HomeEditItemView(context: Context, private val editing: () -> Boo
         val len=hypot(dirX.toDouble(),dirY.toDouble()).toFloat()
         val nx=if(len>0.01f) dirX/len else 1f
         val ny=if(len>0.01f) dirY/len else 0f
+        bodyAnimActive = true
         card.animate().cancel()
         card.animate()
             .scaleX(1f+0.055f*nx-0.022f*ny)
@@ -349,6 +405,7 @@ internal class HomeEditItemView(context: Context, private val editing: () -> Boo
                             .translationX(0f).translationY(0f)
                             .setDuration(290L)
                             .setInterpolator(OvershootInterpolator(2.8f))
+                            .withEndAction { bodyAnimActive = false }
                             .start()
                     }.start()
             }.start()
@@ -358,8 +415,103 @@ internal class HomeEditItemView(context: Context, private val editing: () -> Boo
         super.onDetachedFromWindow()
     }
     override fun performClick(): Boolean { super.performClick(); return true }
+    /**
+     * Draw a 1:1 native-resolution flattened bitmap of this static 1x1 app tile
+     * (matte tile + glyph + colorFilter + innerLight + shadowed label) in one unclipped
+     * textured quad, eliminating rotated analytic RRect outline clips, LinearGradient
+     * shader switches, inner-light transparent overdraw, and blurred TextView shadow churn
+     * across 24–60 rotated edit-mode icons.
+     */
+    private fun drawCachedAppSprite(canvas: Canvas): Boolean {
+        if (!isAppTile || suppressAppSprite || bodyAnimActive || !canvas.isHardwareAccelerated) return false
+        val w = width
+        val h = height
+        if (w <= 4 || h <= 4 || w > 512 || h > 512) return false
+        val tile = body() as? android.view.ViewGroup ?: return false
+        val bw = tile.width
+        val bh = tile.height
+        if (bw <= 0 || bh <= 0) return false
+        if (tile.scaleX != 1f || tile.scaleY != 1f || tile.translationX != 0f || tile.translationY != 0f ||
+            tile.alpha != 1f || tile.rotation != 0f) return false
+        val iv = if (tile.childCount > 0) tile.getChildAt(0) as? android.widget.ImageView else null
+        if (iv != null && iv.drawable == null) return false
+        val label = if (childCount > 1) getChildAt(1) as? android.widget.TextView else null
+        val labelVis = label?.visibility ?: GONE
+        if (label != null && labelVis == VISIBLE && (label.width <= 0 || label.height <= 0)) return false
+        val labelColor = label?.currentTextColor ?: 0
+        val key = resolveSpriteKey(w, h, bw, bh, spriteVersion, labelVis, labelColor)
+        val existing = appSpriteCache.get(key)
+        if (existing != null && !existing.isRecycled) {
+            canvas.drawBitmap(existing, -spritePadPx.toFloat(), -spritePadPx.toFloat(), badgePaint)
+            return true
+        }
+        val frameMs = android.view.animation.AnimationUtils.currentAnimationTimeMillis()
+        if (frameMs != lastBakeFrameMs) {
+            lastBakeFrameMs = frameMs
+            bakesThisFrame = 0
+        }
+        if (bakesThisFrame >= MAX_SPRITE_BAKES_PER_FRAME) {
+            if (!spriteBakeScheduled && isAttachedToWindow) {
+                spriteBakeScheduled = true
+                postOnAnimation {
+                    spriteBakeScheduled = false
+                    if (isAttachedToWindow && isShown) invalidate()
+                }
+            }
+            return false
+        }
+        bakesThisFrame++
+        val baked = bakeAppSprite(w, h) ?: return false
+        appSpriteCache.put(key, baked)
+        canvas.drawBitmap(baked, -spritePadPx.toFloat(), -spritePadPx.toFloat(), badgePaint)
+        return true
+    }
+
+    private fun resolveSpriteKey(
+        w: Int, h: Int, bw: Int, bh: Int, ver: Int, labelVis: Int, labelColor: Int
+    ): String {
+        val prev = lastSpriteKey
+        if (prev != null && w == lastSpriteW && h == lastSpriteH && bw == lastSpriteBw &&
+            bh == lastSpriteBh && ver == lastSpriteVer && labelVis == lastSpriteLabelVis &&
+            labelColor == lastSpriteLabelColor) {
+            return prev
+        }
+        if (prev != null) appSpriteCache.remove(prev)
+        lastSpriteW = w; lastSpriteH = h; lastSpriteBw = bw; lastSpriteBh = bh
+        lastSpriteVer = ver; lastSpriteLabelVis = labelVis; lastSpriteLabelColor = labelColor
+        val next = "$spriteInstanceId:$ver:${w}x${h}:${bw}x${bh}:$labelVis:$labelColor"
+        lastSpriteKey = next
+        return next
+    }
+
+    internal fun bakeAppSpriteForTest(): Bitmap? {
+        if (!isAppTile || width <= 4 || height <= 4) return null
+        val tile = body() as? android.view.ViewGroup ?: return null
+        val label = if (childCount > 1) getChildAt(1) as? android.widget.TextView else null
+        val key = resolveSpriteKey(
+            width, height, tile.width, tile.height, spriteVersion,
+            label?.visibility ?: GONE, label?.currentTextColor ?: 0
+        )
+        appSpriteCache.get(key)?.takeIf { !it.isRecycled }?.let { return it }
+        return bakeAppSprite(width, height)?.also { appSpriteCache.put(key, it) }
+    }
+
+    private fun bakeAppSprite(w: Int, h: Int): Bitmap? {
+        val pad = spritePadPx
+        return runCatching {
+            val bmp = Bitmap.createBitmap(w + pad * 2, h + pad * 2, Bitmap.Config.ARGB_8888)
+            val c = Canvas(bmp)
+            c.translate(pad.toFloat(), pad.toFloat())
+            super.dispatchDraw(c)
+            bmp.prepareToDraw()
+            bmp
+        }.getOrNull()
+    }
+
     override fun dispatchDraw(canvas: Canvas) {
-        super.dispatchDraw(canvas)
+        if (!drawCachedAppSprite(canvas)) {
+            super.dispatchDraw(canvas)
+        }
         if(!editing()) return
         // Cached shared delete badge sprite (identical visual to circle + minus capsule,
         // avoiding 2 AA vector paths per icon × 60 rotated items every jiggle frame on Mali GPUs).
@@ -398,6 +550,19 @@ internal class HomeEditItemView(context: Context, private val editing: () -> Boo
         private var cachedBadgeDensity = 0f
         private var cachedBadgeBmp: android.graphics.Bitmap? = null
         private val badgePaint = Paint(Paint.FILTER_BITMAP_FLAG)
+        private val nextSpriteId = java.util.concurrent.atomic.AtomicInteger(0)
+        private const val MAX_SPRITE_BAKES_PER_FRAME = 4
+        private var lastBakeFrameMs = Long.MIN_VALUE
+        private var bakesThisFrame = 0
+        private val appSpriteCache = object : android.util.LruCache<String, Bitmap>(
+            ((Runtime.getRuntime().maxMemory() / 16L).coerceIn(6L * 1024L * 1024L, 18L * 1024L * 1024L)).toInt()
+        ) {
+            override fun sizeOf(key: String, value: Bitmap): Int = value.allocationByteCount
+        }
+        internal fun clearAppSpriteCache() {
+            appSpriteCache.evictAll()
+        }
+        internal fun cachedAppSpriteCount(): Int = appSpriteCache.snapshot().size
 
         internal fun sharedDeleteBadge(density: Float): android.graphics.Bitmap {
             val existing = cachedBadgeBmp

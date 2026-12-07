@@ -32,16 +32,40 @@ internal class HomeReflowMotion(
     private val pending=linkedMapOf<View,RectF>()
     private var tracks=emptyMap<View,RectF>()
     private var targets=emptyMap<View,RectF>()
+    private val loc=IntArray(2)
     private var t=0f; private var v=0f; private var running=false; private var lastNs=0L
     val isRunning get()=running
 
+    /**
+     * Un-rotated window bounds: avoids allocating an IntArray per icon and ensures
+     * edit-mode jiggle rotation (±2.25°) never shifts stationary icons by 1–3px into bogus springs.
+     */
     private fun bounds(view:View): RectF {
-        val location=IntArray(2); view.getLocationInWindow(location)
-        return RectF(location[0].toFloat(),location[1].toFloat(),location[0]+view.width*view.scaleX,location[1]+view.height*view.scaleY)
+        if (view.rotation != 0f) {
+            val p = view.parent as? View
+            if (p != null) {
+                p.getLocationInWindow(loc)
+                val lx = view.left + view.translationX + view.pivotX * (1f - view.scaleX) - p.scrollX
+                val ty = view.top + view.translationY + view.pivotY * (1f - view.scaleY) - p.scrollY
+                val x = loc[0] + lx
+                val y = loc[1] + ty
+                return RectF(x, y, x + view.width * view.scaleX, y + view.height * view.scaleY)
+            }
+        }
+        view.getLocationInWindow(loc)
+        return RectF(loc[0].toFloat(),loc[1].toFloat(),loc[0]+view.width*view.scaleX,loc[1]+view.height*view.scaleY)
     }
     private fun reset(view:View) {
-        view.translationX=0f; view.translationY=0f; view.scaleX=1f; view.scaleY=1f
-        view.pivotX=view.width/2f; view.pivotY=view.height/2f
+        if (view.translationX != 0f) view.translationX=0f
+        if (view.translationY != 0f) view.translationY=0f
+        if (view.scaleX != 1f) view.scaleX=1f
+        if (view.scaleY != 1f) view.scaleY=1f
+        val px = view.width * 0.5f
+        val py = view.height * 0.5f
+        if (view.rotation == 0f) {
+            if (view.pivotX != px) view.pivotX=px
+            if (view.pivotY != py) view.pivotY=py
+        }
         onStep?.invoke(view)
     }
     private fun present(progress:Float) {
@@ -66,11 +90,17 @@ internal class HomeReflowMotion(
                 view.scaleX=1f+stretch*(ax-ay*0.46f)+landSquash*(ay-ax*0.5f)
                 view.scaleY=1f+stretch*(ay-ax*0.46f)+landSquash*(ax-ay*0.5f)
             } else {
-                view.pivotX=0f; view.pivotY=0f
+                val sameSize = abs(old.width() - view.width) < 0.25f && abs(old.height() - view.height) < 0.25f
+                if (!sameSize) {
+                    view.pivotX=0f; view.pivotY=0f
+                    view.scaleX=1f+(old.width()/view.width-1f)*(1f-progress)
+                    view.scaleY=1f+(old.height()/view.height-1f)*(1f-progress)
+                } else {
+                    if (view.scaleX != 1f) view.scaleX=1f
+                    if (view.scaleY != 1f) view.scaleY=1f
+                }
                 view.translationX=(old.left-target.left)*(1f-progress)
                 view.translationY=(old.top-target.top)*(1f-progress)
-                view.scaleX=1f+(old.width()/view.width-1f)*(1f-progress)
-                view.scaleY=1f+(old.height()/view.height-1f)*(1f-progress)
             }
             onStep?.invoke(view)
         }

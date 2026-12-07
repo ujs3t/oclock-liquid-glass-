@@ -1666,6 +1666,83 @@ class HomePolishContractTest {
             banner.dismiss(animated = false)
         }
     }
+
+    @Test
+    fun v183_denseEditModeUsesFlattenedAppSpritesOffscreenCullingAndRotationSafeReflow() {
+        val names = (1..48).map { "App$it" }
+        fixtureWithApps(names) { home, controller, apps, traverse ->
+            home.setActive(true)
+            controller.layout.items.clear()
+            for (p in 0..2) {
+                for (c in 0 until 16) {
+                    val idx = p * 16 + c
+                    controller.layout.items.add(
+                        HomeItem("dense_$idx", "app", apps[idx].key, page = p, cell = c)
+                    )
+                }
+            }
+            method("rebuild").invoke(home)
+            traverse(); traverse()
+
+            val pager = field("pager").get(home) as HomeWorkspacePager
+            assertEquals(3, pager.childCount)
+            assertEquals("active page 0 must be VISIBLE", View.VISIBLE, pager.getChildAt(0).visibility)
+            assertEquals("off-screen page 1 must be INVISIBLE at rest", View.INVISIBLE, pager.getChildAt(1).visibility)
+            assertEquals("off-screen page 2 must be INVISIBLE at rest", View.INVISIBLE, pager.getChildAt(2).visibility)
+
+            // App tiles disable overlapping rendering & share a single matte plate bitmap.
+            val page0 = pager.getChildAt(0) as ViewGroup
+            val firstTile = page0.getChildAt(0) as HomeEditItemView
+            assertFalse("1x1 app tile must disable overlapping rendering for zero saveLayerAlpha swipe FBOs", firstTile.hasOverlappingRendering())
+            val plateA = HomeSurfaceFrame.sharedMattePlate(128, 128, 28f, 0)
+            val plateB = HomeSurfaceFrame.sharedMattePlate(128, 128, 28f, 0)
+            assertNotNull(plateA)
+            assertSame("identical dark matte icon plates must be shared across all apps", plateA, plateB)
+
+            // Flattened 1:1 app sprite caches cleanly and invalidates on style/tint updates.
+            HomeEditItemView.clearAppSpriteCache()
+            val s1 = firstTile.bakeAppSpriteForTest()
+            val s2 = firstTile.bakeAppSpriteForTest()
+            assertNotNull(s1)
+            assertSame("repeat sprite lookup must hit cache", s1, s2)
+            assertTrue("sprite must include shadow bleed padding around view bounds", s1!!.width > firstTile.width && s1.height > firstTile.height)
+            firstTile.invalidateAppSprite()
+            val s3 = firstTile.bakeAppSpriteForTest()
+            assertNotNull(s3)
+            assertTrue("invalidateAppSprite must drop stale bitmap", s3 !== s1)
+
+            // Entering edit mode starts jiggle on page 0 and lazily syncs off-screen pages when scrolled into view.
+            method("setEditing", Boolean::class.javaPrimitiveType!!).invoke(home, true)
+            traverse()
+            home.applyJiggleFrame(0.35f)
+            assertNotNull("applyJiggleFrame should cache JiggleEntry directly on tile", firstTile.jiggleEntryRef)
+            val renderedField = pager.getChildAt(0)::class.java.getDeclaredField("renderedEditing").apply { isAccessible = true }
+            assertTrue("visible page 0 edit badge state synced immediately", renderedField.getBoolean(pager.getChildAt(0)))
+            assertFalse("hidden off-screen page 1 must defer edit badge invalidation until scrolled into view", renderedField.getBoolean(pager.getChildAt(1)))
+
+            // Scrolling onto page 1 flips page 1 VISIBLE and syncs its edit badge state lazily.
+            pager.showPage(1, animated = false)
+            assertEquals(View.VISIBLE, pager.getChildAt(1).visibility)
+            assertEquals(View.INVISIBLE, pager.getChildAt(0).visibility)
+            assertTrue("page 1 edit badge state must sync lazily on becoming visible", renderedField.getBoolean(pager.getChildAt(1)))
+
+            // Un-rotated FLIP reflow bounds ignore ±2.25° jiggle rotation so stationary icons stay idle.
+            val stationary = (pager.getChildAt(1) as ViewGroup).getChildAt(0)
+            val motion = HomeReflowMotion()
+            stationary.rotation = 2.25f
+            motion.capture(listOf(stationary))
+            stationary.rotation = -2.25f
+            motion.afterLayout()
+            assertFalse("pure jiggle rotation wobble must not trigger false neighbor reflow springs", motion.isRunning)
+            motion.finish()
+
+            // Exiting edit mode cleanly resets rotations.
+            method("setEditing", Boolean::class.javaPrimitiveType!!).invoke(home, false)
+            traverse()
+            assertEquals(0f, stationary.rotation, 0.0001f)
+            HomeEditItemView.clearAppSpriteCache()
+        }
+    }
     private fun field(name:String)=LauncherHomeView::class.java.getDeclaredField(name).apply { isAccessible=true }
     private fun method(name:String,vararg args:Class<*>)=LauncherHomeView::class.java.getDeclaredMethod(name,*args).apply { isAccessible=true }
     private fun fixture(test:(LauncherHomeView,LauncherController,List<LaunchableApp>,()->Unit)->Unit) = fixtureWithApps(listOf("A","B"),test)
