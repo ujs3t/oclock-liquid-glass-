@@ -60,6 +60,13 @@ class ClockGlassView(
             if (lastArtifactMinuteKey != minuteKey || lastArtifactFont != font || lastArtifactLayout != layout) return null
             return art
         }
+
+        fun clearCachedArtifact() {
+            lastArtifact = null
+            lastArtifactMinuteKey = ""
+            lastArtifactFont = ""
+            lastArtifactLayout = ""
+        }
     }
 
     var activeArtifact: ClockArtifact? = null
@@ -129,6 +136,14 @@ class ClockGlassView(
 
     fun beginFontTransition() {
         fontChangeRequested = true
+    }
+
+    /** Clears committed boot/in-flight keys so the next render rebuilds cleanly while keeping the current artifact visible. */
+    fun resetCommittedBootKey() {
+        committedBootKey = ""
+        inFlightBootKey = ""
+        cpuFallbackBmp = null
+        cpuFallbackKey = ""
     }
 
     val isBuildingArtifact: Boolean get() = inFlightBootKey.isNotEmpty()

@@ -382,9 +382,42 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         if (::appUpdates.isInitialized) appUpdates.check()
     }
 
+    override fun onClearAppCache() {
+        if (::appUpdates.isInitialized) appUpdates.clearCachedUpdate()
+        if (::updateBanner.isInitialized) updateBanner.resetDismissal()
+        haptic("tick")
+        val needWall = ::cfg.isInitialized && cfg.hasCustomWall
+        val needSubj = ::cfg.isInitialized && cfg.hasCustomSubject
+        val wallId = if (::cfg.isInitialized) cfg.wall else "angel"
+        bgExecutor.execute {
+            val freed = AppCacheManager.clearAll(
+                context = this,
+                includeUpdateApk = true,
+                includePerfReports = false,
+                includeCustomWallRam = true
+            )
+            val cw = if (needWall) store.loadCustomWall() else null
+            val cs = if (needSubj) store.loadCustomSubject() else null
+            WallpaperEngine.getWallpaper(wallId, cw)
+            mainHandler.post {
+                if (isDestroyed) return@post
+                if (cw != null) customWallBmp = cw
+                if (cs != null) customSubjectBmp = cs
+                if (::clockView.isInitialized) clockView.resetCommittedBootKey()
+                if (::cfg.isInitialized) applyWallpaperAndTheme(reRenderClock = true)
+                if (::homeView.isInitialized) homeView.clearHomeCachesAndRebuild()
+                val freedLabel = if (freed >= 1024L) " (${AppCacheManager.formatBytesArabic(freed)})" else ""
+                showToast("تم مسح الكاش$freedLabel وإعادة التحميل ✓")
+            }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         val bootStartNs = SystemClock.elapsedRealtimeNanos()
         super.onCreate(savedInstanceState)
+        // Automatically purge stale regenerable caches once after any version upgrade
+        // (preserves wallpaper, layout, widgets, clock settings, PIN, and perf reports).
+        AppCacheManager.purgeOnVersionUpgrade(this)
         volumeControlStream = AudioManager.STREAM_MUSIC
 
         WindowCompat.setDecorFitsSystemWindows(window, false)
@@ -956,6 +989,8 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
             }, notify = { showToast(it) },
             previewBanner = { showSampleIosBanner() }).apply {
             layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
+            onClearAppCache = { this@MainActivity.onClearAppCache() }
+            onCheckForAppUpdate = { this@MainActivity.onCheckForAppUpdate() }
         }
         phoneShell.addView(homeView)
 

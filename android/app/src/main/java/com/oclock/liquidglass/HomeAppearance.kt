@@ -111,6 +111,10 @@ internal object HomeIconTint {
         )
         return ColorMatrixColorFilter(ColorMatrix(m)).also { filterCache.put(key, it) }
     }
+
+    fun clearFilterCache() {
+        filterCache.evictAll()
+    }
 }
 
 /** Fixed matte surface: deliberately has no wallpaper, shader input or refraction dependency. */

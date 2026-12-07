@@ -86,6 +86,7 @@ class EditorSheetView(
         fun onSharePerf()
         fun onUpdateNotificationSettings()
         fun onCheckForAppUpdate()
+        fun onClearAppCache() {}
         fun onResetPerf()
         fun onHaptic(kind: String)
     }
@@ -2648,6 +2649,8 @@ class EditorSheetView(
         toolsCard.addView(makeIosActionRow("art", 0xFFC084FC.toInt(), "غلاف الألبوم") { callbacks.onPickAlbumArt() })
         toolsCard.addView(makeHairlineDivider())
         toolsCard.addView(makeIosActionRow("reset", 0xFFB3DFFF.toInt(), "التحقق من تحديث التطبيق") { callbacks.onCheckForAppUpdate() })
+        toolsCard.addView(makeHairlineDivider())
+        toolsCard.addView(makeIosActionRow("reset", 0xFFFBBF24.toInt(), "مسح الكاش وإعادة التحميل") { callbacks.onClearAppCache() })
         toolsCard.addView(makeHairlineDivider())
         toolsCard.addView(makeIosActionRow("notif", 0xFF75CFFF.toInt(), "إشعارات التحديث") { callbacks.onUpdateNotificationSettings() })
         body.addView(toolsCard)

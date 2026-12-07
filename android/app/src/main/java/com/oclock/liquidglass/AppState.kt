@@ -339,6 +339,11 @@ class StateStore(private val context: Context) {
 
         fun peekCachedCustomWall(): Bitmap? = cachedCustomWall?.takeIf { !it.isRecycled }
         fun peekCachedCustomSubject(): Bitmap? = cachedCustomSubject?.takeIf { !it.isRecycled }
+        /** Drops in-memory references only; saved wallpaper/subject files on disk remain untouched. */
+        fun clearRamCaches() {
+            cachedCustomWall = null
+            cachedCustomSubject = null
+        }
     }
 
     fun peekCachedCustomWall(): Bitmap? = Companion.peekCachedCustomWall()

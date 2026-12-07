@@ -216,6 +216,13 @@ internal class LauncherController(private val activity: Activity, private val no
         widgetPreviewMissing.clear()
         if (listening) refreshApps()
     }
+    fun forceClearCachesAndReload() {
+        providerAppIconCache.evictAll()
+        widgetPreviewCache.evictAll()
+        cancelWidgetPreviewLoads()
+        dirty = true
+        refreshApps()
+    }
     fun refreshApps() {
         if (closed || loading || !dirty) return
         dirty = false; loading = true

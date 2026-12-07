@@ -597,6 +597,14 @@ object LiquidGlassShaders {
         return "${wall.generationId}|$subjGen|$depthEnabled|$targetW|$targetH"
     }
 
+    /** Drops cached blurred backdrop so cache-clear/upgrades regenerate cleanly. */
+    fun clearBlurredBackdropCache() {
+        synchronized(blurCacheLock) {
+            cachedBlurKey = ""
+            cachedBlurBmp = null
+        }
+    }
+
     /** Instant RAM lookup so Activity reopen gets a live blurred shader on frame 0 without flashing. */
     fun peekSoftBlurredBackdrop(
         wall: Bitmap,

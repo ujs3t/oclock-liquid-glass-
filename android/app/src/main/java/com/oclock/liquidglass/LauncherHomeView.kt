@@ -362,6 +362,30 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
     private var suppressPersistRebuild = false
     private var dockLayoutDirty = true
     private var spritePrewarmPosted = false
+    /** Host callbacks wired by MainActivity (nullable so standalone tests stay decoupled). */
+    var onClearAppCache: (() -> Unit)? = null
+    var onCheckForAppUpdate: (() -> Unit)? = null
+
+    /**
+     * Rebuilds Home icon sprites, matte/glass caches, and grid/dock geometry cleanly after
+     * a manual cache clear without losing layout, folders, widgets, or user preferences.
+     */
+    fun clearHomeCachesAndRebuild() {
+        trimMemoryCaches(aggressive = true)
+        HomeIconTint.clearFilterCache()
+        dockLayoutDirty = true
+        cellsDirty = true
+        prewarmDirty = true
+        jiggleParamsDirty = true
+        lastLayout = null
+        controller.forceClearCachesAndReload()
+        rebuild()
+        refreshGlass()
+        requestLayout()
+        invalidate()
+        onBannerBackdropDirty?.invoke(true)
+        if (active) scheduleSpritePrewarm()
+    }
     private val sheetEase = PathInterpolator(0.22f, 1f, 0.36f, 1f)
     private val sheetExitEase = PathInterpolator(0.4f, 0f, 1f, 1f)
     private var appearanceRefresh: (() -> Unit)?=null
@@ -680,6 +704,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         addView(tools)
         searchButton = chip("⌕  بحث") { showSearch() }
         addView(searchButton)
+        dock.layoutDirection = LAYOUT_DIRECTION_LTR
         dock.clipChildren = false; dock.clipToPadding = false; dock.clipToOutline = false
         addView(dock)
         // Top-center pull-down lens; invisible until the deliberate gesture.
@@ -1945,6 +1970,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
      * while caching its edit-badge sync flag, population revision, and flat glass-frame list.
      */
     private class HomePageView(context: Context) : FrameLayout(context) {
+        init { layoutDirection = LAYOUT_DIRECTION_LTR }
         var renderedEditing: Boolean = false
         var populatedRevision: Int = -1
         var populatedChildCount: Int = -1
@@ -3358,6 +3384,25 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             }
             addView(settingsActionRow(MenuGlyph.PULSE, 0xFF34D399.toInt(), "محلل الأداء وهبوط الفريمات", perfStatusLabel) {
                 showPerfAnalyzerMenu()
+            })
+            addView(settingsHairline(indented=true))
+            val cacheSizeLabel = AppCacheManager.formatBytesArabic(AppCacheManager.measureCacheBytes(context))
+            addView(settingsActionRow(MenuGlyph.TRASH, 0xFFFBBF24.toInt(), "مسح الكاش وإعادة التحميل", cacheSizeLabel) {
+                closeGlassSheet(true)
+                val cb = onClearAppCache
+                if (cb != null) {
+                    cb.invoke()
+                } else {
+                    val freed = AppCacheManager.clearAll(context, includeUpdateApk = true, includePerfReports = false)
+                    clearHomeCachesAndRebuild()
+                    val label = if (freed >= 1024L) " (${AppCacheManager.formatBytesArabic(freed)})" else ""
+                    notify("تم مسح الكاش$label وإعادة التحميل ✓")
+                }
+            })
+            addView(settingsHairline(indented=true))
+            addView(settingsActionRow(MenuGlyph.INFO, 0xFF60A5FA.toInt(), "التحقق من تحديث التطبيق") {
+                closeGlassSheet(true)
+                onCheckForAppUpdate?.invoke()
             })
             addView(settingsHairline(indented=true))
             addView(settingsActionRow(MenuGlyph.HOME, 0xFF5EEAD4.toInt(), "تعيين كشاشة رئيسية") {
@@ -8501,8 +8546,9 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                 val lp = v.layoutParams as FrameLayout.LayoutParams
                 val nw = (cw * item.spanX).toInt() - gap * 2; val nh = (ch * item.spanY).toInt() - gap * 2
                 val left = (item.cell % 4 * cw).toInt() + gap; val top = (item.cell / 4 * ch).toInt() + gap
-                if (lp.width != nw || lp.height != nh || lp.leftMargin != left || lp.topMargin != top) {
-                    lp.width = nw; lp.height = nh; lp.leftMargin = left; lp.topMargin = top; v.layoutParams = lp
+                val wantGrav = Gravity.TOP or Gravity.START
+                if (lp.width != nw || lp.height != nh || lp.leftMargin != left || lp.topMargin != top || lp.gravity != wantGrav) {
+                    lp.width = nw; lp.height = nh; lp.leftMargin = left; lp.topMargin = top; lp.marginStart = left; lp.gravity = wantGrav; v.layoutParams = lp
                     if (item.kind == "widget" && resizeSession==null) findWidget(v)?.updateAppWidgetSize(Bundle(), (nw/d).toInt(), (nh/d).toInt(), (nw/d).toInt(), (nh/d).toInt())
                 }
                 if (item.kind == "app" || item.kind == "folder") {
@@ -8538,6 +8584,9 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         }
         val dockW = (width - dp(32)).coerceAtLeast(1)
         val dockH = dp(96)
+        // Persist real slot LayoutParams on every dock child BEFORE dock.measure() so
+        // FrameLayout.onMeasure()/onLayout() never collapses icons to (0,0,1,1) on top-left.
+        syncDockChildLayoutParams(dockW, dockH)
         if (dock.isLayoutRequested || dock.measuredWidth != dockW || dock.measuredHeight != dockH) {
             dock.measure(MeasureSpec.makeMeasureSpec(dockW, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(dockH, MeasureSpec.EXACTLY))
         }
@@ -8593,16 +8642,72 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         child.measure(MeasureSpec.makeMeasureSpec(sw, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(sh, MeasureSpec.EXACTLY))
         child.layout(0, 0, sw, sh)
     }
+    private fun findDockItemByTag(tag: Any?): HomeItem? {
+        val allItems = controller.layout.items
+        for (k in 0 until allItems.size) {
+            val cand = allItems[k]
+            if (cand.inDock && cand.id == tag) return cand
+        }
+        return null
+    }
+    /** Keeps every dock child's FrameLayout.LayoutParams synced to its exact LTR slot & icon size. */
+    private fun syncDockChildLayoutParams(dockW: Int, dockH: Int) {
+        if (dockW <= 0 || dockH <= 0 || dock.childCount == 0) return
+        val cw = dockW / 4
+        val size = minOf(dp(64), cw - dp(10)).coerceAtLeast(1)
+        val wantGrav = Gravity.TOP or Gravity.START
+        val vt = (dockH - size) / 2
+        for (i in 0 until dock.childCount) {
+            val v = dock.getChildAt(i)
+            val item = findDockItemByTag(v.tag) ?: continue
+            val slot = item.cell.coerceIn(0, 3)
+            val vl = slot * cw + (cw - size) / 2
+            val existing = v.layoutParams as? FrameLayout.LayoutParams
+            val lp = existing ?: FrameLayout.LayoutParams(size, size, wantGrav)
+            if (existing == null || lp.width != size || lp.height != size ||
+                lp.leftMargin != vl || lp.topMargin != vt || lp.gravity != wantGrav
+            ) {
+                lp.width = size
+                lp.height = size
+                lp.leftMargin = vl
+                lp.marginStart = vl
+                lp.topMargin = vt
+                lp.rightMargin = 0
+                lp.marginEnd = 0
+                lp.bottomMargin = 0
+                lp.gravity = wantGrav
+                if (existing == null) v.layoutParams = lp
+            }
+        }
+    }
+    private fun hasMisplacedDockChild(dockW: Int, dockH: Int): Boolean {
+        if (dockW <= 0 || dockH <= 0 || dock.childCount == 0) return false
+        val cw = dockW / 4
+        val size = minOf(dp(64), cw - dp(10)).coerceAtLeast(1)
+        val vt = (dockH - size) / 2
+        for (i in 0 until dock.childCount) {
+            val v = dock.getChildAt(i)
+            val item = findDockItemByTag(v.tag) ?: continue
+            val vl = item.cell.coerceIn(0, 3) * cw + (cw - size) / 2
+            if (v.left != vl || v.top != vt || v.width != size || v.height != size) return true
+        }
+        return false
+    }
     private fun layoutIfNeeded(v: View, l: Int, t: Int, r: Int, b: Int) {
         if (v.isLayoutRequested || v.left != l || v.top != t || v.right != r || v.bottom != b) {
             v.layout(l, t, r, b)
         }
     }
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+        val dockWasRequested = dock.isLayoutRequested
         layoutIfNeeded(pager, dp(12), topSafe + dp(56), width - dp(12), topSafe + dp(56) + pager.measuredHeight)
-        val dockChanged = dock.left != dp(16) || dock.top != height - bottomSafe - dp(104) ||
-            dock.right != width - dp(16) || dock.bottom != height - bottomSafe - dp(8)
-        layoutIfNeeded(dock, dp(16), height - bottomSafe - dp(104), width - dp(16), height - bottomSafe - dp(8))
+        val dockL = dp(16)
+        val dockT = height - bottomSafe - dp(104)
+        val dockR = width - dp(16)
+        val dockB = height - bottomSafe - dp(8)
+        val dockChanged = dock.left != dockL || dock.top != dockT || dock.right != dockR || dock.bottom != dockB
+        syncDockChildLayoutParams((dockR - dockL).coerceAtLeast(1), (dockB - dockT).coerceAtLeast(1))
+        layoutIfNeeded(dock, dockL, dockT, dockR, dockB)
         layoutIfNeeded(searchButton, (width - dp(112))/2, dock.top - dp(42), (width + dp(112))/2, dock.top - dp(10))
         layoutIfNeeded(dots, 0, searchButton.top - dp(23), width, searchButton.top - dp(1))
         layoutIfNeeded(tools, width - tools.measuredWidth - dp(12), topSafe + dp(14), width - dp(12), topSafe + dp(48))
@@ -8610,24 +8715,17 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             layoutIfNeeded(perfRecChip, dp(12), topSafe + dp(18), dp(12) + perfRecChip.measuredWidth, topSafe + dp(18) + perfRecChip.measuredHeight)
         }
         layoutIfNeeded(pullSearch, (width-dp(168))/2, topSafe+dp(10)-dp(74), (width+dp(168))/2, topSafe+dp(10)-dp(20))
-        if (dockLayoutDirty || dockChanged || changed || dock.isLayoutRequested) {
+        if (dockLayoutDirty || dockChanged || changed || dockWasRequested || hasMisplacedDockChild(dock.width, dock.height)) {
             dockLayoutDirty = false
-            val cw = dock.width / 4; val size = minOf(dp(64), cw - dp(10))
-            val allItems = controller.layout.items
+            val cw = dock.width / 4; val size = minOf(dp(64), cw - dp(10)).coerceAtLeast(1)
+            val vt = (dock.height - size) / 2
             for (i in 0 until dock.childCount) {
                 val v = dock.getChildAt(i)
-                val tag = v.tag
-                var item: HomeItem? = null
-                for (k in 0 until allItems.size) {
-                    val cand = allItems[k]
-                    if (cand.inDock && cand.id == tag) { item = cand; break }
-                }
-                if (item == null) continue
+                val item = findDockItemByTag(v.tag) ?: continue
                 if (v.isLayoutRequested || v.measuredWidth != size || v.measuredHeight != size) {
                     v.measure(MeasureSpec.makeMeasureSpec(size, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(size, MeasureSpec.EXACTLY))
                 }
-                val vl = item.cell * cw + (cw - size) / 2
-                val vt = (dock.height - size) / 2
+                val vl = item.cell.coerceIn(0, 3) * cw + (cw - size) / 2
                 layoutIfNeeded(v, vl, vt, vl + size, vt + size)
             }
         }

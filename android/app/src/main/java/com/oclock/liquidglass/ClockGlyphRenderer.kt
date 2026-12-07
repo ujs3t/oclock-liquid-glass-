@@ -103,6 +103,13 @@ class ClockGlyphRenderer(context: Context) {
                 return size > 5
             }
         }
+
+        fun clearAllStaticCaches() {
+            synchronized(glyphCache) { glyphCache.clear() }
+            synchronized(colonCache) { colonCache.clear() }
+            synchronized(artifactCache) { artifactCache.clear() }
+            synchronized(metricsCache) { metricsCache.clear() }
+        }
     }
 
     fun getCacheBytes(): Long = synchronized(artifactCache) {

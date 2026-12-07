@@ -2099,6 +2099,125 @@ class HomePolishContractTest {
         }
     }
 
+    @Test
+    fun v187_dockIconsNeverCollapseToTopLeftWhenChildRequestsLayout() {
+        fixture { home, controller, apps, traverse ->
+            controller.layout.items.add(HomeItem("d0", "app", apps[0].key, page = -1, cell = 0))
+            controller.layout.items.add(HomeItem("d1", "app", apps[1].key, page = -1, cell = 1))
+            controller.layout.items.add(HomeItem("d2", "app", apps[0].key, page = -1, cell = 2))
+            controller.layout.items.add(HomeItem("d3", "app", apps[1].key, page = -1, cell = 3))
+            field("lastLayout").set(home, null)
+            method("rebuild").invoke(home)
+            traverse()
+
+            val dock = field("dock").get(home) as ViewGroup
+            assertEquals(4, dock.childCount)
+            val initialBounds = (0 until dock.childCount).map {
+                val c = dock.getChildAt(it)
+                intArrayOf(c.left, c.top, c.width, c.height)
+            }
+            for (b in initialBounds) {
+                assertTrue("dock icon width must be full slot size, not 1px", b[2] >= 48)
+                assertTrue("dock icon height must be full slot size, not 1px", b[3] >= 48)
+                assertTrue("dock icon must be vertically centered inside dock", b[1] > 0)
+            }
+
+            // Simulate an icon/drawable update calling requestLayout() while dockLayoutDirty is false
+            // and dock outer bounds are unchanged (exact trigger of the top-left collapse bug).
+            field("dockLayoutDirty").setBoolean(home, false)
+            dock.getChildAt(2).requestLayout()
+            assertTrue(dock.isLayoutRequested)
+            traverse()
+
+            for (i in 0 until dock.childCount) {
+                val c = dock.getChildAt(i)
+                val exp = initialBounds[i]
+                assertEquals("dock child $i left must stay at its slot", exp[0], c.left)
+                assertEquals("dock child $i top must stay vertically centered", exp[1], c.top)
+                assertEquals("dock child $i width must not collapse to 1px", exp[2], c.width)
+                assertEquals("dock child $i height must not collapse to 1px", exp[3], c.height)
+            }
+        }
+    }
+
+    @Test
+    fun v187_appCacheManagerClearsRegenerableCachesAndAutoPurgesOnUpgradeWithoutTouchingUserData() {
+        val ac = Robolectric.buildActivity(Activity::class.java).setup()
+        try {
+            val ctx = ac.get()
+            val cachePrefs = ctx.getSharedPreferences("oclock_cache_meta", android.content.Context.MODE_PRIVATE)
+            cachePrefs.edit().clear().commit()
+            val layoutPrefs = ctx.getSharedPreferences("glass_home_v1", android.content.Context.MODE_PRIVATE)
+            layoutPrefs.edit().putString("layout", "[{\"id\":\"keep\"}]").commit()
+
+            val userWall = java.io.File(ctx.filesDir, "custom_wall.jpg").apply { writeBytes(ByteArray(256) { 7 }) }
+            val bootCache = java.io.File(ctx.cacheDir, "clock_boot_v2.bin").apply { writeBytes(ByteArray(2048) { 1 }) }
+            val glyphDir = java.io.File(ctx.cacheDir, "home_glyphs_v7").apply { mkdirs() }
+            val glyphFile = java.io.File(glyphDir, "abc.png").apply { writeBytes(ByteArray(1536) { 2 }) }
+            val legacyGlyphDir = java.io.File(ctx.cacheDir, "home_glyphs_v5").apply { mkdirs() }
+            val legacyFile = java.io.File(legacyGlyphDir, "old.png").apply { writeBytes(ByteArray(512) { 3 }) }
+            val perfDir = java.io.File(ctx.cacheDir, "perf").apply { mkdirs() }
+            val perfFile = java.io.File(perfDir, "trace.json").apply { writeText("{}") }
+
+            val measured = AppCacheManager.measureCacheBytes(ctx)
+            assertTrue("measured cache must include boot + glyph caches", measured >= 4096L)
+            assertTrue("formatted cache size must show KB", AppCacheManager.formatBytesArabic(measured).endsWith("KB"))
+
+            val freed = AppCacheManager.clearAll(ctx, includeUpdateApk = true, includePerfReports = false)
+            assertTrue("clearAll must report freed bytes", freed >= 4096L)
+            assertFalse("clock boot cache removed", bootCache.exists())
+            assertFalse("extracted glyph cache removed", glyphFile.exists())
+            assertFalse("legacy glyph dir removed", legacyFile.exists())
+            assertTrue("home_glyphs_v7 folder recreated cleanly", glyphDir.exists())
+            assertTrue("saved perf trace preserved", perfFile.exists())
+            assertTrue("user custom wallpaper in filesDir preserved", userWall.exists())
+            assertEquals("user Home layout preserved", "[{\"id\":\"keep\"}]", layoutPrefs.getString("layout", null))
+
+            // Simulate versionCode upgrade: old version recorded -> auto-purge runs once, then skips.
+            bootCache.writeBytes(ByteArray(1024) { 9 })
+            cachePrefs.edit().putLong("last_cache_version_code", 1420L).commit()
+            assertTrue("upgrade must trigger one-time purge", AppCacheManager.purgeOnVersionUpgrade(ctx))
+            assertFalse("stale boot cache purged automatically on upgrade", bootCache.exists())
+            userWall.delete()
+            perfFile.delete()
+        } finally {
+            ac.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    fun v187_homeSettingsSheetExposesClearCacheAndUpdateCheckRows() {
+        fixture { home, _, _, traverse ->
+            var clearInvoked = false
+            var updateInvoked = false
+            home.onClearAppCache = { clearInvoked = true }
+            home.onCheckForAppUpdate = { updateInvoked = true }
+            method("showHomeMenu").invoke(home)
+            traverse()
+            val overlay = field("glassOverlay").get(home) as FrameLayout
+            val texts = descendants(overlay).filterIsInstance<TextView>()
+            val clearTv = texts.firstOrNull { it.text.toString() == "مسح الكاش وإعادة التحميل" }
+            val updateTv = texts.firstOrNull { it.text.toString() == "التحقق من تحديث التطبيق" }
+            assertNotNull("Home settings must expose clear cache row", clearTv)
+            assertNotNull("Home settings must expose update check row", updateTv)
+            fun clickRow(tv: TextView) {
+                var cur: View? = tv
+                while (cur != null && !cur.isClickable) cur = cur.parent as? View
+                cur?.performClick()
+            }
+            clickRow(clearTv!!)
+            assertTrue("tapping clear cache row triggers callback", clearInvoked)
+
+            method("showHomeMenu").invoke(home)
+            traverse()
+            val overlay2 = field("glassOverlay").get(home) as FrameLayout
+            val updateTv2 = descendants(overlay2).filterIsInstance<TextView>()
+                .first { it.text.toString() == "التحقق من تحديث التطبيق" }
+            clickRow(updateTv2)
+            assertTrue("tapping update row triggers callback", updateInvoked)
+        }
+    }
+
     private fun field(name:String)=LauncherHomeView::class.java.getDeclaredField(name).apply { isAccessible=true }
     private fun method(name:String,vararg args:Class<*>)=LauncherHomeView::class.java.getDeclaredMethod(name,*args).apply { isAccessible=true }
     private fun fixture(test:(LauncherHomeView,LauncherController,List<LaunchableApp>,()->Unit)->Unit) = fixtureWithApps(listOf("A","B"),test)

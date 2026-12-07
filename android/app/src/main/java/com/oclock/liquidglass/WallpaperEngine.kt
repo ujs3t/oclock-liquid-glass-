@@ -52,6 +52,12 @@ object WallpaperEngine {
         return bmp
     }
 
+    fun clearPresetCache() {
+        synchronized(cache) { cache.clear() }
+        synchronized(thumbCache) { thumbCache.clear() }
+        synchronized(placeholderCache) { placeholderCache.clear() }
+    }
+
     fun peekPreset(name: String): Bitmap? {
         val key = PresetWall.fromId(name).id
         return synchronized(cache) { cache[key] }
