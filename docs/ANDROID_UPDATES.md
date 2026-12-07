@@ -424,6 +424,34 @@ It is replaced by a single sampled scene.
   ordering, symmetry, preview always below the settle). Node source contracts:
   38/38. Kotlin unit tests, lint and APK build remain CI-verified.
 
+## 1.8.7 — Fix dock icon top-left collapse on layout request, add Clear Cache & automatic version-upgrade cache purge
+
+- **Fixed bottom dock icon collapse to top-left corner (`LauncherHomeView.kt`).**
+  - Root cause: `rebuildDock()` inserted dock children with `FrameLayout.LayoutParams(1, 1)`, and `onLayout()` checked `dock.isLayoutRequested` *after* `layoutIfNeeded(dock, ...)` had already run `FrameLayout.onLayout()` (which cleared `isLayoutRequested` back to `false` and collapsed every dock child to `(0, 0, 1, 1)`, stacking icons at the top-left corner of the dock with their centered `64dp` tile overhanging `x = 0`).
+  - Added `syncDockChildLayoutParams(dockW, dockH)` (run before `dock.measure()` in `onMeasure()` and before `layoutIfNeeded(dock, ...)` in `onLayout()`) persisting each dock child's real `(size, size)` dimensions, exact LTR `leftMargin`/`marginStart`/`topMargin`, and `Gravity.TOP or Gravity.START` with `dock.layoutDirection = LAYOUT_DIRECTION_LTR` and `HomePageView` `layoutDirection = LAYOUT_DIRECTION_LTR`.
+  - Captured `val dockWasRequested = dock.isLayoutRequested` *before* `layoutIfNeeded(dock, ...)` and added `hasMisplacedDockChild(dock.width, dock.height)` guard so dock slots can never collapse again even when a child triggers `requestLayout()` while dock bounds are unchanged.
+- **Added safe Clear Cache (`مسح الكاش وإعادة التحميل`) & automatic post-update cache cleanup (`AppCacheManager.kt`, `MainActivity.kt`, `LauncherHomeView.kt`, `EditorSheetView.kt`, `AppUpdateManager.kt`, `LauncherController.kt`, `AppState.kt`, `WallpaperEngine.kt`, `LiquidGlassShaders.kt`, `ClockLayerView.kt`, `ClockGlyphRenderer.kt`, `HomeAppearance.kt`).**
+  - `AppCacheManager.purgeOnVersionUpgrade(this)` runs once at `MainActivity.onCreate()` whenever `versionCode` changes after an update, automatically clearing stale regenerable disk caches (`clock_boot_v2.bin*`, `home_glyphs_*` including legacy pre-v7 dirs, stale downloaded `oclock-update.apk`, and stale update manifest metadata) plus static RAM caches — strictly preserving user config, custom wallpaper/subject files in `filesDir`, photo widgets, Home layout/widgets (`glass_home_v1`), PIN, and saved `perf/` traces.
+  - Added `"مسح الكاش وإعادة التحميل"` (with live Arabic cache size badge via `measureCacheBytes()` / `formatBytesArabic()`) and `"التحقق من تحديث التطبيق"` rows inside Home settings (`إعدادات الشاشة الرئيسية` → `النظام والأمان`), plus `"مسح الكاش وإعادة التحميل"` inside lock-screen `EditorSheetView` (`toolsCard`, with default no-op `Callbacks.onClearAppCache() {}`).
+  - Added `AppUpdateManager.clearCachedUpdate()`, `LauncherController.forceClearCachesAndReload()`, `LauncherHomeView.clearHomeCachesAndRebuild()`, `ClockGlassView.clearCachedArtifact()` / `resetCommittedBootKey()`, `ClockGlyphRenderer.clearAllStaticCaches()`, `LiquidGlassShaders.clearBlurredBackdropCache()`, `WallpaperEngine.clearPresetCache()`, `StateStore.clearRamCaches()` (RAM refs only, files untouched), and `HomeIconTint.clearFilterCache()`.
+- **Tests:** Added 3 Robolectric unit tests in `HomePolishContractTest` (`v187_dockIconsNeverCollapseToTopLeftWhenChildRequestsLayout`, `v187_appCacheManagerClearsRegenerableCachesAndAutoPurgesOnUpgradeWithoutTouchingUserData`, `v187_homeSettingsSheetExposesClearCacheAndUpdateCheckRows`; 177 total Android unit tests) and `v1.8.7` source contract test #47 in `scripts/app.test.mjs` (`53/53`).
+
+### 1.8.7 verified in-place release metadata (`v1.4.0-debug`)
+
+| field | value |
+| --- | --- |
+| release | `v1.4.0-debug` (`OClock Liquid Glass v1.8.7 (Android APK)`) |
+| versionCode | `1437` (supersedes `1427`) |
+| versionName | `1.8.7` |
+| apk size | `7,629,445` bytes (`OClock-Liquid-Glass-v1.4.0.apk`, asset `846295368`, `2026-12-07T16:01:05Z`) |
+| zip size | `7,180,075` bytes (`OClock-Liquid-Glass-v1.4.0.zip`, asset `846295361`, `2026-12-07T16:01:05Z`) |
+| update.json | `399` bytes (asset `846295589`, uploaded after APK at `2026-12-07T16:01:09Z`) |
+| sha256 | `0a795e6e426f396331323216cc8216e8e83e47b5c2e68875f9d564b6f467231d` |
+| signerSha256 | `35ec93335665eac40130730f9f7e24e68edc2e483dbea9ab2824b6c0a56a630a` (unchanged) |
+| clean commit | `33f0b14945499254636d5446cc411940c711aa66` (PR #8 run `47858228946` `#434`, `success`) |
+| release build | `a7046c2bef5c8b67776727dc690784eb9f1816cf` (`32/merge`, temp PR #32 closed, run `47859681761` `#437`, `success`) |
+| workflow | `.github/workflows/android.yml` restored to baseline `e90d286` |
+
 ## 1.8.6 — Seamless unlock entrance, instant lock-screen clock/chrome persistence & lock-screen spring parity for Home settings sheet
 
 - **Eliminated post-unlock widget/icon size jump and frame drops (`LauncherHomeView.kt`, `MainActivity.kt`).**
