@@ -424,6 +424,42 @@ It is replaced by a single sampled scene.
   ordering, symmetry, preview always below the settle). Node source contracts:
   38/38. Kotlin unit tests, lint and APK build remain CI-verified.
 
+## 1.8.8 — Fix stuck drag opacity, settings header pill desync, instant original icon refresh, un-folder cancel animation & lightweight blur in settings
+
+- **Fixed icons staying stuck at low opacity when exiting edit mode via Home settings (`LauncherHomeView.kt`, `HomeEditItemView.kt`).**
+  - Added `HomeEditItemView.needsBodyRestore()` and expanded `resetBodyMotion()` to also restore inner tile and label `alpha = 1f`.
+  - Added `restoreStaleWorkspaceVisibility(forceLastDragged)` wired into `setEditing(false)` (which now also finishes any dangling `dragId` and cancels active drop springs first), `openGlassSheet()`, and `closeGlassSheet(true)` completion.
+  - Restored `anchor.alpha = 1f` in `showItemMenu()` and `resetMenuAnchorTransform()`, and guarded `animateDroppedItemLanding()` with an `AnimatorListenerAdapter` so external animator cancellations still restore `view.alpha = 1f` when no longer dragging that item.
+- **Fixed `"تم"` and `"رجوع"` header pills appearing ahead of the Home settings sheet (`HomeMenuViews.kt`, `LauncherHomeView.kt`).**
+  - Root cause: during height morphs between sheets (e.g. `showHomeMenu` `0.72f` → `showAppearanceMenu` `0.84f`), `SettingsSheetHost.applyVisualState()` updated `panel.topInsetPx` and called `panel.invalidateOutline()` without `panel.invalidate()`, while `panel.originTracker.syncIfMoved()` saw zero `(x, y)` movement so `SettingsGlassSheetCard.onDraw()` stayed stuck at the old lower `topInsetPx` as `header` (`"رجوع"` / `"تم"`) slid upward.
+  - Added `topInsetPx` custom setter and `lastDrawnTopInsetPx` dirty tracking inside `SettingsGlassSheetCard`, paired with `panel.invalidate()` in `applyVisualState()`, pre-attach `panel.topInsetPx = initMorphTop.toFloat()`, a size-change `OnLayoutChangeListener` syncing frame-1 geometry, and `canAnimate`-gated `210ms` `sheetEase` fade-in for `backSlot`.
+- **Fixed switching icons to Original Colors (`ألوان أصلية`) not repainting existing icons (`LauncherHomeView.kt`, `HomeAppearance.kt`).**
+  - Root cause: `controller.onAppearanceChanged` set `lastLayout = null` before `rebuild()`, bypassing `rebuild()`'s `refreshAppIcons()` fast path while in-place diffing (`populateVisiblePages()` / `rebuildDock()`) only inflated newly added items.
+  - Wired `HomeSurfaceFrame.clearMattePlateCache()` and `refreshAppIcons()` immediately after `rebuild()` in `onAppearanceChanged` (and `clearHomeCachesAndRebuild()`), and returned `Boolean` change flags from `HomeSurfaceFrame.setMatteEnabled()` / `setCustomFillColor()` so `applyAppIconStyle()` always invalidates sprites, images, and tiles across all pages and dock.
+- **Added smooth un-folder / cancel animation when dragging off a folder preview (`LauncherHomeView.kt`, `HomeEditItemView.kt`).**
+  - Added `spawnFolderCancelDissolveGhost()` (lightweight frosted `GradientDrawable` capsule scaling `1.06× → 0.72×`, fading `0.92 → 0` over `220ms`, tracked and cleaned up in `activeFolderDissolveGhosts` / `close()` / `onDetachedFromWindow()`).
+  - Added `HomeEditItemView.playFolderCancelRestoreBounce()` (elastic anisotropic bloom from mini-icon `0.62×` to `1.0×` over `290ms` + soft label fade-in) for dissolved newly-previewed folders and `playFolderCancelReleaseBounce()` (`1.10×/1.07× → 1.0×` exhale recoil over `260ms`) when backing out of an existing folder preview.
+- **Replaced unnecessary nested Liquid Glass behind/around icons in Home settings with lightweight normal blur (`LauncherHomeView.kt`, `HomeMenuViews.kt`).**
+  - Replaced `HomeGlassFrame` wrapping each icon-mode preview card inside `showAppearanceMenu()` with a plain translucent frosted `FrameLayout` over the already-blurred `SettingsGlassSheetCard`.
+  - Replaced per-card `LiquidGlassCardHelper` AGSL refraction/dispersion shaders inside `SettingsGlassSectionCard` (quick tiles, grouped sections, color studio, folder-picker app rows, widget cards) with a single hardware-AA clipped pass sampling the shared pre-blurred `backdrop.blurredShader` + dark translucent tint (`Color.argb(172, 17, 20, 31)`) and `0.7dp` hairline rim, while preserving `SettingsGlassSheetCard` and `SettingsGlassPill` Liquid Glass optics.
+- **Tests:** Updated `HomeFolderAppearanceViewTest` for the lightweight `FrameLayout` appearance card, added 5 Robolectric unit tests in `HomePolishContractTest` (`v188_exitingEditModeViaSettingsDoneRestoresStaleDragGhostOpacity`, `v188_settingsSheetMorphInvalidatesGlassCardInSyncWithHeaderPills`, `v188_switchingToOriginalColorsUpdatesAllExistingIconsImmediately`, `v188_cancellingPreviewFolderMidDragAnimatesRestoredTargetAppSmoothly`, `v188_homeSettingsUsesLightweightNormalBlurWithoutNestedLiquidGlassCards`; 182 total Android unit tests), and added `v1.8.8` contract test #48 in `scripts/app.test.mjs` (`54/54`).
+
+### 1.8.8 verified in-place release metadata (`v1.4.0-debug`)
+
+| field | value |
+| --- | --- |
+| release | `v1.4.0-debug` (`OClock Liquid Glass v1.8.8 (Android APK)`) |
+| versionCode | `1443` (supersedes `1437`) |
+| versionName | `1.8.8` |
+| apk size | `7,633,809` bytes (`OClock-Liquid-Glass-v1.4.0.apk`, asset `846563099`, `2026-12-07T17:08:05Z`) |
+| zip size | `7,183,877` bytes (`OClock-Liquid-Glass-v1.4.0.zip`, asset `846563092`, `2026-12-07T17:08:05Z`) |
+| update.json | `399` bytes (asset `846563264`, uploaded after APK at `2026-12-07T17:08:07Z`) |
+| sha256 | `2e3adc6947db7b5b46a9764ccf17586d1dd620416b010f6c08c857f537e04978` |
+| signerSha256 | `35ec93335665eac40130730f9f7e24e68edc2e483dbea9ab2824b6c0a56a630a` (unchanged) |
+| clean commit | `031129b6ea794752c81377258a9f22a2065b6417` (PR #8 run `47871347220` `#441`, `success`) |
+| release build | `825b2f736c3b11971ae3ce82d9aee56458a7215c` (`33/merge`, temp PR #33 closed, run `47873500678` `#443`, `success`) |
+| workflow | `.github/workflows/android.yml` restored to baseline `e90d286` |
+
 ## 1.8.7 — Fix dock icon top-left collapse on layout request, add Clear Cache & automatic version-upgrade cache purge
 
 - **Fixed bottom dock icon collapse to top-left corner (`LauncherHomeView.kt`).**
