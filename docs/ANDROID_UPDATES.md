@@ -424,6 +424,36 @@ It is replaced by a single sampled scene.
   ordering, symmetry, preview always below the settle). Node source contracts:
   38/38. Kotlin unit tests, lint and APK build remain CI-verified.
 
+## 1.8.4 — Smooth widget resizing (zero frame drops) & zero-copy GPU live-scene refraction for post-lockscreen notification banner
+
+- **Eliminated widget-resize frame drops with zero visual or animation changes (`LauncherGlassViews.kt`, `HomeAppearance.kt`, `HomeEditSession.kt`, `HomeResizeSpring.kt`, `HomeEditItemView.kt`, `HomeBuiltinView.kt`, `LauncherHomeView.kt`).**
+  - Added cached API 33+ GPU `INNER_LIGHT_AGSL` shader in `HomeInnerLight` (`usesGpuShader()`, `prewarmGpuShader()`, `draw(canvas, rect, radius, density, paint, alpha)`) along with precomputed static `SAMPLE_OFFSETS`/`DIR_X`/`DIR_Y` and a border-only interior-skipping `bitmap()` CPU fallback (`prepareToDraw()`, byte-exact to `sampledAlpha`). Wired `HomeGlassFrame`, `HomeSurfaceFrame` (`>384px` eager CPU bitmap skip on API 33+), and `ExternalWidgetGlassFrame` (retaining placed widgets' white inner shadow with cached `boundsDirty` visual bounds/radius and light bitmap) to avoid synchronous per-frame software bitmap baking as widget dimensions stretch across drag/spring frames.
+  - Replaced `HomeEditSession.reflow()` heap/set grid simulation with precomputed `CELL_ORDER_BY_ORIGIN`, dock fast path, and a 24-bit `Int` `spanMask(cell, sx, sy)` bitmask solver (`budget = 1500`).
+  - Deduplicated `HomeResizeSpring.onPresentation` notifications (`>0.0005f` or size change), guarded `scaleX`/`scaleY` writes with `!=`, and reset caches on `cancel()`.
+  - Cached companion `boldCaptionTypeface` (`HomeEditItemView`), companion `sansBold`/`sansNormal`, `BatteryManager` + 15s `cachedBatteryPct`, and `cachedArabicLayout` in `fitCenteredArabicLayout()` (`HomeBuiltinView`).
+  - Scoped `LauncherHomeView` resize lifecycle: cached `resizeTargetView`/`resizeTargetItem`, applied jiggle stride `3` during active resize (`visibleCount > 10`, `minRotDelta = 0.16f`), gated `resizeSpring.onPresentation` to `refreshGlassFramesOnly(resizing)` on actual glass updates, skipped `prewarmDirty` during resize, added single-page `layoutCells(onlyPageIndex)`, and scoped `completeWidgetResize()` to skip duplicate layout apply when `controller.layout.items == result`, suppress redundant `persist()` rebuilds, and run single-widget `elevation = 0f` + `updateAppWidgetSize()` IPC.
+- **Zero-copy GPU live-scene refraction for post-lockscreen notification banner (`LiquidGlassShaders.kt`, `IosNotificationBanner.kt`, `MainActivity.kt`).**
+  - Added single-input `LIVE_CARD_AGSL`, `acquireLiveCardShader()`, and `configureLiveCardShader()` matching lock-screen `NotificationCardRow` optics verbatim (Snell convex squircle, 4× RGSS edge AA, 5-tap `±2.2px` clamped softening `[uClampMin..uClampMax]`, `saturate(1.15) contrast(1.06)`, `uGlassBg`, and 4× RGSS `76°` white inner glow) so the banner refracts **everything behind it** (icons, folders, widgets, dock, glass sheets, wallpaper) at native GPU resolution with zero CPU/software `Bitmap` copies and zero pixelation.
+  - Added `@RequiresApi(33) private class ShellBannerSceneRecorder` (`RenderNode("OClockBannerScene")` with `enableZ`/`disableZ`) in `MainActivity.kt`'s `UnlockSwipeShell`: records visible/animating non-banner children in `dispatchDraw()` only while unlocked and `iosNotifBanner` is `VISIBLE`, draws the recorded scene once and passes its `RenderNode` to the banner (immediately discarding when hidden, locked, or destroyed). Added `onDescendantInvalidated()` with `inBannerSceneDispatchDraw` recursion guard and zero-alloc `targetOverlapsBannerBand()` (`±48dp`) plus `homeView.onBannerBackdropDirty` → `noteLiveSceneDirty()` routing on API 33+ during motion.
+  - Added `@RequiresApi(33) private class LiveSceneGlassRenderer` (`RenderNode("OClockBannerLiveLens")` + cached `RenderEffect.createRuntimeShaderEffect(sh, "uBackdrop")`, off-screen early-out, 1:1 physical-pixel `canvas.scale(1f / sx, 1f / sy)` alignment preserving bloom/spring animations, and seamless `LiquidGlassCardHelper` fallback on API <33 or software canvas), quantized `contentRow` transient motion blur (`>=0.25f` delta), horizontal dismiss live updates (cleared on cancel/end), and clean `clearLiveSceneNode()` on dismiss and detach.
+- **Tests:** Added `v184_fastInnerLightBorderScanBitmaskReflowAndBannerLiveSceneHooks` in `HomePolishContractTest` (`165/165` Android unit tests passing on CI, including byte-exact 96×64 `HomeInnerLight.bitmap()` check, 6-page bitmask `reflow()`, `ExternalWidgetGlassFrame` cached bounds, and banner live-scene dirty deduplication with `0` software captures) and `v1.8.4` contract checks in `scripts/app.test.mjs` (`50/50`).
+
+### 1.8.4 verified in-place release metadata (`v1.4.0-debug`)
+
+| field | value |
+| --- | --- |
+| release | `v1.4.0-debug` (`OClock Liquid Glass v1.8.4 (Android APK)`) |
+| versionCode | `1407` (supersedes `1395`) |
+| versionName | `1.8.4` |
+| apk size | `7,603,741` bytes (`OClock-Liquid-Glass-v1.4.0.apk`, asset `845267697`, `2026-12-07T11:35:23Z`) |
+| zip size | `7,153,391` bytes (`OClock-Liquid-Glass-v1.4.0.zip`, asset `845267696`, `2026-12-07T11:35:23Z`) |
+| update.json | `399` bytes (asset `845267846`, uploaded after APK at `2026-12-07T11:35:25Z`) |
+| sha256 | `0bf8b740f265fd3cf52b22714c991e644b63ec772438eaf050a41c5c4cb9ed74` |
+| signerSha256 | `35ec93335665eac40130730f9f7e24e68edc2e483dbea9ab2824b6c0a56a630a` (unchanged) |
+| clean commit | `bae7a5aa7e1e74abe84840b6c3a6a83d306a2efd` (PR #8 run `47808798931` `#405`, `success`) |
+| release build | `853834c67666d12fc966845a50c836bd800da5aa` (`29/merge`, temp PR #29 closed, run `47810260059` `#407`, `success`) |
+| workflow | `.github/workflows/android.yml` restored to baseline `e90d286` |
+
 ## 1.8.3 — Ultra-light dense edit mode entry, smooth left/right scrolling & drag reflow with many apps
 
 - **1-quad 1:1 flattened app icon sprites during edit/jiggle with zero visual changes (`HomeEditItemView.kt`, `HomeAppearance.kt`).**
