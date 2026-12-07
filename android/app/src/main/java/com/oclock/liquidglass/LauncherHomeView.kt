@@ -643,14 +643,17 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
     private val dock = HomeGlassFrame(context, backdrop, perf, shell, 34f, 1.55f)
     private val dots = TextView(context)
     private val tools = LinearLayout(context)
-    private val searchButton: TextView
+    private val searchButton: SettingsGlassPill
+    private val searchButtonIcon: MenuIconTile
     private var lastLayout: List<HomeItem>? = null
     private var searchOverlay: FrameLayout? = null
+    private var searchOpenedFromPull = false
     private var refreshSearch: (() -> Unit)? = null
     private val pullSearch = HomeSearchPullView(context,backdrop,perf,shell)
-    private val pullGesture = HomePullSearchGesture(ViewConfiguration.get(context).scaledTouchSlop.toFloat(),dp(132).toFloat())
+    private val pullGesture = HomePullSearchGesture(ViewConfiguration.get(context).scaledTouchSlop.toFloat(),dp(116).toFloat())
     private var pullTouchId = MotionEvent.INVALID_POINTER_ID
     private var pullOwnsTouch = false
+    private var pullVelocity: android.view.VelocityTracker? = null
     private val searchMarks=Regex("\\p{Mn}+")
     private fun searchKey(value:String):String {
         // Arabic search ignores diacritics/tatweel and unifies alef/ya forms.
@@ -705,7 +708,15 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         tools.addView(editDonePill, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, dp(34)))
         tools.visibility = GONE
         addView(tools)
-        searchButton = chip("⌕  بحث") { showSearch() }
+        searchButton = SettingsGlassPill(
+            context, backdrop, perf, shell, "بحث",
+            isAccent = false, minWidthDp = 98f, isCrystal = true
+        ) { showSearch() }.apply {
+            tag = "homeSearchPill"
+            contentDescription = "بحث في التطبيقات"
+            tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.2f)
+        }
+        searchButtonIcon = searchButton.setLeadingGlyph(MenuGlyph.SEARCH, sizeDp = 13.5f, gapDp = 5.5f)
         addView(searchButton)
         dock.layoutDirection = LAYOUT_DIRECTION_LTR
         dock.clipChildren = false; dock.clipToPadding = false; dock.clipToOutline = false
@@ -775,6 +786,9 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         controller.onChooseWidget={ showProviderGallery() }
         controller.onIconsChanged = { refreshAppIcons(); refreshSearch?.invoke(); appearanceRefresh?.invoke() }
         controller.onIconColorsChanged = { refreshAppIcons(); refreshSearch?.invoke(); appearanceRefresh?.invoke() }
+        controller.onWidgetColorsChanged = { itemId ->
+            workspaceItems().firstOrNull { it.tag == itemId }?.let { applyWidgetColorStyle(it, itemId) }
+        }
         controller.onWidgetPhotoUpdated = { itemId ->
             workspaceItems().firstOrNull { it.tag == itemId }?.let { findBuiltinView(it)?.refreshPhoto() }
         }
@@ -801,7 +815,11 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
     }
     fun applyInk(color: Int) {
         if (ink == color) return
-        ink = color; dots.setTextColor(color); searchButton.setTextColor(color)
+        ink = color; dots.setTextColor(color)
+        searchButton.tv.setTextColor(color)
+        searchButtonIcon.setGlyphTint(color)
+        searchButton.tv.setShadowLayer(2.4f * d, 0f, 0.8f * d, if (color == Color.BLACK) 0x55FFFFFF else 0x80000000.toInt())
+        searchButton.invalidate()
         HomeEditItemView.clearAppSpriteCache()
         for (i in 0 until tools.childCount) {
             val child = tools.getChildAt(i)
@@ -847,6 +865,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         }
         val siblings = workspaceItems().filter { it.tag != latest.id }
         if (siblings.isNotEmpty()) reflowMotion.capture(siblings)
+        if (latest.kind !in listOf("app", "folder")) controller.clearWidgetColors(latest.id)
         controller.remove(latest)
         if (siblings.isNotEmpty()) post { reflowMotion.afterLayout() }
     }
@@ -948,6 +967,19 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         }
         if (changed) (tile?.parent as? HomeEditItemView)?.invalidateAppSprite()
         if (changed) { image.invalidate(); tile?.invalidate() }
+    }
+    /** Apply saved free-form content & background colors to a placed built-in or external widget view. */
+    private fun applyWidgetColorStyle(wrapper: View, itemId: String, override: HomeWidgetColorOverride = controller.widgetColorOverride(itemId)) {
+        val child = (wrapper as? ViewGroup)?.getChildAt(0) ?: return
+        when (child) {
+            is HomeSurfaceFrame -> {
+                child.setCustomFillColor(override.backgroundColor)
+                findBuiltinView(child)?.setCustomContentColor(override.contentColor)
+            }
+            is ExternalWidgetGlassFrame -> {
+                child.setCustomColors(override.contentColor, override.backgroundColor)
+            }
+        }
     }
     /** Release non-essential cached bitmaps when Android signals memory pressure or Home hides. */
     fun trimMemoryCaches(aggressive: Boolean = false) {
@@ -1533,6 +1565,8 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                 refreshMaterial(pager.getChildAt(cur))
             }
             refreshMaterial(dock)
+            searchButton.syncLiveRefraction()
+            searchButton.invalidate()
             if(tools.visibility==VISIBLE) for(i in 0 until tools.childCount) tools.getChildAt(i).invalidate()
         }
     }
@@ -2307,13 +2341,15 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             }
             hostFrame.addView(content, LayoutParams(-1, -1))
             wrapper.addView(hostFrame, LayoutParams(-1, -1))
-            wrapper.contentDescription = "ويدجت ${item.kind}؛ فعّل التعديل لنقله"
+            applyWidgetColorStyle(wrapper, item.id)
+            wrapper.contentDescription = "ويدجت ${item.kind}؛ اضغط مطولًا للخيارات والألوان أو النقل"
             hostFrame.isClickable = false
         } else {
             val card = HomeSurfaceFrame(context,27f)
             val content = HomeBuiltinView(context, item.kind, music, item.id).apply { this.ink = Color.WHITE }
             card.addView(content, LayoutParams(-1, -1)); wrapper.addView(card, LayoutParams(-1, -1))
-            wrapper.contentDescription = "ويدجت ${HomeWidgetsContent.titleFor(item.kind)}؛ فعّل التعديل لنقله"
+            applyWidgetColorStyle(wrapper, item.id)
+            wrapper.contentDescription = "ويدجت ${HomeWidgetsContent.titleFor(item.kind)}؛ اضغط مطولًا للخيارات والألوان أو النقل"
             card.isClickable = false
         }
         wrapper.setOnClickListener {
@@ -2321,7 +2357,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             if (dragId != null || dragSession != null || folderDrag != null || activeFolderItemDrag != null || wrapper.isPullingFolder) return@setOnClickListener
             val latest=liveItem(item)
             if (!editing && latest.kind=="folder" && wasJustDragged(latest.id)) return@setOnClickListener
-            if (editing) { if(latest.kind in listOf("app","folder") || latest.kind=="photo") showItemMenu(latest) } else when (latest.kind) {
+            if (editing) { showItemMenu(latest) } else when (latest.kind) {
                 "app" -> launchApp(latest.target)
                 "folder" -> showFolder(latest)
                 "music" -> toggleMusic()
@@ -2375,7 +2411,6 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             setEditing(true)
             val latest=liveItem(item)
             restoreItemVisibility(wrapper)
-            if(!wasEditing && latest.kind !in listOf("app","folder")) return@setOnLongClickListener true
             cancelDropSprings(); reflowMotion.finish(); dragGhostMotion.finish(); cancelReveal()
             restoreItemVisibility(wrapper)
             controller.beginWorkspaceEdit()
@@ -2476,14 +2511,15 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             latest.kind=="photo" -> buildList {
                 add(if (WidgetPhotoStore.hasPhoto(context, latest.id)) "تغيير الصورة" else "اختيار صورة من الجهاز")
                 if (WidgetPhotoStore.hasPhoto(context, latest.id)) add("إزالة الصورة")
+                add("لون الويدجت")
                 add("تعديل الحجم والمكان")
             }
-            latest.kind=="weekday" -> listOf("تبديل الخط المزخرف", "تعديل الحجم والمكان")
-            latest.kind=="ayah" -> listOf("الآية التالية", "تعديل الحجم والمكان")
-            latest.kind=="hadith" -> listOf("الحديث التالي", "تعديل الحجم والمكان")
-            latest.kind=="dhikr" -> listOf("الذكر التالي", "تصفير العدّاد", "تعديل الحجم والمكان")
-            latest.kind=="quote" -> listOf("الحكمة التالية", "تعديل الحجم والمكان")
-            else -> listOf("تعديل الحجم والمكان")
+            latest.kind=="weekday" -> listOf("تبديل الخط المزخرف", "لون الويدجت", "تعديل الحجم والمكان")
+            latest.kind=="ayah" -> listOf("الآية التالية", "لون الويدجت", "تعديل الحجم والمكان")
+            latest.kind=="hadith" -> listOf("الحديث التالي", "لون الويدجت", "تعديل الحجم والمكان")
+            latest.kind=="dhikr" -> listOf("الذكر التالي", "تصفير العدّاد", "لون الويدجت", "تعديل الحجم والمكان")
+            latest.kind=="quote" -> listOf("الحكمة التالية", "لون الويدجت", "تعديل الحجم والمكان")
+            else -> listOf("لون الويدجت", "تعديل الحجم والمكان")
         }
         val secondaryActions=when {
             latest.kind=="folder" -> listOf("إزالة المجلد من الرئيسية")
@@ -2691,6 +2727,19 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                     notify("تم حفظ اسم ولون المجلد")
                 }
             )
+        fun createWidgetColorEditorBody(widgetItem: HomeItem): View =
+            buildInlineWidgetColorEditorBody(
+                widgetItem=widgetItem,
+                onBack={
+                    hideSoftKeyboard(panel)
+                    morphTo(menuBody,forward=false,dragEnabled=true)
+                },
+                onSaved={ msg ->
+                    hideSoftKeyboard(panel)
+                    closeGlassSheet(true)
+                    notify(msg)
+                }
+            )
 
         menuBody=LinearLayout(context).apply {
             orientation=LinearLayout.VERTICAL
@@ -2714,7 +2763,12 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                 },LayoutParams(-1,-1))
             }
         } else {
-            MenuIconTile(context,if(latest.kind=="folder") MenuGlyph.FOLDER else MenuGlyph.RESIZE).apply {
+            val glyph = when (latest.kind) {
+                "folder" -> MenuGlyph.FOLDER
+                "app" -> MenuGlyph.INFO
+                else -> MenuGlyph.WIDGET
+            }
+            MenuIconTile(context, glyph).apply {
                 setGlyphTint(primaryInk)
             }
         }
@@ -2729,7 +2783,13 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             typeface=Typeface.create(Typeface.SANS_SERIF,Typeface.BOLD)
         },LinearLayout.LayoutParams(-1,LayoutParams.WRAP_CONTENT))
         headerText.addView(TextView(context).apply {
-            text=if(system) "تطبيق نظام محمي" else if(latest.kind=="folder") "مجلد زجاجي" else if(latest.kind=="widget") "ويدجت" else "خيارات التطبيق"
+            text=when {
+                system -> "تطبيق نظام محمي"
+                latest.kind=="folder" -> "مجلد زجاجي"
+                latest.kind=="app" -> "خيارات التطبيق"
+                latest.kind=="widget" -> "ويدجت خارجي"
+                else -> "ويدجت OClock"
+            }
             textSize=10.5f; setTextColor(secondaryInk); maxLines=1
         },LinearLayout.LayoutParams(-1,LayoutParams.WRAP_CONTENT))
         header.addView(headerText,LinearLayout.LayoutParams(0,LayoutParams.WRAP_CONTENT,1f))
@@ -2739,6 +2799,10 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         fun dispatchAction(label: String) {
             if(label=="تعديل المجلد") {
                 morphTo(createEditorBody(liveItem(latest)),forward=true,dragEnabled=false)
+                return
+            }
+            if(label=="لون الويدجت") {
+                morphTo(createWidgetColorEditorBody(liveItem(latest)),forward=true,dragEnabled=false)
                 return
             }
             closeGlassSheet()
@@ -3199,6 +3263,342 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         box.addView(btnRow,LinearLayout.LayoutParams(-1,dp(38)))
         return box
     }
+    /**
+     * Inline free-form widget color editor rendered directly inside the anchored teardrop
+     * Liquid Glass MenuDragPanel (morphing smoothly in place via `morphTo`).
+     * Supports live independent editing of content/text/tint color and widget background tint
+     * across the full 16.7M HSV space (`FreeColorSvPadView` + `FreeColorHueBarView`), quick swatches,
+     * and `#RRGGBB` hex input — with instant revert if dismissed without tapping حفظ.
+     */
+    private fun buildInlineWidgetColorEditorBody(
+        widgetItem: HomeItem,
+        onBack: () -> Unit,
+        onSaved: (String) -> Unit
+    ): View {
+        val original = controller.widgetColorOverride(widgetItem.id)
+        var draftContent = original.contentColor
+        var draftBg = original.backgroundColor
+        var editingBg = false
+        var committedSave = false
+        val hsv = FloatArray(3)
+        var syncingHex = false
+
+        fun revertDraft() {
+            if (!committedSave) {
+                controller.setWidgetColors(widgetItem.id, original.contentColor, original.backgroundColor, persist = false)
+            }
+        }
+        menuDismissRevert = { revertDraft() }
+
+        val box = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutDirection = LAYOUT_DIRECTION_RTL
+            tag = "widgetFreeColorStudio"
+            setPadding(dp(12), dp(10), dp(12), dp(12))
+        }
+
+        // Top bar: title + back pill
+        val topBar = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutDirection = LAYOUT_DIRECTION_RTL
+            setPadding(dp(2), 0, dp(2), dp(8))
+        }
+        val titleStack = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        titleStack.addView(TextView(context).apply {
+            text = "لون الويدجت"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            setTextColor(Color.WHITE)
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            maxLines = 1
+        })
+        titleStack.addView(TextView(context).apply {
+            text = if (widgetItem.kind == "widget") "ويدجت خارجي • معاينة مباشرة" else "${HomeWidgetsContent.titleFor(widgetItem.kind)} • معاينة مباشرة"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+            setTextColor(0xA8F2F2F7.toInt())
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        })
+        val backBtn = TextView(context).apply {
+            text = "رجوع"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            setTextColor(0xF0FFFFFF.toInt())
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            setPadding(dp(11), dp(5), dp(11), dp(5))
+            isClickable = true; isFocusable = true
+            background = android.graphics.drawable.GradientDrawable().apply {
+                cornerRadius = 999f * d
+                setColor(Color.argb(38, 255, 255, 255))
+                setStroke(maxOf(1, (0.7f * d).roundToInt()), Color.argb(56, 255, 255, 255))
+            }
+            setOnClickListener {
+                performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                revertDraft()
+                menuDismissRevert = null
+                onBack()
+            }
+        }
+        topBar.addView(titleStack, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+        topBar.addView(backBtn, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, dp(28)))
+        box.addView(topBar)
+
+        // Two compact target tabs: Content/Tint vs Background
+        val tabRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutDirection = LAYOUT_DIRECTION_RTL
+            setPadding(dp(3), dp(3), dp(3), dp(3))
+            background = android.graphics.drawable.GradientDrawable().apply {
+                cornerRadius = 999f * d
+                setColor(Color.argb(30, 255, 255, 255))
+                setStroke(maxOf(1, (0.7f * d).roundToInt()), Color.argb(40, 255, 255, 255))
+            }
+        }
+        fun makeTabBg(selected: Boolean) = android.graphics.drawable.GradientDrawable().apply {
+            cornerRadius = 999f * d
+            setColor(if (selected) Color.argb(72, 255, 255, 255) else Color.TRANSPARENT)
+            if (selected) setStroke(maxOf(1, (0.7f * d).roundToInt()), Color.argb(95, 255, 255, 255))
+        }
+        val contentTab = TextView(context).apply {
+            tag = "widgetContentColorBtn"
+            text = if (widgetItem.kind == "widget") "صبغة اللون" else "لون المحتوى"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            isClickable = true; isFocusable = true
+        }
+        val bgTab = TextView(context).apply {
+            tag = "widgetBgColorBtn"
+            text = "لون الخلفية"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            isClickable = true; isFocusable = true
+        }
+        tabRow.addView(contentTab, LinearLayout.LayoutParams(0, dp(28), 1f))
+        tabRow.addView(bgTab, LinearLayout.LayoutParams(0, dp(28), 1f))
+        box.addView(tabRow, LinearLayout.LayoutParams(-1, dp(34)).apply { bottomMargin = dp(8) })
+
+        val previewDotBg = android.graphics.drawable.GradientDrawable().apply {
+            shape = android.graphics.drawable.GradientDrawable.OVAL
+            setStroke(maxOf(1, (1.2f * d).roundToInt()), Color.argb(145, 255, 255, 255))
+        }
+        val hexInput = EditText(context).apply {
+            tag = "widgetColorHexInput"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            setTextColor(Color.WHITE)
+            setHintTextColor(0x70FFFFFF)
+            hint = "افتراضي"
+            typeface = Typeface.MONOSPACE
+            gravity = Gravity.CENTER_VERTICAL
+            isSingleLine = true
+            layoutDirection = LAYOUT_DIRECTION_LTR
+            background = null
+            setPadding(dp(6), 0, dp(6), 0)
+            filters = arrayOf(android.text.InputFilter.LengthFilter(7))
+        }
+
+        lateinit var svPad: FreeColorSvPadView
+        lateinit var hueBar: FreeColorHueBarView
+
+        fun activeColor(): Int = if (editingBg) draftBg else draftContent
+        fun setActiveColor(c: Int) {
+            val norm = if (c != 0) (c or 0xFF000000.toInt()) else 0
+            if (editingBg) draftBg = norm else draftContent = norm
+            controller.setWidgetColors(widgetItem.id, draftContent, draftBg, persist = false)
+        }
+        fun syncControlsFromActive(updateHex: Boolean = true) {
+            val cur = activeColor()
+            val seed = if (cur != 0) cur else if (editingBg) 0xFF1F2937.toInt() else 0xFFF3D08C.toInt()
+            Color.colorToHSV(seed, hsv)
+            svPad.setHsv(hsv[0], hsv[1], hsv[2])
+            hueBar.setHue(hsv[0])
+            previewDotBg.setColor(if (cur != 0) cur else Color.argb(46, 255, 255, 255))
+            if (updateHex) {
+                syncingHex = true
+                hexInput.setText(if (cur != 0) String.format(java.util.Locale.US, "#%06X", cur and 0xFFFFFF) else "")
+                hexInput.setSelection(hexInput.text.length)
+                syncingHex = false
+            }
+            contentTab.background = makeTabBg(!editingBg)
+            contentTab.setTextColor(if (!editingBg) Color.WHITE else 0xA8F2F2F7.toInt())
+            bgTab.background = makeTabBg(editingBg)
+            bgTab.setTextColor(if (editingBg) Color.WHITE else 0xA8F2F2F7.toInt())
+        }
+
+        svPad = FreeColorSvPadView(context) { s, v, _ ->
+            hsv[1] = s
+            hsv[2] = v
+            val c = Color.HSVToColor(hsv)
+            setActiveColor(c)
+            previewDotBg.setColor(c)
+            syncingHex = true
+            hexInput.setText(String.format(java.util.Locale.US, "#%06X", c and 0xFFFFFF))
+            syncingHex = false
+        }
+        hueBar = FreeColorHueBarView(context) { h, _ ->
+            hsv[0] = h
+            svPad.setHsv(hsv[0], hsv[1], hsv[2])
+            val c = Color.HSVToColor(hsv)
+            setActiveColor(c)
+            previewDotBg.setColor(c)
+            syncingHex = true
+            hexInput.setText(String.format(java.util.Locale.US, "#%06X", c and 0xFFFFFF))
+            syncingHex = false
+        }
+        box.addView(svPad, LinearLayout.LayoutParams(-1, dp(108)).apply { bottomMargin = dp(8) })
+        box.addView(hueBar, LinearLayout.LayoutParams(-1, dp(24)).apply { bottomMargin = dp(8) })
+
+        // Compact curated quick-pick swatches (first chip = auto/clear active channel)
+        val swatches = intArrayOf(
+            0,
+            0xFFF8FAFC.toInt(),
+            0xFFF3D08C.toInt(),
+            0xFF60A5FA.toInt(),
+            0xFF34D399.toInt(),
+            0xFFFB7185.toInt(),
+            0xFFA78BFA.toInt(),
+            0xFF111827.toInt()
+        )
+        val swatchRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            layoutDirection = LAYOUT_DIRECTION_LTR
+        }
+        swatches.forEachIndexed { idx, col ->
+            val chip = TextView(context).apply {
+                text = if (col == 0) "×" else ""
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                setTextColor(0xDCFFFFFF.toInt())
+                gravity = Gravity.CENTER
+                isClickable = true; isFocusable = true
+                contentDescription = if (col == 0) "تلقائي" else String.format(java.util.Locale.US, "#%06X", col and 0xFFFFFF)
+                background = android.graphics.drawable.GradientDrawable().apply {
+                    shape = android.graphics.drawable.GradientDrawable.OVAL
+                    setColor(if (col == 0) Color.argb(40, 255, 255, 255) else col)
+                    setStroke(maxOf(1, (1f * d).roundToInt()), Color.argb(120, 255, 255, 255))
+                }
+                setOnClickListener {
+                    performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                    setActiveColor(col)
+                    syncControlsFromActive(updateHex = true)
+                }
+            }
+            swatchRow.addView(chip, LinearLayout.LayoutParams(dp(23), dp(23)).apply {
+                if (idx > 0) leftMargin = dp(6)
+            })
+        }
+        box.addView(swatchRow, LinearLayout.LayoutParams(-1, dp(26)).apply { bottomMargin = dp(8) })
+
+        // Compact Hex input row with live color dot
+        val hexRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutDirection = LAYOUT_DIRECTION_LTR
+            setPadding(dp(8), 0, dp(8), 0)
+            background = android.graphics.drawable.GradientDrawable().apply {
+                cornerRadius = 12f * d
+                setColor(Color.argb(30, 255, 255, 255))
+                setStroke(maxOf(1, (0.7f * d).roundToInt()), Color.argb(46, 255, 255, 255))
+            }
+            addView(View(context).apply { background = previewDotBg }, LinearLayout.LayoutParams(dp(18), dp(18)))
+            addView(hexInput, LinearLayout.LayoutParams(0, dp(32), 1f))
+            addView(TextView(context).apply {
+                text = "HEX"
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f)
+                setTextColor(0x88FFFFFF.toInt())
+                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            })
+        }
+        hexInput.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                if (syncingHex) return
+                val clean = s?.toString()?.trim()?.removePrefix("#").orEmpty()
+                if (clean.length == 6) {
+                    val parsed = clean.toIntOrNull(16)
+                    if (parsed != null) {
+                        val c = parsed or 0xFF000000.toInt()
+                        setActiveColor(c)
+                        syncControlsFromActive(updateHex = false)
+                    }
+                }
+            }
+            override fun afterTextChanged(s: Editable?) {}
+        })
+        box.addView(hexRow, LinearLayout.LayoutParams(-1, dp(34)).apply { bottomMargin = dp(10) })
+
+        contentTab.setOnClickListener {
+            if (editingBg) {
+                performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                editingBg = false
+                syncControlsFromActive(updateHex = true)
+            }
+        }
+        bgTab.setOnClickListener {
+            if (!editingBg) {
+                performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                editingBg = true
+                syncControlsFromActive(updateHex = true)
+            }
+        }
+
+        // Bottom actions: Save + Reset to default
+        val btnRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutDirection = LAYOUT_DIRECTION_RTL
+        }
+        val savePill = TextView(context).apply {
+            tag = "widgetColorSaveBtn"
+            text = "حفظ"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            setTextColor(Color.WHITE)
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            isClickable = true; isFocusable = true
+            background = android.graphics.drawable.GradientDrawable().apply {
+                cornerRadius = 999f * d
+                setColor(Color.argb(228, 14, 165, 233))
+                setStroke(maxOf(1, (0.8f * d).roundToInt()), Color.argb(135, 186, 230, 253))
+            }
+            setOnClickListener {
+                performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                committedSave = true
+                menuDismissRevert = null
+                controller.setWidgetColors(widgetItem.id, draftContent, draftBg, persist = true)
+                onSaved("تم حفظ ألوان الويدجت")
+            }
+        }
+        val resetPill = TextView(context).apply {
+            tag = "widgetColorResetBtn"
+            text = "افتراضي"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTextColor(0xE8FFFFFF.toInt())
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            isClickable = true; isFocusable = true
+            background = android.graphics.drawable.GradientDrawable().apply {
+                cornerRadius = 999f * d
+                setColor(Color.argb(38, 255, 255, 255))
+                setStroke(maxOf(1, (0.7f * d).roundToInt()), Color.argb(58, 255, 255, 255))
+            }
+            setOnClickListener {
+                performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                committedSave = true
+                menuDismissRevert = null
+                controller.clearWidgetColors(widgetItem.id)
+                onSaved("تمت استعادة لون الويدجت الافتراضي")
+            }
+        }
+        btnRow.addView(savePill, LinearLayout.LayoutParams(0, dp(36), 1.15f).apply { marginEnd = dp(8) })
+        btnRow.addView(resetPill, LinearLayout.LayoutParams(0, dp(36), 0.85f))
+        box.addView(btnRow, LinearLayout.LayoutParams(-1, dp(36)))
+
+        syncControlsFromActive(updateHex = true)
+        return box
+    }
     /** One clean iOS 26.2 menu row: frameless minimalist SF-Symbol stroke icon + crisp label. */
     private fun menuRow(label:String, lightGlass:Boolean=true, action:()->Unit): View {
         val tone=menuTone(label)
@@ -3249,7 +3649,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
     private fun menuGlyphKind(label:String):MenuGlyph = when(label) {
         "فتح المجلد" -> MenuGlyph.FOLDER
         "تعديل المجلد" -> MenuGlyph.PENCIL
-        "لون الأيقونة", "تبديل الخط المزخرف" -> MenuGlyph.PALETTE
+        "لون الأيقونة", "لون الويدجت", "تبديل الخط المزخرف" -> MenuGlyph.PALETTE
         "اختيار صورة من الجهاز", "تغيير الصورة" -> MenuGlyph.WALLPAPER
         "إزالة الصورة" -> MenuGlyph.REMOVE
         "الآية التالية", "الحديث التالي", "الذكر التالي", "تصفير العدّاد", "الحكمة التالية" -> MenuGlyph.WIDGET
@@ -7174,12 +7574,14 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         if (searchOverlay != null) return
         if (!fromPull) cancelPullSearch()
         cancelSearchSprings()
+        searchOpenedFromPull = fromPull
         controller.refreshApps()
 
+        // Light airy iOS 26 Spotlight scrim (translucent bokeh, never a heavy dark blackout).
         val blurBmp=captureFolderBlurBackdrop(null)
         val overlay = FrameLayout(context).apply {
             tag="searchGlass"
-            setBackgroundColor(0x4a000000)
+            setBackgroundColor(0x2e080a12)
             isClickable = true
             setOnClickListener { closeSearch(animated=true) }
         }
@@ -7187,16 +7589,16 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             overlay.addView(ImageView(context).apply {
                 setImageBitmap(blurBmp)
                 scaleType=ImageView.ScaleType.CENTER_CROP
-                alpha=0.88f
+                alpha=0.78f
                 importantForAccessibility=IMPORTANT_FOR_ACCESSIBILITY_NO
             },LayoutParams(-1,-1))
             overlay.addView(View(context).apply {
-                setBackgroundColor(0x460c0e14)
+                setBackgroundColor(0x2a0b0e18)
                 importantForAccessibility=IMPORTANT_FOR_ACCESSIBILITY_NO
             },LayoutParams(-1,-1))
         }
 
-        // Preserve shared HomeGlassFrame optical surface coated with #1D1E20 dark smoked Liquid Glass.
+        // Single optical Liquid Glass capsule sheet (no nested AGSL shaders inside!).
         val panel = HomeGlassFrame(context,backdrop,perf,shell,30f,1.08f).apply {
             isClickable=true
             clipToOutline=true
@@ -7205,43 +7607,45 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                     outline.setRoundRect(0,0,v.width,v.height,30f*d)
                 }
             }
-            elevation=26f*d
+            elevation=20f*d
         }
-        val sheetBg=android.graphics.drawable.GradientDrawable().apply {
+        val sheetBg=android.graphics.drawable.GradientDrawable(
+            android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,
+            intArrayOf(Color.argb(126,18,22,32), Color.argb(148,14,17,26))
+        ).apply {
             cornerRadius=30f*d
-            setColor(Color.argb(234,29,30,32)) // #1D1E20 neutral dark Liquid Glass
-            setStroke(maxOf(1,(0.9f*d).roundToInt()),Color.argb(48,255,255,255))
+            setStroke(maxOf(1,(0.95f*d).roundToInt()),Color.argb(92,255,255,255))
         }
         val body = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             layoutDirection = LAYOUT_DIRECTION_RTL
             background = sheetBg
-            setPadding(dp(14),dp(6),dp(14),dp(12))
+            setPadding(dp(12),dp(6),dp(12),dp(10))
         }
 
-        // Top drag grabber pill supporting smooth swipe-up-to-dismiss.
+        // Subtle iOS grabber pill supporting smooth swipe-up-to-dismiss.
         val grabberWrap=FrameLayout(context).apply {
-            layoutParams=LinearLayout.LayoutParams(-1,dp(18))
+            layoutParams=LinearLayout.LayoutParams(-1,dp(16))
             addView(View(context).apply {
                 background=android.graphics.drawable.GradientDrawable().apply {
-                    setColor(Color.argb(104,255,255,255))
+                    setColor(Color.argb(128,255,255,255))
                     cornerRadius=99f*d
                 }
-                layoutParams=LayoutParams(dp(36),dp(4),Gravity.CENTER)
+                layoutParams=LayoutParams(dp(34),dp(4),Gravity.CENTER)
             })
         }
 
-        // Sleek glowing pill search field with vector icon & spring-animated clear button.
+        // Floating iPhone iOS 26 crystal capsule search bar with subtle focus rim.
         val barBg=android.graphics.drawable.GradientDrawable().apply {
             cornerRadius=999f*d
-            setColor(Color.argb(182,19,20,24))
-            setStroke(maxOf(1,(1f*d).roundToInt()),Color.argb(58,255,255,255))
+            setColor(Color.argb(66,255,255,255))
+            setStroke(maxOf(1,(1f*d).roundToInt()),Color.argb(104,255,255,255))
         }
         val searchIcon=MenuIconTile(context,MenuGlyph.SEARCH).apply {
-            setGlyphTint(0xCCFFFFFF.toInt())
+            setGlyphTint(0xE8FFFFFF.toInt())
         }
         val clearBtn=MenuIconTile(context,MenuGlyph.CLOSE,framed=true).apply {
-            setGlyphTint(0xF0FFFFFF.toInt(), Color.argb(46,255,255,255))
+            setGlyphTint(0xF5FFFFFF.toInt(), Color.argb(64,255,255,255))
             contentDescription="مسح البحث"
             isClickable=true; isFocusable=true
             visibility=GONE
@@ -7282,16 +7686,31 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             addView(input,LinearLayout.LayoutParams(0,-1,1f))
             addView(clearBtn,LinearLayout.LayoutParams(dp(26),dp(26)).apply { marginStart=dp(4) })
         }
-        val done = SettingsGlassPill(context,backdrop,perf,shell,"تم",isAccent=true,minWidthDp=54f) {
-            closeSearch(animated=true)
+        val done = TextView(context).apply {
+            text="إلغاء"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP,12.5f)
+            typeface=Typeface.create(Typeface.SANS_SERIF,Typeface.BOLD)
+            setTextColor(0xF5FFFFFF.toInt())
+            gravity=Gravity.CENTER
+            setPadding(dp(13),0,dp(13),0)
+            isClickable=true; isFocusable=true
+            background=android.graphics.drawable.GradientDrawable().apply {
+                cornerRadius=999f*d
+                setColor(Color.argb(54,255,255,255))
+                setStroke(maxOf(1,(0.85f*d).roundToInt()),Color.argb(92,255,255,255))
+            }
+            setOnClickListener {
+                performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                closeSearch(animated=true)
+            }
         }
         val header = LinearLayout(context).apply {
             orientation=LinearLayout.HORIZONTAL
             gravity=Gravity.CENTER_VERTICAL
             layoutDirection=LAYOUT_DIRECTION_RTL
-            setPadding(0,dp(2),0,dp(10))
-            addView(searchPill,LinearLayout.LayoutParams(0,dp(44),1f).apply { marginEnd=dp(8) })
-            addView(done,LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT,dp(36)))
+            setPadding(0,dp(2),0,dp(8))
+            addView(searchPill,LinearLayout.LayoutParams(0,dp(46),1f).apply { marginEnd=dp(8) })
+            addView(done,LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT,dp(40)))
         }
 
         // Elastic swipe-up (or gentle pull-down) on grabber to dismiss smoothly.
@@ -7334,11 +7753,24 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         body.addView(header)
         body.addView(settingsHairline(indented=false))
 
-        val scroll = ScrollView(context).apply {
+        // Lightweight frosted iOS 26 card background (avoids compounding nested AGSL blur passes).
+        fun spotlightCardBg() = android.graphics.drawable.GradientDrawable().apply {
+            cornerRadius=22f*d
+            setColor(Color.argb(34,255,255,255))
+            setStroke(maxOf(1,(0.75f*d).roundToInt()),Color.argb(54,255,255,255))
+        }
+
+        var maxScrollHeightPx = (height - topSafe - bottomSafe - dp(112)).coerceAtLeast(dp(180))
+        val scroll = object : ScrollView(context) {
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                val capped = MeasureSpec.makeMeasureSpec(maxScrollHeightPx, MeasureSpec.AT_MOST)
+                super.onMeasure(widthMeasureSpec, capped)
+            }
+        }.apply {
             isVerticalScrollBarEnabled=false
             overScrollMode=OVER_SCROLL_ALWAYS
             clipToPadding=false
-            setPadding(0,dp(4),0,dp(12))
+            setPadding(0,dp(2),0,dp(4))
         }
         val scrollInner = LinearLayout(context).apply {
             orientation=LinearLayout.VERTICAL
@@ -7352,10 +7784,12 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             clipChildren=false
         }
         suggestionsWrap.addView(settingsSectionHeader("اقتراحات سريعة"))
-        val suggestionsCard=SettingsGlassSectionCard(context,backdrop,perf,shell,padHdp=8f,padVdp=10f).apply {
+        val suggestionsCard=LinearLayout(context).apply {
             orientation=LinearLayout.HORIZONTAL
             gravity=Gravity.CENTER_VERTICAL
             layoutDirection=LAYOUT_DIRECTION_RTL
+            background=spotlightCardBg()
+            setPadding(dp(8),dp(10),dp(8),dp(10))
         }
         suggestionsWrap.addView(suggestionsCard,LinearLayout.LayoutParams(-1,LayoutParams.WRAP_CONTENT))
         scrollInner.addView(suggestionsWrap,LinearLayout.LayoutParams(-1,LayoutParams.WRAP_CONTENT).apply { bottomMargin=dp(2) })
@@ -7404,10 +7838,12 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         val countHeader=settingsSectionHeader("جميع التطبيقات").apply { tag="searchCountHeader" }
         scrollInner.addView(countHeader)
 
-        val resultsCard=SettingsGlassSectionCard(context,backdrop,perf,shell,padHdp=8f,padVdp=6f).apply {
+        val resultsCard=LinearLayout(context).apply {
             orientation=LinearLayout.VERTICAL
             layoutDirection=LAYOUT_DIRECTION_RTL
             clipChildren=false
+            background=spotlightCardBg()
+            setPadding(dp(8),dp(6),dp(8),dp(6))
             tag="searchResultsContainer"
         }
         scrollInner.addView(resultsCard,LinearLayout.LayoutParams(-1,LayoutParams.WRAP_CONTENT))
@@ -7419,29 +7855,44 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             setTextColor(Color.argb(195,255,255,255))
             gravity=Gravity.CENTER
         }
-        val emptyCard=SettingsGlassSectionCard(context,backdrop,perf,shell,padHdp=16f,padVdp=26f).apply {
+        val emptyCard=LinearLayout(context).apply {
+            orientation=LinearLayout.VERTICAL
             gravity=Gravity.CENTER
             visibility=GONE
             alpha=0f
             tag="searchEmptyState"
+            background=spotlightCardBg()
+            setPadding(dp(16),dp(24),dp(16),dp(24))
             addView(MenuIconTile(context,MenuGlyph.SEARCH).apply {
-                setGlyphTint(Color.argb(115,255,255,255))
-            },LinearLayout.LayoutParams(dp(34),dp(34)).apply { bottomMargin=dp(10) })
-            addView(emptyText,LinearLayout.LayoutParams(-1,LayoutParams.WRAP_CONTENT).apply { bottomMargin=dp(12) })
+                setGlyphTint(Color.argb(150,255,255,255))
+            },LinearLayout.LayoutParams(dp(32),dp(32)).apply { bottomMargin=dp(8) })
+            addView(emptyText,LinearLayout.LayoutParams(-1,LayoutParams.WRAP_CONTENT).apply { bottomMargin=dp(10) })
             addView(
-                SettingsGlassPill(context,backdrop,perf,shell,"مسح البحث",isAccent=false,minWidthDp=96f) {
-                    input.setText("")
+                TextView(context).apply {
+                    text="مسح البحث"
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP,12f)
+                    typeface=Typeface.create(Typeface.SANS_SERIF,Typeface.BOLD)
+                    setTextColor(Color.WHITE)
+                    gravity=Gravity.CENTER
+                    setPadding(dp(18),0,dp(18),0)
+                    isClickable=true; isFocusable=true
+                    background=android.graphics.drawable.GradientDrawable().apply {
+                        cornerRadius=999f*d
+                        setColor(Color.argb(56,255,255,255))
+                        setStroke(maxOf(1,(0.8f*d).roundToInt()),Color.argb(96,255,255,255))
+                    }
+                    setOnClickListener { input.setText("") }
                 },
                 LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT,dp(34))
             )
         }
         scrollInner.addView(emptyCard,LinearLayout.LayoutParams(-1,LayoutParams.WRAP_CONTENT))
         scroll.addView(scrollInner,LayoutParams(-1,LayoutParams.WRAP_CONTENT))
-        body.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
-        panel.addView(body,LayoutParams(-1,-1))
+        body.addView(scroll,LinearLayout.LayoutParams(-1,LayoutParams.WRAP_CONTENT))
+        panel.addView(body,LayoutParams(-1,LayoutParams.WRAP_CONTENT))
 
-        overlay.addView(panel,LayoutParams(-1,-1).apply {
-            setMargins(dp(10),topSafe+dp(12),dp(10),bottomSafe+dp(12))
+        overlay.addView(panel,LayoutParams(-1,LayoutParams.WRAP_CONTENT,Gravity.TOP).apply {
+            setMargins(dp(12),topSafe+dp(12),dp(12),bottomSafe+dp(14))
         })
 
         // Pooled app rows keyed by app.key for zero-jank FLIP live search animations.
@@ -7744,7 +8195,12 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                 insets.systemWindowInsetBottom
             }
             val lp=panel.layoutParams as? LayoutParams
-            val targetBottom=maxOf(bottomSafe+dp(12),ime+dp(8))
+            val targetBottom=maxOf(bottomSafe+dp(14),ime+dp(10))
+            val nextMax=(height - topSafe - targetBottom - dp(104)).coerceAtLeast(dp(150))
+            if (maxScrollHeightPx != nextMax) {
+                maxScrollHeightPx = nextMax
+                scroll.requestLayout()
+            }
             if(lp!=null && lp.bottomMargin!=targetBottom) {
                 lp.bottomMargin=targetBottom
                 panel.layoutParams=lp
@@ -7758,24 +8214,29 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         onBannerBackdropDirty?.invoke(true)
         addView(overlay,LayoutParams(-1,-1))
 
-        // Elastic Spotlight morph straight from the top-center pull capsule (real SpringAnimation!).
-        setSearchPullDepth(1f, animated=true)
+        // Gentle depth & Liquid Glass search pill duck when opening from tap.
+        setSearchPullDepth(0.85f, animated=true)
+        if (!fromPull) {
+            searchButton.animate().cancel()
+            searchButton.animate().scaleX(0.84f).scaleY(0.84f).alpha(0f)
+                .setDuration(150L).setInterpolator(android.view.animation.DecelerateInterpolator(1.6f)).start()
+        }
         overlay.alpha = 0f
-        overlay.animate().alpha(1f).setDuration(220L)
-            .setInterpolator(android.view.animation.DecelerateInterpolator(1.5f)).start()
+        overlay.animate().alpha(1f).setDuration(200L)
+            .setInterpolator(android.view.animation.DecelerateInterpolator(1.6f)).start()
 
-        val wRef=(width-dp(20)).coerceAtLeast(dp(200)).toFloat()
+        val wRef=(width-dp(24)).coerceAtLeast(dp(200)).toFloat()
         panel.pivotX = wRef * 0.5f
         panel.pivotY = 0f
         panel.alpha = 0f
-        panel.scaleX = if(fromPull) 0.54f else 0.90f
-        panel.scaleY = if(fromPull) 0.20f else 0.88f
-        panel.translationY = if(fromPull) -dp(18).toFloat() else -dp(28).toFloat()
+        panel.scaleX = if(fromPull) 0.54f else 0.86f
+        panel.scaleY = if(fromPull) 0.20f else 0.74f
+        panel.translationY = if(fromPull) -dp(18).toFloat() else dp(38).toFloat()
 
-        val sx=springFor(panel,DynamicAnimation.SCALE_X,330f,0.80f)
-        val sy=springFor(panel,DynamicAnimation.SCALE_Y,310f,0.79f)
-        val ty=springFor(panel,DynamicAnimation.TRANSLATION_Y,330f,0.82f)
-        val al=springFor(panel,DynamicAnimation.ALPHA,720f,1.0f)
+        val sx=springFor(panel,DynamicAnimation.SCALE_X,370f,0.82f)
+        val sy=springFor(panel,DynamicAnimation.SCALE_Y,350f,0.80f)
+        val ty=springFor(panel,DynamicAnimation.TRANSLATION_Y,360f,0.82f)
+        val al=springFor(panel,DynamicAnimation.ALPHA,780f,1.0f)
         listOf(sx,sy,ty,al).forEach { sp ->
             activeSearchSprings.add(sp)
             sp.addEndListener { _, _, _, _ -> activeSearchSprings.remove(sp) }
@@ -7801,6 +8262,15 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         (context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager)
             ?.hideSoftInputFromWindow(view.windowToken,0)
         setSearchPullDepth(0f, animated=animated)
+        val wasFromPull = searchOpenedFromPull
+        searchOpenedFromPull = false
+        searchButton.animate().cancel()
+        if (animated && view.isAttachedToWindow) {
+            searchButton.animate().scaleX(1f).scaleY(1f).alpha(1f)
+                .setDuration(260L).setInterpolator(OvershootInterpolator(1.35f)).start()
+        } else {
+            searchButton.scaleX = 1f; searchButton.scaleY = 1f; searchButton.alpha = 1f
+        }
         if(!animated || !view.isAttachedToWindow) {
             view.animate().cancel()
             removeView(view)
@@ -7815,13 +8285,16 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             panel.pivotY=0f
             panel.animate().cancel()
             panel.animate()
-                .scaleX(0.68f).scaleY(0.32f).translationY(-dp(24).toFloat()).alpha(0f)
-                .setDuration(195L)
+                .scaleX(if (wasFromPull) 0.62f else 0.86f)
+                .scaleY(if (wasFromPull) 0.28f else 0.78f)
+                .translationY(if (wasFromPull) -dp(24).toFloat() else dp(28).toFloat())
+                .alpha(0f)
+                .setDuration(185L)
                 .setInterpolator(android.view.animation.AccelerateInterpolator(1.35f))
                 .start()
         }
         view.animate().cancel()
-        view.animate().alpha(0f).setDuration(200L)
+        view.animate().alpha(0f).setDuration(190L)
             .withEndAction {
                 removeView(view)
                 syncJiggleState(animateStop = false)
@@ -7829,18 +8302,41 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             }
             .start()
     }
+    private fun recyclePullVelocity() {
+        pullVelocity?.recycle()
+        pullVelocity = null
+    }
     private fun pullSearchEligible() =
         active && !editing && dragId==null && resizeSession==null && glassOverlay==null &&
-            searchOverlay==null && !pager.isMoving && !pullOwnsTouch
-    /** Top-center pull-to-search: elastic lens + live workspace depth, morphing into Spotlight glass search. */
+            searchOverlay==null && folderWindow==null && folderDrag==null && !pager.isMoving && !pullOwnsTouch
+    private fun isPointOnFolderTile(x: Float, y: Float): Boolean {
+        val pg = pager.getChildAt(pager.currentPage) as? ViewGroup ?: return false
+        val relX = x - pager.left + pager.scrollX - pg.left
+        val relY = y - pager.top - pg.top
+        for (i in 0 until pg.childCount) {
+            val child = pg.getChildAt(i)
+            val id = child.tag as? String ?: continue
+            val item = controller.layout.items.firstOrNull { it.id == id } ?: continue
+            if (item.kind == "folder" &&
+                relX >= child.left && relX <= child.right &&
+                relY >= child.top && relY <= child.bottom) {
+                return true
+            }
+        }
+        return false
+    }
+    /** Home pull-down-to-search: elastic crystal lens + live workspace depth, morphing into Spotlight glass search. */
     private fun handlePullSearch(event: MotionEvent): Boolean {
         when(event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                if(pullSearchEligible()) {
-                    val topLane=maxOf((topSafe+dp(126)).toFloat(),minOf((topSafe+dp(220)).toFloat(),height*0.42f))
-                    pullGesture.down(event.x,event.y,width,topLane,true)
+                recyclePullVelocity()
+                if(pullSearchEligible() && !isPointOnFolderTile(event.x, event.y)) {
+                    val dockLimit = if (dock.top > topSafe + dp(120)) dock.top - dp(12) else (height * 0.78f).roundToInt()
+                    val topLane = maxOf((height * 0.72f), dockLimit.toFloat())
+                    pullGesture.down(event.x, event.y, width, topLane, true, edgeMarginFraction = 0.06f)
                     if(pullGesture.state==HomePullSearchGesture.State.TRACKING) {
                         pullTouchId=event.getPointerId(event.actionIndex)
+                        pullVelocity = android.view.VelocityTracker.obtain().apply { addMovement(event) }
                         return false
                     }
                 }
@@ -7855,10 +8351,20 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                 if(pullTouchId==MotionEvent.INVALID_POINTER_ID) return false
                 val index=event.findPointerIndex(pullTouchId)
                 if(index<0) { cancelPullSearch(); return false }
+                pullVelocity?.addMovement(event)
+                val px = event.getX(index)
+                val py = event.getY(index)
                 if(pullGesture.state==HomePullSearchGesture.State.TRACKING) {
-                    if(!pullGesture.move(event.getX(index),event.getY(index))) {
-                        pullGesture.cancel(); pullTouchId=MotionEvent.INVALID_POINTER_ID; return false
+                    pullGesture.move(px, py)
+                    // Only abort when HomePullSearchGesture explicitly rejected a horizontal/upward move.
+                    if(pullGesture.state==HomePullSearchGesture.State.IDLE) {
+                        cancelPullSearch()
+                        pullTouchId=MotionEvent.INVALID_POINTER_ID
+                        return false
                     }
+                    if(pullGesture.state==HomePullSearchGesture.State.TRACKING) return false
+                } else if(pullGesture.state==HomePullSearchGesture.State.PULLING) {
+                    pullGesture.move(px, py)
                 }
                 if(pullGesture.state==HomePullSearchGesture.State.PULLING) {
                     parent?.requestDisallowInterceptTouchEvent(true)
@@ -7872,7 +8378,17 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 if(pullTouchId==MotionEvent.INVALID_POINTER_ID) return false
                 val pulling=pullGesture.state==HomePullSearchGesture.State.PULLING
-                val open=event.actionMasked==MotionEvent.ACTION_UP && pulling && pullGesture.release()
+                var vy = 0f
+                pullVelocity?.let { vt ->
+                    vt.addMovement(event)
+                    vt.computeCurrentVelocity(1000)
+                    vy = vt.getYVelocity(pullTouchId)
+                }
+                val rawDist = pullGesture.rawDistance
+                val flickOpen = vy >= 820f * d && rawDist >= dp(36)
+                val distOpen = pullGesture.release()
+                val open=event.actionMasked==MotionEvent.ACTION_UP && pulling && (distOpen || flickOpen)
+                recyclePullVelocity()
                 pullTouchId=MotionEvent.INVALID_POINTER_ID
                 parent?.requestDisallowInterceptTouchEvent(false)
                 if(open) openSearchFromPull() else cancelPullSearch()
@@ -7886,6 +8402,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
         pullSearch.handoffIntoSheet()
         pullGesture.cancel()
+        recyclePullVelocity()
         pullTouchId=MotionEvent.INVALID_POINTER_ID
         pullOwnsTouch=false
         openSearchSheet(fromPull=true)
@@ -7893,6 +8410,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
     private fun cancelPullSearch() {
         val hadPull=pullSearch.visibility==VISIBLE || pullGesture.state!=HomePullSearchGesture.State.IDLE
         pullGesture.cancel()
+        recyclePullVelocity()
         pullTouchId=MotionEvent.INVALID_POINTER_ID
         pullOwnsTouch=false
         pullSearch.hide()
@@ -8339,7 +8857,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             if(openMenuAfterHold) {
                 post {
                     val targetItem=controller.layout.items.firstOrNull { it.id==droppedId }
-                    if(targetItem!=null && targetItem.kind in listOf("app","folder") && glassOverlay==null && dragId==null && active) {
+                    if(targetItem!=null && glassOverlay==null && dragId==null && active) {
                         showItemMenu(targetItem)
                     }
                 }
@@ -8720,7 +9238,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         if (dots.isLayoutRequested || dots.measuredWidth != width || dots.measuredHeight != dotsH) {
             dots.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(dotsH, MeasureSpec.EXACTLY))
         }
-        val sbW = dp(112); val sbH = dp(32)
+        val sbW = dp(98); val sbH = dp(32)
         if (searchButton.isLayoutRequested || searchButton.measuredWidth != sbW || searchButton.measuredHeight != sbH) {
             searchButton.measure(MeasureSpec.makeMeasureSpec(sbW, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(sbH, MeasureSpec.EXACTLY))
         }
@@ -8830,7 +9348,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         val dockChanged = dock.left != dockL || dock.top != dockT || dock.right != dockR || dock.bottom != dockB
         syncDockChildLayoutParams((dockR - dockL).coerceAtLeast(1), (dockB - dockT).coerceAtLeast(1))
         layoutIfNeeded(dock, dockL, dockT, dockR, dockB)
-        layoutIfNeeded(searchButton, (width - dp(112))/2, dock.top - dp(42), (width + dp(112))/2, dock.top - dp(10))
+        layoutIfNeeded(searchButton, (width - dp(98))/2, dock.top - dp(42), (width + dp(98))/2, dock.top - dp(10))
         layoutIfNeeded(dots, 0, searchButton.top - dp(23), width, searchButton.top - dp(1))
         layoutIfNeeded(tools, width - tools.measuredWidth - dp(12), topSafe + dp(14), width - dp(12), topSafe + dp(48))
         if (perfRecChip.visibility != GONE) {

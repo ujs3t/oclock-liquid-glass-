@@ -88,9 +88,13 @@ internal class LauncherController(private val activity: Activity, private val no
     var iconTileColor: Int = repository.prefs.getInt("home_icon_tile_color", 0); private set
     private val _iconOverrides: MutableMap<String, HomeIconColorOverride> = loadIconOverrides()
     val iconOverrides: Map<String, HomeIconColorOverride> get() = _iconOverrides
+    private val _widgetOverrides: MutableMap<String, HomeWidgetColorOverride> = loadWidgetOverrides()
+    val widgetOverrides: Map<String, HomeWidgetColorOverride> get() = _widgetOverrides
     var onAppearanceChanged: () -> Unit = {}
     /** Fast in-place color refresh fired while dragging the free-form icon color pickers. */
     var onIconColorsChanged: () -> Unit = {}
+    /** Fast in-place color refresh fired while dragging a widget's inline free-form color picker. */
+    var onWidgetColorsChanged: (itemId: String) -> Unit = {}
     fun setIconMode(mode: HomeIconMode) {
         if(mode==iconMode) return
         iconMode=mode; repository.prefs.edit().putString("home_icon_mode",mode.storage).apply()
@@ -165,6 +169,46 @@ internal class LauncherController(private val activity: Activity, private val no
             }
         }
         repository.prefs.edit().putString("home_icon_overrides", obj.toString()).apply()
+    }
+    fun widgetColorOverride(itemId: String): HomeWidgetColorOverride =
+        _widgetOverrides[itemId] ?: HomeWidgetColorOverride()
+    fun setWidgetColors(itemId: String, contentColor: Int, backgroundColor: Int, persist: Boolean = true) {
+        val c = if (contentColor != 0) (contentColor or 0xFF000000.toInt()) else 0
+        val b = if (backgroundColor != 0) (backgroundColor or 0xFF000000.toInt()) else 0
+        val entry = HomeWidgetColorOverride(c, b)
+        val prev = _widgetOverrides[itemId]
+        val changed = if (entry.isEmpty) prev != null else prev != entry
+        if (entry.isEmpty) _widgetOverrides.remove(itemId) else _widgetOverrides[itemId] = entry
+        if (persist) saveWidgetOverrides()
+        if (changed) onWidgetColorsChanged(itemId)
+    }
+    fun clearWidgetColors(itemId: String) = setWidgetColors(itemId, 0, 0, persist = true)
+    private fun loadWidgetOverrides(): MutableMap<String, HomeWidgetColorOverride> {
+        val out = LinkedHashMap<String, HomeWidgetColorOverride>()
+        val raw = repository.prefs.getString("home_widget_overrides", null) ?: return out
+        runCatching {
+            val obj = org.json.JSONObject(raw)
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val v = obj.optJSONObject(k) ?: continue
+                val e = HomeWidgetColorOverride(v.optInt("c", 0), v.optInt("b", 0))
+                if (!e.isEmpty) out[k] = e
+            }
+        }
+        return out
+    }
+    private fun saveWidgetOverrides() {
+        val obj = org.json.JSONObject()
+        _widgetOverrides.forEach { (k, v) ->
+            if (!v.isEmpty) {
+                obj.put(k, org.json.JSONObject().apply {
+                    if (v.contentColor != 0) put("c", v.contentColor)
+                    if (v.backgroundColor != 0) put("b", v.backgroundColor)
+                })
+            }
+        }
+        repository.prefs.edit().putString("home_widget_overrides", obj.toString()).apply()
     }
     var apps: List<LaunchableApp> = emptyList(); private set
     var onChanged: () -> Unit = {}

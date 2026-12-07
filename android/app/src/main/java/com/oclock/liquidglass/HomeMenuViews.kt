@@ -817,6 +817,25 @@ internal class SettingsGlassPill(
         }
     }
 
+    internal fun setLeadingGlyph(glyph: MenuGlyph, sizeDp: Float = 13.5f, gapDp: Float = 5.5f): MenuIconTile {
+        removeView(tv)
+        val icon = MenuIconTile(context, glyph).apply {
+            setGlyphTint(tv.currentTextColor)
+        }
+        tv.setPadding(0, (4f * d).roundToInt(), 0, (4f * d).roundToInt())
+        val row = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            layoutDirection = LAYOUT_DIRECTION_RTL
+            setPadding((12f * d).roundToInt(), 0, (12f * d).roundToInt(), 0)
+            val sz = (sizeDp * d).roundToInt()
+            addView(icon, LinearLayout.LayoutParams(sz, sz).apply { marginEnd = (gapDp * d).roundToInt() })
+            addView(tv, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
+        }
+        addView(row, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+        return icon
+    }
+
     internal fun syncLiveRefraction(): Boolean = originTracker.syncIfMoved()
 
     override fun onAttachedToWindow() {

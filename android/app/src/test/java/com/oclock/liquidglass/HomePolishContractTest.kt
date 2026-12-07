@@ -2369,6 +2369,215 @@ class HomePolishContractTest {
         }
     }
 
+    @Test fun v189_homeSearchButtonIsCrystalLiquidGlassPillAndAdaptsInk() {
+        fixture { home, _, _, traverse ->
+            home.setActive(true)
+            traverse()
+            val pill = field("searchButton").get(home) as? SettingsGlassPill
+            assertNotNull("Home screen search button must be a Liquid Glass SettingsGlassPill", pill)
+            assertEquals("homeSearchPill", pill!!.tag)
+            assertEquals("بحث", pill.tv.text.toString())
+            val icon = field("searchButtonIcon").get(home) as? MenuIconTile
+            assertNotNull("Search pill must carry a vector MenuGlyph.SEARCH icon", icon)
+
+            home.applyInk(Color.BLACK)
+            assertEquals(Color.BLACK, pill.tv.currentTextColor)
+            home.applyInk(Color.WHITE)
+            assertEquals(Color.WHITE, pill.tv.currentTextColor)
+            // Tapping the Liquid Glass search pill opens the lighter iOS 26 Spotlight sheet.
+            pill.performClick()
+            val overlay = field("searchOverlay").get(home) as? FrameLayout
+            assertNotNull("Tapping Liquid Glass search pill must open Spotlight search", overlay)
+            assertEquals("searchGlass", overlay!!.tag)
+            val panel = (0 until overlay.childCount).map { overlay.getChildAt(it) }.firstOrNull { it is HomeGlassFrame }
+            assertNotNull("Spotlight sheet must use a single HomeGlassFrame optical surface", panel)
+            // Ensure zero nested AGSL SettingsGlassSectionCard instances inside Spotlight.
+            fun hasNestedSectionCard(v: View): Boolean {
+                if (v is SettingsGlassSectionCard) return true
+                if (v is ViewGroup) {
+                    for (i in 0 until v.childCount) if (hasNestedSectionCard(v.getChildAt(i))) return true
+                }
+                return false
+            }
+            assertFalse("Spotlight must stay lightweight with no nested SettingsGlassSectionCard shaders", hasNestedSectionCard(panel!!))
+            home.goHome()
+            assertNull(field("searchOverlay").get(home))
+        }
+    }
+
+    @Test fun v189_pullDownGestureHandlesSubSlopAndOpensSpotlight() {
+        fixtureWithApps(listOf("Camera", "Notes", "Music")) { home, _, _, traverse ->
+            home.setActive(true)
+            traverse()
+            val t0 = 1000L
+            fun ev(action: Int, dt: Long, x: Float, y: Float) =
+                android.view.MotionEvent.obtain(t0, t0 + dt, action, x, y, 0)
+
+            // Start on empty Home area below top status lane (y = 320 of 860, well above dock).
+            val down = ev(android.view.MotionEvent.ACTION_DOWN, 0, 200f, 320f)
+            home.dispatchTouchEvent(down); down.recycle()
+            val gesture = field("pullGesture").get(home) as HomePullSearchGesture
+            assertEquals(HomePullSearchGesture.State.TRACKING, gesture.state)
+
+            // Sub-slop micro move (2px) MUST NOT cancel tracking (regression guard).
+            val micro = ev(android.view.MotionEvent.ACTION_MOVE, 16, 200f, 322f)
+            home.dispatchTouchEvent(micro); micro.recycle()
+            assertEquals("Sub-slop move must stay in TRACKING", HomePullSearchGesture.State.TRACKING, gesture.state)
+
+            // Enter PULLING state past touchSlop and verify subsequent moves keep advancing progress.
+            val m1 = ev(android.view.MotionEvent.ACTION_MOVE, 40, 200f, 360f)
+            home.dispatchTouchEvent(m1); m1.recycle()
+            assertEquals(HomePullSearchGesture.State.PULLING, gesture.state)
+            val p1 = gesture.progress
+            assertTrue("Expected positive pull progress after entering PULLING, got $p1", p1 > 0f)
+
+            val m2 = ev(android.view.MotionEvent.ACTION_MOVE, 90, 200f, 520f)
+            home.dispatchTouchEvent(m2); m2.recycle()
+            assertTrue("Continued downward drag must advance pull progress (${gesture.progress} > $p1)", gesture.progress > p1)
+
+            // Release opens Spotlight cleanly from pull.
+            val up = ev(android.view.MotionEvent.ACTION_UP, 120, 200f, 520f)
+            home.dispatchTouchEvent(up); up.recycle()
+            val overlay = field("searchOverlay").get(home) as? FrameLayout
+            assertNotNull("Releasing a full downward pull must open Spotlight search", overlay)
+            assertEquals("searchGlass", overlay!!.tag)
+            home.goHome()
+        }
+    }
+
+    @Test fun v189_pullDownDoesNotStealHorizontalSwipeOrFolderTile() {
+        fixtureWithApps(listOf("One", "Two", "Three")) { home, controller, apps, traverse ->
+            home.setActive(true)
+            controller.layout.items.add(
+                HomeItem("fld1", "folder", "${apps[0].key}\n${apps[1].key}", page = 0, cell = 4)
+            )
+            method("rebuild").invoke(home)
+            traverse()
+
+            val t0 = 2000L
+            fun ev(action: Int, dt: Long, x: Float, y: Float) =
+                android.view.MotionEvent.obtain(t0, t0 + dt, action, x, y, 0)
+
+            // 1) Horizontal swipe on empty area cancels pull tracking instead of opening search.
+            val d1 = ev(android.view.MotionEvent.ACTION_DOWN, 0, 200f, 480f)
+            home.dispatchTouchEvent(d1); d1.recycle()
+            val h1 = ev(android.view.MotionEvent.ACTION_MOVE, 24, 140f, 482f)
+            home.dispatchTouchEvent(h1); h1.recycle()
+            val gesture = field("pullGesture").get(home) as HomePullSearchGesture
+            assertEquals(HomePullSearchGesture.State.IDLE, gesture.state)
+            val u1 = ev(android.view.MotionEvent.ACTION_UP, 40, 140f, 482f)
+            home.dispatchTouchEvent(u1); u1.recycle()
+            assertNull(field("searchOverlay").get(home))
+
+            // 2) Downward touch starting directly on a folder tile leaves pullGesture IDLE for folder pull-to-open.
+            val pager = field("pager").get(home) as ViewGroup
+            val page0 = pager.getChildAt(0) as ViewGroup
+            val folderView = (0 until page0.childCount).map { page0.getChildAt(it) }.first { it.tag == "fld1" }
+            val fx = pager.left + page0.left + (folderView.left + folderView.right) * 0.5f
+            val fy = pager.top + page0.top + (folderView.top + folderView.bottom) * 0.5f
+            val d2 = ev(android.view.MotionEvent.ACTION_DOWN, 100, fx, fy)
+            home.dispatchTouchEvent(d2); d2.recycle()
+            assertEquals("Touch starting on a folder tile must not hijack folder pull-to-open", HomePullSearchGesture.State.IDLE, gesture.state)
+            val u2 = ev(android.view.MotionEvent.ACTION_UP, 120, fx, fy)
+            home.dispatchTouchEvent(u2); u2.recycle()
+        }
+    }
+
+    @Test fun v189_widgetLongPressOpensTeardropMenuAndInlineColorEditorPersistsAndReverts() {
+        fixture { home, controller, _, traverse ->
+            home.setActive(true)
+            val widget = HomeItem("w_ayah_1", "ayah", "ayah", page = 0, cell = 4, spanX = 2, spanY = 2)
+            controller.layout.items.add(widget)
+            method("rebuild").invoke(home)
+            traverse()
+
+            // Stationary long-press outside edit mode opens the SAME MenuDragPanel teardrop popup for widgets.
+            field("dragId").set(home, widget.id)
+            field("dragSession").set(home, HomeDragSession(controller.layout, widget.id))
+            field("dragMovedFromOrigin").set(home, false)
+            field("dragStartedOutsideEdit").set(home, true)
+            method("setEditing", Boolean::class.javaPrimitiveType!!).invoke(home, true)
+            method("finishDrag", Boolean::class.javaPrimitiveType!!).invoke(home, true)
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            traverse()
+
+            val overlay = field("glassOverlay").get(home) as? FrameLayout
+            assertNotNull("Stationary long-press on widget must open anchored Liquid Glass menu", overlay)
+            assertEquals("menuSpring", overlay!!.tag)
+            assertTrue("Widget popup must reuse MenuDragPanel", overlay.getChildAt(0) is MenuDragPanel)
+
+            fun findText(root: View, target: String): View? {
+                if (root is TextView && root.text?.toString() == target) return root
+                if (root is ViewGroup) {
+                    for (i in 0 until root.childCount) findText(root.getChildAt(i), target)?.let { return it }
+                }
+                return null
+            }
+            fun findTag(root: View, tag: String): View? {
+                if (root.tag == tag) return root
+                if (root is ViewGroup) {
+                    for (i in 0 until root.childCount) findTag(root.getChildAt(i), tag)?.let { return it }
+                }
+                return null
+            }
+
+            // Tap "لون الويدجت" row -> morphs IN PLACE inside the exact same MenuDragPanel.
+            val colorLabel = findText(overlay, "لون الويدجت")
+            assertNotNull("Widget popup must expose 'لون الويدجت'", colorLabel)
+            var clickTarget: View = colorLabel!!
+            while (!clickTarget.isClickable && clickTarget.parent is View) clickTarget = clickTarget.parent as View
+            clickTarget.performClick()
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            traverse()
+
+            val sameOverlay = field("glassOverlay").get(home) as? FrameLayout
+            assertSame("Color editor must morph in place inside the same overlay", overlay, sameOverlay)
+            val studio = findTag(overlay, "widgetFreeColorStudio")
+            assertNotNull("Inline widget free color studio must appear after morph", studio)
+
+            // Edit content + background via HEX, verify live preview, then dismiss outside to confirm revert.
+            val hexInput = findTag(studio!!, "widgetColorHexInput") as EditText
+            hexInput.setText("#FF5500")
+            assertEquals(0xFFFF5500.toInt(), controller.widgetColorOverride(widget.id).contentColor)
+            val bgBtn = findTag(studio, "widgetBgColorBtn")!!
+            bgBtn.performClick()
+            hexInput.setText("#123456")
+            assertEquals(0xFF123456.toInt(), controller.widgetColorOverride(widget.id).backgroundColor)
+
+            // Cancel via outside dismissal -> reverts unsaved live preview back to default (0, 0).
+            method("closeGlassSheet", Boolean::class.javaPrimitiveType!!).invoke(home, false)
+            assertTrue("Dismissing without saving must revert widget colors", controller.widgetColorOverride(widget.id).isEmpty)
+
+            // Re-open, apply colors, and tap "حفظ" -> persisted in SharedPreferences!
+            method("showItemMenu", HomeItem::class.java).invoke(home, widget)
+            val overlay2 = field("glassOverlay").get(home) as FrameLayout
+            var colorRow2: View = findText(overlay2, "لون الويدجت")!!
+            while (!colorRow2.isClickable && colorRow2.parent is View) colorRow2 = colorRow2.parent as View
+            colorRow2.performClick()
+            val studio2 = findTag(overlay2, "widgetFreeColorStudio")!!
+            val hex2 = findTag(studio2, "widgetColorHexInput") as EditText
+            hex2.setText("#EED08B")
+            findTag(studio2, "widgetBgColorBtn")!!.performClick()
+            hex2.setText("#0F172A")
+            findTag(studio2, "widgetColorSaveBtn")!!.performClick()
+            val saved = controller.widgetColorOverride(widget.id)
+            assertEquals(0xFFEED08B.toInt(), saved.contentColor)
+            assertEquals(0xFF0F172A.toInt(), saved.backgroundColor)
+
+            // Verify reload from SharedPreferences preserves widget colors.
+            val reloaded = LauncherController(home.context as Activity) {}
+            try {
+                assertEquals(saved, reloaded.widgetColorOverride(widget.id))
+            } finally {
+                reloaded.close()
+            }
+
+            // Removing the widget clears orphan color override cleanly.
+            home.animateRemoveItem(widget)
+            assertTrue("Removing widget must clean up its saved color override", controller.widgetColorOverride(widget.id).isEmpty)
+        }
+    }
+
     private fun field(name:String)=LauncherHomeView::class.java.getDeclaredField(name).apply { isAccessible=true }
     private fun method(name:String,vararg args:Class<*>)=LauncherHomeView::class.java.getDeclaredMethod(name,*args).apply { isAccessible=true }
     private fun fixture(test:(LauncherHomeView,LauncherController,List<LaunchableApp>,()->Unit)->Unit) = fixtureWithApps(listOf("A","B"),test)

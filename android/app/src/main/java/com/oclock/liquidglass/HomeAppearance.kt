@@ -24,6 +24,14 @@ internal data class HomeIconColorOverride(
     val isEmpty: Boolean get() = glyphColor == 0 && tileColor == 0
 }
 
+/** Per-widget optional free-form color override (`0` = default theme appearance). */
+internal data class HomeWidgetColorOverride(
+    val contentColor: Int = 0,
+    val backgroundColor: Int = 0
+) {
+    val isEmpty: Boolean get() = contentColor == 0 && backgroundColor == 0
+}
+
 /** Resolved effective visual colors for rendering one home/dock/folder/search app icon. */
 internal data class ResolvedIconStyle(
     val glyphColor: Int,
@@ -295,6 +303,76 @@ internal class ExternalWidgetGlassFrame(context: Context) : FrameLayout(context)
     private var boundsDirty = true
     private var cachedLightBmp: Bitmap? = null
     private var cachedLightKey = ""
+    private var customTintColor: Int = 0
+    private var customBgColor: Int = 0
+    private var cachedBgShader: LinearGradient? = null
+    private var cachedBgShaderKey: String = ""
+    private val tintBgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val tintOverlayPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val touchSlopPx = android.view.ViewConfiguration.get(context).scaledTouchSlop.toFloat()
+    private val longPressMs = android.view.ViewConfiguration.getLongPressTimeout().toLong().coerceAtLeast(350L)
+    private var lpDownX = 0f
+    private var lpDownY = 0f
+    private var lpPending = false
+    private var lpTriggered = false
+    private val lpRunnable = Runnable {
+        if (!lpPending) return@Runnable
+        lpPending = false
+        lpTriggered = true
+        (parent as? android.view.View)?.performLongClick()
+    }
+
+    override fun onInterceptTouchEvent(ev: android.view.MotionEvent): Boolean {
+        when (ev.actionMasked) {
+            android.view.MotionEvent.ACTION_DOWN -> {
+                lpTriggered = false
+                lpDownX = ev.x
+                lpDownY = ev.y
+                lpPending = true
+                removeCallbacks(lpRunnable)
+                postDelayed(lpRunnable, longPressMs)
+            }
+            android.view.MotionEvent.ACTION_MOVE -> {
+                if (lpPending) {
+                    val dx = kotlin.math.abs(ev.x - lpDownX)
+                    val dy = kotlin.math.abs(ev.y - lpDownY)
+                    if (dx > touchSlopPx || dy > touchSlopPx) {
+                        lpPending = false
+                        removeCallbacks(lpRunnable)
+                    }
+                }
+            }
+            android.view.MotionEvent.ACTION_UP,
+            android.view.MotionEvent.ACTION_CANCEL -> {
+                lpPending = false
+                removeCallbacks(lpRunnable)
+                if (lpTriggered) {
+                    lpTriggered = false
+                    return true
+                }
+            }
+        }
+        return lpTriggered
+    }
+
+    override fun onDetachedFromWindow() {
+        lpPending = false
+        lpTriggered = false
+        removeCallbacks(lpRunnable)
+        super.onDetachedFromWindow()
+    }
+
+    /** Apply optional free-form background & accent tint while keeping the directional white inner light intact. */
+    fun setCustomColors(contentColor: Int, backgroundColor: Int) {
+        val c = if (contentColor != 0) (contentColor or 0xFF000000.toInt()) else 0
+        val b = if (backgroundColor != 0) (backgroundColor or 0xFF000000.toInt()) else 0
+        if (customTintColor == c && customBgColor == b) return
+        customTintColor = c
+        customBgColor = b
+        cachedBgShader = null
+        cachedBgShaderKey = ""
+        invalidate()
+    }
 
     init {
         setWillNotDraw(true)
@@ -419,18 +497,43 @@ internal class ExternalWidgetGlassFrame(context: Context) : FrameLayout(context)
     }
 
     override fun dispatchDraw(canvas: Canvas) {
-        super.dispatchDraw(canvas)
-        if (width <= 4 || height <= 4) return
-        if (boundsDirty || cachedW != width || cachedH != height || cachedRadius < 0f) {
+        if (width > 4 && height > 4 && (boundsDirty || cachedW != width || cachedH != height || cachedRadius < 0f)) {
             cachedRadius = resolveVisualBounds(contentRect)
             cachedW = width
             cachedH = height
             boundsDirty = false
         }
+        val hasBounds = width > 4 && height > 4 && contentRect.width() > 4f && contentRect.height() > 4f
+        if (hasBounds && customBgColor != 0) {
+            val sKey = "$customBgColor:${contentRect.left.toInt()}:${contentRect.top.toInt()}:${contentRect.right.toInt()}:${contentRect.bottom.toInt()}"
+            val sh = if (cachedBgShaderKey == sKey && cachedBgShader != null) {
+                cachedBgShader
+            } else {
+                val (topC, botC) = HomeIconTint.tileGradientColors(customBgColor)
+                LinearGradient(
+                    contentRect.left, contentRect.top,
+                    contentRect.left + contentRect.width() * 0.65f, contentRect.bottom,
+                    (topC and 0x00FFFFFF) or 0xCC000000.toInt(),
+                    (botC and 0x00FFFFFF) or 0xD8000000.toInt(),
+                    Shader.TileMode.CLAMP
+                ).also {
+                    cachedBgShader = it
+                    cachedBgShaderKey = sKey
+                }
+            }
+            tintBgPaint.shader = sh
+            canvas.drawRoundRect(contentRect, cachedRadius, cachedRadius, tintBgPaint)
+            tintBgPaint.shader = null
+        }
+        super.dispatchDraw(canvas)
+        if (!hasBounds) return
         val radius = cachedRadius
         val bw = contentRect.width().toInt()
         val bh = contentRect.height().toInt()
-        if (bw <= 4 || bh <= 4) return
+        if (customTintColor != 0) {
+            tintOverlayPaint.color = (customTintColor and 0x00FFFFFF) or 0x4A000000
+            canvas.drawRoundRect(contentRect, radius, radius, tintOverlayPaint)
+        }
         if (HomeInnerLight.draw(canvas, contentRect, radius, d, glowPaint, alpha = 235)) return
         val key = "$bw:$bh:${(radius * 10f).toInt()}"
         val lightBmp = if (cachedLightKey == key && cachedLightBmp?.isRecycled == false) {

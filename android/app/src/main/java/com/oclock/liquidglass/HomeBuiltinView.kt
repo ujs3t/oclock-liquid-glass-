@@ -32,6 +32,23 @@ internal class HomeBuiltinView(
     }
 
     var ink = Color.WHITE
+    private var customContentColor: Int = 0
+    private val effectiveInk: Int get() = if (customContentColor != 0) customContentColor else ink
+    private fun accentOf(defaultColor: Int): Int = if (customContentColor != 0) customContentColor else defaultColor
+    private fun bodyOf(defaultColor: Int): Int = if (customContentColor != 0) customContentColor else defaultColor
+    private fun subOf(defaultColor: Int, alpha: Int = 0xB8): Int =
+        if (customContentColor != 0) ((customContentColor and 0x00FFFFFF) or (alpha shl 24)) else defaultColor
+    private fun glowOf(defaultGlow: Int, alpha: Int): Int =
+        if (customContentColor != 0) ((customContentColor and 0x00FFFFFF) or (alpha shl 24)) else defaultGlow
+
+    /** Apply or clear a user-selected free-form widget content/text/accent color (`0` = default). */
+    fun setCustomContentColor(color: Int) {
+        val norm = if (color != 0) (color or 0xFF000000.toInt()) else 0
+        if (customContentColor == norm) return
+        customContentColor = norm
+        cachedArabicLayoutKey = ""
+        invalidate()
+    }
     private val p = Paint(Paint.ANTI_ALIAS_FLAG)
     private val tp = TextPaint(Paint.ANTI_ALIAS_FLAG)
     private val bmpPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
@@ -70,7 +87,7 @@ internal class HomeBuiltinView(
     }
 
     private fun text(c: Canvas, value: String, x: Float, y: Float, size: Float, bold: Boolean = false) {
-        p.style = Paint.Style.FILL; p.color = ink; p.textSize = size * sp
+        p.style = Paint.Style.FILL; p.color = effectiveInk; p.textSize = size * sp
         p.textAlign = Paint.Align.LEFT
         p.typeface = if (bold) sansBold else sansNormal
         c.drawText(value, x, y, p)
@@ -87,7 +104,7 @@ internal class HomeBuiltinView(
             }
             "clock" -> {
                 val cx = w / 2; val cy = h / 2; val r = minOf(w, h) * 0.39f
-                p.style = Paint.Style.STROKE; p.color = ink; p.strokeWidth = d
+                p.style = Paint.Style.STROKE; p.color = effectiveInk; p.strokeWidth = d
                 c.drawCircle(cx, cy, r, p)
                 for (i in 0..11) {
                     val a = i * Math.PI / 6; c.drawLine(cx + sin(a).toFloat() * r * 0.88f, cy - cos(a).toFloat() * r * 0.88f,
@@ -114,8 +131,8 @@ internal class HomeBuiltinView(
                 }
                 text(c, "البطارية", pad, pad + 15 * d, 14f, true)
                 val cx = w / 2; val cy = h * 0.57f; val r = minOf(w, h) * 0.27f
-                p.color = (ink and 0xffffff) or 0x30000000; p.style = Paint.Style.STROKE; p.strokeWidth = 7 * d
-                c.drawCircle(cx, cy, r, p); p.color = ink
+                p.color = (effectiveInk and 0xffffff) or 0x30000000; p.style = Paint.Style.STROKE; p.strokeWidth = 7 * d
+                c.drawCircle(cx, cy, r, p); p.color = effectiveInk
                 c.drawArc(cx-r, cy-r, cx+r, cy+r, -90f, capacity.coerceIn(0,100) * 3.6f, false, p)
                 text(c, if (capacity in 0..100) "$capacity%" else "—", cx - 22 * d, cy + 7 * d, 20f)
             }
@@ -125,7 +142,7 @@ internal class HomeBuiltinView(
                 text(c, "${day * 100 / total}%", w - 58 * d, 25 * d, 13f)
                 val cols = 53; val rows = 7; val step = (w - pad * 2) / cols
                 for (n in 0 until minOf(total, cols * rows)) {
-                    p.color = (ink and 0xffffff) or ((if (n < day) 235 else 65) shl 24)
+                    p.color = (effectiveInk and 0xffffff) or ((if (n < day) 235 else 65) shl 24)
                     c.drawCircle(pad + (n % cols) * step, 37 * d + (n / cols) * (h - 44 * d).coerceAtLeast(7 * d) / 7, (step * 0.22f).coerceAtLeast(0.6f), p)
                 }
             }
@@ -152,6 +169,11 @@ internal class HomeBuiltinView(
         if (cached != null && !cached.isRecycled) {
             HomeWidgetsContent.computeCenterCropMatrix(cached.width, cached.height, w, h, cropMatrix)
             c.drawBitmap(cached, cropMatrix, bmpPaint)
+            if (customContentColor != 0) {
+                p.style = Paint.Style.FILL
+                p.color = (customContentColor and 0x00FFFFFF) or 0x44000000
+                c.drawRect(0f, 0f, w, h, p)
+            }
             return
         }
         if (itemId.isNotEmpty() && !photoLoading && !photoMissing && WidgetPhotoStore.hasPhoto(context, itemId)) {
@@ -222,7 +244,7 @@ internal class HomeBuiltinView(
         arcRect.set((w - pillW) * 0.5f, pillTop, (w + pillW) * 0.5f, pillTop + pillH)
         p.color = 0x7010141E
         c.drawRoundRect(arcRect, pillH * 0.5f, pillH * 0.5f, p)
-        p.color = Color.WHITE
+        p.color = effectiveInk
         val fm = p.fontMetrics
         c.drawText(caption, w * 0.5f, arcRect.centerY() - (fm.ascent + fm.descent) * 0.5f, p)
         p.textAlign = Paint.Align.LEFT
@@ -231,16 +253,16 @@ internal class HomeBuiltinView(
     /** Expressive ornate Arabic calligraphic day-of-week widget with bundled Aref Ruqaa & Amiri. */
     private fun drawWeekdayWidget(c: Canvas, now: Calendar, w: Float, h: Float) {
         val style = HomeWidgetsContent.weekdayStyle(context, itemId)
-        val accent = when (style) {
+        val accent = accentOf(when (style) {
             0 -> 0xFFF3D08C.toInt() // Warm gilded gold
             1 -> 0xFFE6ECF5.toInt() // Crystal silver-white
             else -> 0xFF8CD6FF.toInt() // Soft sky pearl
-        }
-        val glowColor = when (style) {
+        })
+        val glowColor = glowOf(when (style) {
             0 -> 0x34D9A243
             1 -> 0x26BFD0E8
             else -> 0x2E38BDF8
-        }
+        }, 0x2E)
         val typeface = if (style == 2) HomeWidgetsContent.amiriFont(context) else HomeWidgetsContent.ruqaaFont(context)
 
         // Subtle ambient corner luminescence inside the matte card
@@ -278,9 +300,10 @@ internal class HomeBuiltinView(
         val baseline = cy - (fm.ascent + fm.descent) * 0.5f
 
         // Warm metallic sheen gradient on the ornate glyphs
+        val sheenEdge = if (customContentColor != 0) HomeIconTint.shiftLuminance(accent, +0.26f) else Color.WHITE
         p.shader = LinearGradient(
             w * 0.2f, baseline + fm.ascent, w * 0.8f, baseline + fm.descent,
-            intArrayOf(Color.WHITE, accent, Color.WHITE),
+            intArrayOf(sheenEdge, accent, sheenEdge),
             floatArrayOf(0f, 0.52f, 1f),
             Shader.TileMode.CLAMP
         )
@@ -294,7 +317,7 @@ internal class HomeBuiltinView(
         }
         p.typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
         p.textSize = (if (compact) 10f else 11f) * sp
-        p.color = 0xCCFFFFFF.toInt()
+        p.color = subOf(0xCCFFFFFF.toInt(), 0xCC)
         val hijriShort = "${HomeWidgetsContent.toArabicDigits(hijri.day.toString())} ${hijri.monthName}"
         val footer = if (wide) "$hijriShort  •  $dateLine" else dateLine
         c.drawText(footer, w * 0.5f, subY + 4f * d, p)
@@ -310,15 +333,15 @@ internal class HomeBuiltinView(
     /** Rotating Quranic verses widget using bundled Amiri Quran Mushaf typeface. */
     private fun drawAyahWidget(c: Canvas, w: Float, h: Float) {
         val ayah = HomeWidgetsContent.currentAyah(context, itemId)
-        val gold = 0xFFEED08B.toInt()
+        val gold = accentOf(0xFFEED08B.toInt())
         val padH = (if (w < 175f * d) 12f else 18f) * d
         val compact = h < 102f * d
 
         // Serene emerald-gold atmospheric radial depth
         p.style = Paint.Style.FILL
-        p.shader = RadialGradient(w * 0.82f, h * 0.16f, max(w, h) * 0.78f, 0x2E1F6F5B, 0x00000000, Shader.TileMode.CLAMP)
+        p.shader = RadialGradient(w * 0.82f, h * 0.16f, max(w, h) * 0.78f, glowOf(0x2E1F6F5B, 0x26), 0x00000000, Shader.TileMode.CLAMP)
         c.drawRect(0f, 0f, w, h, p)
-        p.shader = RadialGradient(w * 0.18f, h * 0.88f, max(w, h) * 0.60f, 0x24D8A94B, 0x00000000, Shader.TileMode.CLAMP)
+        p.shader = RadialGradient(w * 0.18f, h * 0.88f, max(w, h) * 0.60f, glowOf(0x24D8A94B, 0x20), 0x00000000, Shader.TileMode.CLAMP)
         c.drawRect(0f, 0f, w, h, p)
         p.shader = null
 
@@ -345,7 +368,7 @@ internal class HomeBuiltinView(
         val layout = fitCenteredArabicLayout(
             text = formatted,
             typeface = HomeWidgetsContent.quranFont(context),
-            color = 0xFFFAF6EE.toInt(),
+            color = bodyOf(0xFFFAF6EE.toInt()),
             maxWidthPx = bodyW,
             maxHeightPx = bodyH,
             minSp = if (compact) 10.5f else 12f,
@@ -370,12 +393,12 @@ internal class HomeBuiltinView(
     /** Rotating authentic short Prophetic hadith widget using bundled Amiri Bold. */
     private fun drawHadithWidget(c: Canvas, w: Float, h: Float) {
         val hadith = HomeWidgetsContent.currentHadith(context, itemId)
-        val sky = 0xFF9CD8FF.toInt()
+        val sky = accentOf(0xFF9CD8FF.toInt())
         val padH = (if (w < 175f * d) 12f else 18f) * d
         val compact = h < 102f * d
 
         p.style = Paint.Style.FILL
-        p.shader = RadialGradient(w * 0.16f, h * 0.20f, max(w, h) * 0.72f, 0x2B2563EB, 0x00000000, Shader.TileMode.CLAMP)
+        p.shader = RadialGradient(w * 0.16f, h * 0.20f, max(w, h) * 0.72f, glowOf(0x2B2563EB, 0x26), 0x00000000, Shader.TileMode.CLAMP)
         c.drawRect(0f, 0f, w, h, p)
         p.shader = null
 
@@ -401,7 +424,7 @@ internal class HomeBuiltinView(
         val layout = fitCenteredArabicLayout(
             text = "«${hadith.text}»",
             typeface = HomeWidgetsContent.amiriFont(context),
-            color = 0xFFF4F8FF.toInt(),
+            color = bodyOf(0xFFF4F8FF.toInt()),
             maxWidthPx = bodyW,
             maxHeightPx = bodyH,
             minSp = if (compact) 10f else 11.5f,
@@ -425,12 +448,12 @@ internal class HomeBuiltinView(
     /** Interactive Azkar / Tasbih widget with luminous circular progress ring. */
     private fun drawDhikrWidget(c: Canvas, w: Float, h: Float) {
         val (entry, count) = HomeWidgetsContent.currentDhikrState(context, itemId)
-        val mint = 0xFF6EE7B7.toInt()
+        val mint = accentOf(0xFF6EE7B7.toInt())
         val progress = (count.toFloat() / entry.target.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
         val wide = w > h * 1.45f
 
         p.style = Paint.Style.FILL
-        p.shader = RadialGradient(w * 0.5f, h * 0.5f, max(w, h) * 0.65f, 0x2410B981, 0x00000000, Shader.TileMode.CLAMP)
+        p.shader = RadialGradient(w * 0.5f, h * 0.5f, max(w, h) * 0.65f, glowOf(0x2410B981, 0x24), 0x00000000, Shader.TileMode.CLAMP)
         c.drawRect(0f, 0f, w, h, p)
         p.shader = null
 
@@ -441,7 +464,7 @@ internal class HomeBuiltinView(
         p.style = Paint.Style.STROKE
         p.strokeCap = Paint.Cap.ROUND
         p.strokeWidth = max(3.5f * d, ringR * 0.16f)
-        p.color = 0x28FFFFFF
+        p.color = subOf(0x28FFFFFF, 0x32)
         c.drawCircle(ringCx, ringCy, ringR, p)
         p.color = mint
         arcRect.set(ringCx - ringR, ringCy - ringR, ringCx + ringR, ringCy + ringR)
@@ -451,7 +474,7 @@ internal class HomeBuiltinView(
         p.textAlign = Paint.Align.CENTER
         p.typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
         p.textSize = (ringR / d * 0.52f).coerceIn(10f, 18f) * sp
-        p.color = Color.WHITE
+        p.color = bodyOf(Color.WHITE)
         val fm = p.fontMetrics
         c.drawText(
             HomeWidgetsContent.toArabicDigits(count.toString()),
@@ -467,7 +490,7 @@ internal class HomeBuiltinView(
         val layout = fitCenteredArabicLayout(
             text = entry.text,
             typeface = HomeWidgetsContent.amiriFont(context),
-            color = 0xFFECFDF5.toInt(),
+            color = bodyOf(0xFFECFDF5.toInt()),
             maxWidthPx = tw,
             maxHeightPx = th,
             minSp = 10.5f,
@@ -498,12 +521,12 @@ internal class HomeBuiltinView(
     /** Live offline Umm al-Qura Hijri & Gregorian paired calendar widget. */
     private fun drawHijriWidget(c: Canvas, now: Calendar, w: Float, h: Float) {
         val hijri = HomeWidgetsContent.currentHijriDate(now.timeInMillis)
-        val amber = 0xFFF6C973.toInt()
+        val amber = accentOf(0xFFF6C973.toInt())
         val pad = 14f * d
         val compact = h < 102f * d
 
         p.style = Paint.Style.FILL
-        p.shader = RadialGradient(w * 0.82f, h * 0.18f, max(w, h) * 0.70f, 0x2CF59E0B, 0x00000000, Shader.TileMode.CLAMP)
+        p.shader = RadialGradient(w * 0.82f, h * 0.18f, max(w, h) * 0.70f, glowOf(0x2CF59E0B, 0x26), 0x00000000, Shader.TileMode.CLAMP)
         c.drawRect(0f, 0f, w, h, p)
         p.shader = null
 
@@ -531,7 +554,7 @@ internal class HomeBuiltinView(
         p.textAlign = Paint.Align.CENTER
         p.typeface = HomeWidgetsContent.amiriFont(context)
         p.textSize = (h / d * if (compact) 0.34f else 0.36f).coerceIn(20f, 54f) * sp
-        p.color = Color.WHITE
+        p.color = bodyOf(Color.WHITE)
         val dayNum = HomeWidgetsContent.toArabicDigits(hijri.day.toString())
         val fm = p.fontMetrics
         val numY = (if (compact) h * 0.56f else h * 0.50f) - (fm.ascent + fm.descent) * 0.5f
@@ -540,14 +563,14 @@ internal class HomeBuiltinView(
         // Hijri month + year
         p.typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
         p.textSize = (if (compact) 10.5f else 12.5f) * sp
-        p.color = 0xF0FFF6E0.toInt()
+        p.color = subOf(0xF0FFF6E0.toInt(), 0xE8)
         val yearAr = HomeWidgetsContent.toArabicDigits(hijri.year.toString())
         c.drawText("${hijri.monthName} $yearAr هـ", w * 0.5f, if (compact) h - 9f * d else h - 25f * d, p)
 
         if (!compact) {
             p.typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
             p.textSize = 9.8f * sp
-            p.color = 0x9EFFFFFF.toInt()
+            p.color = subOf(0x9EFFFFFF.toInt(), 0x9E)
             c.drawText(HomeWidgetsContent.gregorianArabic(now), w * 0.5f, h - 10f * d, p)
         }
         p.textAlign = Paint.Align.LEFT
@@ -556,12 +579,12 @@ internal class HomeBuiltinView(
     /** Rotating timeless Arabic wisdom quote widget. */
     private fun drawQuoteWidget(c: Canvas, w: Float, h: Float) {
         val quote = HomeWidgetsContent.currentQuote(context, itemId)
-        val rose = 0xFFFDA4AF.toInt()
+        val rose = accentOf(0xFFFDA4AF.toInt())
         val padH = (if (w < 175f * d) 12f else 16f) * d
         val compact = h < 102f * d
 
         p.style = Paint.Style.FILL
-        p.shader = RadialGradient(w * 0.5f, h * 0.15f, max(w, h) * 0.72f, 0x26FB7185, 0x00000000, Shader.TileMode.CLAMP)
+        p.shader = RadialGradient(w * 0.5f, h * 0.15f, max(w, h) * 0.72f, glowOf(0x26FB7185, 0x24), 0x00000000, Shader.TileMode.CLAMP)
         c.drawRect(0f, 0f, w, h, p)
         p.shader = null
 
@@ -578,7 +601,7 @@ internal class HomeBuiltinView(
         val layout = fitCenteredArabicLayout(
             text = quote,
             typeface = HomeWidgetsContent.amiriFont(context),
-            color = 0xFFFFF1F2.toInt(),
+            color = bodyOf(0xFFFFF1F2.toInt()),
             maxWidthPx = bodyW,
             maxHeightPx = bodyH,
             minSp = 10f,

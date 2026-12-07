@@ -1456,7 +1456,7 @@ test('v1.7.4 compact transparent light-blur Liquid Glass notification banner & p
   const main = readFileSync(root + 'MainActivity.kt', 'utf8');
   const manifest = readFileSync('android/app/src/main/AndroidManifest.xml', 'utf8');
   const gradle = readFileSync('android/app/build.gradle', 'utf8');
-  assert.ok(gradle.includes("versionName '1.8.8'"), 'versionName must be bumped to 1.8.8');
+  assert.ok(gradle.includes("versionName '1.8.9'"), 'versionName must be bumped to 1.8.9');
   // Lock-screen EditorSheetView identity reused across Home settings sheets.
   assert.ok(menu.includes('class SettingsGlassSheetCard'));
   assert.ok(menu.includes('class SettingsGlassSectionCard'));
@@ -1549,7 +1549,7 @@ test('v1.7.5 removes idle top-right chips, adds 2-stage empty long-press + Liqui
   const main = readFileSync('android/app/src/main/java/com/oclock/liquidglass/MainActivity.kt', 'utf8');
   const gradle = readFileSync('android/app/build.gradle', 'utf8');
 
-  assert.match(gradle, /versionName '1\.8\.8'/);
+  assert.match(gradle, /versionName '1\.8\.9'/);
 
   // 1) Idle top-right "تعديل" & "OClock Home  ⌄" removed; 2-stage empty long-press + Liquid Glass "تم".
   assert.ok(!home.includes('chip("OClock Home  ⌄")'), 'OClock Home chip must be removed');
@@ -1635,7 +1635,7 @@ test('v1.7.7 fixes invisible floating folder/remove ghosts, speeds up cached laz
   const controller = readFileSync(root + 'LauncherController.kt', 'utf8');
   const content = readFileSync(root + 'HomeWidgetsContent.kt', 'utf8');
   const gradle = readFileSync('android/app/build.gradle', 'utf8');
-  assert.ok(gradle.includes("versionName '1.8.8'"));
+  assert.ok(gradle.includes("versionName '1.8.9'"));
 
   // 1) Floating overlay ghosts measured & laid out explicitly in onMeasure/onLayout + safe landing reveal.
   assert.ok(home.includes('private fun isFloatingOverlayChild('));
@@ -1674,7 +1674,7 @@ test('v1.7.8 adds iPhone-style edit jiggle, fused anchor-to-menu expansion morph
   const home = readFileSync('android/app/src/main/java/com/oclock/liquidglass/LauncherHomeView.kt', 'utf8');
   const menu = readFileSync('android/app/src/main/java/com/oclock/liquidglass/HomeMenuViews.kt', 'utf8');
   const gradle = readFileSync('android/app/build.gradle', 'utf8');
-  assert.ok(gradle.includes("versionName '1.8.8'"));
+  assert.ok(gradle.includes("versionName '1.8.9'"));
 
   // 1) Single Choreographer iPhone-style edit jiggle loop scoped to visible page + dock.
   assert.ok(home.includes('internal fun jiggleAngleFor(item: HomeItem, elapsedSec: Float): Float'));
@@ -1711,7 +1711,7 @@ test('v1.7.9 adds sticky circular goo icon distortion & rubber snap-back, live t
   const glass = readFileSync('android/app/src/main/java/com/oclock/liquidglass/LauncherGlassViews.kt', 'utf8');
   const main = readFileSync('android/app/src/main/java/com/oclock/liquidglass/MainActivity.kt', 'utf8');
   const gradle = readFileSync('android/app/build.gradle', 'utf8');
-  assert.ok(gradle.includes("versionName '1.8.8'"));
+  assert.ok(gradle.includes("versionName '1.8.9'"));
 
   // 1) Circular bottom icon droplet distortion + concave sticky metaball bridge + rubber snap-back.
   assert.ok(menu.includes('const val GOO_SNAP_PROGRESS: Float = 0.56f'));
@@ -1756,7 +1756,7 @@ test('v1.8.0 fixes edge-to-edge live banner refraction alignment & double-buffer
   const perf = readFileSync('android/app/src/main/java/com/oclock/liquidglass/PerfMonitor.kt', 'utf8');
   const main = readFileSync('android/app/src/main/java/com/oclock/liquidglass/MainActivity.kt', 'utf8');
   const gradle = readFileSync('android/app/build.gradle', 'utf8');
-  assert.ok(gradle.includes("versionName '1.8.8'"));
+  assert.ok(gradle.includes("versionName '1.8.9'"));
 
   // 1) Exact shell-space edge-to-edge banner refraction alignment + uSnapBounds clamp + double-buffered top strip.
   assert.ok(banner.includes('private fun computeOriginInShell('));
@@ -1869,7 +1869,7 @@ test('v1.8.3 eliminates dense edit-mode entry & left/right scroll/drag lag witho
   const home = readFileSync('android/app/src/main/java/com/oclock/liquidglass/LauncherHomeView.kt', 'utf8');
   const gradle = readFileSync('android/app/build.gradle', 'utf8');
 
-  assert.ok(gradle.includes("versionName '1.8.8'"));
+  assert.ok(gradle.includes("versionName '1.8.9'"));
 
   // 1) 1:1 flattened app-tile sprite cache (with per-frame bake budget) + non-overlapping app tile rendering + shared matte plate.
   assert.ok(editItem.includes('private val isAppTile: Boolean = false'));
@@ -1913,7 +1913,7 @@ test('v1.8.4 eliminates widget-resize frame drops and adds zero-copy GPU live-sc
   const main = readFileSync('android/app/src/main/java/com/oclock/liquidglass/MainActivity.kt', 'utf8');
   const gradle = readFileSync('android/app/build.gradle', 'utf8');
 
-  assert.ok(gradle.includes("versionName '1.8.8'"));
+  assert.ok(gradle.includes("versionName '1.8.9'"));
 
   // 1) Widget resize: GPU-direct HomeInnerLight.draw (zero multi-MB CPU spike) + border-only bitmap scan + static offsets.
   assert.ok(glass.includes('INNER_LIGHT_AGSL'));
@@ -1965,7 +1965,7 @@ test('v1.8.5 locks Home to lock-screen-smooth rendering with zero visual or anim
   const main = readFileSync('android/app/src/main/java/com/oclock/liquidglass/MainActivity.kt', 'utf8');
   const home = readFileSync('android/app/src/main/java/com/oclock/liquidglass/LauncherHomeView.kt', 'utf8');
 
-  assert.ok(gradle.includes("versionName '1.8.8'"));
+  assert.ok(gradle.includes("versionName '1.8.9'"));
 
   // 1) AGSL GPU flat-interior fast paths (bit-identical output, skips bezel Snell/pow/inversesqrt on ~70% of pixels).
   assert.ok(shaders.includes('depthPx >= max(2.5, max(uBezel, max(fallLimit, innerSpan) + 0.75))'));
@@ -2032,7 +2032,7 @@ test('v1.8.6 fixes unlock size jump & frame drops, preserves lock screen clock/c
   const shaders = readFileSync('android/app/src/main/java/com/oclock/liquidglass/LiquidGlassShaders.kt', 'utf8');
   const clock = readFileSync('android/app/src/main/java/com/oclock/liquidglass/ClockLayerView.kt', 'utf8');
   const gradle = readFileSync('android/app/build.gradle', 'utf8');
-  assert.ok(gradle.includes("versionName '1.8.8'"));
+  assert.ok(gradle.includes("versionName '1.8.9'"));
 
   // 1) Seamless unlock handoff (no 0.97->1.00 snap), active-page-only static reveal cache (no dock double-scale),
   //    skip full-screen saveLayer during unlock fade, deferred widget startListening, idle lock-screen sprite prewarm.
@@ -2075,7 +2075,7 @@ test('v1.8.7 fixes dock icon top-left collapse on child requestLayout and adds s
   const updater = readFileSync('android/app/src/main/java/com/oclock/liquidglass/AppUpdateManager.kt', 'utf8');
   const controller = readFileSync('android/app/src/main/java/com/oclock/liquidglass/LauncherController.kt', 'utf8');
   const gradle = readFileSync('android/app/build.gradle', 'utf8');
-  assert.ok(gradle.includes("versionName '1.8.8'"));
+  assert.ok(gradle.includes("versionName '1.8.9'"));
 
   // 1) Dock child slot persistence & pre-layout request flag fix (prevents collapse to (0,0,1,1)).
   assert.ok(home.includes('private fun syncDockChildLayoutParams(dockW: Int, dockH: Int)'));
@@ -2105,7 +2105,7 @@ test('v1.8.8 fixes stuck drag alpha, settings header pill desync, immediate orig
   const edit = readFileSync(root + 'HomeEditItemView.kt', 'utf8');
   const appearance = readFileSync(root + 'HomeAppearance.kt', 'utf8');
   const gradle = readFileSync('android/app/build.gradle', 'utf8');
-  assert.ok(gradle.includes("versionName '1.8.8'"));
+  assert.ok(gradle.includes("versionName '1.8.9'"));
 
   // 1) Stuck low-alpha icon after drag -> edit mode -> settings sheet -> Done.
   assert.ok(home.includes('private fun restoreStaleWorkspaceVisibility(forceLastDragged: Boolean = false)'));
@@ -2174,3 +2174,50 @@ test('published update manifest is read from the built APK instead of a typed ve
   assert.ok(publish.indexOf('gh release upload v1.4.0-debug update.json')
     > publish.indexOf('gh release upload v1.4.0-debug OClock-Liquid-Glass-v1.4.0.apk'));
 });
+
+test('v1.8.9 Liquid Glass search pill, lighter iOS 26 Spotlight, fixed pull-down search, and widget teardrop color studio', () => {
+  const gradle = readFileSync('android/app/build.gradle', 'utf8');
+  const home = readFileSync('android/app/src/main/java/com/oclock/liquidglass/LauncherHomeView.kt', 'utf8');
+  const pullGesture = readFileSync('android/app/src/main/java/com/oclock/liquidglass/HomePullSearchGesture.kt', 'utf8');
+  const pullView = readFileSync('android/app/src/main/java/com/oclock/liquidglass/HomeSearchPullView.kt', 'utf8');
+  const appearance = readFileSync('android/app/src/main/java/com/oclock/liquidglass/HomeAppearance.kt', 'utf8');
+  const builtin = readFileSync('android/app/src/main/java/com/oclock/liquidglass/HomeBuiltinView.kt', 'utf8');
+  const controller = readFileSync('android/app/src/main/java/com/oclock/liquidglass/LauncherController.kt', 'utf8');
+  const menuViews = readFileSync('android/app/src/main/java/com/oclock/liquidglass/HomeMenuViews.kt', 'utf8');
+
+  assert.match(gradle, /versionName '1\.8\.9'/);
+
+  // 1) Home search button upgraded to crystal Liquid Glass SettingsGlassPill with MenuGlyph.SEARCH
+  assert.ok(home.includes('private val searchButton: SettingsGlassPill'));
+  assert.ok(home.includes('tag = "homeSearchPill"'));
+  assert.ok(home.includes('searchButton.setLeadingGlyph(MenuGlyph.SEARCH'));
+  assert.ok(home.includes('searchButton.syncLiveRefraction()'));
+  assert.ok(!home.includes('chip("⌕  بحث")'));
+  assert.ok(menuViews.includes('internal fun setLeadingGlyph('));
+
+  // 2) Lighter iOS 26 Spotlight sheet (single HomeGlassFrame, translucent coat, no opaque 234 dark slab)
+  assert.ok(home.includes('HomeGlassFrame(context,backdrop,perf,shell,30f,1.08f)'));
+  assert.ok(!home.includes('Color.argb(234,29,30,32)'));
+  assert.ok(home.includes('fun spotlightCardBg()'));
+  assert.ok(pullView.includes('Color.argb(122, 18, 20, 28)'));
+
+  // 3) Pull-down-to-search fixes: sub-slop tracking preserved, PULLING calls move(), velocity flick, folder-tile exclusion
+  assert.ok(pullGesture.includes('edgeMarginFraction: Float = 0.20f'));
+  assert.ok(home.includes('else if(pullGesture.state==HomePullSearchGesture.State.PULLING)'));
+  assert.ok(home.includes('android.view.VelocityTracker'));
+  assert.ok(home.includes('isPointOnFolderTile(event.x, event.y)'));
+
+  // 4) Widget teardrop popup + inline free-form color editor (preserving external widget inner white shadow)
+  assert.ok(!home.includes('if(!wasEditing && latest.kind !in listOf("app","folder")) return@setOnLongClickListener true'));
+  assert.ok(home.includes('fun buildInlineWidgetColorEditorBody('));
+  assert.ok(home.includes('tag = "widgetFreeColorStudio"'));
+  assert.ok(home.includes('if(label=="لون الويدجت")'));
+  assert.ok(home.includes('"لون الأيقونة", "لون الويدجت"'));
+  assert.ok(controller.includes('"home_widget_overrides"'));
+  assert.ok(controller.includes('fun setWidgetColors('));
+  assert.ok(appearance.includes('internal data class HomeWidgetColorOverride('));
+  assert.ok(appearance.includes('fun setCustomColors(contentColor: Int, backgroundColor: Int)'));
+  assert.ok(appearance.includes('HomeInnerLight.draw(canvas, contentRect, radius, d, glowPaint, alpha = 235)'));
+  assert.ok(builtin.includes('fun setCustomContentColor(color: Int)'));
+});
+

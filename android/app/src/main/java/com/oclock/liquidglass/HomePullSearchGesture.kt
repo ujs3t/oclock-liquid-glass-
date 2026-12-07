@@ -26,12 +26,19 @@ internal class HomePullSearchGesture(
     private var downX = 0f
     private var downY = 0f
 
-    fun down(x: Float, y: Float, width: Int, topLimit: Float, eligible: Boolean) {
+    fun down(
+        x: Float,
+        y: Float,
+        width: Int,
+        topLimit: Float,
+        eligible: Boolean,
+        edgeMarginFraction: Float = 0.20f
+    ) {
         reset()
         if (!eligible || width <= 0 || topLimit <= 0f) return
-        // The center 60% is a deliberate gesture lane. Edges remain available
-        // for normal paging and system/navigation gestures.
-        if (x < width * .20f || x > width * .80f) return
+        val edge = edgeMarginFraction.coerceIn(0f, 0.40f)
+        // Side edges remain available for system back/navigation gestures.
+        if (x < width * edge || x > width * (1f - edge)) return
         if (y < 0f || y > topLimit) return
         downX = x
         downY = y
