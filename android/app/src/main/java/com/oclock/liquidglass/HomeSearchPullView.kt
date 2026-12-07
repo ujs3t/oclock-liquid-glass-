@@ -1,15 +1,18 @@
 package com.oclock.liquidglass
 
 import android.content.Context
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Outline
+import android.graphics.Paint
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.View
-import android.view.animation.DecelerateInterpolator
-import android.view.animation.OvershootInterpolator
+import android.view.ViewOutlineProvider
+import android.view.animation.PathInterpolator
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -17,36 +20,71 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
- * Elastic Liquid Glass capsule emerging from the top-center while pulling down
- * to open Spotlight search. Shares the dark #1D1E20 / lock-screen optical identity,
- * crisp SF-Symbol-style magnifying-glass glyph, threshold haptic pop, and smooth
- * handoff directly into the expanding search sheet.
+ * Minimalist normal-blur pull-down indicator capsule emerging smoothly from the
+ * top-center while swiping down on Home to open iOS 26/27 Spotlight search.
+ * Intentionally uses pure Gaussian frosted blur (zero Liquid Glass lens refraction)
+ * and pairs with LauncherHomeView's live scrubbed full-screen blur veil so the
+ * handoff into Spotlight feels continuous, weightless, and completely seamless.
  */
 internal class HomeSearchPullView(
     context: Context,
-    backdrop: LiquidGlassShaders.BackdropState,
-    perf: PerfMonitor,
-    shell: View
+    private val backdrop: LiquidGlassShaders.BackdropState,
+    @Suppress("UNUSED_PARAMETER") perf: PerfMonitor,
+    private val shell: View
 ) : FrameLayout(context) {
     private val density = resources.displayMetrics.density
     private fun dp(value: Int) = (value * density).roundToInt()
+    private val smoothEase = PathInterpolator(0.22f, 1f, 0.36f, 1f)
 
-    private val glass = HomeGlassFrame(context, backdrop, perf, shell, 29f, 1.24f)
+    private val blurPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val loc = IntArray(2)
+    private val shellLoc = IntArray(2)
+
+    private val frostSurface = object : FrameLayout(context) {
+        init {
+            setWillNotDraw(false)
+            clipToOutline = true
+            outlineProvider = object : ViewOutlineProvider() {
+                override fun getOutline(v: View, outline: Outline) {
+                    outline.setRoundRect(0, 0, v.width, v.height, v.height * 0.5f)
+                }
+            }
+        }
+        override fun onDraw(canvas: Canvas) {
+            val w = width.toFloat(); val h = height.toFloat()
+            if (w <= 1f || h <= 1f) return
+            val blurred = backdrop.blurredShader
+            if (blurred != null && canvas.isHardwareAccelerated) {
+                getLocationInWindow(loc)
+                shell.getLocationInWindow(shellLoc)
+                val ox = (loc[0] - shellLoc[0]).toFloat()
+                val oy = (loc[1] - shellLoc[1]).toFloat()
+                blurPaint.shader = blurred
+                canvas.save()
+                canvas.translate(-ox, -oy)
+                canvas.drawRect(ox, oy, ox + w, oy + h, blurPaint)
+                canvas.restore()
+                blurPaint.shader = null
+            }
+            super.onDraw(canvas)
+        }
+    }
+
     private val tintBg = GradientDrawable().apply {
         cornerRadius = 29f * density
-        // Light airy iOS 26 crystal smoked glass coat (replaces heavy opaque dark slab).
-        setColor(Color.argb(122, 18, 20, 28))
-        setStroke(maxOf(1, (0.9f * density).roundToInt()), Color.argb(92, 255, 255, 255))
+        // Pure clean frosted dark veil — normal blur, zero liquid lens ring.
+        setColor(Color.argb(136, 28, 31, 40))
+        setStroke(maxOf(1, (0.75f * density).roundToInt()), Color.argb(66, 255, 255, 255))
     }
     private val glyph = MenuIconTile(context, MenuGlyph.SEARCH).apply {
-        setGlyphTint(0xFFF5F6FA.toInt())
+        setGlyphTint(0xF0FFFFFF.toInt())
     }
     private val label = TextView(context).apply {
         text = "اسحب للبحث"
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
         gravity = Gravity.CENTER
-        setTextColor(0xFFF5F6FA.toInt())
-        typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+        setTextColor(0xF0FFFFFF.toInt())
+        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         maxLines = 1
         isSingleLine = true
     }
@@ -61,8 +99,8 @@ internal class HomeSearchPullView(
         visibility = GONE
         alpha = 0f
         isClickable = false
-        elevation = 14f * density
-        addView(glass, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        elevation = 8f * density
+        addView(frostSurface, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         val content = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
@@ -70,9 +108,9 @@ internal class HomeSearchPullView(
             background = tintBg
             setPadding(dp(16), 0, dp(16), 0)
         }
-        content.addView(glyph, LinearLayout.LayoutParams(dp(17), dp(17)).apply { marginEnd = dp(8) })
+        content.addView(glyph, LinearLayout.LayoutParams(dp(16), dp(16)).apply { marginEnd = dp(7) })
         content.addView(label, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
-        glass.addView(content, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        frostSurface.addView(content, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
     }
 
     fun show() {
@@ -80,10 +118,7 @@ internal class HomeSearchPullView(
         visibility = VISIBLE
     }
 
-    /**
-     * Elastic follow: widens softly as the pull approaches the release threshold
-     * so releasing flows right into the full-width top search capsule.
-     */
+    /** Progressive soft follow coupled 1:1 with the full-screen pull blur veil. */
     fun setPull(value: Float, openReady: Boolean) {
         val p = value.coerceIn(0f, 1.35f)
         progress = p
@@ -91,46 +126,44 @@ internal class HomeSearchPullView(
         val visual = min(p, 1f)
         val overshoot = (p - 1f).coerceAtLeast(0f)
         val eased = 1f - (1f - visual) * (1f - visual)
-        translationY = (eased * dp(86) + overshoot * dp(22)).toFloat()
-        val sx = 0.72f + 0.34f * eased + 0.05f * overshoot
-        val sy = 0.72f + 0.28f * eased + 0.018f * overshoot
+        translationY = (eased * dp(74) + overshoot * dp(18)).toFloat()
+        val sx = 0.80f + 0.22f * eased + 0.04f * overshoot
+        val sy = 0.80f + 0.20f * eased + 0.015f * overshoot
         scaleX = sx
         scaleY = sy
-        alpha = (p * 2.6f).coerceIn(0f, 1f)
-        glyph.rotation = (1f - eased) * -18f + if (openReady) 6f else 0f
+        alpha = ((p - 0.04f) * 2.1f).coerceIn(0f, 1f)
         if (lastReady != openReady) {
             val crossed = lastReady != null
             lastReady = openReady
             label.text = if (openReady) "اترك للبحث" else "اسحب للبحث"
-            tintBg.setColor(if (openReady) Color.argb(148, 24, 66, 108) else Color.argb(122, 18, 20, 28))
+            tintBg.setColor(if (openReady) Color.argb(162, 42, 46, 58) else Color.argb(136, 28, 31, 40))
             tintBg.setStroke(
-                maxOf(1, ((if (openReady) 1.25f else 0.9f) * density).roundToInt()),
-                if (openReady) Color.argb(195, 125, 211, 252) else Color.argb(92, 255, 255, 255)
+                maxOf(1, ((if (openReady) 0.95f else 0.75f) * density).roundToInt()),
+                if (openReady) Color.argb(122, 255, 255, 255) else Color.argb(66, 255, 255, 255)
             )
-            glyph.setGlyphTint(if (openReady) 0xFFE0F2FE.toInt() else 0xFFF5F6FA.toInt())
-            label.setTextColor(if (openReady) 0xFFE0F2FE.toInt() else 0xFFF5F6FA.toInt())
+            glyph.setGlyphTint(0xFFFFFFFF.toInt())
+            label.setTextColor(0xFFFFFFFF.toInt())
             if (crossed) {
                 performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                 label.animate().cancel()
-                label.scaleX = 0.90f; label.scaleY = 0.90f
-                label.animate().scaleX(1f).scaleY(1f).setDuration(220L)
-                    .setInterpolator(OvershootInterpolator(2.0f)).start()
+                label.alpha = 0.65f
+                label.animate().alpha(1f).setDuration(180L).setInterpolator(smoothEase).start()
                 glyph.animate().cancel()
-                glyph.scaleX = 1.22f; glyph.scaleY = 1.22f
-                glyph.animate().scaleX(1f).scaleY(1f).setDuration(240L)
-                    .setInterpolator(OvershootInterpolator(1.9f)).start()
+                glyph.scaleX = 1.14f; glyph.scaleY = 1.14f
+                glyph.animate().scaleX(1f).scaleY(1f).setDuration(210L).setInterpolator(smoothEase).start()
             }
         }
-        glass.invalidate()
+        frostSurface.invalidate()
     }
 
-    /** Handoff fade when releasing into the expanding Spotlight search sheet. */
+    /** Weightless dissolve into the live full-screen normal-blur Spotlight overlay. */
     fun handoffIntoSheet() {
         animate().cancel()
         if (visibility == VISIBLE) {
-            animate().alpha(0f).scaleX(1.38f).scaleY(1.06f)
-                .setDuration(140L)
-                .setInterpolator(DecelerateInterpolator(1.5f))
+            animate().alpha(0f).scaleX(1.08f).scaleY(0.94f)
+                .translationY(translationY - dp(12))
+                .setDuration(170L)
+                .setInterpolator(smoothEase)
                 .withEndAction { resetHidden() }
                 .start()
         } else resetHidden()
@@ -139,10 +172,10 @@ internal class HomeSearchPullView(
     fun hide(animated: Boolean = true) {
         animate().cancel()
         if (animated && visibility == VISIBLE && alpha > 0f) {
-            animate().alpha(0f).scaleX(0.76f).scaleY(0.76f)
-                .translationY(translationY - dp(18))
-                .setDuration(190L)
-                .setInterpolator(DecelerateInterpolator(1.6f))
+            animate().alpha(0f).scaleX(0.84f).scaleY(0.84f)
+                .translationY(translationY - dp(20))
+                .setDuration(220L)
+                .setInterpolator(smoothEase)
                 .withEndAction { resetHidden() }
                 .start()
         } else resetHidden()
@@ -157,14 +190,13 @@ internal class HomeSearchPullView(
         progress = 0f
         ready = false
         lastReady = null
-        glyph.rotation = 0f
         glyph.scaleX = 1f; glyph.scaleY = 1f
-        label.scaleX = 1f; label.scaleY = 1f
+        label.alpha = 1f
         label.text = "اسحب للبحث"
-        tintBg.setColor(Color.argb(122, 18, 20, 28))
-        tintBg.setStroke(maxOf(1, (0.9f * density).roundToInt()), Color.argb(92, 255, 255, 255))
-        glyph.setGlyphTint(0xFFF5F6FA.toInt())
-        label.setTextColor(0xFFF5F6FA.toInt())
+        tintBg.setColor(Color.argb(136, 28, 31, 40))
+        tintBg.setStroke(maxOf(1, (0.75f * density).roundToInt()), Color.argb(66, 255, 255, 255))
+        glyph.setGlyphTint(0xF0FFFFFF.toInt())
+        label.setTextColor(0xF0FFFFFF.toInt())
         animate().setStartDelay(0L).setUpdateListener(null)
     }
 }

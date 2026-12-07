@@ -21,12 +21,16 @@ import kotlin.math.*
 internal open class HomeGlassFrame(context: Context, private val backdrop: LiquidGlassShaders.BackdropState,
     private val perf: PerfMonitor, protected val shell: View, private val radiusDp: Float = 26f,
     private val opticalPower: Float = 1f) : FrameLayout(context) {
+    /** Per-instance AGSL shader so dock & multiple folder tiles never clobber each other's uniforms. */
+    private var instanceShader: RuntimeShader? = null
+    private var instanceLightShader: RuntimeShader? = null
     private fun activeShader(): RuntimeShader? {
         if (Build.VERSION.SDK_INT < 33) return null
         if (Looper.myLooper() == Looper.getMainLooper()) {
-            return sharedHomeShader ?: RuntimeShader(HOME_GLASS).also { sharedHomeShader = it }
+            return instanceShader ?: runCatching { RuntimeShader(HOME_GLASS) }.getOrNull()
+                ?.also { instanceShader = it }
         }
-        return RuntimeShader(HOME_GLASS)
+        return runCatching { RuntimeShader(HOME_GLASS) }.getOrNull()
     }
     private val loc=IntArray(2); private val root=IntArray(2)
     private val paint=Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
@@ -37,10 +41,20 @@ internal open class HomeGlassFrame(context: Context, private val backdrop: Liqui
     // The wallpaper sample is baked into this view's display list, so the lens
     // must know the exact window rectangle and accumulated scale it is part of.
     protected var gx=0f; protected var gy=0f; protected var gsx=1f; protected var gsy=1f
+    // Last transform actually committed to a real hardware/fallback draw (never mutated when an
+    // off-screen check skips invalidate(), preventing folders entering the viewport from staying stale).
+    private var lastDrawnGx = Float.NaN
+    private var lastDrawnGy = Float.NaN
+    private var lastDrawnGsx = 1f
+    private var lastDrawnGsy = 1f
+    private var hasDrawnOnce = false
     private var lastShaderRef: Any? = null
+    private var lastFrostRef: Any? = null
     private var lastWallLeft = Float.NaN
     private var lastWallTop = Float.NaN
     private var lastWallScaleX = Float.NaN
+    private var drawnWithGlass = false
+    private var needsGlassRefresh = false
     private var pendingGlassRedraw=false
     private var lastTransformCheckMs=Long.MIN_VALUE
     private var cachedPagerResolved=false
@@ -94,6 +108,19 @@ internal open class HomeGlassFrame(context: Context, private val backdrop: Liqui
         return sw<=0f || sh<=0f ||
             (gx + width * gsx >= -12f && gx <= sw + 12f && gy + height * gsy >= -12f && gy <= sh + 12f)
     }
+    /**
+     * Mark this glass frame dirty with zero immediate GPU cost while off-screen; if it is already
+     * visible inside the viewport it invalidates right away, otherwise it self-refreshes on the
+     * very first frame it scrolls into view.
+     */
+    internal fun requestGlassRefresh(immediateIfVisible: Boolean = true) {
+        needsGlassRefresh = true
+        lastTransformCheckMs = Long.MIN_VALUE
+        if (immediateIfVisible && isAttachedToWindow && isShown && width > 0 && height > 0 && !isOnOffscreenPagerPage()) {
+            pendingGlassRedraw = true
+            invalidate()
+        }
+    }
     /** Invalidate only if this card is visible, actually moved/scaled, and not already queued for this frame. */
     internal fun invalidateIfMoved() {
         if(!tracksWindowTransform || !isShown || width<=0 || height<=0 || pendingGlassRedraw) return
@@ -138,25 +165,40 @@ internal open class HomeGlassFrame(context: Context, private val backdrop: Liqui
         gsx=sx; gsy=sy
     }
     private fun transformChanged(): Boolean {
-        val px=gx; val py=gy; val psx=gsx; val psy=gsy
+        val px = gx; val py = gy; val psx = gsx; val psy = gsy
         readTransform()
         val curShader: Any? = backdrop.compositedShader ?: backdrop.wallShader
-        val backdropChanged = !lastWallLeft.isNaN() && (
-            curShader !== lastShaderRef ||
+        val curFrost: Any? = backdrop.blurredShader
+        val hasWallSource = curShader != null || backdrop.wallBitmap != null
+        val backdropChanged = needsGlassRefresh ||
+            (hasWallSource && !drawnWithGlass) ||
+            (hasDrawnOnce && (curShader !== lastShaderRef || curFrost !== lastFrostRef)) ||
+            (!lastWallLeft.isNaN() && (
                 backdrop.wallLeft != lastWallLeft ||
-                backdrop.wallTop != lastWallTop ||
-                backdrop.wallScaleX != lastWallScaleX
-            )
-        return backdropChanged || abs(gx-px)>0.4f || abs(gy-py)>0.4f || abs(gsx-psx)>0.004f || abs(gsy-psy)>0.004f
+                    backdrop.wallTop != lastWallTop ||
+                    backdrop.wallScaleX != lastWallScaleX
+                ))
+        if (backdropChanged) return true
+        val refX = if (hasDrawnOnce && !lastDrawnGx.isNaN()) lastDrawnGx else px
+        val refY = if (hasDrawnOnce && !lastDrawnGy.isNaN()) lastDrawnGy else py
+        val refSx = if (hasDrawnOnce && !lastDrawnGx.isNaN()) lastDrawnGsx else psx
+        val refSy = if (hasDrawnOnce && !lastDrawnGy.isNaN()) lastDrawnGsy else psy
+        return abs(gx - refX) > 0.4f || abs(gy - refY) > 0.4f ||
+            abs(gsx - refSx) > 0.004f || abs(gsy - refSy) > 0.004f
     }
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         cachedPagerResolved = false
+        if (hasDrawnOnce) needsGlassRefresh = true
+        pendingGlassRedraw = false
+        lastTransformCheckMs = Long.MIN_VALUE
         observer=viewTreeObserver?.also { it.addOnPreDrawListener(transformWatch) }
+        if (width > 0 && height > 0) invalidate()
     }
     override fun onDetachedFromWindow() {
         cachedPagerResolved = false
         cachedPager = null; cachedPagerPage = null
+        pendingGlassRedraw = false
         observer?.let { ob -> runCatching { ob.removeOnPreDrawListener(transformWatch) } }
         observer=null
         super.onDetachedFromWindow()
@@ -170,6 +212,8 @@ internal open class HomeGlassFrame(context: Context, private val backdrop: Liqui
     override fun onSizeChanged(w:Int,h:Int,oldw:Int,oldh:Int) {
         super.onSizeChanged(w,h,oldw,oldh)
         rect.set(0f,0f,w.toFloat(),h.toFloat())
+        if (hasDrawnOnce) needsGlassRefresh = true
+        lastTransformCheckMs = Long.MIN_VALUE
         if(tracksWindowTransform) lens.resize(w,h,radiusDp*d,d)
         innerLight=if(drawsInnerLightSheet && !HomeInnerLight.usesGpuShader()) HomeInnerLight.bitmap(w,h,radiusDp*d,d) else null
     }
@@ -178,6 +222,7 @@ internal open class HomeGlassFrame(context: Context, private val backdrop: Liqui
         if(width<=0 || height<=0) return
         if(Build.VERSION.SDK_INT>=33) {
             activeShader()
+            if (instanceLightShader == null) instanceLightShader = HomeInnerLight.createGpuShader()
             HomeInnerLight.prewarmGpuShader()
         }
         if(drawsInnerLightSheet && !HomeInnerLight.usesGpuShader() && innerLight==null) {
@@ -186,27 +231,33 @@ internal open class HomeGlassFrame(context: Context, private val backdrop: Liqui
         lens.resize(width,height,radiusDp*d,d)
     }
     override fun onDraw(canvas: Canvas) {
+        // Never wipe pending hardware redraws or lastDrawn* state during software pre-blur snapshots.
+        if(!canvas.isHardwareAccelerated && fastBlurSnapshotMode) {
+            super.onDraw(canvas)
+            paint.shader=null; paint.color=0x2cffffff
+            canvas.drawRoundRect(rect,radiusDp*d,radiusDp*d,paint)
+            return
+        }
         pendingGlassRedraw=false
+        needsGlassRefresh=false
         val timing = perf.isSamplingActive
         val t0 = if (timing) android.os.SystemClock.elapsedRealtimeNanos() else 0L
         super.onDraw(canvas)
         readTransform()
         val x=gx; val y=gy
         val sx=if(gsx>.02f) gsx else 1f; val sy=if(gsy>.02f) gsy else 1f
-        if(!canvas.isHardwareAccelerated && fastBlurSnapshotMode) {
-            paint.shader=null; paint.color=0x2cffffff
-            canvas.drawRoundRect(rect,radiusDp*d,radiusDp*d,paint)
-            return
-        }
+        hasDrawnOnce = true
+        lastDrawnGx = x; lastDrawnGy = y; lastDrawnGsx = gsx; lastDrawnGsy = gsy
         val source=backdrop.compositedShader ?: backdrop.wallShader
+        val frost=backdrop.blurredShader
         lastShaderRef = source
+        lastFrostRef = frost
         lastWallLeft = backdrop.wallLeft
         lastWallTop = backdrop.wallTop
         lastWallScaleX = backdrop.wallScaleX
         if(Build.VERSION.SDK_INT>=33 && source!=null && canvas.isHardwareAccelerated) {
             val material=activeShader() ?: return
             material.setInputShader("wall",source)
-            val frost=backdrop.blurredShader
             material.setInputShader("frost",frost ?: source)
             material.setFloatUniform("hasFrost",if(frost!=null) 1f else 0f)
             material.setFloatUniform("origin",x,y); material.setFloatUniform("size",width.toFloat(),height.toFloat())
@@ -216,11 +267,14 @@ internal open class HomeGlassFrame(context: Context, private val backdrop: Liqui
             // drag still refracts the wallpaper pixel that is physically behind it.
             material.setFloatUniform("scl",sx,sy)
             paint.shader=material; canvas.drawRect(rect,paint); paint.shader=null
+            drawnWithGlass = true
         } else if(backdrop.wallBitmap!=null) {
             lens.draw(canvas,x,y,sx,sy)
+            drawnWithGlass = true
         } else {
             paint.shader=null; paint.color=0x30ffffff
             canvas.drawRoundRect(rect,radiusDp*d,radiusDp*d,paint)
+            drawnWithGlass = false
         }
         if (timing) {
             perf.noteGlassDraw()
@@ -234,16 +288,18 @@ internal open class HomeGlassFrame(context: Context, private val backdrop: Liqui
         // Soft, directional INSIDE light with transparent outermost edge. No closed outline.
         if(drawsInnerLightSheet && width>0 && height>0 && (canvas.isHardwareAccelerated || !fastBlurSnapshotMode)) {
             val cached = innerLight
+            val lightSh = if (Build.VERSION.SDK_INT >= 33 && canvas.isHardwareAccelerated) {
+                instanceLightShader ?: HomeInnerLight.createGpuShader()?.also { instanceLightShader = it }
+            } else null
             if (cached != null && !cached.isRecycled && !canvas.isHardwareAccelerated) {
                 canvas.drawBitmap(cached, null, rect, paint)
-            } else if (!HomeInnerLight.draw(canvas, rect, radiusDp*d, d, paint)) {
+            } else if (!HomeInnerLight.drawWithShader(canvas, rect, radiusDp*d, d, paint, shaderOverride = lightSh)) {
                 (cached ?: HomeInnerLight.bitmap(width, height, radiusDp*d, d).also { innerLight = it })
                     ?.let { canvas.drawBitmap(it, null, rect, paint) }
             }
         }
     }
     companion object {
-        private var sharedHomeShader: RuntimeShader? = null
         /** Skip 6-ring CPU lens ray paths & inner-light allocation during tiny pre-blur software snapshots. */
         internal var fastBlurSnapshotMode: Boolean = false
         private const val HOME_GLASS="""
@@ -315,9 +371,9 @@ internal open class HomeGlassFrame(context: Context, private val backdrop: Liqui
                     color=mix(color,half3(1.0),clamp(spec*0.58,0.0,0.72));
                 }
                 float top=pow(1.0-clamp(p.y/max(size.y,1.0),0.0,1.0),2.0);
-                color=mix(color,half3(1.0),0.028+0.050*top);
+                color=mix(color,half3(1.0),0.048+0.064*top);
                 float bottom=smoothstep(h.y*0.45,h.y,p.y);
-                color*=1.0-0.09*bottom;
+                color*=1.0-0.08*bottom;
                 return half4(color*aa,aa);
             }
         """
@@ -804,6 +860,10 @@ internal object HomeInnerLight {
         }
         return runCatching { RuntimeShader(INNER_LIGHT_AGSL) }.getOrNull()
     }
+    fun createGpuShader(): RuntimeShader? {
+        if (Build.VERSION.SDK_INT < 33) return null
+        return runCatching { RuntimeShader(INNER_LIGHT_AGSL) }.getOrNull()
+    }
     fun prewarmGpuShader() {
         if (Build.VERSION.SDK_INT >= 33) acquireGpuShader()
     }
@@ -812,11 +872,21 @@ internal object HomeInnerLight {
      * (zero CPU pixel loop, zero multi-megabyte bitmap allocation during widget resize),
      * falling back to the cached border-scanned sprite on software canvases or API 26–32.
      */
-    fun draw(canvas: Canvas, rect: RectF, radius: Float, density: Float, paint: Paint, alpha: Int = 255): Boolean {
+    fun draw(canvas: Canvas, rect: RectF, radius: Float, density: Float, paint: Paint, alpha: Int = 255): Boolean =
+        drawWithShader(canvas, rect, radius, density, paint, alpha, null)
+    fun drawWithShader(
+        canvas: Canvas,
+        rect: RectF,
+        radius: Float,
+        density: Float,
+        paint: Paint,
+        alpha: Int = 255,
+        shaderOverride: RuntimeShader? = null
+    ): Boolean {
         val rw = rect.width(); val rh = rect.height()
         if (rw <= 1f || rh <= 1f || alpha <= 0) return true
         if (Build.VERSION.SDK_INT >= 33 && canvas.isHardwareAccelerated) {
-            val sh = acquireGpuShader()
+            val sh = shaderOverride ?: acquireGpuShader()
             if (sh != null) {
                 sh.setFloatUniform("uSize", rw, rh)
                 sh.setFloatUniform("uRadius", radius)

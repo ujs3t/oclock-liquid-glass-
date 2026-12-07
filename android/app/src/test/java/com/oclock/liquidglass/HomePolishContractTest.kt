@@ -912,9 +912,14 @@ class HomePolishContractTest {
             traverse()
             val overlay=field("searchOverlay").get(home) as FrameLayout
             assertEquals("searchGlass",overlay.tag)
-            val panel=(0 until overlay.childCount).map { overlay.getChildAt(it) }.first { it is HomeGlassFrame }
-            assertEquals("pull search must expand from top edge pivot",0f,panel.pivotY,0.01f)
-            assertTrue("pull search starts compact near top capsule",panel.scaleY < 0.5f && panel.scaleX < 0.8f)
+            // Pure normal Gaussian blur Spotlight (zero Liquid Glass HomeGlassFrame inside search).
+            assertTrue("Spotlight search must use normal blur without HomeGlassFrame", descendants(overlay).none { it is HomeGlassFrame })
+            assertNotNull("Spotlight search must render full-screen normal blur backdrop", overlay.findViewWithTag<View>("searchBlurBackdrop"))
+            val panel = overlay.findViewWithTag<View>("searchPanel")
+            assertNotNull("Spotlight must include frameless scroll content panel", panel)
+            assertTrue("pull search glides smoothly down from above resting position", panel.translationY < 0f && panel.alpha < 0.2f)
+            assertNotNull("iOS 26/27 floating bottom search pill must exist", overlay.findViewWithTag<View>("searchBarPill"))
+            assertNotNull("iOS 26/27 detached circular close button must exist", overlay.findViewWithTag<View>("searchCloseBtn"))
 
             val input=descendants(overlay).filterIsInstance<EditText>().single { it.tag=="searchInput" }
             val results=descendants(overlay).first { it.tag=="searchResultsContainer" } as ViewGroup
@@ -2384,22 +2389,16 @@ class HomePolishContractTest {
             assertEquals(Color.BLACK, pill.tv.currentTextColor)
             home.applyInk(Color.WHITE)
             assertEquals(Color.WHITE, pill.tv.currentTextColor)
-            // Tapping the Liquid Glass search pill opens the lighter iOS 26 Spotlight sheet.
+            // Tapping the Liquid Glass search pill opens the frameless iOS 26/27 normal-blur Spotlight overlay.
             pill.performClick()
             val overlay = field("searchOverlay").get(home) as? FrameLayout
             assertNotNull("Tapping Liquid Glass search pill must open Spotlight search", overlay)
             assertEquals("searchGlass", overlay!!.tag)
-            val panel = (0 until overlay.childCount).map { overlay.getChildAt(it) }.firstOrNull { it is HomeGlassFrame }
-            assertNotNull("Spotlight sheet must use a single HomeGlassFrame optical surface", panel)
-            // Ensure zero nested AGSL SettingsGlassSectionCard instances inside Spotlight.
-            fun hasNestedSectionCard(v: View): Boolean {
-                if (v is SettingsGlassSectionCard) return true
-                if (v is ViewGroup) {
-                    for (i in 0 until v.childCount) if (hasNestedSectionCard(v.getChildAt(i))) return true
-                }
-                return false
-            }
-            assertFalse("Spotlight must stay lightweight with no nested SettingsGlassSectionCard shaders", hasNestedSectionCard(panel!!))
+            assertTrue("Spotlight overlay must use pure normal blur (zero HomeGlassFrame)", descendants(overlay).none { it is HomeGlassFrame })
+            assertTrue("Spotlight overlay must not nest SettingsGlassSectionCard shaders", descendants(overlay).none { it is SettingsGlassSectionCard })
+            assertNotNull("Spotlight must mount full-screen normal blur backdrop", overlay.findViewWithTag<View>("searchBlurBackdrop"))
+            assertNotNull("Spotlight must mount bottom floating search pill", overlay.findViewWithTag<View>("searchBarPill"))
+            assertNotNull("Spotlight must mount detached circular close button", overlay.findViewWithTag<View>("searchCloseBtn"))
             home.goHome()
             assertNull(field("searchOverlay").get(home))
         }
@@ -2579,6 +2578,121 @@ class HomePolishContractTest {
     }
 
     private fun field(name:String)=LauncherHomeView::class.java.getDeclaredField(name).apply { isAccessible=true }
+    @Test fun v190_folderLiquidGlassStateTracksFastSnapshotOffscreenAndLateBackdrop() {
+        fixtureWithApps(listOf("One", "Two", "Three", "Four")) { home, controller, apps, traverse ->
+            home.setActive(true)
+            controller.layout.items.add(HomeItem("fld_p0", "folder", "${apps[0].key}\n${apps[1].key}", page = 0, cell = 3))
+            controller.layout.items.add(HomeItem("fld_p1", "folder", "${apps[2].key}\n${apps[3].key}", page = 1, cell = 0))
+            method("rebuild").invoke(home)
+            traverse(); traverse()
+
+            val f0 = descendants(descendants(home).first { it.tag == "fld_p0" }).filterIsInstance<HomeGlassFrame>().single()
+            val f1 = descendants(descendants(home).first { it.tag == "fld_p1" }).filterIsInstance<HomeGlassFrame>().single()
+
+            // 1) Closed folder tiles engage opticalPower > 1.01f so curved Liquid Glass rim stays consistent over all wallpapers.
+            val powerField = HomeGlassFrame::class.java.getDeclaredField("opticalPower").apply { isAccessible = true }
+            assertTrue("folder opticalPower must exceed 1.01f for consistent Liquid Glass", powerField.getFloat(f0) > 1.2f)
+            assertTrue("second page folder opticalPower must match", powerField.getFloat(f1) > 1.2f)
+
+            // 2) Software fastBlurSnapshotMode draw must NEVER wipe a queued pendingGlassRedraw flag.
+            val pendingField = HomeGlassFrame::class.java.getDeclaredField("pendingGlassRedraw").apply { isAccessible = true }
+            val needsField = HomeGlassFrame::class.java.getDeclaredField("needsGlassRefresh").apply { isAccessible = true }
+            pendingField.setBoolean(f0, true)
+            needsField.setBoolean(f0, true)
+            val snapBmp = android.graphics.Bitmap.createBitmap(64, 64, android.graphics.Bitmap.Config.ARGB_8888)
+            HomeGlassFrame.fastBlurSnapshotMode = true
+            try {
+                f0.draw(android.graphics.Canvas(snapBmp))
+            } finally {
+                HomeGlassFrame.fastBlurSnapshotMode = false
+                snapBmp.recycle()
+            }
+            assertTrue("software snapshot must preserve pendingGlassRedraw", pendingField.getBoolean(f0))
+            assertTrue("software snapshot must preserve needsGlassRefresh", needsField.getBoolean(f0))
+
+            // 3) refreshGlass() marks off-screen page folders dirty so they self-refresh on viewport entry.
+            needsField.setBoolean(f1, false)
+            home.refreshGlass()
+            assertTrue("off-screen folder must be marked needsGlassRefresh after refreshGlass()", needsField.getBoolean(f1))
+
+            // 4) Late backdrop arrival after a fallback draw triggers transformChanged() == true.
+            val tc = HomeGlassFrame::class.java.getDeclaredMethod("transformChanged").apply { isAccessible = true }
+            val wall = android.graphics.Bitmap.createBitmap(32, 32, android.graphics.Bitmap.Config.ARGB_8888)
+            val canvasBmp = android.graphics.Bitmap.createBitmap(64, 64, android.graphics.Bitmap.Config.ARGB_8888)
+            try {
+                f0.draw(android.graphics.Canvas(canvasBmp))
+                val bd = field("backdrop").get(home) as LiquidGlassShaders.BackdropState
+                bd.wallBitmap = wall
+                assertTrue("late wallBitmap arrival after blank draw must trigger Liquid Glass redraw", tc.invoke(f0) as Boolean)
+                bd.wallBitmap = null
+            } finally {
+                wall.recycle()
+                canvasBmp.recycle()
+            }
+        }
+    }
+
+    @Test fun v190_spotlightUsesFramelessNormalBlurBottomPillTopHitAndLivePullVeil() {
+        fixtureWithApps(listOf("Camera", "Notes", "MyCam", "Music", "Clock", "Photos")) { home, _, _, traverse ->
+            home.setActive(true)
+            traverse()
+
+            // Pull-down preview view must NOT contain HomeGlassFrame Liquid Glass.
+            val pullView = field("pullSearch").get(home) as HomeSearchPullView
+            assertTrue("pull-down indicator must use normal blur without HomeGlassFrame", descendants(pullView).none { it is HomeGlassFrame })
+
+            // Live 1:1 scrubbed normal blur veil activates while dragging downward.
+            val pullScrim = field("pullBlurScrim").get(home) as View
+            assertEquals(View.GONE, pullScrim.visibility)
+            val t0 = 5000L
+            fun ev(a: Int, dt: Long, x: Float, y: Float) = android.view.MotionEvent.obtain(t0, t0 + dt, a, x, y, 0)
+            ev(android.view.MotionEvent.ACTION_DOWN, 0, 200f, 300f).also { home.dispatchTouchEvent(it); it.recycle() }
+            ev(android.view.MotionEvent.ACTION_MOVE, 30, 200f, 380f).also { home.dispatchTouchEvent(it); it.recycle() }
+            assertEquals(View.VISIBLE, pullScrim.visibility)
+            assertTrue("pull blur veil must scrub smoothly > 0 during pull", pullScrim.alpha > 0.05f)
+            val handoffAlpha = pullScrim.alpha
+
+            // Releasing full pull hands off smoothly into frameless Spotlight with zero blur reset flash.
+            ev(android.view.MotionEvent.ACTION_MOVE, 60, 200f, 520f).also { home.dispatchTouchEvent(it); it.recycle() }
+            ev(android.view.MotionEvent.ACTION_UP, 90, 200f, 520f).also { home.dispatchTouchEvent(it); it.recycle() }
+            assertEquals("pull veil hides immediately once Spotlight owns backdrop", View.GONE, pullScrim.visibility)
+
+            val overlay = field("searchOverlay").get(home) as FrameLayout
+            assertTrue("Spotlight must contain zero HomeGlassFrame instances", descendants(overlay).none { it is HomeGlassFrame })
+            val blurView = overlay.findViewWithTag<View>("searchBlurBackdrop")
+            assertNotNull(blurView)
+            assertTrue("Spotlight blur must start from scrubbed pull alpha", blurView.alpha >= handoffAlpha * 0.9f)
+
+            // Bottom floating search bar + detached circular close button + suggestions card.
+            val pill = overlay.findViewWithTag<View>("searchBarPill")
+            val closeCircle = overlay.findViewWithTag<View>("searchCloseBtn")
+            val suggestions = overlay.findViewWithTag<ViewGroup>("searchSuggestionsCard")
+            assertNotNull(pill); assertNotNull(closeCircle); assertNotNull(suggestions)
+            assertEquals("6 apps should populate 2 balanced 4-column suggestion rows", 2, suggestions.childCount)
+
+            // Typing "cam" promotes Camera into authentic Top Hit card without duplicating rows.
+            val input = overlay.findViewWithTag<EditText>("searchInput")
+            val results = overlay.findViewWithTag<ViewGroup>("searchResultsContainer")
+            input.setText("cam")
+            assertEquals("exact filtered count with zero duplicated Top Hit row", 2, results.childCount)
+            assertNotNull("first match must render as Top Hit pill card", results.getChildAt(0).findViewWithTag<View>("searchTopHitCard"))
+            assertEquals("Camera", descendants(results.getChildAt(0)).filterIsInstance<TextView>().first().text.toString())
+
+            // Frameless empty state has transparent background (no outer rectangle box).
+            input.setText("nomatchxyz")
+            val empty = overlay.findViewWithTag<View>("searchEmptyState")
+            assertEquals(View.VISIBLE, empty.visibility)
+            assertNull("empty state must be frameless directly over blur", empty.background)
+
+            // Tapping circular close button or goHome restores workspace cleanly.
+            assertTrue(home.goHome())
+            assertNull(field("searchOverlay").get(home))
+            assertEquals(1f, home.getChildAt(0).alpha, 0.01f)
+            assertEquals(1f, home.getChildAt(0).scaleX, 0.01f)
+            assertEquals(0f, home.getChildAt(0).translationY, 0.01f)
+        }
+    }
+
     private fun method(name:String,vararg args:Class<*>)=LauncherHomeView::class.java.getDeclaredMethod(name,*args).apply { isAccessible=true }
     private fun fixture(test:(LauncherHomeView,LauncherController,List<LaunchableApp>,()->Unit)->Unit) = fixtureWithApps(listOf("A","B"),test)
     private fun fixtureWithApps(appNames:List<String>, test:(LauncherHomeView,LauncherController,List<LaunchableApp>,()->Unit)->Unit) {
