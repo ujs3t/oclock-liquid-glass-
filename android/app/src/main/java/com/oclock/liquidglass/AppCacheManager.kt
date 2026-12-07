@@ -112,7 +112,7 @@ internal object AppCacheManager {
         HomeInnerLight.clearCache()
         HomeIconTint.clearFilterCache()
         LiquidGlassShaders.clearBlurredBackdropCache()
-        ClockLayerView.clearCachedArtifact()
+        ClockGlassView.clearCachedArtifact()
         ClockGlyphRenderer.clearAllStaticCaches()
         WallpaperEngine.clearPresetCache()
         if (includeCustomWallRam) {
