@@ -353,12 +353,16 @@ internal class IosNotificationBannerCard(
     /** Opaque handle to API 33+ [LiveSceneGlassRenderer] so API 26–32 never resolves RenderNode. */
     private var liveSceneRenderer: Any? = null
     internal var liveSceneDirtyPending: Boolean = false
+    internal var liveSceneGen: Int = 0
     internal var liveSceneDrawCount: Int = 0
         private set
 
     internal fun hasLiveSceneNode(): Boolean = liveSceneNode != null && liveSceneW > 0 && liveSceneH > 0
 
     internal fun setLiveSceneNode(node: Any?, width: Int, height: Int) {
+        if (liveSceneNode !== node || liveSceneW != width.coerceAtLeast(0) || liveSceneH != height.coerceAtLeast(0)) {
+            liveSceneGen++
+        }
         liveSceneNode = node
         liveSceneW = width.coerceAtLeast(0)
         liveSceneH = height.coerceAtLeast(0)
@@ -367,10 +371,15 @@ internal class IosNotificationBannerCard(
         }
     }
 
+    internal fun setLiveSceneGeneration(gen: Int) {
+        liveSceneGen = gen
+    }
+
     internal fun clearLiveSceneNode() {
         liveSceneNode = null
         liveSceneW = 0
         liveSceneH = 0
+        liveSceneGen = 0
         liveSceneDirtyPending = false
         if (Build.VERSION.SDK_INT >= 33) {
             (liveSceneRenderer as? LiveSceneGlassRenderer)?.release()
@@ -617,6 +626,7 @@ internal class IosNotificationBannerCard(
                         sceneAny = sceneRef,
                         sceneW = liveSceneW,
                         sceneH = liveSceneH,
+                        sceneGen = liveSceneGen,
                         visLeft = visLeft,
                         visTop = visTop,
                         physW = physW,
@@ -1139,6 +1149,10 @@ internal class IosNotificationBannerView(
     private var velocityTracker: VelocityTracker? = null
     internal fun setLiveSceneNode(node: Any?, width: Int, height: Int) {
         card.setLiveSceneNode(node, width, height)
+    }
+
+    internal fun setLiveSceneGeneration(gen: Int) {
+        card.setLiveSceneGeneration(gen)
     }
 
     internal fun clearLiveSceneNode() {
@@ -2161,12 +2175,19 @@ private class LiveSceneGlassRenderer {
     private var lastBg = 0
     private var lastDensity = Float.NaN
     private var hasEffect = false
+    private var lastSceneRef: RenderNode? = null
+    private var lastSceneGen = Int.MIN_VALUE
+    private var lastVisLeft = Float.NaN
+    private var lastVisTop = Float.NaN
+    private var lastBufW = 0
+    private var lastBufH = 0
 
     fun draw(
         canvas: Canvas,
         sceneAny: Any,
         sceneW: Int,
         sceneH: Int,
+        sceneGen: Int,
         visLeft: Float,
         visTop: Float,
         physW: Float,
@@ -2238,14 +2259,31 @@ private class LiveSceneGlassRenderer {
             hasEffect = true
         }
 
-        lensNode.setPosition(0, 0, bufW, bufH)
-        lensNode.setClipToBounds(true)
-        val rec = lensNode.beginRecording(bufW, bufH)
-        try {
-            rec.translate(-visLeft, -visTop)
-            rec.drawRenderNode(scene)
-        } finally {
-            lensNode.endRecording()
+        val needRecord = uniformsChanged ||
+            !lensNode.hasDisplayList() ||
+            scene !== lastSceneRef ||
+            sceneGen != lastSceneGen ||
+            bufW != lastBufW || bufH != lastBufH ||
+            abs(visLeft - lastVisLeft) > 0.05f ||
+            abs(visTop - lastVisTop) > 0.05f
+        if (needRecord) {
+            lensNode.setPosition(0, 0, bufW, bufH)
+            lensNode.setClipToBounds(true)
+            val rec = lensNode.beginRecording(bufW, bufH)
+            try {
+                // Explicit clipRect lets Skia quick-reject off-band Home views during RenderEffect FBO replay.
+                rec.clipRect(0f, 0f, bufW.toFloat(), bufH.toFloat())
+                rec.translate(-visLeft, -visTop)
+                rec.drawRenderNode(scene)
+            } finally {
+                lensNode.endRecording()
+            }
+            lastSceneRef = scene
+            lastSceneGen = sceneGen
+            lastVisLeft = visLeft
+            lastVisTop = visTop
+            lastBufW = bufW
+            lastBufH = bufH
         }
 
         if (isScaled) {
@@ -2265,6 +2303,12 @@ private class LiveSceneGlassRenderer {
             hasEffect = false
         }
         lensNode.discardDisplayList()
+        lastSceneRef = null
+        lastSceneGen = Int.MIN_VALUE
+        lastVisLeft = Float.NaN
+        lastVisTop = Float.NaN
+        lastBufW = 0
+        lastBufH = 0
         lastPhysW = Float.NaN
         lastPhysH = Float.NaN
     }

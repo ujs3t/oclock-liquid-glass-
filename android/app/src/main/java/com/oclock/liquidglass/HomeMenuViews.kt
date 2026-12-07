@@ -441,10 +441,11 @@ internal class SettingsGlassOriginTracker(
     private var lastWallScaleX = Float.NaN
     private var lastShaderRef: Any? = null
     private var pendingRedraw = false
+    private var lastSyncFrameMs = Long.MIN_VALUE
     private var attachedVto: android.view.ViewTreeObserver? = null
 
     private val preDraw = android.view.ViewTreeObserver.OnPreDrawListener {
-        syncIfMoved()
+        syncIfMoved(fromPreDraw = true)
         true
     }
 
@@ -465,11 +466,15 @@ internal class SettingsGlassOriginTracker(
             vto.removeOnPreDrawListener(preDraw)
         }
         pendingRedraw = false
+        lastSyncFrameMs = Long.MIN_VALUE
     }
 
     /** Returns true if an invalidate was issued for this frame. */
-    fun syncIfMoved(): Boolean {
+    fun syncIfMoved(fromPreDraw: Boolean = false): Boolean {
         if (pendingRedraw) return false
+        val frameMs = android.view.animation.AnimationUtils.currentAnimationTimeMillis()
+        if (fromPreDraw && frameMs == lastSyncFrameMs) return false
+        lastSyncFrameMs = frameMs
         val w = view.width
         val h = view.height
         if (w <= 0 || h <= 0 || !view.isShown || view.alpha <= 0.01f) return false
@@ -1352,9 +1357,18 @@ internal class MenuDragPanel(context: Context) : FrameLayout(context) {
         return true
     }
 
+    /** Release and recycle the transient blurred menu backdrop snapshot to prevent native heap creep. */
+    fun releaseBackdrop() {
+        val old = snapBitmap
+        snapBitmap = null
+        snapShader = null
+        if (old != null && !old.isRecycled) old.recycle()
+    }
+
     override fun onDetachedFromWindow() {
         stopMorphSpring()
         if (Build.VERSION.SDK_INT >= 31) contentTarget?.setRenderEffect(null)
+        releaseBackdrop()
         super.onDetachedFromWindow()
     }
 

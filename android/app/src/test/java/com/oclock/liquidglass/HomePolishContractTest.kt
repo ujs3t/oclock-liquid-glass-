@@ -1849,6 +1849,135 @@ class HomePolishContractTest {
             drawBmp.recycle()
         }
     }
+    @Test fun v185_appIconRefreshPreservesSpriteCacheAndTrimMemoryClearsIt() {
+        fixture { home, controller, apps, traverse ->
+            home.setActive(true)
+            traverse()
+            val pager = field("pager").get(home) as HomeWorkspacePager
+            val page0 = pager.getChildAt(0) as ViewGroup
+            val editTile = (0 until page0.childCount).map { page0.getChildAt(it) }
+                .filterIsInstance<HomeEditItemView>()
+                .first()
+            editTile.prebakeAppSpriteIfNeeded()
+            val before = editTile.cachedAppSpriteIfReady()
+            assertNotNull("prebakeAppSpriteIfNeeded must populate the 1:1 sprite cache", before)
+            assertFalse("second prebake call must be a no-op once cached", editTile.prebakeAppSpriteIfNeeded())
+
+            // Re-running refreshAppIcons with unchanged drawables/labels/styles must NOT wipe the sprite cache.
+            method("refreshAppIcons").invoke(home)
+            val afterSame = editTile.cachedAppSpriteIfReady()
+            assertSame("unchanged refreshAppIcons must preserve cached app sprite instance", before, afterSame)
+
+            // Changing the resolved label MUST invalidate the cached sprite so visuals stay exact.
+            val renamed = apps.mapIndexed { i, a ->
+                if (i == 0) LaunchableApp(a.component, "RenamedA", a.colorIcon) else a
+            }
+            LauncherController::class.java.getDeclaredField("apps").apply { isAccessible = true }.set(controller, renamed)
+            method("refreshAppIcons").invoke(home)
+            assertNull("label change must invalidate cached app sprite", editTile.cachedAppSpriteIfReady())
+
+            // Re-bake and verify aggressive trimMemoryCaches releases cached bitmaps cleanly.
+            editTile.prebakeAppSpriteIfNeeded()
+            assertNotNull(editTile.cachedAppSpriteIfReady())
+            home.trimMemoryCaches(aggressive = true)
+            assertNull("aggressive trimMemoryCaches must evict app sprite cache", editTile.cachedAppSpriteIfReady())
+        }
+    }
+    @Test fun v185_glyphFilterCacheReusesInstanceForIdenticalStyles() {
+        val tinted = ResolvedIconStyle(glyphColor = Color.CYAN, tileColor = Color.DKGRAY, useMatteTile = true, useMonochromeGlyph = false)
+        val mono = ResolvedIconStyle(glyphColor = Color.WHITE, tileColor = Color.BLACK, useMatteTile = true, useMonochromeGlyph = true)
+        val none = ResolvedIconStyle(glyphColor = 0, tileColor = 0, useMatteTile = false, useMonochromeGlyph = false)
+        assertNull(HomeIconTint.glyphFilterFor(none))
+        assertSame(HomeIconTint.glyphFilterFor(tinted), HomeIconTint.glyphFilterFor(tinted))
+        assertSame(HomeIconTint.glyphFilterFor(mono), HomeIconTint.glyphFilterFor(mono))
+        assertNotSame(HomeIconTint.glyphFilterFor(tinted), HomeIconTint.glyphFilterFor(mono))
+    }
+    @Test fun v185_menuDragPanelReleaseBackdropRecyclesBitmap() {
+        val ac = Robolectric.buildActivity(Activity::class.java).setup()
+        try {
+            val ctx = ac.get()
+            val panel = MenuDragPanel(ctx)
+            val snap = Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888)
+            val snapField = MenuDragPanel::class.java.getDeclaredField("snapBitmap").apply { isAccessible = true }
+            snapField.set(panel, snap)
+            assertFalse(snap.isRecycled)
+            panel.releaseBackdrop()
+            assertTrue("releaseBackdrop must recycle transient menu snapshot bitmap", snap.isRecycled)
+            assertNull("releaseBackdrop must clear snapBitmap reference", snapField.get(panel))
+            // Idempotent second call must not throw.
+            panel.releaseBackdrop()
+        } finally {
+            ac.pause().stop().destroy()
+        }
+    }
+    @Test fun v185_bannerSceneGenerationAndSettingsTrackerPreDrawDedup() {
+        val ac = Robolectric.buildActivity(Activity::class.java).setup()
+        try {
+            val ctx = ac.get()
+            val root = FrameLayout(ctx)
+            ac.get().setContentView(root)
+            val backdrop = LiquidGlassShaders.BackdropState()
+            val banner = IosNotificationBannerView(ctx, backdrop, root)
+            banner.setLiveSceneNode(Any(), 400, 860)
+            banner.setLiveSceneGeneration(7)
+            val cardField = IosNotificationBannerView::class.java.getDeclaredField("card").apply { isAccessible = true }
+            val card = cardField.get(banner) as IosNotificationBannerCard
+            assertEquals(7, card.liveSceneGen)
+            banner.clearLiveSceneNode()
+            assertEquals(0, card.liveSceneGen)
+            assertFalse(banner.hasLiveSceneNode())
+
+            // Direct syncIfMoved() always runs; same-frame preDraw duplicate is coalesced.
+            val pill = View(ctx)
+            root.addView(pill, FrameLayout.LayoutParams(100, 40))
+            root.measure(View.MeasureSpec.makeMeasureSpec(400, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(860, View.MeasureSpec.EXACTLY))
+            root.layout(0, 0, 400, 860)
+            val tracker = SettingsGlassOriginTracker(pill, backdrop, root)
+            tracker.readAndCommitForDraw(FloatArray(2))
+            assertFalse("unmoved preDraw check must return false", tracker.syncIfMoved(fromPreDraw = true))
+            pill.translationY = 12f
+            assertFalse("duplicate same-frame preDraw check must be skipped", tracker.syncIfMoved(fromPreDraw = true))
+            assertTrue("explicit syncIfMoved must immediately detect movement", tracker.syncIfMoved(fromPreDraw = false))
+        } finally {
+            ac.pause().stop().destroy()
+        }
+    }
+    @Test fun v185_pagerSettleFiresCallbacksWithoutDuplicateInvocation() {
+        val ac = Robolectric.buildActivity(Activity::class.java).setup()
+        try {
+            val ctx = ac.get()
+            val pager = HomeWorkspacePager(ctx) {}
+            repeat(2) { pager.addView(FrameLayout(ctx)) }
+            pager.measure(View.MeasureSpec.makeMeasureSpec(400, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(800, View.MeasureSpec.EXACTLY))
+            pager.layout(0, 0, 400, 800)
+            var scrolls = 0
+            var settles = 0
+            pager.onScrolled = { scrolls++ }
+            pager.onSettled = { settles++ }
+            pager.scrollTo(399, 0)
+            var movingDuringScroll = true
+            pager.onScrolled = { scrolls++; movingDuringScroll = pager.isMoving }
+            pager.onSettled = { settles++ }
+            pager.showPage(1, animated = true)
+            val springF = HomeWorkspacePager::class.java.getDeclaredField("activeSpring").apply { isAccessible = true }
+            val spring = springF.get(pager)!!
+            spring.javaClass.getDeclaredMethod("adopt", Float::class.javaPrimitiveType, Float::class.javaPrimitiveType)
+                .apply { isAccessible = true }.invoke(spring, 399.6f, 0f)
+            spring.javaClass.getDeclaredMethod("retarget", Float::class.javaPrimitiveType)
+                .apply { isAccessible = true }.invoke(spring, 400f)
+            val integrateM = HomeWorkspacePager::class.java.getDeclaredMethod("integrateSnap", Float::class.javaPrimitiveType)
+                .apply { isAccessible = true }
+            scrolls = 0; settles = 0
+            assertEquals(true, integrateM.invoke(pager, 0.001f))
+            assertEquals("pager settle must land on exact target page x", 400, pager.scrollX)
+            assertEquals("pager settle must fire onScrolled only once when scrollX changes", 1, scrolls)
+            assertEquals("pager settle must fire onSettled exactly once", 1, settles)
+            assertFalse("isMoving must already be false during settle onScrolled", movingDuringScroll)
+            assertFalse("isMoving must already be false after settle", pager.isMoving)
+        } finally {
+            ac.pause().stop().destroy()
+        }
+    }
     private fun field(name:String)=LauncherHomeView::class.java.getDeclaredField(name).apply { isAccessible=true }
     private fun method(name:String,vararg args:Class<*>)=LauncherHomeView::class.java.getDeclaredMethod(name,*args).apply { isAccessible=true }
     private fun fixture(test:(LauncherHomeView,LauncherController,List<LaunchableApp>,()->Unit)->Unit) = fixtureWithApps(listOf("A","B"),test)

@@ -56,7 +56,9 @@ internal class HomeEditItemView(context: Context, private val editing: () -> Boo
     private var lastSpriteLabelVis = -1
     private var lastSpriteLabelColor = 0
     private var spriteBakeScheduled = false
-    private val spritePadPx = kotlin.math.ceil(4f * d).toInt().coerceIn(2, 16)
+    internal var jigglePivotW = -1
+    internal var jigglePivotH = -1
+    internal val spritePadPx = kotlin.math.ceil(4f * d).toInt().coerceIn(2, 16)
     /** Invalidates the cached 1:1 flattened app tile sprite after icon/tint/label changes. */
     internal fun invalidateAppSprite() {
         if (!isAppTile) return
@@ -450,7 +452,7 @@ internal class HomeEditItemView(context: Context, private val editing: () -> Boo
             lastBakeFrameMs = frameMs
             bakesThisFrame = 0
         }
-        if (bakesThisFrame >= MAX_SPRITE_BAKES_PER_FRAME) {
+        if (bakesThisFrame >= interactiveBakeLimit) {
             if (!spriteBakeScheduled && isAttachedToWindow) {
                 spriteBakeScheduled = true
                 postOnAnimation {
@@ -464,6 +466,43 @@ internal class HomeEditItemView(context: Context, private val editing: () -> Boo
         val baked = bakeAppSprite(w, h) ?: return false
         appSpriteCache.put(key, baked)
         canvas.drawBitmap(baked, -spritePadPx.toFloat(), -spritePadPx.toFloat(), badgePaint)
+        return true
+    }
+
+    /** True when the tile draws edit-mode overlay chrome (delete badge / resize grip) over its body sprite. */
+    internal fun hasEditOverlayChrome(): Boolean = editing()
+
+    /** Return already-baked 1:1 native app sprite without allocating, for instant drag shadows. */
+    internal fun cachedAppSpriteIfReady(): Bitmap? {
+        if (!isAppTile || suppressAppSprite || bodyAnimActive || width <= 4 || height <= 4) return null
+        val tile = body() as? android.view.ViewGroup ?: return null
+        val bw = tile.width; val bh = tile.height
+        if (bw <= 0 || bh <= 0) return null
+        val label = if (childCount > 1) getChildAt(1) as? android.widget.TextView else null
+        val key = resolveSpriteKey(
+            width, height, bw, bh, spriteVersion,
+            label?.visibility ?: GONE, label?.currentTextColor ?: 0
+        )
+        return appSpriteCache.get(key)?.takeIf { !it.isRecycled }
+    }
+
+    /** Gently pre-bake this app tile's 1:1 sprite on an idle frame; returns true if a bake ran. */
+    internal fun prebakeAppSpriteIfNeeded(): Boolean {
+        if (!isAppTile || suppressAppSprite || bodyAnimActive || width <= 4 || height <= 4 || width > 512 || height > 512) return false
+        val tile = body() as? android.view.ViewGroup ?: return false
+        val bw = tile.width; val bh = tile.height
+        if (bw <= 0 || bh <= 0) return false
+        if (tile.scaleX != 1f || tile.scaleY != 1f || tile.translationX != 0f || tile.translationY != 0f ||
+            tile.alpha != 1f || tile.rotation != 0f) return false
+        val iv = if (tile.childCount > 0) tile.getChildAt(0) as? android.widget.ImageView else null
+        if (iv != null && iv.drawable == null) return false
+        val label = if (childCount > 1) getChildAt(1) as? android.widget.TextView else null
+        val labelVis = label?.visibility ?: GONE
+        if (label != null && labelVis == VISIBLE && (label.width <= 0 || label.height <= 0)) return false
+        val key = resolveSpriteKey(width, height, bw, bh, spriteVersion, labelVis, label?.currentTextColor ?: 0)
+        if (appSpriteCache.get(key)?.takeIf { !it.isRecycled } != null) return false
+        val baked = bakeAppSprite(width, height) ?: return false
+        appSpriteCache.put(key, baked)
         return true
     }
 
@@ -552,7 +591,8 @@ internal class HomeEditItemView(context: Context, private val editing: () -> Boo
         private var cachedBadgeBmp: android.graphics.Bitmap? = null
         private val badgePaint = Paint(Paint.FILTER_BITMAP_FLAG)
         private val nextSpriteId = java.util.concurrent.atomic.AtomicInteger(0)
-        private const val MAX_SPRITE_BAKES_PER_FRAME = 4
+        internal const val MAX_SPRITE_BAKES_PER_FRAME = 4
+        internal var interactiveBakeLimit: Int = MAX_SPRITE_BAKES_PER_FRAME
         private var lastBakeFrameMs = Long.MIN_VALUE
         private var bakesThisFrame = 0
         private val appSpriteCache = object : android.util.LruCache<String, Bitmap>(

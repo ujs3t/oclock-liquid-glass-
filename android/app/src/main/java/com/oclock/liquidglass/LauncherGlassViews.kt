@@ -42,35 +42,47 @@ internal open class HomeGlassFrame(context: Context, private val backdrop: Liqui
     private var lastWallTop = Float.NaN
     private var lastWallScaleX = Float.NaN
     private var pendingGlassRedraw=false
+    private var lastTransformCheckMs=Long.MIN_VALUE
+    private var cachedPagerResolved=false
+    private var cachedPager: HomeWorkspacePager?=null
+    private var cachedPagerPage: View?=null
     private var observer: android.view.ViewTreeObserver?=null
     private fun isOnOffscreenPagerPage(): Boolean {
-        var cur: View? = this
-        while (cur != null && cur !== shell) {
-            val p = cur.parent as? View ?: break
-            if (p is HomeWorkspacePager) {
-                val pw = p.width
-                if (pw > 0) {
-                    val sx = p.scrollX
-                    if (cur.right + cur.translationX < sx - 16f || cur.left + cur.translationX > sx + pw + 16f) {
-                        return true
-                    }
+        var pager = cachedPager
+        var page = cachedPagerPage
+        if (!cachedPagerResolved || (pager != null && page?.parent !== pager)) {
+            cachedPagerResolved = true
+            pager = null; page = null
+            var cur: View? = this
+            while (cur != null && cur !== shell) {
+                val p = cur.parent as? View ?: break
+                if (p is HomeWorkspacePager) {
+                    pager = p; page = cur; break
                 }
-                return false
+                cur = p
             }
-            cur = p
+            cachedPager = pager; cachedPagerPage = page
         }
-        return false
+        if (pager == null || page == null) return false
+        val pw = pager.width
+        if (pw <= 0) return false
+        val sx = pager.scrollX
+        return page.right + page.translationX < sx - 16f || page.left + page.translationX > sx + pw + 16f
     }
     private val transformWatch=android.view.ViewTreeObserver.OnPreDrawListener {
         // Dragging a folder, paging, the folder spring and the widget resize all
         // move an ancestor without re-recording this child. Skip hidden / off-screen
-        // pager pages, already-queued redraws, and pure rotation wobble during edit jiggle.
+        // pager pages, already-queued redraws, duplicate same-frame checks, and pure jiggle rotation.
         if(tracksWindowTransform && isShown && width>0 && height>0 && !pendingGlassRedraw && !isOnOffscreenPagerPage()) {
-            perf.notePreDrawCheck()
-            if(transformChanged() && isWithinShellViewport()) {
-                pendingGlassRedraw=true
-                perf.noteGlassInvalidate()
-                invalidate()
+            val frameMs = android.view.animation.AnimationUtils.currentAnimationTimeMillis()
+            if (frameMs != lastTransformCheckMs) {
+                lastTransformCheckMs = frameMs
+                perf.notePreDrawCheck()
+                if(transformChanged() && isWithinShellViewport()) {
+                    pendingGlassRedraw=true
+                    perf.noteGlassInvalidate()
+                    invalidate()
+                }
             }
         }
         true
@@ -85,6 +97,7 @@ internal open class HomeGlassFrame(context: Context, private val backdrop: Liqui
     /** Invalidate only if this card is visible, actually moved/scaled, and not already queued for this frame. */
     internal fun invalidateIfMoved() {
         if(!tracksWindowTransform || !isShown || width<=0 || height<=0 || pendingGlassRedraw) return
+        lastTransformCheckMs = android.view.animation.AnimationUtils.currentAnimationTimeMillis()
         if(transformChanged() && isWithinShellViewport()) {
             pendingGlassRedraw=true
             perf.noteGlassInvalidate()
@@ -100,10 +113,15 @@ internal open class HomeGlassFrame(context: Context, private val backdrop: Liqui
         while(v!=null && v!==shell) {
             val vsx = v.scaleX
             val vsy = v.scaleY
-            px = (px - v.pivotX) * vsx + v.pivotX + v.left + v.translationX
-            py = (py - v.pivotY) * vsy + v.pivotY + v.top + v.translationY
-            sx *= v.scaleX
-            sy *= v.scaleY
+            if (vsx == 1f && vsy == 1f) {
+                px += v.left + v.translationX
+                py += v.top + v.translationY
+            } else {
+                px = (px - v.pivotX) * vsx + v.pivotX + v.left + v.translationX
+                py = (py - v.pivotY) * vsy + v.pivotY + v.top + v.translationY
+                sx *= v.scaleX
+                sy *= v.scaleY
+            }
             val p = v.parent as? View
             if (p != null) {
                 px -= p.scrollX
@@ -133,9 +151,12 @@ internal open class HomeGlassFrame(context: Context, private val backdrop: Liqui
     }
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
+        cachedPagerResolved = false
         observer=viewTreeObserver?.also { it.addOnPreDrawListener(transformWatch) }
     }
     override fun onDetachedFromWindow() {
+        cachedPagerResolved = false
+        cachedPager = null; cachedPagerPage = null
         observer?.let { ob -> runCatching { ob.removeOnPreDrawListener(transformWatch) } }
         observer=null
         super.onDetachedFromWindow()
@@ -172,6 +193,11 @@ internal open class HomeGlassFrame(context: Context, private val backdrop: Liqui
         readTransform()
         val x=gx; val y=gy
         val sx=if(gsx>.02f) gsx else 1f; val sy=if(gsy>.02f) gsy else 1f
+        if(!canvas.isHardwareAccelerated && fastBlurSnapshotMode) {
+            paint.shader=null; paint.color=0x2cffffff
+            canvas.drawRoundRect(rect,radiusDp*d,radiusDp*d,paint)
+            return
+        }
         val source=backdrop.compositedShader ?: backdrop.wallShader
         lastShaderRef = source
         lastWallLeft = backdrop.wallLeft
@@ -206,7 +232,7 @@ internal open class HomeGlassFrame(context: Context, private val backdrop: Liqui
     override fun dispatchDraw(canvas: Canvas) {
         super.dispatchDraw(canvas)
         // Soft, directional INSIDE light with transparent outermost edge. No closed outline.
-        if(drawsInnerLightSheet && width>0 && height>0) {
+        if(drawsInnerLightSheet && width>0 && height>0 && (canvas.isHardwareAccelerated || !fastBlurSnapshotMode)) {
             val cached = innerLight
             if (cached != null && !cached.isRecycled && !canvas.isHardwareAccelerated) {
                 canvas.drawBitmap(cached, null, rect, paint)
@@ -218,6 +244,8 @@ internal open class HomeGlassFrame(context: Context, private val backdrop: Liqui
     }
     companion object {
         private var sharedHomeShader: RuntimeShader? = null
+        /** Skip 6-ring CPU lens ray paths & inner-light allocation during tiny pre-blur software snapshots. */
+        internal var fastBlurSnapshotMode: Boolean = false
         private const val HOME_GLASS="""
             uniform shader wall;
             uniform shader frost;
@@ -238,15 +266,20 @@ internal open class HomeGlassFrame(context: Context, private val backdrop: Liqui
                 float2 signP=sign(p-h);
                 float2 n=(q.x>0.0 && q.y>0.0) ? signP*normalize(max(q,0.001)) : (q.x>q.y ? float2(signP.x,0.0) : float2(0.0,signP.y));
                 float band=18.0*density;
-                float u=clamp(-dd/band,0.001,0.999);
-                float a=1.0-u;
-                float base=max(0.001,1.0-a*a*a*a);
-                float slope=a*a*a/pow(base,0.75);
-                float snz=inversesqrt(slope*slope+1.0);
-                float eta=0.685;
-                float fac=eta*snz-sqrt(max(0.0,1.0-eta*eta*(1.0-snz*snz)));
-                float disp=(-band*pow(base,0.25)/(-eta+fac*snz))*(-fac*slope*snz)*max(0.65,power);
-                float edge=1.0-smoothstep(band*0.78,band,-dd);
+                float depth=-dd;
+                float disp=0.0;
+                float edge=0.0;
+                if(depth<band) {
+                    float u=clamp(depth/band,0.001,0.999);
+                    float a=1.0-u;
+                    float base=max(0.001,1.0-a*a*a*a);
+                    float slope=a*a*a/pow(base,0.75);
+                    float snz=inversesqrt(slope*slope+1.0);
+                    float eta=0.685;
+                    float fac=eta*snz-sqrt(max(0.0,1.0-eta*eta*(1.0-snz*snz)));
+                    disp=(-band*pow(base,0.25)/(-eta+fac*snz))*(-fac*slope*snz)*max(0.65,power);
+                    edge=1.0-smoothstep(band*0.78,band,depth);
+                }
                 float2 basePos=origin+p*scl-n*disp*edge+(p-h)*0.045*(1.0-edge);
                 half3 sharp=wall.eval(basePos).rgb;
                 // Chromatic separation is optical, confined to the refracting rim.
@@ -274,10 +307,13 @@ internal open class HomeGlassFrame(context: Context, private val backdrop: Liqui
                     color=mix(color,half3(1.0),0.025*dockBand);
                 }
                 // Directional liquid-glass specular and a faint top sheen.
-                float2 lightDir=normalize(float2(-0.45,-0.82));
-                float ndl=clamp(dot(n,lightDir)*0.5+0.5,0.0,1.0);
-                float spec=pow(ndl,7.0)*(1.0-smoothstep(0.0,2.4*density,-dd));
-                color=mix(color,half3(1.0),clamp(spec*0.58,0.0,0.72));
+                float specBand=2.4*density;
+                if(depth<specBand) {
+                    float2 lightDir=normalize(float2(-0.45,-0.82));
+                    float ndl=clamp(dot(n,lightDir)*0.5+0.5,0.0,1.0);
+                    float spec=pow(ndl,7.0)*(1.0-smoothstep(0.0,specBand,depth));
+                    color=mix(color,half3(1.0),clamp(spec*0.58,0.0,0.72));
+                }
                 float top=pow(1.0-clamp(p.y/max(size.y,1.0),0.0,1.0),2.0);
                 color=mix(color,half3(1.0),0.028+0.050*top);
                 float bottom=smoothstep(h.y*0.45,h.y,p.y);
@@ -701,6 +737,7 @@ internal object ShortcutInnerLight {
 /** Shared, size-bounded soft-light sprites. Generated only for a new geometry, never per frame. */
 internal object HomeInnerLight {
     private val cache=object: LruCache<String,Bitmap>(16*1024*1024) { override fun sizeOf(key:String,value:Bitmap)=value.allocationByteCount }
+    internal fun clearCache() { cache.evictAll() }
     private val SAMPLE_OFFSETS = floatArrayOf(-.375f, 0f, .375f)
     private val DIR_X = cos(Math.toRadians(ShortcutInnerLight.ANGLE.toDouble())).toFloat()
     private val DIR_Y = sin(Math.toRadians(ShortcutInnerLight.ANGLE.toDouble())).toFloat()

@@ -99,8 +99,18 @@ internal class HomeWorkspacePager(
         if (value != raw) activeSpring.adopt(value, activeSpring.velocity * 0.25f)
         if (activeSpring.atRest(positionEpsilon = 0.7f, velocityEpsilon = 6f)) {
             activeSpring.clampTo(snapTargetPx.toFloat())
+            val prevX = scrollX
+            val wasMoving = isMoving
+            snapRunning = false
+            snapLastNs = 0L
+            overscrollFraction = 0f
+            isMoving = false
             scrollTo(snapTargetPx, 0)
-            land()
+            if (snapTargetPx == prevX) {
+                applyParallax()
+                onScrolled()
+            }
+            if (wasMoving) onSettled()
             return true
         }
         val prevScrollX = scrollX
@@ -135,17 +145,6 @@ internal class HomeWorkspacePager(
                 Choreographer.getInstance().postFrameCallback(this)
             }
         }
-    }
-
-    private fun land() {
-        val wasMoving = isMoving
-        snapRunning = false
-        snapLastNs = 0L
-        overscrollFraction = 0f
-        isMoving = false
-        applyParallax()
-        onScrolled()
-        if (wasMoving) onSettled()
     }
 
     private fun beginMotion() {

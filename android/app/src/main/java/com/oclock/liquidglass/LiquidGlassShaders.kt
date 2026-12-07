@@ -50,6 +50,21 @@ object LiquidGlassShaders {
             float dd = sdRoundBox(p, halfSz, r);
             if (dd > 1.2) return half4(0.0);
 
+            float depthPx = max(0.0, -dd);
+            float dens = max(1.0, uDensity);
+            float fallLimit = uClockInnerThick > 0.01 ? max(0.75 * dens, (uClockInnerThick * 4.8 + 0.45) * dens) : 0.0;
+            float innerSpan = clamp(uBezel * 0.095, 4.2, 9.5);
+            // Bit-identical interior fast path for pre-blurred sheets/cards (>90% of pixels):
+            // skips 4x RGSS, analytical normal normalize(), Snell pow/sqrt, and all 3 rim blocks.
+            if (uCrystalMode <= 0.5 && uPreBlurred > 0.5 &&
+                depthPx >= max(2.5, max(uBezel, max(fallLimit, innerSpan) + 0.75))) {
+                float3 col = uBackdrop.eval(uCardOrigin + fragCoord).rgb;
+                float lum = dot(col, float3(0.2126, 0.7152, 0.0722));
+                col = clamp((lum + (col - lum) * 1.15 - 0.5) * 1.06 + 0.5, 0.0, 1.0);
+                col = mix(col, uGlassBg.rgb, uGlassBg.a);
+                return half4(half3(col), 1.0);
+            }
+
             float maskA = 1.0;
             float mSum = 4.0;
             float d0 = dd; float d1 = dd; float d2 = dd; float d3 = dd;
@@ -78,7 +93,6 @@ object LiquidGlassShaders {
                 ? sgn * normalize(qN)
                 : (qN.x > qN.y ? float2(sgn.x, 0.0) : float2(0.0, sgn.y));
 
-            float depthPx = max(0.0, -dd);
             float disp = 0.0;
             if (dd < 0.0 && -dd < uBezel) {
                 float u = clamp(-dd / max(1.0, uBezel), 0.0, 0.996);
@@ -103,7 +117,6 @@ object LiquidGlassShaders {
             float3 col;
             if (uCrystalMode > 0.5) {
                 // Crystal Liquid Glass: sharp Snell curved bezel refraction + gentle frosted bokeh + zero dark inner shadow
-                float dens = max(1.0, uDensity);
                 float2 dispVec = -n * (disp * 1.85) - n * (2.6 * dens * smoothstep(0.0, 8.0 * dens, depthPx));
                 float2 samplePos = uCardOrigin + fragCoord + dispVec;
                 float2 prism = dispVec * 0.055;
@@ -157,8 +170,6 @@ object LiquidGlassShaders {
             }
 
             // Clock-quality unified white inner shadow (identical thickness, softness & 4x RGSS precision to Clock)
-            float dens = max(1.0, uDensity);
-            float fallLimit = uClockInnerThick > 0.01 ? max(0.75 * dens, (uClockInnerThick * 4.8 + 0.45) * dens) : 0.0;
             if (uClockInnerOp > 0.001 && uClockInnerThick > 0.01 && depthPx < fallLimit + 0.75) {
                 float fillOp = clamp(uGlassBg.a, 0.0, 1.0);
                 float expDec = mix(2.40, 1.72, fillOp);
@@ -186,7 +197,6 @@ object LiquidGlassShaders {
             }
 
             // Silky white inner shadow ONLY (legacy card inner shadow for sheet/controls when uClockInnerOp == 0)
-            float innerSpan = clamp(uBezel * 0.095, 4.2, 9.5);
             if (uInnerShadow > 0.001 && -dd < innerSpan + 0.75) {
                 float fall;
                 if (nearEdge) {
@@ -774,6 +784,23 @@ object LiquidGlassShaders {
             float dd = sdRoundBox(p, halfSz, r);
             if (dd > 1.2) return half4(0.0);
 
+            float depthPx = max(0.0, -dd);
+            float dens = max(1.0, uDensity);
+            float fallLimit = uClockInnerThick > 0.01 ? max(0.75 * dens, (uClockInnerThick * 4.8 + 0.45) * dens) : 0.0;
+            // Bit-identical interior fast path: skips 4x RGSS, analytical normal, Snell pow/sqrt, and inner glow.
+            if (depthPx >= max(2.5, max(uBezel, fallLimit + 0.75))) {
+                float2 sp = clamp(fragCoord, uClampMin, uClampMax);
+                float3 col = uBackdrop.eval(sp).rgb * 0.40
+                    + (uBackdrop.eval(clamp(sp + float2( 2.2,  2.2), uClampMin, uClampMax)).rgb
+                     + uBackdrop.eval(clamp(sp + float2(-2.2,  2.2), uClampMin, uClampMax)).rgb
+                     + uBackdrop.eval(clamp(sp + float2( 2.2, -2.2), uClampMin, uClampMax)).rgb
+                     + uBackdrop.eval(clamp(sp + float2(-2.2, -2.2), uClampMin, uClampMax)).rgb) * 0.15;
+                float lum = dot(col, float3(0.2126, 0.7152, 0.0722));
+                col = clamp((lum + (col - lum) * 1.15 - 0.5) * 1.06 + 0.5, 0.0, 1.0);
+                col = mix(col, uGlassBg.rgb, uGlassBg.a);
+                return half4(half3(col), 1.0);
+            }
+
             float maskA = 1.0;
             float mSum = 4.0;
             float d0 = dd; float d1 = dd; float d2 = dd; float d3 = dd;
@@ -800,7 +827,6 @@ object LiquidGlassShaders {
                 ? sgn * normalize(qN)
                 : (qN.x > qN.y ? float2(sgn.x, 0.0) : float2(0.0, sgn.y));
 
-            float depthPx = max(0.0, -dd);
             float disp = 0.0;
             if (dd < 0.0 && -dd < uBezel) {
                 float u = clamp(-dd / max(1.0, uBezel), 0.0, 0.996);
@@ -837,8 +863,6 @@ object LiquidGlassShaders {
             col = mix(col, uGlassBg.rgb, uGlassBg.a);
 
             // Clock-quality 4x RGSS directional white inner glow
-            float dens = max(1.0, uDensity);
-            float fallLimit = uClockInnerThick > 0.01 ? max(0.75 * dens, (uClockInnerThick * 4.8 + 0.45) * dens) : 0.0;
             if (uClockInnerOp > 0.001 && uClockInnerThick > 0.01 && depthPx < fallLimit + 0.75) {
                 float fillOp = clamp(uGlassBg.a, 0.0, 1.0);
                 float expDec = mix(2.40, 1.72, fillOp);

@@ -83,11 +83,15 @@ internal object HomeIconTint {
      * - Full-color ORIGINAL icon with custom glyph tint and no tile override:
      *   luminance-preserving duotone `ColorMatrix` so every logo highlight & detail stays crisp.
      */
+    private val filterCache = android.util.LruCache<Long, ColorFilter>(48)
+
     fun glyphFilterFor(style: ResolvedIconStyle): ColorFilter? {
         val c = style.glyphColor
         if (c == 0) return null
+        val key = (c.toLong() shl 1) or (if (style.useMonochromeGlyph) 1L else 0L)
+        filterCache.get(key)?.let { return it }
         if (style.useMonochromeGlyph) {
-            return PorterDuffColorFilter(c, PorterDuff.Mode.SRC_IN)
+            return PorterDuffColorFilter(c, PorterDuff.Mode.SRC_IN).also { filterCache.put(key, it) }
         }
         val tr = Color.red(c) / 255f
         val tg = Color.green(c) / 255f
@@ -105,7 +109,7 @@ internal object HomeIconTint {
             0.299f * bGain, 0.587f * bGain, 0.114f * bGain, 0f, bBias,
             0f, 0f, 0f, 1f, 0f
         )
-        return ColorMatrixColorFilter(ColorMatrix(m))
+        return ColorMatrixColorFilter(ColorMatrix(m)).also { filterCache.put(key, it) }
     }
 }
 
@@ -244,6 +248,9 @@ internal class HomeSurfaceFrame(context: Context, radiusDp: Float = 22f, private
     companion object {
         private val mattePlateCache = object : android.util.LruCache<String, Bitmap>(4 * 1024 * 1024) {
             override fun sizeOf(key: String, value: Bitmap): Int = value.allocationByteCount
+        }
+        internal fun clearMattePlateCache() {
+            mattePlateCache.evictAll()
         }
         internal fun sharedMattePlate(w: Int, h: Int, radius: Float, customColor: Int): Bitmap? {
             if (w <= 0 || h <= 0) return null

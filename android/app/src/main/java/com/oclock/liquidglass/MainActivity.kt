@@ -1273,6 +1273,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         }
         homeView.onBannerBackdropDirty = { settled ->
             if (::iosNotifBanner.isInitialized && isUnlocked && (iosNotifBanner.isBannerVisible || iosNotifBanner.visibility == View.VISIBLE)) {
+                (phoneShell as? UnlockSwipeShell)?.markBannerSceneDirty(bandAffected = true)
                 if (Build.VERSION.SDK_INT >= 33 && !settled) {
                     iosNotifBanner.noteLiveSceneDirty()
                 } else {
@@ -3000,14 +3001,56 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         private var vt: VelocityTracker? = null
         private var bannerSceneRecorder: Any? = null
         private var inBannerSceneDispatchDraw = false
+        private var bannerSceneDirty = true
+        private var bannerSceneW = 0
+        private var bannerSceneH = 0
+        private var bannerBandGen = 1
         private val tmpBannerBand = FloatArray(2)
 
+        fun markBannerSceneDirty(bandAffected: Boolean = true) {
+            bannerSceneDirty = true
+            if (bandAffected) bannerBandGen++
+        }
+
         fun releaseBannerSceneNode() {
+            bannerSceneDirty = true
+            bannerSceneW = 0
+            bannerSceneH = 0
+            bannerBandGen++
             if (Build.VERSION.SDK_INT >= 33) {
                 (bannerSceneRecorder as? ShellBannerSceneRecorder)?.discard()
             }
             if (::iosNotifBanner.isInitialized) iosNotifBanner.clearLiveSceneNode()
             invalidate()
+        }
+
+        override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+            super.onLayout(changed, left, top, right, bottom)
+            if (changed || (right - left) != bannerSceneW || (bottom - top) != bannerSceneH) {
+                bannerSceneDirty = true
+                bannerBandGen++
+            }
+        }
+
+        override fun onViewAdded(child: View?) {
+            super.onViewAdded(child)
+            if (!::iosNotifBanner.isInitialized || child !== iosNotifBanner) {
+                bannerSceneDirty = true
+                bannerBandGen++
+            }
+        }
+
+        override fun onViewRemoved(child: View?) {
+            super.onViewRemoved(child)
+            if (!::iosNotifBanner.isInitialized || child !== iosNotifBanner) {
+                bannerSceneDirty = true
+                bannerBandGen++
+            }
+        }
+
+        override fun invalidate() {
+            if (!inBannerSceneDispatchDraw) bannerSceneDirty = true
+            super.invalidate()
         }
 
         override fun dispatchDraw(canvas: Canvas) {
@@ -3023,17 +3066,25 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
                 inBannerSceneDispatchDraw = true
                 try {
                     val dt = drawingTime
-                    val rec = recorder.begin(width, height)
-                    try {
-                        for (i in 0 until childCount) {
-                            val child = getChildAt(i)
-                            if (child === iosNotifBanner || (child.visibility != VISIBLE && child.animation == null)) continue
-                            drawChild(rec, child, dt)
+                    val sizeChanged = width != bannerSceneW || height != bannerSceneH
+                    if (bannerSceneDirty || sizeChanged || !recorder.hasDisplayList()) {
+                        val rec = recorder.begin(width, height)
+                        try {
+                            for (i in 0 until childCount) {
+                                val child = getChildAt(i)
+                                if (child === iosNotifBanner || (child.visibility != VISIBLE && child.animation == null)) continue
+                                drawChild(rec, child, dt)
+                            }
+                        } finally {
+                            recorder.end()
                         }
-                    } finally {
-                        recorder.end()
+                        bannerSceneDirty = false
+                        bannerSceneW = width
+                        bannerSceneH = height
+                        if (sizeChanged) bannerBandGen++
                     }
                     iosNotifBanner.setLiveSceneNode(recorder.node, width, height)
+                    iosNotifBanner.setLiveSceneGeneration(bannerBandGen)
                     recorder.enableZ(canvas)
                     try {
                         recorder.drawScene(canvas)
@@ -3048,6 +3099,9 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
             }
             if (Build.VERSION.SDK_INT >= 33 && bannerSceneRecorder != null) {
                 (bannerSceneRecorder as? ShellBannerSceneRecorder)?.discard()
+                bannerSceneDirty = true
+                bannerSceneW = 0
+                bannerSceneH = 0
                 if (::iosNotifBanner.isInitialized && iosNotifBanner.hasLiveSceneNode()) {
                     iosNotifBanner.clearLiveSceneNode()
                 }
@@ -3057,16 +3111,18 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
 
         override fun onDescendantInvalidated(child: View, target: View) {
             super.onDescendantInvalidated(child, target)
-            if (inBannerSceneDispatchDraw ||
-                Build.VERSION.SDK_INT < 33 ||
+            if (inBannerSceneDispatchDraw) return
+            if (!::iosNotifBanner.isInitialized || child === iosNotifBanner) return
+            bannerSceneDirty = true
+            if (Build.VERSION.SDK_INT < 33 ||
                 !isUnlocked ||
-                !::iosNotifBanner.isInitialized ||
-                child === iosNotifBanner ||
-                iosNotifBanner.visibility != VISIBLE ||
-                iosNotifBanner.isLiveSceneRefreshPending()
+                iosNotifBanner.visibility != VISIBLE
             ) return
             if (targetOverlapsBannerBand(target)) {
-                iosNotifBanner.noteLiveSceneDirty()
+                bannerBandGen++
+                if (!iosNotifBanner.isLiveSceneRefreshPending()) {
+                    iosNotifBanner.noteLiveSceneDirty()
+                }
             }
         }
 
@@ -4327,6 +4383,13 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         perf.shutdown()
         bgExecutor.shutdownNow()
     }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN && ::homeView.isInitialized) {
+            homeView.trimMemoryCaches(aggressive = level >= android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND)
+        }
+    }
 }
 
 /**
@@ -4366,6 +4429,8 @@ private class ShellBannerSceneRecorder {
     fun disableZ(canvas: Canvas) {
         canvas.disableZ()
     }
+
+    fun hasDisplayList(): Boolean = node.hasDisplayList()
 
     fun discard() {
         if (node.hasDisplayList()) node.discardDisplayList()
