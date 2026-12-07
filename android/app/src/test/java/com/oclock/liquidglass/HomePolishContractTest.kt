@@ -2218,6 +2218,157 @@ class HomePolishContractTest {
         }
     }
 
+    @Test
+    fun v188_exitingEditModeViaSettingsDoneRestoresStaleDragGhostOpacity() {
+        fixture { home, _, _, traverse ->
+            home.setActive(true)
+            method("setEditing", Boolean::class.javaPrimitiveType!!).invoke(home, true)
+            traverse()
+            val pager = field("pager").get(home) as ViewGroup
+            val page0 = pager.getChildAt(0) as ViewGroup
+            val movedView = (0 until page0.childCount).map { page0.getChildAt(it) }.first { it.tag == "a" } as HomeEditItemView
+            // Simulate a dragged icon stuck at low ghost alpha and dimmed inner body.
+            field("lastDraggedItemId").set(home, "a")
+            movedView.alpha = 0.34f
+            movedView.getChildAt(0).alpha = 0.55f
+            movedView.getChildAt(1).alpha = 0.25f
+
+            method("showHomeMenu").invoke(home)
+            traverse()
+            assertEquals("opening settings sheet clears stale icon alpha", 1f, movedView.alpha, 0.001f)
+            assertEquals("opening settings sheet clears stale tile alpha", 1f, movedView.getChildAt(0).alpha, 0.001f)
+            assertEquals("opening settings sheet clears stale label alpha", 1f, movedView.getChildAt(1).alpha, 0.001f)
+
+            // Even if dimmed again while settings sheet is open, tapping "تم" restores full opacity on exit.
+            movedView.alpha = 0.34f
+            val overlay = field("glassOverlay").get(home) as FrameLayout
+            val doneBtn = overlay.findViewWithTag<View>("sheetDoneBtn")
+            assertNotNull(doneBtn)
+            doneBtn.performClick()
+            traverse()
+            assertEquals("exiting edit mode via settings Done restores full alpha", 1f, movedView.alpha, 0.001f)
+            assertEquals(false, field("editing").get(home))
+        }
+    }
+
+    @Test
+    fun v188_settingsSheetMorphInvalidatesGlassCardInSyncWithHeaderPills() {
+        fixture { home, _, _, traverse ->
+            method("showHomeMenu").invoke(home)
+            traverse()
+            val overlay = field("glassOverlay").get(home) as FrameLayout
+            val sheet = overlay.getChildAt(0) as SettingsGlassSheetCard
+            val initialInset = sheet.topInsetPx
+            assertTrue("initial topInsetPx should reflect 0.72f target inside 0.88f host", initialInset > 0f)
+            val bmp = android.graphics.Bitmap.createBitmap(16, 16, android.graphics.Bitmap.Config.ARGB_8888)
+            sheet.draw(android.graphics.Canvas(bmp))
+            sheet.originTracker.readAndCommitForDraw(FloatArray(2))
+            assertFalse("unchanged topInsetPx stays clean after draw", sheet.syncLiveRefraction())
+            sheet.topInsetPx = (initialInset - 40f).coerceAtLeast(0f)
+            assertTrue("height morph topInsetPx change must mark glass sheet dirty so header pills never float ahead", sheet.syncLiveRefraction())
+            bmp.recycle()
+        }
+    }
+
+    @Test
+    fun v188_switchingToOriginalColorsUpdatesAllExistingIconsImmediately() {
+        fixture { home, controller, _, traverse ->
+            val monoA = ColorDrawable(Color.WHITE)
+            val colorA = ColorDrawable(Color.RED)
+            val monoB = ColorDrawable(Color.WHITE)
+            val colorB = ColorDrawable(Color.GREEN)
+            val apps = listOf(
+                LaunchableApp(ComponentName("pkg.A", "Main"), "A", monoA, colorA),
+                LaunchableApp(ComponentName("pkg.B", "Main"), "B", monoB, colorB)
+            )
+            LauncherController::class.java.getDeclaredField("apps").apply { isAccessible = true }.set(controller, apps)
+            controller.layout.items.clear()
+            controller.layout.items.addAll(listOf(
+                HomeItem("a", "app", apps[0].key, page = 0, cell = 0),
+                HomeItem("b", "app", apps[1].key, page = -1, cell = 0)
+            ))
+            field("lastLayout").set(home, null)
+            method("rebuild").invoke(home)
+            method("refreshAppIcons").invoke(home)
+            traverse()
+
+            fun findIconPair(id: String): Pair<HomeSurfaceFrame, android.widget.ImageView> {
+                val all = descendants(home).first { it.tag == id } as ViewGroup
+                val tile = all.getChildAt(0) as HomeSurfaceFrame
+                val img = tile.getChildAt(0) as android.widget.ImageView
+                return tile to img
+            }
+            val (tileA, imgA) = findIconPair("a")
+            val (tileB, imgB) = findIconPair("b")
+            assertSame("starts with monochrome glyph in DARK mode", monoA, imgA.tag)
+            assertSame("dock starts with monochrome glyph in DARK mode", monoB, imgB.tag)
+            assertTrue("DARK mode applies matte padding", imgA.paddingLeft > 0)
+            assertFalse("DARK mode draws matte tile background", tileA.willNotDraw())
+
+            // Switch to ORIGINAL mode — existing page & dock icons must repaint in place immediately.
+            controller.setIconMode(HomeIconMode.ORIGINAL)
+            traverse()
+            assertSame("page icon updates immediately to full-color artwork", colorA, imgA.tag)
+            assertSame("dock icon updates immediately to full-color artwork", colorB, imgB.tag)
+            assertEquals("ORIGINAL mode removes matte tile padding on page icon", 0, imgA.paddingLeft)
+            assertEquals("ORIGINAL mode removes matte tile padding on dock icon", 0, imgB.paddingLeft)
+            assertTrue("ORIGINAL mode hides matte tile backing plate", tileA.willNotDraw())
+            assertTrue("ORIGINAL mode hides matte tile backing plate in dock", tileB.willNotDraw())
+        }
+    }
+
+    @Test
+    fun v188_cancellingPreviewFolderMidDragAnimatesRestoredTargetAppSmoothly() {
+        fixture { home, controller, _, traverse ->
+            home.setActive(true)
+            traverse()
+            val session = HomeDragSession(controller.layout, "a")
+            field("dragId").set(home, "a")
+            field("dragSession").set(home, session)
+            val grouped = session.previewFolder("b", "folder_preview_test")
+            assertNotNull(grouped)
+            method("applyEditLayout", List::class.java).invoke(home, grouped)
+            traverse()
+            assertNotNull(descendants(home).firstOrNull { it.tag == "folder_preview_test" })
+
+            // Dragging back off cancels the preview folder and launches dissolve + restore bloom.
+            method("clearFolderHover", Boolean::class.javaPrimitiveType!!).invoke(home, true)
+            val restoredB = descendants(home).firstOrNull { it.tag == "b" } as? HomeEditItemView
+            assertNotNull("target app b must be restored when cancelling preview folder", restoredB)
+            val ghosts = field("activeFolderDissolveGhosts").get(home) as List<*>
+            assertTrue("dissolving folder capsule ghost should animate out on cancel", ghosts.isNotEmpty())
+            val bodyTile = restoredB!!.getChildAt(0)
+            if (bodyTile.width > 0) {
+                assertTrue("restored target icon starts bloomed up from mini-icon scale", bodyTile.scaleX < 0.9f)
+            }
+            // Cleanup leaves no leaked ghosts and full visibility on resetBodyMotion.
+            restoredB.resetBodyMotion()
+            assertEquals(1f, bodyTile.alpha, 0.001f)
+            assertEquals(1f, bodyTile.scaleX, 0.001f)
+            field("dragId").set(home, null)
+            field("dragSession").set(home, null)
+        }
+    }
+
+    @Test
+    fun v188_homeSettingsUsesLightweightNormalBlurWithoutNestedLiquidGlassCards() {
+        fixture { home, _, _, traverse ->
+            method("showAppearanceMenu").invoke(home)
+            traverse()
+            val overlay = field("glassOverlay").get(home) as FrameLayout
+            assertTrue(
+                "appearance sheet must not nest heavy HomeGlassFrame refraction around icon previews",
+                descendants(overlay).none { it is HomeGlassFrame }
+            )
+            val sectionHasGlassHelper = SettingsGlassSectionCard::class.java.declaredFields
+                .any { it.type == LiquidGlassCardHelper::class.java }
+            assertFalse(
+                "SettingsGlassSectionCard must render lightweight normal blur without LiquidGlassCardHelper",
+                sectionHasGlassHelper
+            )
+        }
+    }
+
     private fun field(name:String)=LauncherHomeView::class.java.getDeclaredField(name).apply { isAccessible=true }
     private fun method(name:String,vararg args:Class<*>)=LauncherHomeView::class.java.getDeclaredMethod(name,*args).apply { isAccessible=true }
     private fun fixture(test:(LauncherHomeView,LauncherController,List<LaunchableApp>,()->Unit)->Unit) = fixtureWithApps(listOf("A","B"),test)

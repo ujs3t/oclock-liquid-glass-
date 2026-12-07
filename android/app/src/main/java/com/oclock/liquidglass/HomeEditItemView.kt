@@ -127,17 +127,34 @@ internal class HomeEditItemView(context: Context, private val editing: () -> Boo
             }
         }
     }
-    /** Reset any temporary rubber transform on the inner tile/card. */
+    /** True when the inner icon tile or label carries an unfinished transform/opacity fade. */
+    fun needsBodyRestore(): Boolean {
+        if (bodyAnimActive) return true
+        val tile = body()
+        if (tile != null && (tile.alpha != 1f || tile.scaleX != 1f || tile.scaleY != 1f ||
+                tile.translationX != 0f || tile.translationY != 0f)) return true
+        val lbl = if (childCount > 1) getChildAt(1) else null
+        return lbl != null && lbl.alpha != 1f
+    }
+    /** Reset any temporary rubber transform or opacity fade on the inner tile/card and label. */
     fun resetBodyMotion() {
         val it = body() ?: return
+        val lbl = if (childCount > 1) getChildAt(1) else null
         val wasAnimated = bodyAnimActive
-        val transformed = it.scaleX != 1f || it.scaleY != 1f || it.translationX != 0f || it.translationY != 0f
-        if (!wasAnimated && !transformed) return
+        val transformed = it.alpha != 1f || it.scaleX != 1f || it.scaleY != 1f ||
+            it.translationX != 0f || it.translationY != 0f
+        val lblDim = lbl != null && lbl.alpha != 1f
+        if (!wasAnimated && !transformed && !lblDim) return
         bodyAnimActive = false
-        if (wasAnimated) it.animate().setUpdateListener(null).cancel()
+        if (wasAnimated || it.alpha != 1f) it.animate().setUpdateListener(null).cancel()
         if(it.width>0 && it.height>0) { it.pivotX=it.width*0.5f; it.pivotY=it.height*0.5f }
+        it.alpha=1f
         it.scaleX=1f; it.scaleY=1f
         it.translationX=0f; it.translationY=0f
+        if (lbl != null && (wasAnimated || lblDim)) {
+            lbl.animate().cancel()
+            lbl.alpha = 1f
+        }
         invalidateOverflow()
     }
     /** Soft rubbery pop-in when the drag slot placeholder ghost first appears or re-emerges. */
@@ -150,6 +167,55 @@ internal class HomeEditItemView(context: Context, private val editing: () -> Boo
                 .scaleX(1f).scaleY(1f)
                 .setDuration(320L)
                 .setInterpolator(OvershootInterpolator(2.15f))
+                .setUpdateListener { invalidateOverflow() }
+                .withEndAction {
+                    bodyAnimActive = false
+                    tile.animate().setUpdateListener(null)
+                    invalidateOverflow()
+                }.start()
+        }
+    }
+    /** Smooth bloom restoring the target app icon when cancelling a newly previewed folder mid-drag. */
+    fun playFolderCancelRestoreBounce(fromScale: Float = 0.62f) {
+        val lbl = if (childCount > 1) getChildAt(1) else null
+        if (lbl != null && lbl.visibility == View.VISIBLE) {
+            lbl.animate().cancel()
+            lbl.alpha = 0f
+            lbl.animate().alpha(1f).setDuration(190L)
+                .setInterpolator(DecelerateInterpolator(1.5f))
+                .withEndAction { lbl.alpha = 1f }.start()
+        }
+        withCenteredBody { tile ->
+            bodyAnimActive = true
+            tile.animate().setUpdateListener(null).cancel()
+            tile.translationX = 0f; tile.translationY = 0f
+            tile.scaleX = (fromScale + 0.02f).coerceIn(0.45f, 0.95f)
+            tile.scaleY = (fromScale - 0.02f).coerceIn(0.45f, 0.95f)
+            tile.alpha = 0.72f
+            tile.animate()
+                .scaleX(1f).scaleY(1f).alpha(1f)
+                .setDuration(290L)
+                .setInterpolator(OvershootInterpolator(1.75f))
+                .setUpdateListener { invalidateOverflow() }
+                .withEndAction {
+                    tile.alpha = 1f
+                    bodyAnimActive = false
+                    tile.animate().setUpdateListener(null)
+                    invalidateOverflow()
+                }.start()
+        }
+    }
+    /** Gentle exhale recoil when a dragged app pulls back out of an existing folder preview. */
+    fun playFolderCancelReleaseBounce() {
+        withCenteredBody { tile ->
+            bodyAnimActive = true
+            tile.animate().setUpdateListener(null).cancel()
+            tile.translationX = 0f; tile.translationY = 0f
+            tile.scaleX = 1.10f; tile.scaleY = 1.07f
+            tile.animate()
+                .scaleX(1f).scaleY(1f)
+                .setDuration(260L)
+                .setInterpolator(OvershootInterpolator(1.55f))
                 .setUpdateListener { invalidateOverflow() }
                 .withEndAction {
                     bodyAnimActive = false

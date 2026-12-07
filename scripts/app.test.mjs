@@ -1456,7 +1456,7 @@ test('v1.7.4 compact transparent light-blur Liquid Glass notification banner & p
   const main = readFileSync(root + 'MainActivity.kt', 'utf8');
   const manifest = readFileSync('android/app/src/main/AndroidManifest.xml', 'utf8');
   const gradle = readFileSync('android/app/build.gradle', 'utf8');
-  assert.ok(gradle.includes("versionName '1.8.7'"), 'versionName must be bumped to 1.8.7');
+  assert.ok(gradle.includes("versionName '1.8.8'"), 'versionName must be bumped to 1.8.8');
   // Lock-screen EditorSheetView identity reused across Home settings sheets.
   assert.ok(menu.includes('class SettingsGlassSheetCard'));
   assert.ok(menu.includes('class SettingsGlassSectionCard'));
@@ -1549,7 +1549,7 @@ test('v1.7.5 removes idle top-right chips, adds 2-stage empty long-press + Liqui
   const main = readFileSync('android/app/src/main/java/com/oclock/liquidglass/MainActivity.kt', 'utf8');
   const gradle = readFileSync('android/app/build.gradle', 'utf8');
 
-  assert.match(gradle, /versionName '1\.8\.7'/);
+  assert.match(gradle, /versionName '1\.8\.8'/);
 
   // 1) Idle top-right "تعديل" & "OClock Home  ⌄" removed; 2-stage empty long-press + Liquid Glass "تم".
   assert.ok(!home.includes('chip("OClock Home  ⌄")'), 'OClock Home chip must be removed');
@@ -1635,7 +1635,7 @@ test('v1.7.7 fixes invisible floating folder/remove ghosts, speeds up cached laz
   const controller = readFileSync(root + 'LauncherController.kt', 'utf8');
   const content = readFileSync(root + 'HomeWidgetsContent.kt', 'utf8');
   const gradle = readFileSync('android/app/build.gradle', 'utf8');
-  assert.ok(gradle.includes("versionName '1.8.7'"));
+  assert.ok(gradle.includes("versionName '1.8.8'"));
 
   // 1) Floating overlay ghosts measured & laid out explicitly in onMeasure/onLayout + safe landing reveal.
   assert.ok(home.includes('private fun isFloatingOverlayChild('));
@@ -1674,7 +1674,7 @@ test('v1.7.8 adds iPhone-style edit jiggle, fused anchor-to-menu expansion morph
   const home = readFileSync('android/app/src/main/java/com/oclock/liquidglass/LauncherHomeView.kt', 'utf8');
   const menu = readFileSync('android/app/src/main/java/com/oclock/liquidglass/HomeMenuViews.kt', 'utf8');
   const gradle = readFileSync('android/app/build.gradle', 'utf8');
-  assert.ok(gradle.includes("versionName '1.8.7'"));
+  assert.ok(gradle.includes("versionName '1.8.8'"));
 
   // 1) Single Choreographer iPhone-style edit jiggle loop scoped to visible page + dock.
   assert.ok(home.includes('internal fun jiggleAngleFor(item: HomeItem, elapsedSec: Float): Float'));
@@ -1711,7 +1711,7 @@ test('v1.7.9 adds sticky circular goo icon distortion & rubber snap-back, live t
   const glass = readFileSync('android/app/src/main/java/com/oclock/liquidglass/LauncherGlassViews.kt', 'utf8');
   const main = readFileSync('android/app/src/main/java/com/oclock/liquidglass/MainActivity.kt', 'utf8');
   const gradle = readFileSync('android/app/build.gradle', 'utf8');
-  assert.ok(gradle.includes("versionName '1.8.7'"));
+  assert.ok(gradle.includes("versionName '1.8.8'"));
 
   // 1) Circular bottom icon droplet distortion + concave sticky metaball bridge + rubber snap-back.
   assert.ok(menu.includes('const val GOO_SNAP_PROGRESS: Float = 0.56f'));
@@ -1756,7 +1756,7 @@ test('v1.8.0 fixes edge-to-edge live banner refraction alignment & double-buffer
   const perf = readFileSync('android/app/src/main/java/com/oclock/liquidglass/PerfMonitor.kt', 'utf8');
   const main = readFileSync('android/app/src/main/java/com/oclock/liquidglass/MainActivity.kt', 'utf8');
   const gradle = readFileSync('android/app/build.gradle', 'utf8');
-  assert.ok(gradle.includes("versionName '1.8.7'"));
+  assert.ok(gradle.includes("versionName '1.8.8'"));
 
   // 1) Exact shell-space edge-to-edge banner refraction alignment + uSnapBounds clamp + double-buffered top strip.
   assert.ok(banner.includes('private fun computeOriginInShell('));
@@ -1869,7 +1869,7 @@ test('v1.8.3 eliminates dense edit-mode entry & left/right scroll/drag lag witho
   const home = readFileSync('android/app/src/main/java/com/oclock/liquidglass/LauncherHomeView.kt', 'utf8');
   const gradle = readFileSync('android/app/build.gradle', 'utf8');
 
-  assert.ok(gradle.includes("versionName '1.8.7'"));
+  assert.ok(gradle.includes("versionName '1.8.8'"));
 
   // 1) 1:1 flattened app-tile sprite cache (with per-frame bake budget) + non-overlapping app tile rendering + shared matte plate.
   assert.ok(editItem.includes('private val isAppTile: Boolean = false'));
@@ -1913,7 +1913,7 @@ test('v1.8.4 eliminates widget-resize frame drops and adds zero-copy GPU live-sc
   const main = readFileSync('android/app/src/main/java/com/oclock/liquidglass/MainActivity.kt', 'utf8');
   const gradle = readFileSync('android/app/build.gradle', 'utf8');
 
-  assert.ok(gradle.includes("versionName '1.8.7'"));
+  assert.ok(gradle.includes("versionName '1.8.8'"));
 
   // 1) Widget resize: GPU-direct HomeInnerLight.draw (zero multi-MB CPU spike) + border-only bitmap scan + static offsets.
   assert.ok(glass.includes('INNER_LIGHT_AGSL'));
@@ -1965,7 +1965,7 @@ test('v1.8.5 locks Home to lock-screen-smooth rendering with zero visual or anim
   const main = readFileSync('android/app/src/main/java/com/oclock/liquidglass/MainActivity.kt', 'utf8');
   const home = readFileSync('android/app/src/main/java/com/oclock/liquidglass/LauncherHomeView.kt', 'utf8');
 
-  assert.ok(gradle.includes("versionName '1.8.7'"));
+  assert.ok(gradle.includes("versionName '1.8.8'"));
 
   // 1) AGSL GPU flat-interior fast paths (bit-identical output, skips bezel Snell/pow/inversesqrt on ~70% of pixels).
   assert.ok(shaders.includes('depthPx >= max(2.5, max(uBezel, max(fallLimit, innerSpan) + 0.75))'));
@@ -2032,7 +2032,7 @@ test('v1.8.6 fixes unlock size jump & frame drops, preserves lock screen clock/c
   const shaders = readFileSync('android/app/src/main/java/com/oclock/liquidglass/LiquidGlassShaders.kt', 'utf8');
   const clock = readFileSync('android/app/src/main/java/com/oclock/liquidglass/ClockLayerView.kt', 'utf8');
   const gradle = readFileSync('android/app/build.gradle', 'utf8');
-  assert.ok(gradle.includes("versionName '1.8.7'"));
+  assert.ok(gradle.includes("versionName '1.8.8'"));
 
   // 1) Seamless unlock handoff (no 0.97->1.00 snap), active-page-only static reveal cache (no dock double-scale),
   //    skip full-screen saveLayer during unlock fade, deferred widget startListening, idle lock-screen sprite prewarm.
@@ -2075,7 +2075,7 @@ test('v1.8.7 fixes dock icon top-left collapse on child requestLayout and adds s
   const updater = readFileSync('android/app/src/main/java/com/oclock/liquidglass/AppUpdateManager.kt', 'utf8');
   const controller = readFileSync('android/app/src/main/java/com/oclock/liquidglass/LauncherController.kt', 'utf8');
   const gradle = readFileSync('android/app/build.gradle', 'utf8');
-  assert.ok(gradle.includes("versionName '1.8.7'"));
+  assert.ok(gradle.includes("versionName '1.8.8'"));
 
   // 1) Dock child slot persistence & pre-layout request flag fix (prevents collapse to (0,0,1,1)).
   assert.ok(home.includes('private fun syncDockChildLayoutParams(dockW: Int, dockH: Int)'));
@@ -2096,6 +2096,48 @@ test('v1.8.7 fixes dock icon top-left collapse on child requestLayout and adds s
   assert.ok(home.includes('fun clearHomeCachesAndRebuild()'));
   assert.ok(editor.includes('مسح الكاش وإعادة التحميل'));
   assert.ok(editor.includes('fun onClearAppCache() {}'));
+});
+
+test('v1.8.8 fixes stuck drag alpha, settings header pill desync, immediate original icon refresh, un-folder cancel animation, and lightweight normal blur in settings', () => {
+  const root = 'android/app/src/main/java/com/oclock/liquidglass/';
+  const home = readFileSync(root + 'LauncherHomeView.kt', 'utf8');
+  const menu = readFileSync(root + 'HomeMenuViews.kt', 'utf8');
+  const edit = readFileSync(root + 'HomeEditItemView.kt', 'utf8');
+  const appearance = readFileSync(root + 'HomeAppearance.kt', 'utf8');
+  const gradle = readFileSync('android/app/build.gradle', 'utf8');
+  assert.ok(gradle.includes("versionName '1.8.8'"));
+
+  // 1) Stuck low-alpha icon after drag -> edit mode -> settings sheet -> Done.
+  assert.ok(home.includes('private fun restoreStaleWorkspaceVisibility(forceLastDragged: Boolean = false)'));
+  assert.ok(home.includes('restoreStaleWorkspaceVisibility(forceLastDragged = true)'));
+  assert.ok(edit.includes('fun needsBodyRestore(): Boolean'));
+  const resetMenuSlice = home.slice(home.indexOf('private fun resetMenuAnchorTransform()'), home.indexOf('private fun sampleAnchorEdgeColor('));
+  assert.ok(resetMenuSlice.includes('anchor.alpha = 1f'));
+
+  // 2) Settings header Done/Back pills stay locked to glass sheet top during height morph & initial layout.
+  assert.ok(menu.includes('private var lastDrawnTopInsetPx: Float = Float.NaN'));
+  assert.ok(home.includes('panel.topInsetPx=initMorphTop.toFloat()'));
+  assert.ok(home.includes('panel.invalidateOutline()\n                panel.invalidate()'));
+
+  // 3) Switching icon mode to ORIGINAL immediately repaints all existing page & dock icons.
+  const onAppSlice = home.slice(home.indexOf('controller.onAppearanceChanged = {'), home.indexOf('// Prepare persisted page views'));
+  assert.ok(onAppSlice.includes('rebuild(); refreshAppIcons();'));
+  assert.ok(onAppSlice.includes('HomeSurfaceFrame.clearMattePlateCache()'));
+  assert.ok(appearance.includes('fun setMatteEnabled(enabled: Boolean): Boolean'));
+  assert.ok(appearance.includes('fun setCustomFillColor(color: Int): Boolean'));
+
+  // 4) Smooth un-folder / cancel animation when dragging off a preview folder mid-gesture.
+  assert.ok(home.includes('private fun spawnFolderCancelDissolveGhost(folderView: View)'));
+  assert.ok(home.includes('private fun clearFolderDissolveGhosts()'));
+  assert.ok(edit.includes('fun playFolderCancelRestoreBounce(fromScale: Float = 0.62f)'));
+  assert.ok(edit.includes('fun playFolderCancelReleaseBounce()'));
+
+  // 5) Normal lightweight blur instead of nested Liquid Glass behind icons inside Home settings sheet.
+  const appearanceMenu = home.slice(home.indexOf('private fun showAppearanceMenu()'), home.indexOf('private fun showAddMenu()'));
+  assert.ok(!appearanceMenu.includes('HomeGlassFrame('), 'appearance mode cards must not nest heavy HomeGlassFrame refraction');
+  const sectionCard = menu.slice(menu.indexOf('internal class SettingsGlassSectionCard('), menu.indexOf('internal class SettingsGlassPill('));
+  assert.ok(!sectionCard.includes('LiquidGlassCardHelper('), 'SettingsGlassSectionCard must use lightweight normal blur instead of LiquidGlassCardHelper');
+  assert.ok(sectionCard.includes('backdrop.blurredShader'), 'SettingsGlassSectionCard draws shared pre-blurred backdrop');
 });
 
 test('PR validation cannot cache or publish its disposable signer over the stable update key', () => {

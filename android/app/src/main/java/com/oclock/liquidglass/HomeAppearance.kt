@@ -137,8 +137,8 @@ internal class HomeSurfaceFrame(context: Context, radiusDp: Float = 22f, private
         }
     }
     /** Toggle base matte tile state when previewing mode switches in place. */
-    fun setMatteEnabled(enabled: Boolean) {
-        if (matte == enabled) return
+    fun setMatteEnabled(enabled: Boolean): Boolean {
+        if (matte == enabled) return false
         matte = enabled
         setWillNotDraw(!drawsSurface)
         fill = null
@@ -151,11 +151,12 @@ internal class HomeSurfaceFrame(context: Context, radiusDp: Float = 22f, private
         }
         (parent as? HomeEditItemView)?.invalidateAppSprite()
         invalidate()
+        return true
     }
     /** Apply a free-form custom background color (`0` restores default matte/transparent state). */
-    fun setCustomFillColor(color: Int) {
+    fun setCustomFillColor(color: Int): Boolean {
         val normalized = if (color != 0) (color or 0xFF000000.toInt()) else 0
-        if (customColor == normalized) return
+        if (customColor == normalized) return false
         customColor = normalized
         setWillNotDraw(!drawsSurface)
         fill = null
@@ -168,6 +169,7 @@ internal class HomeSurfaceFrame(context: Context, radiusDp: Float = 22f, private
         }
         (parent as? HomeEditItemView)?.invalidateAppSprite()
         invalidate()
+        return true
     }
     private fun rebuildFill(w: Int, h: Int) {
         if (w <= 384 && h <= 384) {

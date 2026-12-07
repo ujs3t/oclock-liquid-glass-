@@ -577,7 +577,13 @@ internal class SettingsGlassSheetCard(
     private val drawOrigin = FloatArray(2)
     internal val originTracker = SettingsGlassOriginTracker(this, backdrop, shell, moveThresholdPx = 1.0f)
     /** Dynamic top inset matching EditorSheetView.GlassSheetCard for zero-relayout spring height morphing. */
+    private var lastDrawnTopInsetPx: Float = Float.NaN
     var topInsetPx: Float = 0f
+        set(value) {
+            val changed = abs(field - value) >= 0.25f
+            field = value
+            if (changed) invalidate()
+        }
 
     init {
         orientation = VERTICAL
@@ -598,7 +604,15 @@ internal class SettingsGlassSheetCard(
         return super.dispatchTouchEvent(ev)
     }
 
-    internal fun syncLiveRefraction(): Boolean = originTracker.syncIfMoved()
+    internal fun syncLiveRefraction(): Boolean {
+        val moved = originTracker.syncIfMoved()
+        val insetDirty = !lastDrawnTopInsetPx.isNaN() && abs(lastDrawnTopInsetPx - topInsetPx) >= 0.25f
+        if (insetDirty) {
+            invalidate()
+            return true
+        }
+        return moved
+    }
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
@@ -612,6 +626,7 @@ internal class SettingsGlassSheetCard(
 
     override fun onDraw(canvas: Canvas) {
         val topOff = topInsetPx.coerceIn(0f, maxOf(0f, height - 8f))
+        lastDrawnTopInsetPx = topOff
         if (!canvas.isHardwareAccelerated) {
             rect.set(0.5f, topOff + 0.5f, width - 0.5f, height - 0.5f)
             canvas.drawRoundRect(rect, 30f * d, 30f * d, fallbackPaint)
@@ -624,21 +639,23 @@ internal class SettingsGlassSheetCard(
 }
 
 /**
- * Lock-screen-identical grouped section card (exact EditorSheetView.GlassSectionCard
- * LiquidGlassCardHelper optics: radius 20dp, bezel 14dp, thick 9dp, IOR 1.38, tint 172/17/20/31).
+ * Lightweight normal frosted-blur grouped section card inside Home settings sheets.
+ * Draws the shared pre-blurred wallpaper shader with a crisp dark translucent plate & hairline
+ * rim (zero nested AGSL Liquid Glass refraction/dispersion passes around or behind icons).
  */
 internal class SettingsGlassSectionCard(
     context: Context,
-    backdrop: LiquidGlassShaders.BackdropState,
-    perf: PerfMonitor,
+    private val backdrop: LiquidGlassShaders.BackdropState,
+    @Suppress("UNUSED_PARAMETER") perf: PerfMonitor,
     private val shell: View,
     padHdp: Float = 12f,
     padVdp: Float = 6f
 ) : LinearLayout(context) {
     private val d = resources.displayMetrics.density
-    private val glassHelper = LiquidGlassCardHelper(
-        backdrop, perf, 20f, 14f, 9f, 1.38f, 0.14f, innerShadow = 0.11f, useBlurredBackdrop = true
-    )
+    private val blurPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val tintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(172, 17, 20, 31)
+    }
     private val fallbackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.argb(182, 17, 20, 31)
     }
@@ -654,6 +671,12 @@ internal class SettingsGlassSectionCard(
     init {
         orientation = VERTICAL
         setWillNotDraw(false)
+        clipToOutline = true
+        outlineProvider = object : ViewOutlineProvider() {
+            override fun getOutline(v: View, outline: Outline) {
+                outline.setRoundRect(0, 0, v.width, v.height, 20f * d)
+            }
+        }
         setPadding(
             (padHdp * d).roundToInt(),
             (padVdp * d).roundToInt(),
@@ -675,14 +698,32 @@ internal class SettingsGlassSectionCard(
     }
 
     override fun onDraw(canvas: Canvas) {
+        val w = width.toFloat()
+        val h = height.toFloat()
+        if (w <= 1f || h <= 1f) return
+        val r = 20f * d
         if (!canvas.isHardwareAccelerated) {
-            rect.set(0.5f, 0.5f, width - 0.5f, height - 0.5f)
-            canvas.drawRoundRect(rect, 20f * d, 20f * d, fallbackPaint)
-            canvas.drawRoundRect(rect, 20f * d, 20f * d, fallbackRim)
+            rect.set(0.5f, 0.5f, w - 0.5f, h - 0.5f)
+            canvas.drawRoundRect(rect, r, r, fallbackPaint)
+            canvas.drawRoundRect(rect, r, r, fallbackRim)
             return
         }
         originTracker.readAndCommitForDraw(drawOrigin)
-        glassHelper.draw(this, canvas, Color.argb(172, 17, 20, 31), drawOrigin[0], drawOrigin[1])
+        val blurred = backdrop.blurredShader
+        if (blurred != null) {
+            blurPaint.shader = blurred
+            val ox = drawOrigin[0]
+            val oy = drawOrigin[1]
+            canvas.save()
+            canvas.translate(-ox, -oy)
+            canvas.drawRect(ox, oy, ox + w, oy + h, blurPaint)
+            canvas.restore()
+            blurPaint.shader = null
+        }
+        rect.set(0f, 0f, w, h)
+        canvas.drawRoundRect(rect, r, r, tintPaint)
+        rect.set(0.5f, 0.5f, w - 0.5f, h - 0.5f)
+        canvas.drawRoundRect(rect, r, r, fallbackRim)
     }
 }
 

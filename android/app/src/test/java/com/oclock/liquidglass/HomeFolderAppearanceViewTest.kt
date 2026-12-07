@@ -56,7 +56,8 @@ class HomeFolderAppearanceViewTest {
             method("showAppearanceMenu").invoke(home); traverse()
             val overlay=field("glassOverlay").get(home) as View
             val label=descendants(overlay).filterIsInstance<TextView>().first { it.text.toString().contains("ألوان أصلية") }
-            val card=label.parent.parent as HomeGlassFrame
+            val card=label.parent.parent as FrameLayout
+            assertFalse("appearance preview card must use lightweight frosted blur instead of nested HomeGlassFrame", card is HomeGlassFrame)
             card.performClick(); traverse()
             assertEquals(HomeIconMode.ORIGINAL,controller.iconMode)
             assertSame(overlay,field("glassOverlay").get(home)); assertTrue(card.isSelected)
