@@ -424,6 +424,38 @@ It is replaced by a single sampled scene.
   ordering, symmetry, preview always below the settle). Node source contracts:
   38/38. Kotlin unit tests, lint and APK build remain CI-verified.
 
+## 1.9.1 — Fading Spotlight inner shadow, lag-free batched Spotlight opening & lock-screen Liquid Glass clock recovery
+
+- **Replaced closed outline strokes with fading directional white inner shadows on Spotlight capsules (`LauncherHomeView.kt`, `HomeSearchPullView.kt`).**
+  - Removed all `setStroke(...)` full closed borders from the bottom floating search capsule (`searchBarPill`), detached circular `×` close button (`searchCloseBtn`), and pull-down indicator capsule (`HomeSearchPullView`).
+  - Upgraded `createSpotlightFrostCapsule()` and `HomeSearchPullView` to draw our fading directional white inner shadow via `HomeInnerLight.drawWithShader(...)` (per-capsule `RuntimeShader` on API 33+ hardware canvases) with a size-cached `HomeInnerLight.bitmap(...)` fallback on API 26–32 / software canvases, fading smoothly to transparent on unlit sides and brightening gently (`204 → 244`) when `searchInput` is focused. Kept pure normal Gaussian blur (`backdrop.blurredShader`, zero Liquid Glass lens warp).
+- **Eliminated the multi-second Spotlight open freeze & ~3 FPS frame drop (`LauncherHomeView.kt`).**
+  - Batched synchronous frame-0 row inflation inside `openSearchSheet()` to the first **`14` visible rows** (and `20` on active filtered queries), streaming remaining installed apps in tiny `10`-row `postOnAnimation` batches strictly **after** the opening animation finishes (`330ms`) or on demand when scrolling near the bottom.
+  - Replaced heavy per-row `HomeSurfaceFrame` tiles (which caused 150–250× `clipToOutline` masks, matte plates, CPU `HomeInnerLight.bitmap()` scans, and unconditional `constantState.newDrawable().mutate()` clones) with lightweight rounded `ImageView` icons via `applySearchRowIcon(...)` (keeping hero `HomeSurfaceFrame` tiles strictly on the 4–8 suggestion icons and single Top Hit card).
+  - Removed dynamic `elevation = 10f * d` shadow recomputation on the scaling capsules, unified the entrance into GPU-layered `.withLayer()` sheet/dock glides (auto-restored to `LAYER_TYPE_NONE` on end/cancel without touching live `HomeGlassFrame` refraction), deferred soft-keyboard opening (`showSoftInput`) to `340ms` (after entrance finishes), deferred `controller.refreshApps()` to `400ms` when the catalog is already loaded, deferred `scroll.setPadding(...)` until the GPU IME slide finishes, and wired `cancelPendingSearchWork()` into `closeSearch()` and `onDetachedFromWindow()`.
+- **Fixed lock-screen clock regressing to a plain solid-white, smaller, misplaced, non-Liquid-Glass text clock after leaving the lock screen (`ClockLayerView.kt`, `ClockGlyphRenderer.kt`, `MainActivity.kt`).**
+  - Moved `ClockGlassView.applyVersion` to a process-global monotonic `companion object` counter (`globalApplyVersion`) matching C++ `g_latest_version` (`glass_jni.cpp:11`), eliminating cross-Activity cancellation when `MainActivity` is recreated after returning from background/other apps.
+  - Wrapped `worker.execute { ... }` in `try / catch (OutOfMemoryError) / catch (Throwable) / finally` so `inFlightBootKey` can never stay permanently wedged, added automatic lower-supersample (`1.0x`/`1.2x`) Liquid Glass OOM recovery, added capped retries (`MAX_RENDER_RETRIES = 3`) when a build returns `null` (cancelled) while still the latest request, guarded `worker.isShutdown`, checked `!alphaBmp.isRecycled && !fieldBmp.isRecycled` across `scheduleRender()`, `onDraw()`, and `ClockGlyphRenderer` caches, lazily restored `clockShader` via `ensureGpuShaderReady()`, and deduplicated `requestArtifactRecoveryOnce()` via `mainHandler.post`.
+  - Replaced the hardcoded `260×210dp` cold-start `onMeasure()` size with zero-allocation `ClockGlyphRenderer.estimateClockGeometry(...)` mirroring `prepareSpec`, and upgraded `drawColdStartFallback()` to honor exact configured `size`, `sx`, `sy`, `tracking`, `clockAlignment`, and `clockLayout` with a soft translucent glass tint during any millisecond rebuild gap.
+  - Added `MainActivity.ensureLockClockHealthy(forceRender)` wired into `onResume()`, `setUnlockedState(false)`, `onWindowFocusChanged(true)`, and `clockView.setOnArtifactRecoveryNeeded` to verify wallpaper shader liveness, re-sync `currentColors`/`cfg`, clear stale `liveGlassModeOverride`/`previewScale`, restore `clockContainer` `topMargin` & `applyClockAlignment()`, re-render if null/recycled/draft/stale-minute, and invalidate the restored HWUI EGL surface.
+- **Tests:** Added 2 Robolectric regression tests in `HomePolishContractTest` (`v191_spotlightBatchesLargeAppListsWithLightweightRowsAndFadingInnerShadowCapsules`, `v191_clockGlassViewMeasuresFromConfigGeometryNotHardcoded260x210AndGuardsRecycledArtifacts`) and `v1.9.1` Node contract test #53 in `scripts/app.test.mjs` (`57/57` Node/C++ tests, `190/190` Android unit tests).
+
+### 1.9.1 verified in-place release metadata (`v1.4.0-debug`)
+
+| field | value |
+| --- | --- |
+| release | `v1.4.0-debug` (`OClock Liquid Glass v1.9.1 (Android APK)`) |
+| versionCode | `1476` (supersedes `1465`) |
+| versionName | `1.9.1` |
+| apk size | `7,674,937` bytes (`OClock-Liquid-Glass-v1.4.0.apk`, asset `849923507`, `2026-12-08T10:25:09Z`) |
+| apk sha256 | `74ba324f86aa7b47636916101af31bf0121613b33e6c643412f0f687f0318f04` |
+| apkUrl | `https://github.com/ujs3t/oclock-liquid-glass-/releases/download/v1.4.0-debug/OClock-Liquid-Glass-v1.4.0.apk` |
+| zip size | `7,225,029` bytes (`OClock-Liquid-Glass-v1.4.0.zip`, asset `849923511`, `2026-12-08T10:25:09Z`) |
+| update.json | `399` bytes (asset `849923760`, `2026-12-08T10:25:12Z`) |
+| signerSha256 | `35ec93335665eac40130730f9f7e24e68edc2e483dbea9ab2824b6c0a56a630a` (legacy in-place update key unchanged) |
+| clean code commit | `32e6ca3a438c94137090d393f157a56996ec33f4` (PR `#8` CI run `#474` `48036732487`, job `147375301036`, `success`) |
+| release merge commit | `6ca190a8353575d67116775903ab19fba41c226f` (`36/merge`, temp PR `#36` run `#476` attempt `2` `48038008809`, job `147380205393`, `success`; PR `#36` closed and `.github/workflows/android.yml` restored to baseline `e90d286`) |
+
 ## 1.9.0 — Reliable Liquid Glass on every folder & frameless normal-blur iPhone iOS 26/27 Spotlight search with fluid motion
 
 - **Fixed intermittent missing / weak Liquid Glass across closed and open folders (`LauncherGlassViews.kt`, `LauncherHomeView.kt`).**
