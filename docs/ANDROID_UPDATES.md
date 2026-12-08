@@ -424,6 +424,33 @@ It is replaced by a single sampled scene.
   ordering, symmetry, preview always below the settle). Node source contracts:
   38/38. Kotlin unit tests, lint and APK build remain CI-verified.
 
+## 1.9.2 — Zero-jank virtualized Spotlight search (open & scroll) and removal of per-app `+` add buttons
+
+- **Eliminated Spotlight open & scroll frame drops identified in real-device `PerfMonitor` trace (`INFINIX X6725` / Unisoc T606 Go, SDK 35, `v1.9.1 / 1476`, where `home_search` accounted for `67/75` frame drops and `61/65` severe drops across two reproducible bursts). (`LauncherHomeView.kt`)**
+  - **Replaced `appendBatch(10)` + full `LinearLayout` inflation with true O(1) virtualized `SpotlightVirtualListView` (`tag="searchResultsContainer"`):** mounts only the `~12–16` rows overlapping the visible viewport plus a 2-row overscan regardless of installed app count, recycling offscreen `SearchRowHolder` instances inside `onScrollChanged` via `removeViewInLayout` / `addViewInLayout(..., preventRequestLayout = true)` and direct per-child `measure`/`layout` (zero `ScrollView` relayouts and zero heap allocations per recycled row). Draws RTL inset hairlines and the `"المزيد من التطبيقات"` header directly in `dispatchDraw()` with zero divider `View`s, eliminates the post-open `330ms` `appendBatch` frame storm (`~55/67` drops) that collided with scroll swipes and IME opening, and replaces per-row `ViewPropertyAnimator` touch scale churn with a flat translucent press highlight.
+  - **Warm reusable `SpotlightSheetHolder` (`cachedSpotlight`):** keeps the Spotlight overlay, pre-compiled fading `HomeInnerLight` AGSL `RuntimeShader` capsules (`searchBarPill`, `searchCloseBtn`), cached `Typeface` instances (`tfSearchRegular` / `tfSearchMedium` / `tfSearchBold`), normalized search index (`IndexedSearchApp`), single reused `TopHitHolder`, and 8 lightweight rounded `ImageView` suggestion slots (replacing `HomeSurfaceFrame` tiles) warm across opens instead of tearing down and re-inflating every open (`~10/67` drops). Detaches cleanly (`searchOverlay = null`) on close, guards rapid close→reopen races via monotonic `searchSessionToken`, clears on aggressive `trimMemoryCaches(aggressive = true)` while closed and in `onDetachedFromWindow()`, and records `home.searchOpen` work time in `PerfMonitor`.
+  - **Removed full-screen `.withLayer()` offscreen FBO allocations:** stopped allocating temporary `~10.4 MB` full-screen hardware layers on `scroll` and `bottomDock` during entrance on low-memory GPUs (which drove `+28–47 MB` PSS oscillations), using pure GPU `alpha`/`translationY`/`scale` transforms instead.
+  - **Added background Home overdraw skip & full-screen blur fast-path:** hides `pager`, `dock`, and `dots` (`INVISIBLE`) via `hideWorkspaceBehindSearch()` once `backdropBlur.alpha` reaches `1f` and restores exact prior visibility via `restoreWorkspaceVisibilityAfterSearch()` on `closeSearch()`, swipe-down dismiss drag, `setSearchPullDepth(f < 0.99f)`, and detach. Added a zero-`getLocationInWindow` fast-path inside `SearchBlurBackdropView.onDraw()` when full-screen and un-translated. Deferred `showSoftInput` to `310ms` and background `controller.refreshApps()` to `650ms`.
+- **Removed per-app `＋` add buttons inside Spotlight Search (`LauncherHomeView.kt`).**
+  - Removed the `＋` add-to-home button from every regular app row and from the Top Hit (`searchTopHitCard`) pill card, leaving a cleaner row layout with direct tap-to-launch and long-press app info (`controller.appInfo`).
+- **Tests:** Updated `v191_spotlightBatchesLargeAppListsWithLightweightRowsAndFadingInnerShadowCapsules` for bounded virtualized viewport mounting, added `v192_spotlightVirtualizesScrollReusesOverlayAndRemovesAddPlusButtons` in `HomePolishContractTest`, and added Node contract test #54 in `scripts/app.test.mjs` (`58/58` Node/C++ tests, `191/191` Android unit tests).
+
+### 1.9.2 verified in-place release metadata (`v1.4.0-debug`)
+
+| field | value |
+| --- | --- |
+| release | `v1.4.0-debug` (`OClock Liquid Glass v1.9.2 (Android APK)`) |
+| versionCode | `1482` (supersedes `1476`) |
+| versionName | `1.9.2` |
+| apk size | `7,680,793` bytes (`OClock-Liquid-Glass-v1.4.0.apk`, asset `850316683`, `2026-12-08T12:15:15Z`) |
+| apk sha256 | `ec10900c05509abd1a5a1a496b1f18b6f6f8f9310572435d7d1b1d34a7c446e0` |
+| apkUrl | `https://github.com/ujs3t/oclock-liquid-glass-/releases/download/v1.4.0-debug/OClock-Liquid-Glass-v1.4.0.apk` |
+| zip size | `7,229,644` bytes (`OClock-Liquid-Glass-v1.4.0.zip`, asset `850316681`, `2026-12-08T12:15:15Z`) |
+| update.json | `399` bytes (asset `850316855`, `2026-12-08T12:15:17Z`) |
+| signerSha256 | `35ec93335665eac40130730f9f7e24e68edc2e483dbea9ab2824b6c0a56a630a` (legacy in-place update key unchanged) |
+| clean code commit | `bda2ed607553053ffc642532b2698b6976cce3ab` (PR `#8` CI run `#481` `48055139041`, job `147438625101`, `success`) |
+| release merge commit | `8366298dd67cd251a25070f867337ebaaf9633a0` (`37/merge`, temp PR `#37` run `#482` `48056418485`, job `147442971846`, `success`; PR `#37` closed and `.github/workflows/android.yml` restored to baseline `e90d286`) |
+
 ## 1.9.1 — Fading Spotlight inner shadow, lag-free batched Spotlight opening & lock-screen Liquid Glass clock recovery
 
 - **Replaced closed outline strokes with fading directional white inner shadows on Spotlight capsules (`LauncherHomeView.kt`, `HomeSearchPullView.kt`).**
