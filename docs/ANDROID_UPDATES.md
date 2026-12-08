@@ -4,6 +4,24 @@ The installable 1.4 channel is `v1.4.0-debug`. Its `update.json` is uploaded
 **after** the APK, with an increasing CI build code, APK SHA-256 and size.
 The old 1.3 download channel is retained for historical links, not used by 1.4 clients.
 
+## 1.9.8: elastic alphabet marker and drawer rendering
+
+- A reusable spring-driven indicator follows the visible alphabet section; the
+  rail scrolls to keep it visible. The existing long-press letter preview remains.
+- App labels use bounded cells and first-strong text direction for mixed Arabic
+  and Latin labels. Drawer motion avoids blending/scaling the entire grid and
+  uses a shorter coordinated exit with the cached blur.
+- Node contracts (64), Android unit tests, lint, browser smoke, APK signing and
+  alignment passed in CI runs `48153757704` and `48155025178`. The scroll
+  handler is tested deterministically; real-device visuals, frame times and
+  OEM-specific Arabic text rendering still need verification.
+
+The update channel reports version `1.9.8`, code `1543`, APK size `7710253`,
+SHA-256 `17613ef20148705711c3f6842cc78897c3fd64e26069aff596079ce59c567ac5`,
+and the original signer `35ec93335665eac40130730f9f7e24e68edc2e483dbea9ab2824b6c0a56a630a`.
+Release workflow merge commit: `17533c6059343077799f42cf3f57d2a9d50f4310`.
+The original release asset name is retained for update compatibility.
+
 ## 1.9.7: drawer gestures and drag rendering
 
 - Long-press the alphabet rail for a moving glass letter bubble and temporary
