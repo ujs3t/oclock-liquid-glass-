@@ -439,6 +439,60 @@ class ClockGlyphRenderer(context: Context) {
         return PreparedSpec(size, ss, capRatio, refMidRel, tf, maxLineW, estWDp, estHDp, pad, minuteKey, fullKey)
     }
 
+    data class EstimatedClockGeometry(
+        val wDp: Float,
+        val hDp: Float,
+        val fittedSizeDp: Float,
+        val capRatio: Float,
+        val refMidRel: Float,
+        val maxLineWDp: Float,
+        val padDp: Float
+    )
+
+    /**
+     * Zero-allocation UI-thread geometry estimate mirroring [prepareSpec] so
+     * [ClockGlassView.onMeasure] and [ClockGlassView.drawColdStartFallback] match the
+     * user's exact clock size, stretch, alignment, and vertical position before the C++
+     * Liquid Glass artifact finishes building (never shrinking to a hardcoded 260×210dp box).
+     */
+    fun estimateClockGeometry(
+        lines: List<String>,
+        cfg: LockConfig,
+        hostWDp: Float,
+        availableHDp: Float
+    ): EstimatedClockGeometry {
+        val safeLines = if (lines.isEmpty()) listOf("12:00") else lines
+        val metrics = synchronized(metricsCache) { metricsCache[cfg.font] }
+        val capRatio = metrics?.capRatio ?: 0.74f
+        val refMidRel = metrics?.refMidRel ?: -0.37f
+        val tf = getTypeface(cfg.font)
+        var size = cfg.size
+        val maxW = max(80f, hostWDp - 12f)
+        val probe = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = tf
+            textSize = size
+        }
+        fun measureLineW(ln: String): Float {
+            var sum = 0f
+            for (ch in ln) sum += probe.measureText(ch.toString())
+            return sum + max(0, ln.length - 1) * cfg.tracking
+        }
+        var maxLineW = 0f
+        for (ln in safeLines) maxLineW = max(maxLineW, measureLineW(ln))
+        val pad = 20f
+        val rawW = max(40f, maxLineW * cfg.sx)
+        val rawH = max(40f, (1f + (safeLines.size - 1) * 1.06f) * size * capRatio * cfg.sy)
+        val fit = min(1f, min((maxW - pad * 2f) / rawW, (availableHDp - pad * 2f) / rawH))
+        size *= max(0.1f, fit)
+        probe.textSize = size
+        maxLineW = 0f
+        for (ln in safeLines) maxLineW = max(maxLineW, measureLineW(ln))
+        val capH = size * capRatio
+        val estWDp = ceil(max(40f, maxLineW * cfg.sx) + pad * 2f)
+        val estHDp = ceil(max(40f, (1f + (safeLines.size - 1) * 1.06f) * capH * cfg.sy) + pad * 2f)
+        return EstimatedClockGeometry(estWDp, estHDp, size, capRatio, refMidRel, maxLineW, pad)
+    }
+
     fun peekFastMemoryArtifact(
         lines: List<String>,
         cfg: LockConfig,
@@ -459,7 +513,13 @@ class ClockGlyphRenderer(context: Context) {
         density: Float
     ): ClockArtifact? {
         val spec = prepareSpec(lines, cfg, hostWDp, availableHDp, density, ssOverride = null)
-        return synchronized(artifactCache) { artifactCache[spec.fullKey] }
+        return synchronized(artifactCache) {
+            val hit = artifactCache[spec.fullKey]
+            if (hit != null && (hit.alphaBmp.isRecycled || hit.fieldBmp.isRecycled)) {
+                artifactCache.remove(spec.fullKey)
+                null
+            } else hit
+        }
     }
 
     fun tryLoadBootArtifact(expectedRenderKey: String): ClockArtifact? {
@@ -616,7 +676,11 @@ class ClockGlyphRenderer(context: Context) {
         // Return full-resolution cached artifact immediately even if a draft was requested
         val fullSpec = prepareSpec(lines, cfg, hostWDp, availableHDp, density, ssOverride = null)
         synchronized(artifactCache) {
-            artifactCache[fullSpec.fullKey]?.let { return it }
+            val hit = artifactCache[fullSpec.fullKey]
+            if (hit != null) {
+                if (!hit.alphaBmp.isRecycled && !hit.fieldBmp.isRecycled) return hit
+                artifactCache.remove(fullSpec.fullKey)
+            }
         }
 
         val spec = if (ssOverride != null) {

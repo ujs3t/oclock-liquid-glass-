@@ -725,6 +725,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
             if (resizeOverlay.isOpen) {
                 resizeOverlay.post { resizeOverlay.layoutAroundClock() }
             }
+            applyClockAlignment()
             if (clockEditorStageFrac > 0.01f && isFontSwitch && hasStageSmoothState) {
                 glideEditorStageToLatest()
             } else {
@@ -733,6 +734,11 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
             }
             updateMusicAndNotificationsLayout(animated = hasInitialLayout)
             refreshAllGlass()
+        }
+        clockView.setOnArtifactRecoveryNeeded {
+            if (!isDestroyed && ::cfg.isInitialized) {
+                ensureLockClockHealthy(forceRender = true)
+            }
         }
         attachClockLongPressAndPull(clockView)
         clockContainer.addView(clockGhostView)
@@ -2945,9 +2951,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
             notificationCenter.collapseScrollIfExpanded()
         }
         if (!unlocked) {
-            if (clockRenderDeferredWhileUnlocked) {
-                scheduleClockRender(force = false)
-            }
+            ensureLockClockHealthy(forceRender = clockRenderDeferredWhileUnlocked)
             if (::passcodeOverlay.isInitialized) passcodeOverlay.resetToClosedState(notify = false)
             passcodeProgress = 0f
             if (!silent) {
@@ -4405,11 +4409,90 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
             notifShadeOverlay.refreshAccessBadge()
         }
         updateDateLabel()
-        scheduleClockRender(force = false)
+        if (!isUnlocked) {
+            ensureLockClockHealthy(forceRender = false)
+        } else {
+            scheduleClockRender(force = false)
+        }
         scheduleMinuteTicker()
         if (::controlCenterOverlay.isInitialized && controlCenterOverlay.isOpen) {
             controlCenterOverlay.refreshTileStates()
         }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus && !isDestroyed && ::clockView.isInitialized && ::cfg.isInitialized && !isUnlocked) {
+            if (!clockView.isArtifactHealthy(cfg) || backdrop.wallShader == null) {
+                ensureLockClockHealthy(forceRender = false)
+            } else {
+                clockView.ensureGpuShaderReady()
+                clockView.invalidate()
+            }
+        }
+    }
+
+    /**
+     * Re-sync wallpaper shader, theme colors, clock alignment/margin, live glass override,
+     * preview scale, and full-resolution C++ Liquid Glass artifact whenever returning to the
+     * lock screen after leaving the app or unlocking for an extended period.
+     */
+    private fun ensureLockClockHealthy(forceRender: Boolean = false) {
+        if (isDestroyed || !::clockView.isInitialized || !::cfg.isInitialized) return
+        val bmp = currentWallBmp
+        val wallMissing = backdrop.wallShader == null ||
+            backdrop.wallBitmap?.isRecycled == true ||
+            bmp == null || bmp.isRecycled
+        if (wallMissing) {
+            if (cfg.hasCustomWall && (customWallBmp == null || customWallBmp?.isRecycled == true)) {
+                customWallBmp = store.peekCachedCustomWall()
+            }
+            if (cfg.hasCustomSubject && (customSubjectBmp == null || customSubjectBmp?.isRecycled == true)) {
+                customSubjectBmp = store.peekCachedCustomSubject()
+            }
+            applyWallpaperAndTheme(reRenderClock = false)
+        } else {
+            val shellW = max(1, phoneShell.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels)
+            val shellH = max(1, phoneShell.height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels)
+            val subj = if (cfg.depth) customSubjectBmp?.takeIf { !it.isRecycled } else null
+            backdrop.updateWallAndSubject(bmp, subj, cfg.depth && subj != null, shellW, shellH, wallView.scaleX)
+        }
+        if (smartMorphAnim?.isRunning != true) {
+            clockView.liveGlassModeOverride = null
+        }
+        if (!geometryLiveActive && (!::resizeOverlay.isInitialized || !resizeOverlay.isOpen)) {
+            if (clockView.previewScaleX != 1f || clockView.previewScaleY != 1f ||
+                clockView.scaleX != 1f || clockView.scaleY != 1f
+            ) {
+                clockView.clearPreviewTransform()
+            }
+        }
+        currentColors?.let { clockView.colors = it }
+        clockView.config = cfg
+        clockView.ensureGpuShaderReady()
+        val dens = resources.displayMetrics.density
+        val isShortLandscape = resources.displayMetrics.widthPixels > resources.displayMetrics.heightPixels &&
+            (resources.displayMetrics.heightPixels / dens) < 520f
+        val wantTop = safeTopPx + ((if (isShortLandscape) 48f else 78f) + cfg.clockY).let { (it * dens).roundToInt() }
+        val clp = clockContainer.layoutParams as? FrameLayout.LayoutParams
+        if (clp != null && clp.topMargin != wantTop) {
+            clp.topMargin = wantTop
+            clockContainer.layoutParams = clp
+        }
+        applyClockAlignment()
+        val art = clockView.activeArtifact
+        val broken = art == null || art.alphaBmp.isRecycled || art.fieldBmp.isRecycled
+        if (broken) {
+            clockView.resetCommittedBootKey()
+        }
+        if (broken || forceRender || !clockView.isArtifactHealthy(cfg)) {
+            scheduleClockRender(force = broken || forceRender)
+        }
+        if (hasInitialLayout && !isUnlocked) {
+            updateMusicAndNotificationsLayout(animated = false)
+            applyDepthAndLayerTransforms()
+        }
+        clockView.invalidate()
     }
 
     override fun onPause() {

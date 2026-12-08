@@ -2693,6 +2693,144 @@ class HomePolishContractTest {
         }
     }
 
+    @Test fun v191_spotlightBatchesLargeAppListsWithLightweightRowsAndFadingInnerShadowCapsules() {
+        val fiftyApps = (1..50).map { i -> "App %02d".format(i) }
+        fixtureWithApps(fiftyApps) { home, _, _, traverse ->
+            method("openSearchSheet", Boolean::class.javaPrimitiveType!!).invoke(home, false)
+            traverse()
+
+            val overlay = home.findViewWithTag<ViewGroup>("searchGlass")
+            assertNotNull("Spotlight overlay must be mounted", overlay)
+            val results = overlay.findViewWithTag<ViewGroup>("searchResultsContainer")
+            assertNotNull("results container must exist", results)
+
+            // Frame-0 must mount only the initial visible window (14 rows), never all 50+ synchronously.
+            assertEquals(
+                "Large app catalog must batch frame-0 row inflation to avoid opening freeze",
+                14,
+                results.childCount
+            )
+            // Scrollable Spotlight rows must avoid heavy per-row HomeSurfaceFrame wrappers.
+            val rowSurfaceFrames = (0 until results.childCount).sumOf { i ->
+                val row = results.getChildAt(i)
+                var count = 0
+                fun walk(v: View) {
+                    if (v is HomeSurfaceFrame) count++
+                    if (v is ViewGroup) for (c in 0 until v.childCount) walk(v.getChildAt(c))
+                }
+                walk(row)
+                count
+            }
+            assertEquals("Scrollable search rows must use lightweight ImageView icons instead of HomeSurfaceFrame", 0, rowSurfaceFrames)
+
+            // Search bar pill & close button must render cleanly with fading directional inner shadow (no crash on draw).
+            val pill = overlay.findViewWithTag<View>("searchBarPill")
+            val closeCircle = overlay.findViewWithTag<View>("searchCloseBtn")
+            assertNotNull(pill)
+            assertNotNull(closeCircle)
+            val bmp = Bitmap.createBitmap(400, 860, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bmp)
+            pill.draw(canvas)
+            closeCircle.draw(canvas)
+            bmp.recycle()
+
+            // Live search across the full 50-app list must still match items past index 14 (e.g. App 47).
+            val input = overlay.findViewWithTag<EditText>("searchInput")
+            input.setText("App 47")
+            traverse()
+            assertEquals("Filtered query must immediately surface matches beyond the initial batch", 1, results.childCount)
+        }
+    }
+
+    @Test fun v191_clockGlassViewMeasuresFromConfigGeometryNotHardcoded260x210AndGuardsRecycledArtifacts() {
+        val ac = Robolectric.buildActivity(Activity::class.java).setup()
+        val activity = ac.get()
+        val perf = PerfMonitor(activity)
+        val renderer = ClockGlyphRenderer(activity)
+        val backdrop = LiquidGlassShaders.BackdropState()
+        val clock = ClockGlassView(activity, renderer, backdrop, perf)
+        try {
+            val smallCfg = LockConfig().apply {
+                size = 96f; sx = 0.9f; sy = 0.9f; clockLayout = "horizontal"
+            }
+            val tallCfg = LockConfig().apply {
+                size = 200f; sx = 1.15f; sy = 1.65f; clockLayout = "stacked"
+            }
+            clock.config = smallCfg
+            clock.forceLayout()
+            clock.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED)
+            val smallH = clock.measuredHeight
+
+            clock.config = tallCfg
+            clock.forceLayout()
+            clock.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED)
+            val tallH = clock.measuredHeight
+
+            assertTrue(
+                "Cold-start onMeasure must reflect configured clock size/stretch instead of fixed 260x210dp (smallH=$smallH, tallH=$tallH)",
+                tallH > smallH + 60
+            )
+            assertFalse("Null artifact must report unhealthy so resume recovery schedules render", clock.isArtifactHealthy(tallCfg))
+
+            // Verify recycled artifact is detected as unhealthy and triggers cold-start fallback without throwing.
+            val recAlpha = Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888).apply { recycle() }
+            val recField = Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888).apply { recycle() }
+            val liveAlpha = Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888)
+            val liveField = Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888)
+            val dummyShader = android.graphics.BitmapShader(liveAlpha, android.graphics.Shader.TileMode.CLAMP, android.graphics.Shader.TileMode.CLAMP)
+            val recycledArt = ClockArtifact(
+                alphaBmp = recAlpha,
+                fieldBmp = recField,
+                alphaShader = dummyShader,
+                fieldShader = dummyShader,
+                maxAbsCss = 12f,
+                wDp = 300f,
+                hDp = 320f,
+                wPx = 4,
+                hPx = 4,
+                ss = 1f,
+                sizeDp = 200f,
+                textWDp = 260f,
+                textHDp = 280f,
+                lineHDp = 140f,
+                padDp = 20f,
+                inkLeftDp = 20f,
+                inkTopDp = 12f,
+                inkRightDp = 280f,
+                inkBottomDp = 308f,
+                sx = 1.15f,
+                sy = 1.65f,
+                minuteKey = clock.currentTimeLines(tallCfg).joinToString("|"),
+                maskKey = "test",
+                isDraft = false
+            )
+            ClockGlassView::class.java.getDeclaredField("activeArtifact")
+                .apply { isAccessible = true }
+                .set(clock, recycledArt)
+            assertFalse("Recycled artifact bitmaps must report unhealthy", clock.isArtifactHealthy(tallCfg))
+
+            var recoveryFired = false
+            clock.setOnArtifactRecoveryNeeded { recoveryFired = true }
+            clock.layout(0, 0, clock.measuredWidth.coerceAtLeast(32), clock.measuredHeight.coerceAtLeast(32))
+            val out = Bitmap.createBitmap(clock.width, clock.height, Bitmap.Config.ARGB_8888)
+            clock.draw(Canvas(out))
+            assertNull("Drawing a recycled artifact must clear activeArtifact cleanly", clock.activeArtifact)
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            assertTrue("Missing/recycled artifact on draw must request clock recovery", recoveryFired)
+            out.recycle()
+            liveAlpha.recycle()
+            liveField.recycle()
+
+            // Verify process-global monotonic version exists on companion (prevents cross-Activity cancellation).
+            val verField = ClockGlassView::class.java.getDeclaredField("globalApplyVersion")
+            assertTrue(java.lang.reflect.Modifier.isStatic(verField.modifiers))
+        } finally {
+            clock.shutdown()
+            perf.shutdown()
+            ac.pause().stop().destroy()
+        }
+    }
+
     private fun method(name:String,vararg args:Class<*>)=LauncherHomeView::class.java.getDeclaredMethod(name,*args).apply { isAccessible=true }
     private fun fixture(test:(LauncherHomeView,LauncherController,List<LaunchableApp>,()->Unit)->Unit) = fixtureWithApps(listOf("A","B"),test)
     private fun fixtureWithApps(appNames:List<String>, test:(LauncherHomeView,LauncherController,List<LaunchableApp>,()->Unit)->Unit) {

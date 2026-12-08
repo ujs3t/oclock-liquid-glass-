@@ -1,12 +1,15 @@
 package com.oclock.liquidglass
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Outline
 import android.graphics.Paint
+import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.os.Build
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
@@ -23,8 +26,9 @@ import kotlin.math.roundToInt
  * Minimalist normal-blur pull-down indicator capsule emerging smoothly from the
  * top-center while swiping down on Home to open iOS 26/27 Spotlight search.
  * Intentionally uses pure Gaussian frosted blur (zero Liquid Glass lens refraction)
- * and pairs with LauncherHomeView's live scrubbed full-screen blur veil so the
- * handoff into Spotlight feels continuous, weightless, and completely seamless.
+ * with a soft fading directional white inner shadow (no closed outline stroke) and
+ * pairs with LauncherHomeView's live scrubbed full-screen blur veil so the handoff
+ * into Spotlight feels continuous, weightless, and completely seamless.
  */
 internal class HomeSearchPullView(
     context: Context,
@@ -37,6 +41,11 @@ internal class HomeSearchPullView(
     private val smoothEase = PathInterpolator(0.22f, 1f, 0.36f, 1f)
 
     private val blurPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val rimRect = RectF()
+    private val rimShader: Any? = if (Build.VERSION.SDK_INT >= 33) HomeInnerLight.createGpuShader() else null
+    private var rimFallbackBmp: Bitmap? = null
+    private var rimAlpha: Int = 188
     private val loc = IntArray(2)
     private val shellLoc = IntArray(2)
 
@@ -49,6 +58,11 @@ internal class HomeSearchPullView(
                     outline.setRoundRect(0, 0, v.width, v.height, v.height * 0.5f)
                 }
             }
+        }
+        override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+            super.onSizeChanged(w, h, oldw, oldh)
+            rimRect.set(0f, 0f, w.toFloat(), h.toFloat())
+            rimFallbackBmp = null
         }
         override fun onDraw(canvas: Canvas) {
             val w = width.toFloat(); val h = height.toFloat()
@@ -68,13 +82,33 @@ internal class HomeSearchPullView(
             }
             super.onDraw(canvas)
         }
+        override fun dispatchDraw(canvas: Canvas) {
+            super.dispatchDraw(canvas)
+            val w = width; val h = height
+            if (w <= 1 || h <= 1) return
+            val r = min(w, h) * 0.5f
+            rimRect.set(0f, 0f, w.toFloat(), h.toFloat())
+            val drewGpu = if (Build.VERSION.SDK_INT >= 33) {
+                HomeInnerLight.drawWithShader(
+                    canvas, rimRect, r, density, rimPaint, rimAlpha,
+                    rimShader as? android.graphics.RuntimeShader
+                )
+            } else false
+            if (!drewGpu) {
+                val bmp = rimFallbackBmp ?: HomeInnerLight.bitmap(w, h, r, density).also { rimFallbackBmp = it }
+                if (bmp != null && !bmp.isRecycled) {
+                    rimPaint.alpha = rimAlpha
+                    canvas.drawBitmap(bmp, 0f, 0f, rimPaint)
+                    rimPaint.alpha = 255
+                }
+            }
+        }
     }
 
     private val tintBg = GradientDrawable().apply {
         cornerRadius = 29f * density
-        // Pure clean frosted dark veil — normal blur, zero liquid lens ring.
+        // Pure clean frosted dark veil — normal blur, fading directional inner shadow, zero closed stroke.
         setColor(Color.argb(136, 28, 31, 40))
-        setStroke(maxOf(1, (0.75f * density).roundToInt()), Color.argb(66, 255, 255, 255))
     }
     private val glyph = MenuIconTile(context, MenuGlyph.SEARCH).apply {
         setGlyphTint(0xF0FFFFFF.toInt())
@@ -137,10 +171,7 @@ internal class HomeSearchPullView(
             lastReady = openReady
             label.text = if (openReady) "اترك للبحث" else "اسحب للبحث"
             tintBg.setColor(if (openReady) Color.argb(162, 42, 46, 58) else Color.argb(136, 28, 31, 40))
-            tintBg.setStroke(
-                maxOf(1, ((if (openReady) 0.95f else 0.75f) * density).roundToInt()),
-                if (openReady) Color.argb(122, 255, 255, 255) else Color.argb(66, 255, 255, 255)
-            )
+            rimAlpha = if (openReady) 242 else 188
             glyph.setGlyphTint(0xFFFFFFFF.toInt())
             label.setTextColor(0xFFFFFFFF.toInt())
             if (crossed) {
@@ -194,7 +225,7 @@ internal class HomeSearchPullView(
         label.alpha = 1f
         label.text = "اسحب للبحث"
         tintBg.setColor(Color.argb(136, 28, 31, 40))
-        tintBg.setStroke(maxOf(1, (0.75f * density).roundToInt()), Color.argb(66, 255, 255, 255))
+        rimAlpha = 188
         glyph.setGlyphTint(0xF0FFFFFF.toInt())
         label.setTextColor(0xF0FFFFFF.toInt())
         animate().setStartDelay(0L).setUpdateListener(null)
