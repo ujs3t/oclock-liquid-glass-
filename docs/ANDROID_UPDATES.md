@@ -4,6 +4,24 @@ The installable 1.4 channel is `v1.4.0-debug`. Its `update.json` is uploaded
 **after** the APK, with an increasing CI build code, APK SHA-256 and size.
 The old 1.3 download channel is retained for historical links, not used by 1.4 clients.
 
+## 1.9.7: drawer gestures and drag rendering
+
+- Long-press the alphabet rail for a moving glass letter bubble and temporary
+  highlighting; the other apps remain in the recycled four-column grid.
+- The search bar uses the live glass renderer, and the drawer supports a
+  downward dismissal from its top with a cancellable search handoff.
+- Folder glass is refreshed during and after movement, including edit-mode exit.
+  Photo widget children are clipped to rounded bounds in software drag snapshots.
+- Node contracts (63), browser smoke, Android unit tests, lint, APK signature and
+  alignment passed in CI runs `48125615901` and `48127605678`. Actual device
+  visual quality, gesture feel and performance remain to be verified.
+
+The update channel reports version `1.9.7`, code `1529`, APK size `7708513`,
+SHA-256 `8748355f5f880eaf028295473d0f3818f93eb7e5068f61b0c53d51d3daa586d8`,
+and the existing signer `35ec93335665eac40130730f9f7e24e68edc2e483dbea9ab2824b6c0a56a630a`.
+Release workflow merge commit: `83a10d1a5cba6580e4d39d69c02dcc4e97de7c10`.
+The original release asset name is retained for update compatibility.
+
 ## Device flow
 
 - A unique WorkManager task checks every six hours with a network constraint;
