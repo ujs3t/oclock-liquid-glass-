@@ -262,8 +262,8 @@ internal open class HomeGlassFrame(context: Context, private val backdrop: Liqui
             lastWallTop = backdrop.wallTop
             lastWallScaleX = backdrop.wallScaleX
         }
-        if(Build.VERSION.SDK_INT>=33 && source!=null && canvas.isHardwareAccelerated) {
-            val material=activeShader() ?: return
+        val material = if (Build.VERSION.SDK_INT >= 33 && source != null && canvas.isHardwareAccelerated) activeShader() else null
+        if (material != null && source != null) {
             material.setInputShader("wall",source)
             material.setInputShader("frost",frost ?: source)
             material.setFloatUniform("hasFrost",if(frost!=null) 1f else 0f)

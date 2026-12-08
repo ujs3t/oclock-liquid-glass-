@@ -2972,8 +2972,12 @@ class HomePolishContractTest {
             val letter = drawer.findViewWithTag<View>("appDrawerLetter:A")
             assertNotNull(letter)
             assertTrue(letter.performLongClick())
-            assertEquals(2, grid.adapter.count)
-            assertTrue((0 until grid.adapter.count).all { (grid.adapter.getItem(it) as LaunchableApp).label.startsWith("A") })
+            assertEquals("holding a letter keeps all apps visible", 5, grid.adapter.count)
+            val preview = HomeAppDrawerView::class.java.getDeclaredField("previewLetter").apply { isAccessible = true }
+            assertEquals("A", preview.get(drawer))
+            assertEquals(View.VISIBLE, drawer.findViewWithTag<View>("appDrawerLetterBubble").visibility)
+            HomeAppDrawerView::class.java.getDeclaredMethod("finishLetterPreview").apply { isAccessible = true }.invoke(drawer)
+            assertNull(preview.get(drawer))
             drawer.findViewWithTag<View>("appDrawerLetter:الكل").performClick()
             assertEquals(5, grid.adapter.count)
             assertEquals("ا", HomeAppDrawerView.letter("إعدادات"))
@@ -3081,6 +3085,52 @@ class HomePolishContractTest {
             method("finishDrag", Boolean::class.javaPrimitiveType!!).invoke(home, false)
             assertTrue("cancel or return to its old slot must refresh the live glass", needs.getBoolean(glass))
         }
+    }
+
+    @Test fun v197_letterPreviewDrawerSwipeAndSearchHandoff() {
+        fixtureWithApps(listOf("Alpha", "Another", "Browser", "Camera")) { home, _, _, traverse ->
+            home.setActive(true)
+            val drawer = method("openAppDrawer").invoke(home) as HomeAppDrawerView
+            traverse()
+            assertTrue("search bar uses the real Liquid Glass renderer", drawer.findViewWithTag<View>("appDrawerSearch") is HomeGlassFrame)
+            val grid = drawer.findViewWithTag<android.widget.GridView>("appDrawerGrid")
+            drawer.findViewWithTag<View>("appDrawerLetter:A").performLongClick()
+            assertEquals("letter preview must not filter or remove other apps", 4, grid.adapter.count)
+            val bubble = drawer.findViewWithTag<ViewGroup>("appDrawerLetterBubble")
+            assertEquals("A", descendants(bubble).filterIsInstance<TextView>().first().text.toString())
+            HomeAppDrawerView::class.java.getDeclaredMethod("finishLetterPreview").apply { isAccessible = true }.invoke(drawer)
+            val t = 21000L
+            fun event(action: Int, dt: Long, y: Float) {
+                val e = android.view.MotionEvent.obtain(t, t + dt, action, 200f, y, 0)
+                drawer.dispatchTouchEvent(e); e.recycle()
+            }
+            event(android.view.MotionEvent.ACTION_DOWN, 0, 80f)
+            event(android.view.MotionEvent.ACTION_MOVE, 50, 150f)
+            event(android.view.MotionEvent.ACTION_UP, 100, 210f)
+            assertNull("downward swipe from the top dismisses the app drawer", field("appDrawer").get(home))
+
+            val reopened = method("openAppDrawer").invoke(home) as HomeAppDrawerView
+            traverse()
+            reopened.findViewWithTag<View>("appDrawerSearch").performClick()
+            assertNotNull("search handoff should be deferred while the drawer softens away", field("pendingDrawerSearch").get(home))
+            assertTrue("Home/back cancels a pending search handoff", home.goHome())
+            assertNull(field("pendingDrawerSearch").get(home))
+        }
+    }
+
+    @Test fun v197_softwarePhotoWidgetSnapshotIsRoundedAtAllCorners() {
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        val frame = HomeSurfaceFrame(activity, 25f)
+        frame.addView(View(activity).apply { setBackgroundColor(Color.RED) }, FrameLayout.LayoutParams(-1, -1))
+        frame.measure(View.MeasureSpec.makeMeasureSpec(100, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(100, View.MeasureSpec.EXACTLY))
+        frame.layout(0, 0, 100, 100)
+        val image = Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)
+        try {
+            frame.draw(Canvas(image))
+            assertEquals("photo content stays inside the top-left rounded edge", 0, Color.alpha(image.getPixel(0, 0)))
+            assertEquals("photo content stays inside the bottom-right rounded edge", 0, Color.alpha(image.getPixel(99, 99)))
+            assertEquals("photo remains visible in the middle", Color.RED, image.getPixel(50, 50))
+        } finally { image.recycle(); activity.finish() }
     }
 
     private fun method(name:String,vararg args:Class<*>)=LauncherHomeView::class.java.getDeclaredMethod(name,*args).apply { isAccessible=true }

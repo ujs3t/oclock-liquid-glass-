@@ -133,6 +133,7 @@ internal class HomeSurfaceFrame(context: Context, radiusDp: Float = 22f, private
     private val rect=RectF()
     private val softSrcRect=RectF()
     private val softMatrix=Matrix()
+    private val softwareClipPath = Path()
     private var fill: Shader?=null
     private var fillPlate: Bitmap?=null
     private var light: Bitmap?=null
@@ -192,6 +193,8 @@ internal class HomeSurfaceFrame(context: Context, radiusDp: Float = 22f, private
     override fun onSizeChanged(w:Int,h:Int,oldw:Int,oldh:Int) {
         super.onSizeChanged(w,h,oldw,oldh)
         rect.set(0f,0f,w.toFloat(),h.toFloat())
+        softwareClipPath.reset()
+        softwareClipPath.addRoundRect(rect, radius, radius, Path.Direction.CW)
         if(drawsSurface) {
             rebuildFill(w, h)
             light = if (!HomeInnerLight.usesGpuShader() || (w <= 384 && h <= 384)) {
@@ -246,7 +249,13 @@ internal class HomeSurfaceFrame(context: Context, radiusDp: Float = 22f, private
                 return
             }
         }
+        // Hardware outline clipping is not applied to a software Canvas used by drag shadows.
+        // Clip the actual photo/widget child too, so its rectangular pixels cannot leak at corners.
+        val softwareSave = if (!canvas.isHardwareAccelerated && clipToOutline && width > 0 && height > 0) {
+            canvas.save().also { canvas.clipPath(softwareClipPath) }
+        } else -1
         super.dispatchDraw(canvas)
+        if (softwareSave >= 0) canvas.restoreToCount(softwareSave)
         if(drawsSurface && width > 0 && height > 0) {
             val cached = light
             if (cached != null && !cached.isRecycled) {
