@@ -344,6 +344,8 @@ internal class LauncherController(private val activity: Activity, private val no
         persist()
     }
     var onWidgetPhotoUpdated: (String) -> Unit = {}
+    /** Sent only after a widget was successfully placed and persisted. */
+    var onWidgetAdded: (HomeItem) -> Unit = {}
 
     /**
      * Build a direct gallery / photo-picker intent (never DocumentsUI file manager first) so users
@@ -444,6 +446,7 @@ internal class LauncherController(private val activity: Activity, private val no
         val created = HomeItem(UUID.randomUUID().toString(), kind, spanX = sx, spanY = sy)
         return if (layout.add(created, page)) {
             persist()
+            onWidgetAdded(created)
             created
         } else {
             notify("لا توجد مساحة للويدجت")
@@ -602,10 +605,11 @@ internal class LauncherController(private val activity: Activity, private val no
             drawable.draw(c)
         }
     }.getOrNull()
-    fun beginWidget(info: AppWidgetProviderInfo) {
+    fun beginWidget(info: AppWidgetProviderInfo, preferredPage: Int = 0) {
         cancelPendingWidget()
         val id = try { host.allocateAppWidgetId() } catch (_: Exception) { notify("تعذّر تهيئة الويدجت على هذا الجهاز"); return }
-        repository.prefs.edit().putInt("pending_widget", id).apply()
+        repository.prefs.edit().putInt("pending_widget", id)
+            .putInt("pending_widget_page", preferredPage.coerceIn(0, LauncherLayout.MAX_PAGES - 1)).apply()
         try {
             if (widgets.bindAppWidgetIdIfAllowed(id, info.provider)) configureWidget(id)
             else {
@@ -637,16 +641,19 @@ internal class LauncherController(private val activity: Activity, private val no
     private fun finishWidget(id: Int) {
         val info = widgets.getAppWidgetInfo(id) ?: run { cancelPendingWidget(); return }
         val (sx, sy) = naturalSpanFor(info)
-        if (layout.add(HomeItem("widget:$id", "widget", info.provider.flattenToString(), spanX = sx, spanY = sy, widgetId = id))) {
-            repository.prefs.edit().remove("pending_widget").apply()
+        val item = HomeItem("widget:$id", "widget", info.provider.flattenToString(), spanX = sx, spanY = sy, widgetId = id)
+        val preferredPage = repository.prefs.getInt("pending_widget_page", 0)
+        if (layout.add(item, preferredPage)) {
+            repository.prefs.edit().remove("pending_widget").remove("pending_widget_page").apply()
             persist()
+            onWidgetAdded(item)
             notify("تمت إضافة الويدجت • اضغط مطولًا لتغيير مقاسه بحرّية")
         } else { cancelPendingWidget(); notify("لا توجد مساحة للويدجت") }
     }
     private fun cancelPendingWidget() {
         val id = repository.prefs.getInt("pending_widget", -1)
         if (id >= 0) try { host.deleteAppWidgetId(id) } catch (_: Exception) {}
-        repository.prefs.edit().remove("pending_widget").apply()
+        repository.prefs.edit().remove("pending_widget").remove("pending_widget_page").apply()
     }
     fun handleResult(request: Int, result: Int, data: Intent?): Boolean {
         if (request == REQ_HOME) { notify(if (isDefaultHome()) "تم تعيين OClock كشاشة رئيسية" else "لم يتم تغيير الشاشة الرئيسية"); return true }

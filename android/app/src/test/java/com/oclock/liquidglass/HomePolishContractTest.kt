@@ -3188,6 +3188,94 @@ class HomePolishContractTest {
         }
     }
 
+    @Test fun v199_editSwipeDoesNotStartDragButHoldDoes() {
+        val ac = Robolectric.buildActivity(Activity::class.java).setup()
+        val activity = ac.get()
+        val pager = HomeWorkspacePager(activity) { _ -> }
+        val page = FrameLayout(activity)
+        var starts = 0
+        val tile = HomeEditItemView(activity, { true }, false, {}, { _, _ -> }, {}, {})
+        tile.setOnLongClickListener { starts++; true }
+        page.addView(tile, FrameLayout.LayoutParams(140, 140))
+        pager.addView(page, FrameLayout.LayoutParams(-1, -1))
+        pager.addView(FrameLayout(activity), FrameLayout.LayoutParams(-1, -1))
+        activity.setContentView(pager)
+        pager.measure(View.MeasureSpec.makeMeasureSpec(400, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(800, View.MeasureSpec.EXACTLY))
+        pager.layout(0, 0, 400, 800)
+        fun dispatch(action: Int, down: Long, time: Long, x: Float) {
+            val e = android.view.MotionEvent.obtain(down, time, action, x, 80f, 0)
+            pager.dispatchTouchEvent(e); e.recycle()
+        }
+        try {
+            dispatch(android.view.MotionEvent.ACTION_DOWN, 1000, 1000, 100f)
+            dispatch(android.view.MotionEvent.ACTION_MOVE, 1000, 1050, 25f)
+            dispatch(android.view.MotionEvent.ACTION_UP, 1000, 1080, 25f)
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(700))
+            assertEquals("a quick horizontal swipe must not move a tile", 0, starts)
+            pager.showPage(0, false)
+            dispatch(android.view.MotionEvent.ACTION_DOWN, 2000, 2000, 100f)
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(700))
+            assertEquals("holding an item deliberately starts rearrangement", 1, starts)
+            dispatch(android.view.MotionEvent.ACTION_UP, 2000, 2750, 100f)
+        } finally { pager.stop(); ac.pause().stop().destroy() }
+    }
+
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    @Test fun v199_folderLensPaintDoesNotLeakSnapshotAlpha() {
+        val ac = Robolectric.buildActivity(Activity::class.java).setup()
+        val activity = ac.get()
+        val shell = FrameLayout(activity)
+        val state = LiquidGlassShaders.BackdropState()
+        val perf = PerfMonitor(activity)
+        val glass = HomeGlassFrame(activity, state, perf, shell, 18f, 1.32f)
+        shell.addView(glass, FrameLayout.LayoutParams(80, 80)); activity.setContentView(shell)
+        shell.measure(View.MeasureSpec.makeMeasureSpec(80, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(80, View.MeasureSpec.EXACTLY))
+        shell.layout(0, 0, 80, 80)
+        val image = Bitmap.createBitmap(80, 80, Bitmap.Config.ARGB_8888)
+        val wall = Bitmap.createBitmap(80, 80, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.RED) }
+        try {
+            val paintField = HomeGlassFrame::class.java.getDeclaredField("paint").apply { isAccessible = true }
+            val paint = paintField.get(glass) as android.graphics.Paint
+            HomeGlassFrame.fastBlurSnapshotMode = true
+            glass.draw(Canvas(image))
+            assertEquals("fast snapshots restore the live paint alpha", 255, paint.alpha)
+            HomeGlassFrame.fastBlurSnapshotMode = false
+            state.wallBitmap = wall
+            image.eraseColor(Color.TRANSPARENT); glass.draw(Canvas(image))
+            val first = image.getPixel(40, 40)
+            image.eraseColor(Color.TRANSPARENT); glass.draw(Canvas(image))
+            val second = image.getPixel(40, 40)
+            assertEquals("repeated lens draws cannot inherit the previous sheen alpha", first, second)
+            assertTrue("wallpaper remains visibly sampled", Color.red(second) > 180 && Color.alpha(second) > 240)
+        } finally {
+            HomeGlassFrame.fastBlurSnapshotMode = false
+            image.recycle(); wall.recycle(); perf.shutdown(); ac.pause().stop().destroy()
+        }
+    }
+
+    @Test fun v199_newWidgetFocusesItsActualPageAndDrawerWarms() {
+        fixture { home, controller, _, traverse ->
+            home.setActive(true)
+            controller.layout.items.clear()
+            repeat(LauncherLayout.COLUMNS * LauncherLayout.ROWS) { index ->
+                controller.layout.items.add(HomeItem("fill$index", "app", "missing$index", page = 0, cell = index))
+            }
+            controller.persist(); traverse()
+            val widget = controller.addBuiltin("clock", 0)
+            assertNotNull(widget)
+            assertEquals("a full current page places the widget on the next page", 1, widget!!.page)
+            val pager = field("pager").get(home) as HomeWorkspacePager
+            assertEquals("Home follows the page on which the widget was placed", widget.page, pager.currentPage)
+            pager.showPage(widget.page, false)
+            (field("warmDrawerTask").get(home) as Runnable).run()
+            val cached = field("warmAppDrawer").get(home) as HomeAppDrawerView
+            val drawer = method("openAppDrawer").invoke(home) as HomeAppDrawerView
+            assertSame("first swipe reuses the prepared drawer", cached, drawer)
+            val content = drawer.findViewWithTag<View>("appDrawerContent")
+            assertTrue("at zero progress the drawer starts below the viewport", content.translationY >= home.height - 1f)
+        }
+    }
+
     private fun method(name:String,vararg args:Class<*>)=LauncherHomeView::class.java.getDeclaredMethod(name,*args).apply { isAccessible=true }
     private fun fixture(test:(LauncherHomeView,LauncherController,List<LaunchableApp>,()->Unit)->Unit) = fixtureWithApps(listOf("A","B"),test)
     private fun fixtureWithApps(appNames:List<String>, test:(LauncherHomeView,LauncherController,List<LaunchableApp>,()->Unit)->Unit) {

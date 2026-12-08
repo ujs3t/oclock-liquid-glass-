@@ -34,6 +34,13 @@ internal class HomeEditItemView(context: Context, private val editing: () -> Boo
     private val longPressTimeoutMs=ViewConfiguration.getLongPressTimeout().toLong().coerceAtLeast(300L)
     private var x0=0f; private var y0=0f; private var downTimeMs=0L
     private var resizing=false; private var deleting=false; private var dragging=false; private var cancelled=false
+    private val editDragHold = Runnable {
+        if (editing() && !cancelled && !deleting && !resizing && !dragging && isAttachedToWindow) {
+            parent?.requestDisallowInterceptTouchEvent(true)
+            dragging = performLongClick()
+            if (!dragging) parent?.requestDisallowInterceptTouchEvent(false)
+        }
+    }
     private var bodyAnimActive=false
     /** Direct jiggle-parameter slot cached per tile to avoid HashMap lookups every edit frame. */
     internal var jiggleEntryRef: Any? = null
@@ -394,7 +401,11 @@ internal class HomeEditItemView(context: Context, private val editing: () -> Boo
                 deleting=event.x<36*d && event.y<36*d
                 val gripZone=minOf(72*d,maxOf(48*d,minOf(width,height)*0.44f))
                 resizing=widget && !deleting && event.x>=width-gripZone && event.y>=height-gripZone
-                parent?.requestDisallowInterceptTouchEvent(true)
+                removeCallbacks(editDragHold)
+                // A quick horizontal swipe must remain available to the pager.
+                // Only a held tile, resize grip, or delete badge claims the gesture.
+                if (resizing || deleting) parent?.requestDisallowInterceptTouchEvent(true)
+                else postDelayed(editDragHold, longPressTimeoutMs)
                 if(resizing) {
                     gripPulse=1f
                     resizeBlockedVisual=false
@@ -412,9 +423,15 @@ internal class HomeEditItemView(context: Context, private val editing: () -> Boo
                     val steps=((dx+dy)/(48*d)).toInt()
                     if(steps!=lastSteps) { lastSteps=steps; performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK) }
                 }
-                else if(!deleting && !dragging && (abs(dx)>slop || abs(dy)>slop)) { dragging=true; performLongClick() }
+                else if(!deleting && !dragging && (abs(dx)>slop || abs(dy)>slop)) {
+                    // Motion before the hold cancels rearrangement; the ancestor
+                    // pager may intercept a horizontal swipe over the icon.
+                    cancelled = true
+                    removeCallbacks(editDragHold)
+                }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                removeCallbacks(editDragHold)
                 val commit=event.actionMasked==MotionEvent.ACTION_UP && !cancelled
                 if(resizing) {
                     resizing=false; gripPulse=0f; resizeBlockedVisual=false; resizeCaption=""; invalidate()
@@ -425,11 +442,16 @@ internal class HomeEditItemView(context: Context, private val editing: () -> Boo
                 deleting=false; dragging=false; cancelled=false; lastSteps=0; parent?.requestDisallowInterceptTouchEvent(false)
             }
             MotionEvent.ACTION_POINTER_DOWN -> {
+                removeCallbacks(editDragHold)
                 cancelled=true
                 if(resizing) { resizing=false; gripPulse=0f; resizeBlockedVisual=false; resizeCaption=""; invalidate(); endResize(false) }
             }
         }
         return true
+    }
+    override fun onDetachedFromWindow() {
+        removeCallbacks(editDragHold)
+        super.onDetachedFromWindow()
     }
     private var lastSteps=0
     private var pulling=false

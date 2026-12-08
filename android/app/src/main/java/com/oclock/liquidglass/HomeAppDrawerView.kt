@@ -232,11 +232,14 @@ internal class HomeAppDrawerView(
         settling?.cancel(); settling = null
         content.animate().cancel(); blurView.animate().cancel()
         val p = value.coerceIn(0f, 1f)
-        content.translationY = dp(180) * (1f - p)
+        // Begin entirely below the viewport instead of popping most of the
+        // opaque grid into view as soon as the gesture crosses touch slop.
+        val travel = if (height > 0) height else resources.displayMetrics.heightPixels
+        content.translationY = travel.coerceAtLeast(dp(180)) * (1f - p)
         // Do not animate alpha/scale on the entire recycled grid: it forces a
         // screen-sized offscreen layer and causes visible frame drops on phones.
         content.scaleX = 1f; content.scaleY = 1f; content.alpha = 1f
-        blurView.alpha = (.18f + .82f * p).coerceIn(0f, 1f)
+        blurView.alpha = p
     }
     fun settleOpen(velocityY: Float) {
         settling?.cancel()

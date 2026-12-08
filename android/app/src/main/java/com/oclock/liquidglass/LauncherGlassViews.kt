@@ -234,8 +234,10 @@ internal open class HomeGlassFrame(context: Context, private val backdrop: Liqui
         // Never wipe pending hardware redraws or lastDrawn* state during software pre-blur snapshots.
         if(!canvas.isHardwareAccelerated && fastBlurSnapshotMode) {
             super.onDraw(canvas)
+            val previousColor = paint.color
             paint.shader=null; paint.color=0x2cffffff
             canvas.drawRoundRect(rect,radiusDp*d,radiusDp*d,paint)
+            paint.color = previousColor
             return
         }
         // Drag-shadow bitmaps are software snapshots, not the live hardware display list.
@@ -273,6 +275,9 @@ internal open class HomeGlassFrame(context: Context, private val backdrop: Liqui
             // Screen-space sampling: a card that is being scaled by a spring or a
             // drag still refracts the wallpaper pixel that is physically behind it.
             material.setFloatUniform("scl",sx,sy)
+            // Snapshot/fallback draws use translucent colors on this same Paint.
+            // A shader inherits Paint alpha, so reset it before every live lens draw.
+            paint.color = Color.WHITE
             paint.shader=material; canvas.drawRect(rect,paint); paint.shader=null
             if (!shadowSnapshot) drawnWithGlass = true
         } else if(backdrop.wallBitmap!=null) {
@@ -1032,6 +1037,9 @@ private class HomeLensFallback(private val backdrop: LiquidGlassShaders.Backdrop
         val ny=if(nodeScaleY>.02f) nodeScaleY else 1f
         base.reset(); base.setScale(sx/nx,sy/ny); base.postTranslate((left-x)/nx,(top-y)/ny)
         val material=shader ?: return
+        // The preceding fallback frame ends with a translucent sheen. Never
+        // let that alpha turn the next wallpaper/refraction pass transparent.
+        paint.color = Color.WHITE
         material.setLocalMatrix(base); paint.shader=material; canvas.drawRoundRect(rect,radius,radius,paint)
         for(i in rings.indices) { refracted.set(base); val mag=1f+(6-i)*.028f*opticalPower; refracted.postScale(mag,mag,w/2,h/2); material.setLocalMatrix(refracted); canvas.drawPath(rings[i],paint) }
         paint.shader=null; paint.color=0x10ffffff; canvas.drawRoundRect(rect,radius,radius,paint)
