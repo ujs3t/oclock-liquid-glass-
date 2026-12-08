@@ -424,6 +424,25 @@ It is replaced by a single sampled scene.
   ordering, symmetry, preview always below the settle). Node source contracts:
   38/38. Kotlin unit tests, lint and APK build remain CI-verified.
 
+## 1.9.5 — Blurred, vertical app library with Home icon styling
+
+- Redesigned the app library into a vertically scrolling, grouped single-column list, with the alphabetical rail in a separate vertical scroll area. Tap a letter to jump and long-press to filter; All restores the catalog.
+- The full-screen backdrop reuses Spotlight's cached blurred wallpaper and readable atmospheric scrim, with no new synchronous blur or full-screen hardware layer. The backdrop remains stationary while content follows the opening gesture and settles with a soft spring; dismissal fades it independently.
+- Rows reuse `HomeSurfaceFrame` and `applyAppIconStyle` from the Home screen, including dark matte plates, glyph padding, original icon mode and per-app/global color overrides. `ListView` recycles visible rows rather than inflating all installed apps.
+- Tests cover the blur renderer, bounded/recycled rows, actual dark Home icon styling, alphabetical filters and gesture lifecycle. Node tests, Android unit tests, lint, APK build and browser smoke tests passed in CI; visual feel and frame rate still require device verification.
+
+### Verified in-place update
+
+| field | value |
+| --- | --- |
+| version | `1.9.5` (`versionCode 1511`) |
+| APK | `OClock-Liquid-Glass-v1.4.0.apk` (7,701,749 bytes) |
+| APK SHA-256 | `41bb12d1d498504eae0ad588ff378c535f36339405d1d2d2c5e94489d2d2b1c2` |
+| signer SHA-256 | `35ec93335665eac40130730f9f7e24e68edc2e483dbea9ab2824b6c0a56a630a` (unchanged) |
+| download | https://github.com/ujs3t/oclock-liquid-glass-/releases/download/v1.4.0-debug/OClock-Liquid-Glass-v1.4.0.apk |
+| CI | PR #8 run `48098421285`; release PR #40 run `48100072741`, both successful |
+| release commit | `b96556b6e1d7f56584c2862e46f3baffb4d24e0d` (temporary release PR closed; original workflow restored) |
+
 ## 1.9.4 — Swipe-up app library and clearer search pull
 
 - Added a swipe-up app library with a pinned horizontal alphabetical rail, recycled four-column app grid, launch and app-info actions, search entry point and Home/back dismissal. Tap a letter to navigate; long-press it to filter to that letter; tap All to clear the filter. Indexing normalizes Arabic diacritics and letter variants and groups digits under `#`.
