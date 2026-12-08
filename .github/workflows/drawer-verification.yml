@@ -35,6 +35,7 @@ jobs:
               for case in ET.parse(name).getroot().findall('testcase'):
                   for failure in case.findall('failure') + case.findall('error'):
                       print('::error::' + (case.get('classname','') + '.' + case.get('name','') + ': ' + (failure.text or '')[:4000]).replace('%','%25').replace('\n','%0A'))
+          print('::error::FINAL OUTPUT%0A' + '%0A'.join(open('build-log.txt',errors='replace').read().splitlines()[-100:]).replace('%','%25'))
           for line in open('build-log.txt',errors='replace'):
               if any(x in line for x in ('e: file:', ' FAILED', 'Error:', 'Caused by:')): print('::error::'+line.strip().replace('%','%25'))
           PY
