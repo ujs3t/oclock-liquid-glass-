@@ -4,6 +4,22 @@ The installable 1.4 channel is `v1.4.0-debug`. Its `update.json` is uploaded
 **after** the APK, with an increasing CI build code, APK SHA-256 and size.
 The old 1.3 download channel is retained for historical links, not used by 1.4 clients.
 
+## 1.9.10: responsive edit-mode gesture arbitration
+
+- A fast, predominantly horizontal flick over an edit tile pages normally;
+  slower movement starts rearranging that tile just beyond touch slop. A short
+  200 ms stationary hold also starts a move; resize/delete zones stay separate.
+- Node contracts (66), Android unit tests including fast and slow touch streams,
+  lint, browser smoke, APK signature and alignment passed in CI runs
+  `48173413258` and `48174895528` (attempt 2). Real-device gesture feel and
+  threshold tuning still require user validation.
+
+The update channel reports version `1.9.10`, code `1564`, APK size `7713457`,
+SHA-256 `9f51c7b228669a4351c69b50cca492d7e579ead1f5e4e5742fa9cf8a2830c9fa`,
+and the original signer `35ec93335665eac40130730f9f7e24e68edc2e483dbea9ab2824b6c0a56a630a`.
+Release workflow merge commit: `bc027287e3badfa2efbecbc9b6035828e207417c`.
+The original release asset name is retained for update compatibility.
+
 ## 1.9.9: folder glass, edit paging, and widget placement
 
 - Restore opaque lens paint before live shader/fallback draws and restore the
