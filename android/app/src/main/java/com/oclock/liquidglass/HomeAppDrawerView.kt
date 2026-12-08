@@ -53,6 +53,8 @@ internal class HomeAppDrawerView(
     private var allApps: List<LaunchableApp> = emptyList()
     private var shownApps: List<LaunchableApp> = emptyList()
     private var selected: String? = null
+    private var lettersByKey: Map<String, String> = emptyMap()
+    private fun letterOf(app: LaunchableApp) = lettersByKey[app.key] ?: letter(app.label)
     private val adapter = object : BaseAdapter() {
         override fun getCount() = shownApps.size
         override fun getItem(position: Int) = shownApps[position]
@@ -117,9 +119,10 @@ internal class HomeAppDrawerView(
         updateApps(emptyList())
     }
     companion object {
+        private val combiningMarks = Regex("\\p{Mn}+")
         internal fun letter(label: String): String {
             val normalized = Normalizer.normalize(label.trim(), Normalizer.Form.NFD)
-                .replace(Regex("\\p{Mn}+"), "").replace("ـ", "")
+                .replace(combiningMarks, "").replace("ـ", "")
                 .replace('أ', 'ا').replace('إ', 'ا').replace('آ', 'ا').replace('ٱ', 'ا')
                 .uppercase(Locale.ROOT)
             val ch = normalized.firstOrNull { it.isLetterOrDigit() } ?: return "#"
@@ -127,12 +130,13 @@ internal class HomeAppDrawerView(
         }
     }
     fun updateApps(apps: List<LaunchableApp>) {
-        allApps = apps.sortedWith(compareBy<LaunchableApp>({ letter(it.label) }, { it.label.lowercase(Locale.ROOT) }, { it.key }))
-        if (selected != null && allApps.none { letter(it.label) == selected }) selected = null
+        lettersByKey = apps.associate { it.key to letter(it.label) }
+        allApps = apps.sortedWith(compareBy<LaunchableApp>({ letterOf(it) }, { it.label.lowercase(Locale.ROOT) }, { it.key }))
+        if (selected != null && allApps.none { letterOf(it) == selected }) selected = null
         render()
     }
     private fun render() {
-        shownApps = selected?.let { key -> allApps.filter { letter(it.label) == key } } ?: allApps
+        shownApps = selected?.let { key -> allApps.filter { letterOf(it) == key } } ?: allApps
         subtitle.text = if (selected == null) "${allApps.size} تطبيق • اضغط مطولاً على حرف لتصفية التطبيقات" else "تطبيقات ${selected} • اضغط الكل للعودة"
         adapter.notifyDataSetChanged(); grid.setSelection(0)
         rail.removeAllViews()
@@ -150,10 +154,10 @@ internal class HomeAppDrawerView(
             rail.addView(tab, LinearLayout.LayoutParams(if (text == "الكل") dp(52) else dp(38), dp(36)).apply { marginEnd = dp(3) })
         }
         addLetter("الكل", selected == null, { selected = null; render() })
-        allApps.map { letter(it.label) }.distinct().forEach { key ->
+        allApps.map { letterOf(it) }.distinct().forEach { key ->
             addLetter(key, selected == key, {
                 if (selected != null) { selected = null; render() }
-                val index = allApps.indexOfFirst { letter(it.label) == key }
+                val index = allApps.indexOfFirst { letterOf(it) == key }
                 if (index >= 0) grid.smoothScrollToPosition(index)
             }, { selected = key; render() })
         }

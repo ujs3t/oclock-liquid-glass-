@@ -2982,6 +2982,23 @@ class HomePolishContractTest {
         }
     }
 
+    @Test fun v194_swipingUpFromLowerHomeOpensDrawerAndBackClosesIt() {
+        fixtureWithApps(listOf("Apple", "Browser")) { home, _, _, traverse ->
+            home.setActive(true); traverse()
+            val t = 12000L
+            fun send(action: Int, dt: Long, y: Float) {
+                val event = android.view.MotionEvent.obtain(t, t + dt, action, 200f, y, 0)
+                home.dispatchTouchEvent(event); event.recycle()
+            }
+            send(android.view.MotionEvent.ACTION_DOWN, 0, 780f)
+            send(android.view.MotionEvent.ACTION_MOVE, 40, 700f)
+            send(android.view.MotionEvent.ACTION_UP, 80, 680f)
+            assertNotNull("upward Home gesture opens the app library", field("appDrawer").get(home))
+            assertTrue(home.goHome())
+            assertNull(field("appDrawer").get(home))
+        }
+    }
+
     private fun method(name:String,vararg args:Class<*>)=LauncherHomeView::class.java.getDeclaredMethod(name,*args).apply { isAccessible=true }
     private fun fixture(test:(LauncherHomeView,LauncherController,List<LaunchableApp>,()->Unit)->Unit) = fixtureWithApps(listOf("A","B"),test)
     private fun fixtureWithApps(appNames:List<String>, test:(LauncherHomeView,LauncherController,List<LaunchableApp>,()->Unit)->Unit) {

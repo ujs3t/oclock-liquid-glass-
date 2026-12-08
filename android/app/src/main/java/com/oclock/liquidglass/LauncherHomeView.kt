@@ -9637,7 +9637,12 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             MotionEvent.ACTION_MOVE -> {
                 if (drawerTouchId == MotionEvent.INVALID_POINTER_ID) return false
                 val index = event.findPointerIndex(drawerTouchId)
-                if (index < 0) { drawerGesture.cancel(); if (drawerOwnsTouch) closeAppDrawer(true); return false }
+                if (index < 0) {
+                    drawerGesture.cancel(); drawerTouchId = MotionEvent.INVALID_POINTER_ID
+                    drawerVelocity?.recycle(); drawerVelocity = null
+                    if (drawerOwnsTouch) closeAppDrawer(true)
+                    return false
+                }
                 drawerVelocity?.addMovement(event)
                 if (drawerGesture.move(event.getX(index), event.getY(index))) {
                     val panel = openAppDrawer()
@@ -9728,10 +9733,9 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                     vt.computeCurrentVelocity(1000)
                     vy = vt.getYVelocity(pullTouchId)
                 }
-                val rawDist = pullGesture.rawDistance
-                val flickOpen = vy >= 820f * d && rawDist >= dp(36)
+                // The visible ready/cancel indicator is the release contract, even for a fast flick.
                 val distOpen = pullGesture.release()
-                val open=event.actionMasked==MotionEvent.ACTION_UP && pulling && (distOpen || flickOpen)
+                val open=event.actionMasked==MotionEvent.ACTION_UP && pulling && distOpen
                 recyclePullVelocity()
                 pullTouchId=MotionEvent.INVALID_POINTER_ID
                 parent?.requestDisallowInterceptTouchEvent(false)
