@@ -3148,10 +3148,11 @@ class HomePolishContractTest {
             val marker = drawer.findViewWithTag<View>("appDrawerAlphabetMarker")
             val markerKey = HomeAppDrawerView::class.java.getDeclaredField("markerKey").apply { isAccessible = true }
             assertEquals("الكل", markerKey.get(drawer))
-            grid.setSelection(20); traverse()
+            val layoutChildren = android.widget.GridView::class.java.getDeclaredMethod("layoutChildren").apply { isAccessible = true }
+            grid.setSelection(20); layoutChildren.invoke(grid); traverse()
             assertEquals("scrolling to the B section moves the same marker", "B", markerKey.get(drawer))
             assertSame(marker, drawer.findViewWithTag<View>("appDrawerAlphabetMarker"))
-            grid.setSelection(0); traverse()
+            grid.setSelection(0); layoutChildren.invoke(grid); traverse()
             assertEquals("returning to the top restores all", "الكل", markerKey.get(drawer))
             drawer.findViewWithTag<View>("appDrawerLetter:C").performClick()
             assertEquals("a letter tap also selects the marker", "C", markerKey.get(drawer))
