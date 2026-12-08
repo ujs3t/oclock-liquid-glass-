@@ -424,6 +424,24 @@ It is replaced by a single sampled scene.
   ordering, symmetry, preview always below the settle). Node source contracts:
   38/38. Kotlin unit tests, lint and APK build remain CI-verified.
 
+## 1.9.6 — Reference-style app grid and folder glass recovery
+
+- Replaced the single-column library with a four-column, vertically scrolling, recycled grid. Retains cached Spotlight wallpaper blur, Home-style icons, search, spring entrance, a vertical alphabetical rail (tap to jump; long-press to filter), and adds an upper category strip based only on categories Android reports. Unclassified apps always remain visible under All. Category lookup runs off the UI thread.
+- Fixed folder glass state around edit-mode movement: the software drag-shadow snapshot no longer consumes live hardware redraw/transform bookkeeping; moving, cancelling or finishing a folder drag marks its glass for refresh, including moves that stay within a page. No new per-frame full-screen effect.
+- Added coverage for the four-column grid, true category filtering, icon recycling, preservation of hardware state during drag snapshot, and folder move/cancel refresh. Node tests, Android unit tests, lint, APK build and browser smoke tests passed in CI. Physical-device visual and performance verification remains advisable.
+
+### Verified in-place update
+
+| field | value |
+| --- | --- |
+| version | `1.9.6` (`versionCode 1518`) |
+| APK | `OClock-Liquid-Glass-v1.4.0.apk` (7,703,989 bytes) |
+| APK SHA-256 | `6c7d457fe27d03e4bc80d0b6b0437a2f940a5224659e9cbece5cf0718852e901` |
+| signer SHA-256 | `35ec93335665eac40130730f9f7e24e68edc2e483dbea9ab2824b6c0a56a630a` (unchanged) |
+| download | https://github.com/ujs3t/oclock-liquid-glass-/releases/download/v1.4.0-debug/OClock-Liquid-Glass-v1.4.0.apk |
+| CI | PR #8 run `48109855323`; release PR #41 run `48111530758`, both successful |
+| release commit | `f9f5bc043b6fbce19026a54ade482e891c3bb79b` (temporary release PR closed; original workflow restored) |
+
 ## 1.9.5 — Blurred, vertical app library with Home icon styling
 
 - Redesigned the app library into a vertically scrolling, grouped single-column list, with the alphabetical rail in a separate vertical scroll area. Tap a letter to jump and long-press to filter; All restores the catalog.
