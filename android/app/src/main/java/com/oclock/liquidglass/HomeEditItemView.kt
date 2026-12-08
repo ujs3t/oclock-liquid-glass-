@@ -449,10 +449,6 @@ internal class HomeEditItemView(context: Context, private val editing: () -> Boo
         }
         return true
     }
-    override fun onDetachedFromWindow() {
-        removeCallbacks(editDragHold)
-        super.onDetachedFromWindow()
-    }
     private var lastSteps=0
     private var pulling=false
     private var blockedAt=Long.MIN_VALUE
@@ -501,6 +497,7 @@ internal class HomeEditItemView(context: Context, private val editing: () -> Boo
             }.start()
     }
     override fun onDetachedFromWindow() {
+        removeCallbacks(editDragHold)
         pullVelocity?.recycle(); pullVelocity=null
         super.onDetachedFromWindow()
     }
