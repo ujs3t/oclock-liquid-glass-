@@ -2704,11 +2704,10 @@ class HomePolishContractTest {
             val results = overlay.findViewWithTag<ViewGroup>("searchResultsContainer")
             assertNotNull("results container must exist", results)
 
-            // Frame-0 must mount only the initial visible window (14 rows), never all 50+ synchronously.
-            assertEquals(
-                "Large app catalog must batch frame-0 row inflation to avoid opening freeze",
-                14,
-                results.childCount
+            // Frame-0 must mount only the initial visible virtualized window + overscan, never all 50+ rows.
+            assertTrue(
+                "Large app catalog must mount only visible virtualized rows (got ${results.childCount})",
+                results.childCount in 6..22
             )
             // Scrollable Spotlight rows must avoid heavy per-row HomeSurfaceFrame wrappers.
             val rowSurfaceFrames = (0 until results.childCount).sumOf { i ->
@@ -2828,6 +2827,95 @@ class HomePolishContractTest {
             clock.shutdown()
             perf.shutdown()
             ac.pause().stop().destroy()
+        }
+    }
+
+    @Test fun v192_spotlightVirtualizesScrollReusesOverlayAndRemovesAddPlusButtons() {
+        val manyApps = (1..120).map { i -> "App %03d".format(i) }
+        fixtureWithApps(manyApps) { home, _, _, traverse ->
+            fun collectTexts(root: View): List<String> {
+                val out = ArrayList<String>()
+                fun walk(v: View) {
+                    if (v is TextView) out.add(v.text?.toString().orEmpty())
+                    if (v is ViewGroup) for (c in 0 until v.childCount) walk(v.getChildAt(c))
+                }
+                walk(root)
+                return out
+            }
+            fun countSurfaceFrames(root: View): Int {
+                var n = 0
+                fun walk(v: View) {
+                    if (v is HomeSurfaceFrame) n++
+                    if (v is ViewGroup) for (c in 0 until v.childCount) walk(v.getChildAt(c))
+                }
+                walk(root)
+                return n
+            }
+
+            // 1) Open Spotlight over 120 apps: only visible window + overscan mounted, zero "+" buttons, zero HomeSurfaceFrame.
+            method("openSearchSheet", Boolean::class.javaPrimitiveType!!).invoke(home, false)
+            traverse()
+
+            val overlay1 = home.findViewWithTag<ViewGroup>("searchGlass")
+            assertNotNull("Spotlight overlay must mount on first open", overlay1)
+            val scroll = overlay1.findViewWithTag<android.widget.ScrollView>("searchPanel")
+            val results = overlay1.findViewWithTag<ViewGroup>("searchResultsContainer")
+            assertNotNull(scroll)
+            assertNotNull(results)
+            val initialMounted = results.childCount
+            assertTrue("120-app catalog must virtualize initial rows (got $initialMounted)", initialMounted in 6..22)
+            assertEquals("Spotlight suggestions and rows must avoid heavy HomeSurfaceFrame allocations", 0, countSurfaceFrames(overlay1))
+            assertFalse("Browse-mode Spotlight must not show ＋ add buttons", collectTexts(overlay1).any { it == "＋" || it == "+" })
+
+            // 2) Scroll deep into the 120-app list: childCount stays O(1) bounded and deep apps mount in ascending order.
+            scroll.scrollTo(0, 2600)
+            val midMounted = results.childCount
+            assertTrue("Deep scroll must keep mounted row count O(1) bounded (got $midMounted)", midMounted in 6..24)
+            val midLabels = (0 until results.childCount).mapNotNull { i ->
+                collectTexts(results.getChildAt(i)).firstOrNull { it.startsWith("App ") }
+            }
+            assertTrue("Scrolling down must bind apps past index 30 (got $midLabels)", midLabels.any { it.removePrefix("App ").toInt() >= 35 })
+            assertEquals("Mounted virtualized rows must preserve strictly ascending order", midLabels.sorted(), midLabels)
+
+            // Draw virtualized canvas (dividers + rows) to ensure zero runtime draw issues.
+            val bmp = Bitmap.createBitmap(400, 860, Bitmap.Config.ARGB_8888)
+            results.draw(Canvas(bmp))
+            bmp.recycle()
+
+            // 3) Live query shows Top Hit + more rows with ZERO "+" add buttons, then exact deep match.
+            val input = overlay1.findViewWithTag<EditText>("searchInput")
+            input.setText("App 01")
+            traverse()
+            assertEquals("App 010..019 should match 10 apps", 10, results.childCount)
+            assertNotNull("First query child must hold searchTopHitCard", results.getChildAt(0).findViewWithTag<View>("searchTopHitCard"))
+            assertFalse("Query-mode Spotlight (Top Hit + rows) must not show ＋ add buttons", collectTexts(overlay1).any { it == "＋" || it == "+" })
+
+            input.setText("App 108")
+            assertEquals("Deep exact match must mount synchronously without traverse()", 1, results.childCount)
+            assertEquals("App 108", collectTexts(results.getChildAt(0)).first())
+
+            // 4) Close clears searchOverlay field & restores workspace visibility; reopen warm-reuses exact overlay.
+            val hideWs = method("hideWorkspaceBehindSearch")
+            hideWs.invoke(home)
+            val pager = field("pager").get(home) as View
+            assertEquals("Background pager should hide once full-screen blur is opaque", View.INVISIBLE, pager.visibility)
+
+            method("closeSearch", Boolean::class.javaPrimitiveType!!).invoke(home, false)
+            assertNull("searchOverlay must be null when closed", field("searchOverlay").get(home))
+            assertEquals("Closing Spotlight must immediately restore pager visibility", View.VISIBLE, pager.visibility)
+
+            method("openSearchSheet", Boolean::class.javaPrimitiveType!!).invoke(home, false)
+            traverse()
+            val overlay2 = home.findViewWithTag<ViewGroup>("searchGlass")
+            assertTrue("Reopening Spotlight must warm-reuse cached overlay without re-inflating", overlay2 === overlay1)
+            assertEquals("Reopened Spotlight must clear previous query text", "", input.text.toString())
+            assertEquals("Reopened Spotlight must reset scroll to top", 0, scroll.scrollY)
+
+            // 5) Aggressive memory trim while closed releases cachedSpotlight cleanly.
+            method("closeSearch", Boolean::class.javaPrimitiveType!!).invoke(home, false)
+            assertNotNull("cachedSpotlight should remain warm right after close", field("cachedSpotlight").get(home))
+            home.trimMemoryCaches(aggressive = true)
+            assertNull("Aggressive memory trim while closed must release cachedSpotlight", field("cachedSpotlight").get(home))
         }
     }
 
