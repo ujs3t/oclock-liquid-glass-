@@ -48,7 +48,7 @@ internal class HomeAppDrawerView(
     private fun dp(v: Int) = (v * density).roundToInt()
     // The same soft motion curve used by the site's touch interactions.
     private val softEase = PathInterpolator(.22f, .85f, .32f, 1f)
-    private val closeEase = PathInterpolator(.34f, .06f, .22f, 1f)
+    private val closeEase = PathInterpolator(.22f, .85f, .32f, 1f)
     private var settling: SpringAnimation? = null
     private fun surface(color: Int, radius: Int) = GradientDrawable().apply {
         setColor(color); cornerRadius = dp(radius).toFloat()
@@ -61,6 +61,21 @@ internal class HomeAppDrawerView(
     private val rail = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL
     }
+    private val railMarker = View(context).apply {
+        tag = "appDrawerAlphabetMarker"
+        background = surface(0x38FFFFFF, 13)
+        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+    }
+    private val railContainer = FrameLayout(context).apply {
+        addView(railMarker, LayoutParams(dp(26), dp(27), Gravity.TOP or Gravity.CENTER_HORIZONTAL))
+        addView(rail, LayoutParams(-1, -2))
+    }
+    private val railScroll = ScrollView(context).apply {
+        tag = "appDrawerAlphabet"; isVerticalScrollBarEnabled = false; isFillViewport = false
+        addView(railContainer, LayoutParams(-1, -2))
+    }
+    private var markerKey = "الكل"
+    private var markerSpring: SpringAnimation? = null
     private val categories = LinearLayout(context).apply {
         orientation = LinearLayout.HORIZONTAL; layoutDirection = LAYOUT_DIRECTION_RTL
         gravity = Gravity.CENTER_VERTICAL
@@ -109,6 +124,10 @@ internal class HomeAppDrawerView(
             val holder = (convertView?.tag as? TileHolder) ?: run {
                 val root = LinearLayout(context).apply {
                     orientation = LinearLayout.VERTICAL; gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                    // Give each recycled tile its own bounded LTR layout. Text direction is
+                    // resolved independently below, so mixed Arabic/Latin labels still shape correctly.
+                    layoutDirection = LAYOUT_DIRECTION_LTR
+                    clipChildren = true; clipToPadding = true
                     layoutParams = AbsListView.LayoutParams(-1, dp(106))
                 }
                 val tile = HomeSurfaceFrame(context, 17f, matte = false)
@@ -122,6 +141,10 @@ internal class HomeAppDrawerView(
                     setTextColor(Color.WHITE); textSize = 12f; maxLines = 2
                     ellipsize = TextUtils.TruncateAt.END; gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
                     typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                    layoutDirection = LAYOUT_DIRECTION_LTR
+                    textDirection = TEXT_DIRECTION_FIRST_STRONG
+                    breakStrategy = android.text.Layout.BREAK_STRATEGY_SIMPLE
+                    hyphenationFrequency = android.text.Layout.HYPHENATION_FREQUENCY_NONE
                     setPadding(dp(2), dp(6), dp(2), 0)
                 }
                 root.addView(label, LinearLayout.LayoutParams(-1, dp(42)))
@@ -187,16 +210,22 @@ internal class HomeAppDrawerView(
         }
         content.addView(categoryScroll, LinearLayout.LayoutParams(-1, dp(48)).apply { topMargin = dp(7) })
         val browsing = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.TOP }
-        val railScroll = ScrollView(context).apply {
-            tag = "appDrawerAlphabet"; isVerticalScrollBarEnabled = false; isFillViewport = false
-            addView(rail, LayoutParams(-1, -2))
-        }
         browsing.addView(railScroll, LinearLayout.LayoutParams(dp(26), -1))
         browsing.addView(grid, LinearLayout.LayoutParams(0, -1, 1f))
         content.addView(browsing, LinearLayout.LayoutParams(-1, 0, 1f))
         grid.adapter = adapter
         grid.setOnItemClickListener { _, _, position, _ -> shownApps.getOrNull(position)?.let(onLaunch) }
         grid.setOnItemLongClickListener { _, _, position, _ -> shownApps.getOrNull(position)?.let(onAppInfo); true }
+        grid.setOnScrollListener(object : AbsListView.OnScrollListener {
+            override fun onScrollStateChanged(view: AbsListView, state: Int) = Unit
+            override fun onScroll(view: AbsListView, first: Int, visible: Int, total: Int) {
+                if (previewActive || total == 0 || visible == 0) return
+                val atStart = first == 0 && !grid.canScrollVertically(-1)
+                val key = if (atStart) "الكل" else shownApps.getOrNull(first)?.let(::letterOf) ?: "الكل"
+                moveRailMarker(key, true)
+            }
+        })
+        rail.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> moveRailMarker(markerKey, false) }
         updateApps(emptyList())
     }
     /** Finger-driven content translation with a stationary cached blur; no full-screen render effect. */
@@ -205,8 +234,9 @@ internal class HomeAppDrawerView(
         content.animate().cancel(); blurView.animate().cancel()
         val p = value.coerceIn(0f, 1f)
         content.translationY = dp(180) * (1f - p)
-        content.scaleX = .97f + .03f * p; content.scaleY = .97f + .03f * p
-        content.alpha = (.25f + .75f * p).coerceIn(0f, 1f)
+        // Do not animate alpha/scale on the entire recycled grid: it forces a
+        // screen-sized offscreen layer and causes visible frame drops on phones.
+        content.scaleX = 1f; content.scaleY = 1f; content.alpha = 1f
         blurView.alpha = (.18f + .82f * p).coerceIn(0f, 1f)
     }
     fun settleOpen(velocityY: Float) {
@@ -215,7 +245,6 @@ internal class HomeAppDrawerView(
             spring = SpringForce(0f).apply { stiffness = 160f; dampingRatio = .76f }
             setStartVelocity(velocityY.coerceIn(-dp(750).toFloat(), 0f) * .16f); start()
         }
-        content.animate().alpha(1f).scaleX(1f).scaleY(1f).setStartDelay(0L).setDuration(410L).setInterpolator(softEase).start()
         blurView.animate().alpha(1f).setStartDelay(0L).setDuration(430L).setInterpolator(softEase).start()
     }
     fun dismiss(animated: Boolean, done: () -> Unit) {
@@ -223,13 +252,16 @@ internal class HomeAppDrawerView(
         finishLetterPreview()
         content.animate().cancel(); blurView.animate().cancel()
         if (!animated || !isAttachedToWindow) { done(); return }
-        content.animate().translationY(dp(115).toFloat()).scaleX(.97f).scaleY(.97f).alpha(0f)
-            .setStartDelay(0L).setDuration(330L).setInterpolator(closeEase).start()
-        blurView.animate().alpha(0f).setStartDelay(0L).setDuration(370L).setInterpolator(closeEase)
-            .withEndAction(done).start()
+        // Slide the opaque content off-screen while the cached blur lifts away.
+        // A single coordinated end action avoids a lingering invisible overlay.
+        letterBubble.animate().cancel(); letterBubble.visibility = INVISIBLE
+        content.animate().translationY(height.toFloat().coerceAtLeast(dp(180).toFloat()))
+            .setStartDelay(0L).setDuration(250L).setInterpolator(closeEase).withEndAction(done).start()
+        blurView.animate().alpha(0f).setStartDelay(0L).setDuration(210L).setInterpolator(closeEase).start()
     }
     override fun onDetachedFromWindow() {
         categoryGeneration++
+        markerSpring?.cancel(); markerSpring = null
         previewFade?.cancel(); previewFade = null
         dismissVelocity?.recycle(); dismissVelocity = null
         super.onDetachedFromWindow()
@@ -303,11 +335,36 @@ internal class HomeAppDrawerView(
         tab("الكل", null)
         labels.filter { it in categoryByPackage.values }.forEach { tab(it, it) }
     }
+    /** One reusable indicator follows the visible section without rebuilding the rail. */
+    private fun moveRailMarker(key: String, animated: Boolean) {
+        val tab = rail.findViewWithTag<View>("appDrawerLetter:$key") ?: return
+        val changed = markerKey != key
+        markerKey = key
+        if (tab.height == 0) return
+        val target = tab.top.toFloat()
+        if (!animated || !isAttachedToWindow) {
+            markerSpring?.cancel(); markerSpring = null
+            railMarker.translationY = target
+        } else if (changed) {
+            val spring = markerSpring ?: SpringAnimation(railMarker, DynamicAnimation.TRANSLATION_Y).apply {
+                spring = SpringForce().apply { stiffness = 460f; dampingRatio = .68f }
+            }.also { markerSpring = it }
+            spring.animateToFinalPosition(target)
+        }
+        if (changed && !previewActive && railScroll.height > 0) {
+            val top = tab.top; val bottom = tab.bottom
+            val scroll = railScroll.scrollY
+            if (top < scroll || bottom > scroll + railScroll.height) {
+                railScroll.smoothScrollTo(0, (top - (railScroll.height - tab.height) / 2).coerceAtLeast(0))
+            }
+        }
+    }
     /** Highlight the letter without filtering away other tiles; release restores the full grid. */
     private fun beginLetterPreview(key: String) {
         if (previewLetter == key && previewActive) return
         previewActive = true
         previewLetter = key
+        moveRailMarker(key, true)
         val index = categoryApps.indexOfFirst { letterOf(it) == key }
         if (index >= 0) grid.setSelection(index)
         bubbleLabel.text = key
@@ -423,18 +480,20 @@ internal class HomeAppDrawerView(
     }
 
     private fun render() {
+        finishLetterPreview()
         categoryApps = selectedCategory?.let { cat -> allApps.filter { categoryByPackage[it.component.packageName] == cat } } ?: allApps
         if (selected != null && categoryApps.none { letterOf(it) == selected }) selected = null
         shownApps = selected?.let { key -> categoryApps.filter { letterOf(it) == key } } ?: categoryApps
         adapter.notifyDataSetChanged(); grid.setSelection(0)
         renderCategories()
+        markerSpring?.cancel(); markerSpring = null
+        markerKey = "الكل"; railMarker.translationY = 0f
         rail.removeAllViews()
-        fun addLetter(text: String, isActive: Boolean, click: () -> Unit, longClick: (() -> Unit)? = null) {
+        fun addLetter(text: String, click: () -> Unit, longClick: (() -> Unit)? = null) {
             val tab = TextView(context).apply {
                 this.text = text; textSize = if (text == "الكل") 10f else 11f; gravity = Gravity.CENTER
-                setTextColor(if (isActive) Color.WHITE else 0xC3FFFFFF.toInt())
+                setTextColor(Color.WHITE)
                 typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                background = surface(if (isActive) 0x38FFFFFF else Color.TRANSPARENT, 12)
                 contentDescription = if (text == "الكل") "كل التطبيقات" else "حرف $text، اضغط مطولاً لعرض تطبيقاته"
                 tag = "appDrawerLetter:$text"
                 setOnClickListener { click() }
@@ -460,12 +519,13 @@ internal class HomeAppDrawerView(
             }
             rail.addView(tab, LinearLayout.LayoutParams(dp(26), dp(27)))
         }
-        addLetter("الكل", selected == null, { selected = null; render() })
+        addLetter("الكل", { selected = null; render() })
         categoryApps.map { letterOf(it) }.distinct().forEach { key ->
-            addLetter(key, selected == key, {
+            addLetter(key, {
                 if (selected != null) { selected = null; render() }
                 val index = categoryApps.indexOfFirst { letterOf(it) == key }
                 if (index >= 0) grid.setSelection(index)
+                moveRailMarker(key, true)
             }, { beginLetterPreview(key) })
         }
     }

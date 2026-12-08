@@ -3136,6 +3136,49 @@ class HomePolishContractTest {
         } finally { image.recycle(); activity.finish() }
     }
 
+    @Test fun v198_railTracksGridAndLabelsStayBounded() {
+        val names = (0 until 20).map { "Alpha %02d".format(it) } +
+            (0 until 20).map { "Browser %02d".format(it) } +
+            (0 until 20).map { "Camera %02d".format(it) }
+        fixtureWithApps(names) { home, _, _, traverse ->
+            home.setActive(true)
+            val drawer = method("openAppDrawer").invoke(home) as HomeAppDrawerView
+            drawer.setDragProgress(1f); traverse()
+            val grid = drawer.findViewWithTag<android.widget.GridView>("appDrawerGrid")
+            val marker = drawer.findViewWithTag<View>("appDrawerAlphabetMarker")
+            val markerKey = HomeAppDrawerView::class.java.getDeclaredField("markerKey").apply { isAccessible = true }
+            assertEquals("الكل", markerKey.get(drawer))
+            grid.setSelection(20); traverse()
+            assertEquals("scrolling to the B section moves the same marker", "B", markerKey.get(drawer))
+            assertSame(marker, drawer.findViewWithTag<View>("appDrawerAlphabetMarker"))
+            grid.setSelection(0); traverse()
+            assertEquals("returning to the top restores all", "الكل", markerKey.get(drawer))
+            drawer.findViewWithTag<View>("appDrawerLetter:C").performClick()
+            assertEquals("a letter tap also selects the marker", "C", markerKey.get(drawer))
+
+            val labels = listOf("خرائط", "متجر Play", "ملاحظات Keep", "تمام لوحة المفاتيح العربية")
+            val mixed = labels.mapIndexed { i, label -> LaunchableApp(ComponentName("mixed.$i", "Main"), label, ColorDrawable(Color.WHITE)) }
+            drawer.updateApps(mixed); traverse()
+            assertEquals("category or data reset returns marker to all", "الكل", markerKey.get(drawer))
+            for (i in 0 until grid.childCount) {
+                val cell = grid.getChildAt(i) as ViewGroup
+                val label = descendants(cell).filterIsInstance<TextView>().first()
+                assertEquals("cell geometry is stable regardless of locale", View.LAYOUT_DIRECTION_LTR, cell.layoutDirection)
+                assertEquals(View.TEXT_DIRECTION_FIRST_STRONG, label.textDirection)
+                assertTrue("the entire label is constrained inside its own cell", label.left >= 0 && label.right <= cell.width && label.width > 0)
+                assertTrue("long labels use at most two lines", label.lineCount <= 2)
+                assertEquals((grid.adapter.getItem(grid.firstVisiblePosition + i) as LaunchableApp).label, label.text.toString())
+            }
+            val cell = grid.adapter.getView(0, null, grid)
+            val recycled = grid.adapter.getView(1, cell, grid)
+            assertSame(cell, recycled)
+            assertEquals((grid.adapter.getItem(1) as LaunchableApp).label, descendants(recycled).filterIsInstance<TextView>().first().text.toString())
+            val content = drawer.findViewWithTag<View>("appDrawerContent")
+            drawer.setDragProgress(.5f)
+            assertEquals("opening does not blend the entire grid as a full-screen layer", 1f, content.alpha, .001f)
+        }
+    }
+
     private fun method(name:String,vararg args:Class<*>)=LauncherHomeView::class.java.getDeclaredMethod(name,*args).apply { isAccessible=true }
     private fun fixture(test:(LauncherHomeView,LauncherController,List<LaunchableApp>,()->Unit)->Unit) = fixtureWithApps(listOf("A","B"),test)
     private fun fixtureWithApps(appNames:List<String>, test:(LauncherHomeView,LauncherController,List<LaunchableApp>,()->Unit)->Unit) {
