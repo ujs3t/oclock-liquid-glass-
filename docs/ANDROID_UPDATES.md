@@ -424,6 +424,42 @@ It is replaced by a single sampled scene.
   ordering, symmetry, preview always below the settle). Node source contracts:
   38/38. Kotlin unit tests, lint and APK build remain CI-verified.
 
+## 1.9.0 — Reliable Liquid Glass on every folder & frameless normal-blur iPhone iOS 26/27 Spotlight search with fluid motion
+
+- **Fixed intermittent missing / weak Liquid Glass across closed and open folders (`LauncherGlassViews.kt`, `LauncherHomeView.kt`).**
+  - Replaced shared `RuntimeShader` singleton (`sharedHomeShader`) in `HomeGlassFrame` with per-instance `instanceShader` and `instanceLightShader` (via `HomeInnerLight.drawWithShader(...)`, keeping the original `HomeInnerLight.draw(...)` signature intact) so multiple folder tiles and the dock never clobber each other's uniforms on API 33+ HWUI drivers.
+  - Fixed `HomeGlassFrame.onDraw()` clearing `pendingGlassRedraw` during software `fastBlurSnapshotMode = true` pre-blur captures (`captureFolderBlurBackdrop`) by returning before mutating redraw or committed transform flags.
+  - Fixed `HomeGlassFrame.transformChanged()` comparing against speculative `readTransform()` values even when `isWithinShellViewport()` skipped `invalidate()` by committing `lastDrawnGx/Gy/Gsx/Gsy` only on real draws (`hasDrawnOnce`). Also added `lastFrostRef` (`backdrop.blurredShader`), `drawnWithGlass`, and `requestGlassRefresh(immediateIfVisible)` tracking so folders that drew before the wallpaper/blur loaded or sat off-screen always self-refresh on viewport entry.
+  - Updated `refreshGlass()` to immediately refresh the visible page while marking off-screen pages' `HomeGlassFrame`s dirty (`requestGlassRefresh(immediateIfVisible = false)`, zero off-screen GPU cost), wired `refreshLiveGlass()` into `HomeWorkspacePager` page changes, and triggered `requestGlassRefresh()` when folders are created or moved across pages/dock in `applyEditLayout()`.
+  - Upgraded closed folder tile `opticalPower` from `1.0f` to `1.32f` (`HomeGlassFrame(context,backdrop,perf,shell,18f,1.32f)`) with slightly lifted crystal sheen so `HOME_GLASS` curved bevel dispersion and inner rim render clearly even over smooth or dark wallpaper patches.
+  - Added a safe non-recycled bitmap fallback in `buildFolderWindow()` (`backdrop.blurredBitmap ?: backdrop.compositedBitmap ?: backdrop.wallBitmap`) guarded by `FolderBackdropView.ownsBlurSnapshot` (`owned = capturedBlur != null`) so open folders never degrade to a flat box if snapshot capture returns `null`, without recycling shared backdrop bitmaps.
+- **Redesigned Search into authentic frameless iPhone iOS 26 / iOS 27 Spotlight with pure normal Gaussian blur (`LauncherHomeView.kt`, `HomeSearchPullView.kt`).**
+  - Removed all Liquid Glass (`HomeGlassFrame`) from both `openSearchSheet()` and `HomeSearchPullView`, switching strictly to clean normal Gaussian blur (`SearchBlurBackdropView` sampling the pre-warmed `backdrop.blurredShader` / `backdrop.blurredBitmap` with a vertical atmospheric frosted scrim — **0.0ms** frame-0 cost, zero synchronous `captureFolderBlurBackdrop()` stall, and zero `RenderEffect.createBlurEffect`).
+  - Eliminated the boxed outer card sheet and chunky grabber bar. Content now floats edge-to-edge directly over the full-screen blurred wallpaper (`tag="searchPanel"`) with interactive 1:1 swipe-down-to-dismiss when scrolled to top.
+  - Moved the search bar to the **bottom** right above the keyboard (`tag="searchBottomDock"`), featuring a floating `50dp` normal-blur frosted capsule (`tag="searchBarPill"`) with magnifying glass, crisp white input, solid bright white circular `×` clear button, a **detached `50×50dp` circular frosted `×` close button** (`tag="searchCloseBtn"`), and a soft bottom gradient feather that smoothly glides above the IME inset.
+  - Empty query displays a clean frosted 4-column `"اقتراحات التطبيقات"` card (`tag="searchSuggestionsCard"`, up to 8 apps in 2 rows) above a full-width hairline and **borderless** frameless app rows (`tag="searchResultsContainer"`) with inset hairlines, compact circular `+` add buttons, and subtle RTL diagonal launch arrows (`↖`).
+  - Typing promotes the best match (child `0`) into Apple's elevated `"أفضل نتيجة"` (Top Hit) frosted pill card (`tag="searchTopHitCard"`, `26dp` radius, `52dp` icon, circular `+` & `"فتح"` pill) without duplicating rows, and shows a pure **frameless** centered empty state (`tag="searchEmptyState"`) when no app matches.
+- **Replaced abrupt Search pop-in with silky, progressive choreography (`LauncherHomeView.kt`, `HomeSearchPullView.kt`).**
+  - Added a live 1:1 scrubbed full-screen normal blur veil (`pullBlurScrim`) that fades smoothly as the user pulls down on Home while gently scaling/softening workspace icons, handing off straight into Spotlight's `searchBlurBackdrop` at the exact same alpha (zero blink or snap).
+  - Replaced stiff `780f` alpha spring pop-in with Apple-curve `PathInterpolator(0.22f, 1f, 0.36f, 1f)` deceleration, critically-damped search pill expansion (`stiffness = 240f, damping = 0.94f`), frame-1 `OnPreDrawListener` synchronization, deferred soft-keyboard opening (`175ms`), and smooth reverse morph on dismiss (while keeping synchronous `goHome()` cleanup instant).
+- **Tests:** Updated Spotlight assertions and added 2 Robolectric tests in `HomePolishContractTest` (`v190_folderLiquidGlassStateTracksFastSnapshotOffscreenAndLateBackdrop`, `v190_spotlightUsesFramelessNormalBlurBottomPillTopHitAndLivePullVeil`) plus `v1.9.0` Node contract test #52 in `scripts/app.test.mjs` (`56/56`).
+
+### 1.9.0 verified in-place release metadata (`v1.4.0-debug`)
+
+| field | value |
+| --- | --- |
+| release | `v1.4.0-debug` (`OClock Liquid Glass v1.9.0 (Android APK)`) |
+| versionCode | `1465` (supersedes `1456`) |
+| versionName | `1.9.0` |
+| apk size | `7,661,149` bytes (`OClock-Liquid-Glass-v1.4.0.apk`, asset `847541036`, `2026-12-07T21:56:52Z`) |
+| apk sha256 | `b294b3aa7302685245e81438cf8465be05df1aa59b3d725a55abccddee5db699` |
+| apkUrl | `https://github.com/ujs3t/oclock-liquid-glass-/releases/download/v1.4.0-debug/OClock-Liquid-Glass-v1.4.0.apk` |
+| zip size | `7,210,881` bytes (`OClock-Liquid-Glass-v1.4.0.zip`, asset `847541024`, `2026-12-07T21:56:52Z`) |
+| update.json | `399` bytes (asset `847541235`, `2026-12-07T21:56:55Z`) |
+| signerSha256 | `35ec93335665eac40130730f9f7e24e68edc2e483dbea9ab2824b6c0a56a630a` (legacy in-place update key unchanged) |
+| clean code commit | `164105d5f3db1a5aa56193aab4eacb32766e30ae` (PR `#8` CI run `#463` `47925538744`, job `146999768449`, `success`) |
+| release merge commit | `a596686273db7bf69ea6dc322e6198acf26f557b` (`35/merge`, temp PR `#35` run `#465` `47927244088`, job `147005781459`, `success`; PR `#35` closed and `.github/workflows/android.yml` restored to baseline `e90d286`) |
+
 ## 1.8.9 — Liquid Glass search pill, lighter iOS 26 Spotlight search, fixed pull-down search & widget teardrop menu with inline free-form color studio
 
 - **Upgraded Home screen search button to real crystal Liquid Glass (`LauncherHomeView.kt`, `HomeMenuViews.kt`).**
