@@ -3092,6 +3092,8 @@ class HomePolishContractTest {
             home.setActive(true)
             val drawer = method("openAppDrawer").invoke(home) as HomeAppDrawerView
             traverse()
+            drawer.setDragProgress(1f)
+            traverse()
             assertTrue("search bar uses the real Liquid Glass renderer", drawer.findViewWithTag<View>("appDrawerSearch") is HomeGlassFrame)
             val grid = drawer.findViewWithTag<android.widget.GridView>("appDrawerGrid")
             drawer.findViewWithTag<View>("appDrawerLetter:A").performLongClick()
@@ -3118,9 +3120,10 @@ class HomePolishContractTest {
         }
     }
 
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
     @Test fun v197_softwarePhotoWidgetSnapshotIsRoundedAtAllCorners() {
         val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
-        val frame = HomeSurfaceFrame(activity, 25f)
+        val frame = HomeSurfaceFrame(activity, 25f, matte = false)
         frame.addView(View(activity).apply { setBackgroundColor(Color.RED) }, FrameLayout.LayoutParams(-1, -1))
         frame.measure(View.MeasureSpec.makeMeasureSpec(100, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(100, View.MeasureSpec.EXACTLY))
         frame.layout(0, 0, 100, 100)

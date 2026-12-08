@@ -391,7 +391,15 @@ internal class HomeAppDrawerView(
         return super.onInterceptTouchEvent(event)
     }
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        if (!dismissDragging) return super.onTouchEvent(event)
+        // When a DOWN lands on an empty area, this view itself is the touch
+        // target and ViewGroup no longer calls onInterceptTouchEvent for moves.
+        if (!dismissDragging && event.actionMasked == MotionEvent.ACTION_MOVE) onInterceptTouchEvent(event)
+        if (!dismissDragging) {
+            if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+                dismissCandidate = false; dismissVelocity?.recycle(); dismissVelocity = null
+            }
+            return super.onTouchEvent(event)
+        }
         dismissVelocity?.addMovement(event)
         when (event.actionMasked) {
             MotionEvent.ACTION_MOVE -> {
