@@ -47,6 +47,16 @@ internal class HomeWorkspacePager(
     var perf: PerfMonitor? = null
     /** Fired when the user long-presses an empty area of a page without swiping. */
     var onEmptyLongPress: (() -> Unit)? = null
+    // A touched editing tile registers after DOWN. The pager can then give a
+    // deliberate slow move back to the tile while still intercepting fast flicks.
+    private var editTouchCandidate: HomeEditItemView? = null
+    internal fun registerEditTouch(tile: HomeEditItemView) { editTouchCandidate = tile }
+    internal fun clearEditTouch(tile: HomeEditItemView) {
+        if (editTouchCandidate === tile) editTouchCandidate = null
+    }
+    internal fun isFastEditPageSwipe(dx: Float, dy: Float, velocityX: Float): Boolean =
+        abs(dx) > slop && abs(dx) > abs(dy) * 1.2f && abs(velocityX) >= 650f * density
+
     /** Pages with live glass must not be frozen into a hardware texture while swiping. */
     var shouldCachePage: (Int) -> Boolean = { true }
 
@@ -407,12 +417,21 @@ internal class HomeWorkspacePager(
                 // Catching a moving page: freeze it where it is and adopt its momentum.
                 if (snapRunning) { snapRunning = false; Choreographer.getInstance().removeFrameCallback(snapCallback) }
                 downX = ev.x; downY = ev.y; startScroll = scrollX; swiping = false; edgeHapticFired = false
+                editTouchCandidate = null
                 velocity?.recycle(); velocity = VelocityTracker.obtain().apply { addMovement(ev) }
             }
-            MotionEvent.ACTION_MOVE -> if (abs(ev.x - downX) > slop && abs(ev.x - downX) > abs(ev.y - downY) * 1.2f) {
-                swiping = true; beginMotion(); parent?.requestDisallowInterceptTouchEvent(true); return true
+            MotionEvent.ACTION_MOVE -> {
+                val dx = ev.x - downX; val dy = ev.y - downY
+                velocity?.addMovement(ev)
+                velocity?.computeCurrentVelocity(1000)
+                if (abs(dx) > slop && abs(dx) > abs(dy) * 1.2f &&
+                    (editTouchCandidate == null || isFastEditPageSwipe(dx, dy, velocity?.xVelocity ?: 0f))) {
+                    editTouchCandidate = null
+                    swiping = true; beginMotion(); parent?.requestDisallowInterceptTouchEvent(true); return true
+                }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                editTouchCandidate = null
                 velocity?.recycle(); velocity = null; edgeHapticFired = false
                 // If ACTION_DOWN caught a mid-flight snap and the finger lifted without crossing slop,
                 // never leave isMoving stuck true or a page stranded between slots.
@@ -504,6 +523,7 @@ internal class HomeWorkspacePager(
     // are translated by RenderThread. Refresh wallpaper coordinates once settled.
     fun stop() {
         cancelEmptyLongPress()
+        editTouchCandidate = null
         emptyLongPressFired = false
         snapRunning = false
         snapLastNs = 0L

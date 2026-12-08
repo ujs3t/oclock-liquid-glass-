@@ -32,13 +32,30 @@ internal class HomeEditItemView(context: Context, private val editing: () -> Boo
     private val rect=RectF()
     private val slop=ViewConfiguration.get(context).scaledTouchSlop
     private val longPressTimeoutMs=ViewConfiguration.getLongPressTimeout().toLong().coerceAtLeast(300L)
+    private val editHoldDelayMs = 200L
+    private var editTouchPager: HomeWorkspacePager? = null
+    private fun registerEditTouch() {
+        var ancestor = parent
+        while (ancestor != null && ancestor !is HomeWorkspacePager) ancestor = ancestor.parent
+        editTouchPager = ancestor as? HomeWorkspacePager
+        editTouchPager?.registerEditTouch(this)
+    }
+    private fun clearEditTouch() {
+        editTouchPager?.clearEditTouch(this)
+        editTouchPager = null
+    }
+    private fun beginEditMove() {
+        removeCallbacks(editDragHold)
+        clearEditTouch()
+        parent?.requestDisallowInterceptTouchEvent(true)
+        dragging = performLongClick()
+        if (!dragging) { cancelled = true; parent?.requestDisallowInterceptTouchEvent(false) }
+    }
     private var x0=0f; private var y0=0f; private var downTimeMs=0L
     private var resizing=false; private var deleting=false; private var dragging=false; private var cancelled=false
     private val editDragHold = Runnable {
         if (editing() && !cancelled && !deleting && !resizing && !dragging && isAttachedToWindow) {
-            parent?.requestDisallowInterceptTouchEvent(true)
-            dragging = performLongClick()
-            if (!dragging) parent?.requestDisallowInterceptTouchEvent(false)
+            beginEditMove()
         }
     }
     private var bodyAnimActive=false
@@ -402,10 +419,14 @@ internal class HomeEditItemView(context: Context, private val editing: () -> Boo
                 val gripZone=minOf(72*d,maxOf(48*d,minOf(width,height)*0.44f))
                 resizing=widget && !deleting && event.x>=width-gripZone && event.y>=height-gripZone
                 removeCallbacks(editDragHold)
-                // A quick horizontal swipe must remain available to the pager.
-                // Only a held tile, resize grip, or delete badge claims the gesture.
+                // The pager sees the speed first; a quick horizontal flick pages,
+                // while a slow move or a short stationary hold starts this tile drag.
+                clearEditTouch()
                 if (resizing || deleting) parent?.requestDisallowInterceptTouchEvent(true)
-                else postDelayed(editDragHold, longPressTimeoutMs)
+                else {
+                    registerEditTouch()
+                    postDelayed(editDragHold, editHoldDelayMs)
+                }
                 if(resizing) {
                     gripPulse=1f
                     resizeBlockedVisual=false
@@ -423,15 +444,13 @@ internal class HomeEditItemView(context: Context, private val editing: () -> Boo
                     val steps=((dx+dy)/(48*d)).toInt()
                     if(steps!=lastSteps) { lastSteps=steps; performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK) }
                 }
-                else if(!deleting && !dragging && (abs(dx)>slop || abs(dy)>slop)) {
-                    // Motion before the hold cancels rearrangement; the ancestor
-                    // pager may intercept a horizontal swipe over the icon.
-                    cancelled = true
-                    removeCallbacks(editDragHold)
+                else if(!deleting && !dragging && (abs(dx)>maxOf(slop * 1.5f, 12f*d) || abs(dy)>maxOf(slop * 1.5f, 12f*d))) {
+                    beginEditMove()
                 }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 removeCallbacks(editDragHold)
+                clearEditTouch()
                 val commit=event.actionMasked==MotionEvent.ACTION_UP && !cancelled
                 if(resizing) {
                     resizing=false; gripPulse=0f; resizeBlockedVisual=false; resizeCaption=""; invalidate()
@@ -443,6 +462,7 @@ internal class HomeEditItemView(context: Context, private val editing: () -> Boo
             }
             MotionEvent.ACTION_POINTER_DOWN -> {
                 removeCallbacks(editDragHold)
+                clearEditTouch()
                 cancelled=true
                 if(resizing) { resizing=false; gripPulse=0f; resizeBlockedVisual=false; resizeCaption=""; invalidate(); endResize(false) }
             }
@@ -498,6 +518,7 @@ internal class HomeEditItemView(context: Context, private val editing: () -> Boo
     }
     override fun onDetachedFromWindow() {
         removeCallbacks(editDragHold)
+        clearEditTouch()
         pullVelocity?.recycle(); pullVelocity=null
         super.onDetachedFromWindow()
     }

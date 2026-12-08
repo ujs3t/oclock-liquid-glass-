@@ -3276,6 +3276,48 @@ class HomePolishContractTest {
         }
     }
 
+    @Test fun v1910_fastFlickPagesAndSlowEditMovementDrags() {
+        val ac = Robolectric.buildActivity(Activity::class.java).setup()
+        val activity = ac.get()
+        val pager = HomeWorkspacePager(activity) { _ -> }
+        val page = FrameLayout(activity)
+        var starts = 0
+        val tile = HomeEditItemView(activity, { true }, false, {}, { _, _ -> }, {}, {})
+        tile.setOnLongClickListener { starts++; true }
+        page.addView(tile, FrameLayout.LayoutParams(180, 180))
+        pager.addView(page, FrameLayout.LayoutParams(-1, -1))
+        pager.addView(FrameLayout(activity), FrameLayout.LayoutParams(-1, -1))
+        activity.setContentView(pager)
+        pager.measure(View.MeasureSpec.makeMeasureSpec(400, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(800, View.MeasureSpec.EXACTLY))
+        pager.layout(0, 0, 400, 800)
+        fun event(action: Int, down: Long, time: Long, x: Float, y: Float = 80f) {
+            val e = android.view.MotionEvent.obtain(down, time, action, x, y, 0)
+            pager.dispatchTouchEvent(e); e.recycle()
+        }
+        try {
+            assertTrue(pager.isFastEditPageSwipe(-35f, 2f, -900f))
+            assertFalse(pager.isFastEditPageSwipe(-35f, 2f, -180f))
+            assertFalse("vertical movements must never become page flicks", pager.isFastEditPageSwipe(-35f, 80f, -1200f))
+            event(android.view.MotionEvent.ACTION_DOWN, 1000, 1000, 140f)
+            event(android.view.MotionEvent.ACTION_MOVE, 1000, 1030, 95f)
+            event(android.view.MotionEvent.ACTION_MOVE, 1000, 1060, 40f)
+            event(android.view.MotionEvent.ACTION_UP, 1000, 1080, 20f)
+            assertEquals("fast swipe over an app pages instead of dragging", 0, starts)
+            assertEquals("fast flick advances the page", 1, pager.currentPage)
+            pager.showPage(0, false)
+            event(android.view.MotionEvent.ACTION_DOWN, 2000, 2000, 140f)
+            event(android.view.MotionEvent.ACTION_MOVE, 2000, 2080, 132f)
+            event(android.view.MotionEvent.ACTION_MOVE, 2000, 2150, 120f)
+            assertEquals("slow motion over an app starts moving immediately", 1, starts)
+            event(android.view.MotionEvent.ACTION_UP, 2000, 2170, 120f)
+            assertEquals("moving an item must not change the page", 0, pager.currentPage)
+            event(android.view.MotionEvent.ACTION_DOWN, 3000, 3000, 140f)
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(230))
+            assertEquals("a short hold also starts moving without the old long delay", 2, starts)
+            event(android.view.MotionEvent.ACTION_CANCEL, 3000, 3240, 140f)
+        } finally { pager.stop(); ac.pause().stop().destroy() }
+    }
+
     private fun method(name:String,vararg args:Class<*>)=LauncherHomeView::class.java.getDeclaredMethod(name,*args).apply { isAccessible=true }
     private fun fixture(test:(LauncherHomeView,LauncherController,List<LaunchableApp>,()->Unit)->Unit) = fixtureWithApps(listOf("A","B"),test)
     private fun fixtureWithApps(appNames:List<String>, test:(LauncherHomeView,LauncherController,List<LaunchableApp>,()->Unit)->Unit) {
