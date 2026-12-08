@@ -3306,7 +3306,10 @@ class HomePolishContractTest {
             assertEquals("fast flick advances the page", 1, pager.currentPage)
             pager.showPage(0, false)
             event(android.view.MotionEvent.ACTION_DOWN, 2000, 2000, 140f)
+            val candidateField = HomeWorkspacePager::class.java.getDeclaredField("editTouchCandidate").apply { isAccessible = true }
+            assertSame("tile registers its touch with the pager", tile, candidateField.get(pager))
             event(android.view.MotionEvent.ACTION_MOVE, 2000, 2080, 132f)
+            assertSame("a small slow movement remains owned by the tile", tile, candidateField.get(pager))
             event(android.view.MotionEvent.ACTION_MOVE, 2000, 2150, 120f)
             assertEquals("slow motion over an app starts moving immediately", 1, starts)
             event(android.view.MotionEvent.ACTION_UP, 2000, 2170, 120f)
