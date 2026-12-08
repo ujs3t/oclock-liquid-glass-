@@ -38,7 +38,8 @@ internal class HomeSearchPullView(
 ) : FrameLayout(context) {
     private val density = resources.displayMetrics.density
     private fun dp(value: Int) = (value * density).roundToInt()
-    private val smoothEase = PathInterpolator(0.22f, 1f, 0.36f, 1f)
+    private val smoothEase = PathInterpolator(0.18f, 0.78f, 0.28f, 1f)
+    private val exitEase = PathInterpolator(0.32f, 0.06f, 0.22f, 1f)
 
     private val blurPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
@@ -159,13 +160,16 @@ internal class HomeSearchPullView(
         ready = openReady
         val visual = min(p, 1f)
         val overshoot = (p - 1f).coerceAtLeast(0f)
-        val eased = 1f - (1f - visual) * (1f - visual)
-        translationY = (eased * dp(74) + overshoot * dp(18)).toFloat()
-        val sx = 0.80f + 0.22f * eased + 0.04f * overshoot
-        val sy = 0.80f + 0.20f * eased + 0.015f * overshoot
+        // Soft rubbery ease so the pull capsule glides down weightlessly without popping.
+        val eased = 1f - (1f - visual) * (1f - visual) * (1f - visual * 0.28f)
+        translationY = (eased * dp(78) + overshoot * dp(24)).toFloat()
+        val sx = 0.74f + 0.26f * eased + 0.045f * overshoot
+        val sy = 0.74f + 0.26f * eased + 0.02f * overshoot
         scaleX = sx
         scaleY = sy
-        alpha = ((p - 0.04f) * 2.1f).coerceIn(0f, 1f)
+        // Smoothstep fade-in over a wider pull span so the capsule breathes in instead of snapping.
+        val aT = ((p - 0.06f) / 0.72f).coerceIn(0f, 1f)
+        alpha = aT * aT * (3f - 2f * aT)
         if (lastReady != openReady) {
             val crossed = lastReady != null
             lastReady = openReady
@@ -177,23 +181,23 @@ internal class HomeSearchPullView(
             if (crossed) {
                 performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                 label.animate().cancel()
-                label.alpha = 0.65f
-                label.animate().alpha(1f).setDuration(180L).setInterpolator(smoothEase).start()
+                label.alpha = 0.58f
+                label.animate().alpha(1f).setDuration(280L).setInterpolator(smoothEase).start()
                 glyph.animate().cancel()
-                glyph.scaleX = 1.14f; glyph.scaleY = 1.14f
-                glyph.animate().scaleX(1f).scaleY(1f).setDuration(210L).setInterpolator(smoothEase).start()
+                glyph.scaleX = 1.16f; glyph.scaleY = 1.16f
+                glyph.animate().scaleX(1f).scaleY(1f).setDuration(320L).setInterpolator(smoothEase).start()
             }
         }
         frostSurface.invalidate()
     }
 
-    /** Weightless dissolve into the live full-screen normal-blur Spotlight overlay. */
+    /** Weightless downward melt into the live full-screen normal-blur Spotlight overlay (no abrupt jerk back). */
     fun handoffIntoSheet() {
         animate().cancel()
         if (visibility == VISIBLE) {
-            animate().alpha(0f).scaleX(1.08f).scaleY(0.94f)
-                .translationY(translationY - dp(12))
-                .setDuration(170L)
+            animate().alpha(0f).scaleX(1.14f).scaleY(0.88f)
+                .translationY(translationY + dp(26))
+                .setDuration(340L)
                 .setInterpolator(smoothEase)
                 .withEndAction { resetHidden() }
                 .start()
@@ -203,10 +207,10 @@ internal class HomeSearchPullView(
     fun hide(animated: Boolean = true) {
         animate().cancel()
         if (animated && visibility == VISIBLE && alpha > 0f) {
-            animate().alpha(0f).scaleX(0.84f).scaleY(0.84f)
-                .translationY(translationY - dp(20))
-                .setDuration(220L)
-                .setInterpolator(smoothEase)
+            animate().alpha(0f).scaleX(0.78f).scaleY(0.78f)
+                .translationY(translationY - dp(24))
+                .setDuration(330L)
+                .setInterpolator(exitEase)
                 .withEndAction { resetHidden() }
                 .start()
         } else resetHidden()

@@ -403,6 +403,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
     private val activeDropSprings=mutableListOf<SpringAnimation>()
     private val activeMenuSprings=mutableListOf<SpringAnimation>()
     private val activeSearchSprings=mutableListOf<SpringAnimation>()
+    private val searchSpringTargets=mutableMapOf<SpringAnimation, View>()
     private val activeFolderDissolveGhosts=mutableListOf<View>()
     /** Restores unsaved live folder name/color preview if the inline editor closes without saving. */
     private var menuDismissRevert: (()->Unit)?=null
@@ -421,7 +422,11 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         if(activeSearchSprings.isEmpty()) return
         val copy=activeSearchSprings.toList()
         activeSearchSprings.clear()
+        searchSpringTargets.clear()
         copy.forEach { it.cancel() }
+    }
+    private fun cancelSearchSpringsFor(target: View) {
+        searchSpringTargets.filterValues { it === target }.keys.toList().forEach { it.cancel() }
     }
     private fun hideSoftKeyboard(target: View? = null) {
         val imm=context.getSystemService(Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager ?: return
@@ -655,6 +660,8 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
     private var refreshSearch: (() -> Unit)? = null
     private var pendingSearchRefresh: Runnable? = null
     private var pendingSearchIme: Runnable? = null
+    private var pendingSearchCloseBtnAnim: Runnable? = null
+    private var pullOpenVelocityPx: Float = 0f
     private var searchSessionToken = 0
     private var cachedSpotlight: SpotlightSheetHolder? = null
     private val tfSearchRegular: Typeface = Typeface.create("sans-serif", Typeface.NORMAL)
@@ -7647,6 +7654,59 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
     /** Fluid iOS-style deceleration curve used across Spotlight open/dismiss choreography. */
     private val spotlightEaseOut = android.view.animation.PathInterpolator(0.22f, 1f, 0.36f, 1f)
     private val spotlightEaseInOut = android.view.animation.PathInterpolator(0.32f, 0f, 0.20f, 1f)
+    /** Unhurried silky deceleration curve for airy Spotlight blur, fade & workspace depth glides. */
+    private val spotlightSoftEase = android.view.animation.PathInterpolator(0.20f, 0.72f, 0.24f, 1f)
+    /** Soft cushioned exit curve so Spotlight settles away smoothly instead of snapping shut. */
+    private val spotlightCloseEase = android.view.animation.PathInterpolator(0.34f, 0.06f, 0.22f, 1f)
+    /** Gentle symmetric breathing alpha curve for capsule cross-morphs without sudden flashes. */
+    private val spotlightFadeEase = android.view.animation.PathInterpolator(0.25f, 0.10f, 0.25f, 1f)
+
+    private fun startSearchSpring(
+        target: View,
+        property: FloatPropertyCompat<View>,
+        finalValue: Float,
+        stiffness: Float,
+        damping: Float,
+        startVelocity: Float = 0f
+    ): SpringAnimation = springFor(target, property, stiffness, damping).apply {
+        if (startVelocity != 0f) setStartVelocity(startVelocity)
+        addEndListener { _, _, _, _ ->
+            activeSearchSprings.remove(this)
+            searchSpringTargets.remove(this)
+        }
+        activeSearchSprings.add(this)
+        searchSpringTargets[this] = target
+        animateToFinalPosition(finalValue)
+    }
+
+    /**
+     * Computes exact parent-relative `[dx, dy, scaleX, scaleY]` mapping the Spotlight bottom search
+     * pill directly onto the Home screen [searchButton] so tapping/closing flows as ONE continuous
+     * elastic morphing capsule (zero JNI `getLocationInWindow` calls).
+     */
+    private fun computeSearchPillMorphDelta(
+        pill: View,
+        dockRow: View,
+        includeDockTranslation: Boolean = false
+    ): FloatArray {
+        val sbW = searchButton.width.toFloat()
+        val sbH = searchButton.height.toFloat()
+        val pW = pill.width.toFloat()
+        val pH = pill.height.toFloat()
+        if (sbW <= 1f || sbH <= 1f || pW <= 1f || pH <= 1f) {
+            return floatArrayOf(0f, -dp(56).toFloat(), 0.54f, 0.76f)
+        }
+        val sbCx = (searchButton.left + searchButton.right) * 0.5f
+        val sbCy = (searchButton.top + searchButton.bottom) * 0.5f
+        val dockTy = if (includeDockTranslation) dockRow.translationY else 0f
+        val pCx = dockRow.left + (pill.left + pill.right) * 0.5f
+        val pCy = dockRow.top + dockTy + (pill.top + pill.bottom) * 0.5f
+        val dx = (sbCx - pCx).coerceIn(-dp(220).toFloat(), dp(220).toFloat())
+        val dy = (sbCy - pCy).coerceIn(-dp(280).toFloat(), dp(480).toFloat())
+        val sx = (sbW / pW).coerceIn(0.32f, 0.88f)
+        val sy = (sbH / pH).coerceIn(0.60f, 0.96f)
+        return floatArrayOf(dx, dy, sx, sy)
+    }
 
     private var workspaceHiddenForSearch = false
     private var prevDotsVisibilityForSearch = VISIBLE
@@ -7671,25 +7731,25 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
     private fun setSearchPullDepth(fraction: Float, animated: Boolean = false, updatePullVeil: Boolean = false) {
         val f = fraction.coerceIn(0f, 1f)
         if (f < 0.99f) restoreWorkspaceVisibilityAfterSearch()
-        val wsScale = 1f - 0.055f * f
-        val dkScale = 1f - 0.042f * f
-        val wsShiftY = dp(14) * f
+        val wsScale = 1f - 0.065f * f
+        val dkScale = 1f - 0.050f * f
+        val wsShiftY = dp(18) * f
         val wsAlpha = (1f - 0.92f * f).coerceIn(0f, 1f)
         val dotsAlpha = (1f - 1.15f * f).coerceIn(0f, 1f)
         if (animated) {
-            val dur = if (f > 0.01f) 280L else 260L
-            val interp = if (f > 0.01f) spotlightEaseOut else spotlightEaseInOut
+            val dur = if (f > 0.01f) 460L else 440L
+            val interp = spotlightSoftEase
             pager.animate().cancel(); dock.animate().cancel(); dots.animate().cancel()
             pager.animate().scaleX(wsScale).scaleY(wsScale).translationY(wsShiftY).alpha(wsAlpha)
                 .setDuration(dur).setInterpolator(interp).start()
-            dock.animate().scaleX(dkScale).scaleY(dkScale).translationY(wsShiftY * 0.65f).alpha(wsAlpha)
+            dock.animate().scaleX(dkScale).scaleY(dkScale).translationY(wsShiftY * 0.68f).alpha(wsAlpha)
                 .setDuration(dur).setInterpolator(interp).start()
             dots.animate().alpha(dotsAlpha)
-                .setDuration((dur * 0.72f).roundToInt().toLong()).setInterpolator(interp).start()
+                .setDuration((dur * 0.78f).roundToInt().toLong()).setInterpolator(interp).start()
         } else {
             pager.animate().cancel(); dock.animate().cancel(); dots.animate().cancel()
             pager.scaleX = wsScale; pager.scaleY = wsScale; pager.translationY = wsShiftY; pager.alpha = wsAlpha
-            dock.scaleX = dkScale; dock.scaleY = dkScale; dock.translationY = wsShiftY * 0.65f; dock.alpha = wsAlpha
+            dock.scaleX = dkScale; dock.scaleY = dkScale; dock.translationY = wsShiftY * 0.68f; dock.alpha = wsAlpha
             dots.alpha = dotsAlpha
         }
         if (updatePullVeil) {
@@ -7698,8 +7758,8 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             if (animated) {
                 if (veilAlpha <= 0.005f) {
                     if (pullBlurScrim.visibility == VISIBLE) {
-                        pullBlurScrim.animate().alpha(0f).setDuration(240L)
-                            .setInterpolator(spotlightEaseOut)
+                        pullBlurScrim.animate().alpha(0f).setDuration(350L)
+                            .setInterpolator(spotlightSoftEase)
                             .withEndAction {
                                 if (pullGesture.state == HomePullSearchGesture.State.IDLE) {
                                     pullBlurScrim.visibility = GONE
@@ -7712,7 +7772,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                         pullBlurScrim.visibility = VISIBLE
                         requestLayout()
                     }
-                    pullBlurScrim.animate().alpha(veilAlpha).setDuration(220L).setInterpolator(spotlightEaseOut).start()
+                    pullBlurScrim.animate().alpha(veilAlpha).setDuration(320L).setInterpolator(spotlightSoftEase).start()
                 }
             } else {
                 if (veilAlpha <= 0.005f) {
@@ -7871,6 +7931,8 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         pendingSearchRefresh = null
         pendingSearchIme?.let { removeCallbacks(it) }
         pendingSearchIme = null
+        pendingSearchCloseBtnAnim?.let { removeCallbacks(it) }
+        pendingSearchCloseBtnAnim = null
     }
 
     private fun currentSearchStyleSig(): Int {
@@ -8276,6 +8338,10 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         val overlay: FrameLayout,
         val backdropBlur: SearchBlurBackdropView,
         val scroll: ScrollView,
+        val suggestionsWrap: LinearLayout,
+        val countHeader: TextView,
+        val sectionDivider: View,
+        val resultsCard: SpotlightVirtualListView,
         val bottomFeather: View,
         val bottomDock: LinearLayout,
         val searchPill: FrameLayout,
@@ -8317,6 +8383,8 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         val holder = cachedSpotlight ?: run {
             val overlay = FrameLayout(context).apply {
                 tag = "searchGlass"
+                clipChildren = false
+                clipToPadding = false
                 isClickable = true
                 setOnClickListener { closeSearch(animated = true) }
             }
@@ -8364,6 +8432,13 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                 override fun onScrollChanged(l: Int, t: Int, oldl: Int, oldt: Int) {
                     super.onScrollChanged(l, t, oldl, oldt)
                     virtualListRef?.syncViewport(t, height)
+                    // If user immediately starts browsing/scrolling apps, don't pop the keyboard in their face.
+                    if (t > dp(12)) {
+                        pendingSearchIme?.let {
+                            removeCallbacks(it)
+                            pendingSearchIme = null
+                        }
+                    }
                 }
                 override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
                     super.onSizeChanged(w, h, oldw, oldh)
@@ -8379,6 +8454,9 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                             val dy = ev.rawY - dismissDragStartY
                             if (scrollY <= 0 && dy > dragSlop * 1.35f) {
                                 dismissDragging = true
+                                cancelSearchSpringsFor(this)
+                                animate().cancel()
+                                backdropBlur.animate().cancel()
                                 restoreWorkspaceVisibilityAfterSearch()
                                 return true
                             }
@@ -8392,10 +8470,15 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                         when (ev.actionMasked) {
                             MotionEvent.ACTION_MOVE -> {
                                 val dy = (ev.rawY - dismissDragStartY).coerceAtLeast(0f)
-                                val p = (dy / dp(280).toFloat()).coerceIn(0f, 1f)
-                                translationY = dy * 0.58f
-                                alpha = (1f - p * 0.72f).coerceIn(0.20f, 1f)
-                                backdropBlur.alpha = (1f - p * 0.68f).coerceIn(0.28f, 1f)
+                                val p = (dy / dp(300).toFloat()).coerceIn(0f, 1f)
+                                val sc = 1f - p * 0.048f
+                                pivotX = width * 0.5f
+                                pivotY = (topSafe + dp(110)).toFloat().coerceAtMost(height * 0.45f)
+                                translationY = dy * 0.54f
+                                scaleX = sc
+                                scaleY = sc
+                                alpha = (1f - p * 0.68f).coerceIn(0.24f, 1f)
+                                backdropBlur.alpha = (1f - p * 0.66f).coerceIn(0.28f, 1f)
                                 setSearchPullDepth((1f - p * 0.65f).coerceIn(0.25f, 1f), animated = false)
                                 return true
                             }
@@ -8407,11 +8490,14 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                                 } else {
                                     val tok = searchSessionToken
                                     animate().cancel()
-                                    animate().translationY(0f).alpha(1f)
-                                        .setDuration(240L).setInterpolator(spotlightEaseOut).start()
+                                    startSearchSpring(this, DynamicAnimation.TRANSLATION_Y, 0f, 185f, 0.80f)
+                                    startSearchSpring(this, DynamicAnimation.SCALE_X, 1f, 195f, 0.80f)
+                                    startSearchSpring(this, DynamicAnimation.SCALE_Y, 1f, 195f, 0.80f)
+                                    animate().alpha(1f)
+                                        .setDuration(380L).setInterpolator(spotlightSoftEase).start()
                                     backdropBlur.animate().cancel()
                                     backdropBlur.animate().alpha(1f)
-                                        .setDuration(220L).setInterpolator(spotlightEaseOut)
+                                        .setDuration(400L).setInterpolator(spotlightSoftEase)
                                         .withEndAction {
                                             if (searchOverlay === overlay && searchSessionToken == tok) {
                                                 hideWorkspaceBehindSearch()
@@ -8792,7 +8878,11 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                 tag = "searchBarPill"
                 isClickable = true
                 addView(searchPillInner, LayoutParams(-1, -1))
-                setOnClickListener { input.requestFocus() }
+                setOnClickListener {
+                    input.requestFocus()
+                    (context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager)
+                        ?.showSoftInput(input, InputMethodManager.SHOW_IMPLICIT)
+                }
             }
 
             val closeBg = android.graphics.drawable.GradientDrawable().apply {
@@ -8809,10 +8899,10 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                 }, LayoutParams(dp(18), dp(18), Gravity.CENTER))
                 setOnTouchListener { v, ev ->
                     when (ev.actionMasked) {
-                        MotionEvent.ACTION_DOWN -> v.animate().scaleX(0.90f).scaleY(0.90f)
-                            .setDuration(80L).setInterpolator(spotlightEaseOut).start()
+                        MotionEvent.ACTION_DOWN -> v.animate().scaleX(0.88f).scaleY(0.88f)
+                            .setDuration(120L).setInterpolator(spotlightEaseOut).start()
                         MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> v.animate().scaleX(1f).scaleY(1f)
-                            .setDuration(200L).setInterpolator(spotlightEaseOut).start()
+                            .setDuration(280L).setInterpolator(spotlightSoftEase).start()
                     }
                     false
                 }
@@ -8864,13 +8954,13 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                         clearBtn.visibility = VISIBLE
                         if (animateChrome) {
                             clearBtn.animate().alpha(1f).scaleX(1f).scaleY(1f)
-                                .setDuration(170L).setInterpolator(spotlightEaseOut).start()
+                                .setDuration(260L).setInterpolator(spotlightSoftEase).start()
                         } else {
                             clearBtn.alpha = 1f; clearBtn.scaleX = 1f; clearBtn.scaleY = 1f
                         }
                     } else if (animateChrome) {
                         clearBtn.animate().alpha(0f).scaleX(0.55f).scaleY(0.55f)
-                            .setDuration(130L).setInterpolator(spotlightEaseOut)
+                            .setDuration(210L).setInterpolator(spotlightCloseEase)
                             .withEndAction { if (!clearShown) clearBtn.visibility = GONE }.start()
                     } else {
                         clearBtn.visibility = GONE; clearBtn.alpha = 0f; clearBtn.scaleX = 0.55f; clearBtn.scaleY = 0.55f
@@ -8883,8 +8973,15 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                     if (suggestionsWrap.visibility != VISIBLE) {
                         suggestionsWrap.animate().cancel()
                         suggestionsWrap.visibility = VISIBLE
-                        suggestionsWrap.alpha = 1f
-                        suggestionsWrap.translationY = 0f
+                        if (animateChrome) {
+                            suggestionsWrap.alpha = 0f
+                            suggestionsWrap.translationY = -dp(10).toFloat()
+                            suggestionsWrap.animate().alpha(1f).translationY(0f)
+                                .setDuration(300L).setInterpolator(spotlightSoftEase).start()
+                        } else {
+                            suggestionsWrap.alpha = 1f
+                            suggestionsWrap.translationY = 0f
+                        }
                     }
                 } else if (suggestionsWrap.visibility == VISIBLE) {
                     suggestionsWrap.animate().cancel()
@@ -8927,9 +9024,17 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                     emptyText.text = if (hasQuery) "لا توجد نتائج لـ «${query.trim()}»" else "لا توجد تطبيقات متاحة حاليًا"
                     emptyClearBtn.visibility = if (hasQuery) VISIBLE else GONE
                     if (emptyCard.visibility != VISIBLE) {
+                        emptyCard.animate().cancel()
                         emptyCard.visibility = VISIBLE
-                        emptyCard.alpha = 1f
-                        emptyCard.translationY = 0f
+                        if (animateChrome) {
+                            emptyCard.alpha = 0f
+                            emptyCard.translationY = dp(14).toFloat()
+                            emptyCard.animate().alpha(1f).translationY(0f)
+                                .setDuration(320L).setInterpolator(spotlightSoftEase).start()
+                        } else {
+                            emptyCard.alpha = 1f
+                            emptyCard.translationY = 0f
+                        }
                     }
                     return
                 }
@@ -8975,7 +9080,51 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                 override fun afterTextChanged(s: Editable?) {}
             })
 
-            // Float the bottom search dock cleanly above the soft keyboard using GPU translationY only.
+            // Float the bottom search dock in 1:1 vsync lockstep with the rising/falling soft keyboard
+            // on Android 11+ (API 30+) using WindowInsetsAnimation.Callback, eliminating sudden double jumps.
+            var imeAnimating = false
+            if (android.os.Build.VERSION.SDK_INT >= 30) {
+                overlay.setWindowInsetsAnimationCallback(
+                    object : android.view.WindowInsetsAnimation.Callback(DISPATCH_MODE_CONTINUE_ON_SUBTREE) {
+                        override fun onPrepare(animation: android.view.WindowInsetsAnimation) {
+                            if ((animation.typeMask and android.view.WindowInsets.Type.ime()) != 0) {
+                                imeAnimating = true
+                            }
+                        }
+                        override fun onProgress(
+                            insets: android.view.WindowInsets,
+                            runningAnimations: MutableList<android.view.WindowInsetsAnimation>
+                        ): android.view.WindowInsets {
+                            if (searchOverlay === overlay) {
+                                var hasIme = false
+                                for (i in 0 until runningAnimations.size) {
+                                    if ((runningAnimations[i].typeMask and android.view.WindowInsets.Type.ime()) != 0) {
+                                        hasIme = true
+                                        break
+                                    }
+                                }
+                                if (hasIme) {
+                                    val ime = insets.getInsets(android.view.WindowInsets.Type.ime()).bottom
+                                    val lift = (ime - bottomSafe).coerceAtLeast(0)
+                                    lastImeInset = lift
+                                    bottomDock.translationY = -lift.toFloat()
+                                    bottomFeather.translationY = -lift.toFloat()
+                                }
+                            }
+                            return insets
+                        }
+                        override fun onEnd(animation: android.view.WindowInsetsAnimation) {
+                            if ((animation.typeMask and android.view.WindowInsets.Type.ime()) != 0) {
+                                imeAnimating = false
+                                val wantPadBot = bottomSafe + dp(84) + lastImeInset
+                                if (searchOverlay === overlay && scroll.paddingBottom != wantPadBot) {
+                                    scroll.setPadding(dp(18), topSafe + dp(16), dp(18), wantPadBot)
+                                }
+                            }
+                        }
+                    }
+                )
+            }
             overlay.setOnApplyWindowInsetsListener { _, insets ->
                 val ime = if (android.os.Build.VERSION.SDK_INT >= 30) {
                     insets.getInsets(android.view.WindowInsets.Type.ime()).bottom
@@ -8987,17 +9136,19 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                 if (lift != lastImeInset) {
                     lastImeInset = lift
                     val wantPadBot = bottomSafe + dp(84) + lastImeInset
-                    bottomDock.animate().cancel()
-                    bottomDock.animate().translationY(-lift.toFloat())
-                        .setDuration(200L).setInterpolator(spotlightEaseOut)
-                        .withEndAction {
-                            if (searchOverlay === overlay && scroll.paddingBottom != wantPadBot) {
-                                scroll.setPadding(dp(18), topSafe + dp(16), dp(18), wantPadBot)
-                            }
-                        }.start()
-                    bottomFeather.animate().cancel()
-                    bottomFeather.animate().translationY(-lift.toFloat())
-                        .setDuration(200L).setInterpolator(spotlightEaseOut).start()
+                    if (!imeAnimating && searchOverlay === overlay) {
+                        bottomDock.animate().cancel()
+                        bottomDock.animate().translationY(-lift.toFloat())
+                            .setDuration(380L).setInterpolator(spotlightSoftEase)
+                            .withEndAction {
+                                if (searchOverlay === overlay && scroll.paddingBottom != wantPadBot) {
+                                    scroll.setPadding(dp(18), topSafe + dp(16), dp(18), wantPadBot)
+                                }
+                            }.start()
+                        bottomFeather.animate().cancel()
+                        bottomFeather.animate().translationY(-lift.toFloat())
+                            .setDuration(380L).setInterpolator(spotlightSoftEase).start()
+                    }
                 }
                 insets
             }
@@ -9006,6 +9157,10 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                 overlay = overlay,
                 backdropBlur = backdropBlur,
                 scroll = scroll,
+                suggestionsWrap = suggestionsWrap,
+                countHeader = countHeader,
+                sectionDivider = sectionDivider,
+                resultsCard = resultsCard,
                 bottomFeather = bottomFeather,
                 bottomDock = bottomDock,
                 searchPill = searchPill,
@@ -9032,6 +9187,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                 },
                 resetForOpen = {
                     dismissDragging = false
+                    imeAnimating = false
                     lastImeInset = 0
                     if (!input.text.isNullOrEmpty()) {
                         suppressTextWatch = true
@@ -9053,16 +9209,27 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         val overlay = holder.overlay
         val backdropBlur = holder.backdropBlur
         val scroll = holder.scroll
+        val suggestionsWrap = holder.suggestionsWrap
+        val countHeader = holder.countHeader
+        val sectionDivider = holder.sectionDivider
+        val resultsCard = holder.resultsCard
         val bottomFeather = holder.bottomFeather
         val bottomDock = holder.bottomDock
         val searchPill = holder.searchPill
         val closeBtn = holder.closeBtn
         val input = holder.input
 
+        val releaseVy = if (fromPull) pullOpenVelocityPx else 0f
+        pullOpenVelocityPx = 0f
+
         // Cancel any in-flight dismiss animation if user reopened rapidly before previous close ended.
         overlay.animate().cancel()
         backdropBlur.animate().cancel()
         scroll.animate().cancel()
+        suggestionsWrap.animate().cancel()
+        countHeader.animate().cancel()
+        sectionDivider.animate().cancel()
+        resultsCard.animate().cancel()
         bottomFeather.animate().cancel()
         bottomDock.animate().cancel()
         searchPill.animate().cancel()
@@ -9085,55 +9252,139 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             overlay.bringToFront()
         }
 
-        // Direct pure-GPU transform & alpha entrance (ZERO full-screen offscreen FBO allocation).
+        // Pure-GPU unhurried, airy spring entrance without offscreen FBO allocation.
         scroll.alpha = 0f
-        scroll.translationY = if (fromPull) -dp(16).toFloat() else dp(20).toFloat()
+        scroll.translationY = if (fromPull) -dp(44).toFloat() else dp(46).toFloat()
+        scroll.scaleX = if (fromPull) 0.945f else 0.935f
+        scroll.scaleY = if (fromPull) 0.945f else 0.935f
+        suggestionsWrap.alpha = 1f
+        suggestionsWrap.translationY = if (fromPull) -dp(14).toFloat() else dp(14).toFloat()
+        val listLeadOffset = if (fromPull) -dp(26).toFloat() else dp(30).toFloat()
+        countHeader.translationY = listLeadOffset
+        sectionDivider.translationY = listLeadOffset
+        resultsCard.translationY = listLeadOffset
+
         bottomFeather.alpha = 0f
         bottomFeather.translationY = 0f
-        bottomDock.alpha = 0f
-        bottomDock.translationY = if (fromPull) dp(24).toFloat() else dp(14).toFloat()
-        searchPill.scaleX = if (fromPull) 0.93f else 0.76f
-        searchPill.scaleY = if (fromPull) 0.96f else 0.92f
+        bottomDock.alpha = 1f
+        bottomDock.translationY = 0f
+        searchPill.alpha = if (fromPull) 0f else 0.12f
+        searchPill.translationX = 0f
+        searchPill.translationY = if (fromPull) dp(52).toFloat() else -dp(56).toFloat()
+        searchPill.scaleX = if (fromPull) 0.78f else 0.54f
+        searchPill.scaleY = if (fromPull) 0.86f else 0.76f
         closeBtn.alpha = 0f
-        closeBtn.scaleX = 0.76f
-        closeBtn.scaleY = 0.76f
+        closeBtn.translationX = dp(22).toFloat()
+        closeBtn.scaleX = 0.44f
+        closeBtn.scaleY = 0.44f
 
         setSearchPullDepth(1f, animated = true)
-        searchButton.animate().cancel()
-        searchButton.animate().scaleX(1.06f).scaleY(0.90f).alpha(0f)
-            .setDuration(if (fromPull) 150L else 135L).setInterpolator(spotlightEaseOut).start()
+        if (fromPull) {
+            searchButton.animate().cancel()
+            searchButton.animate().setStartDelay(0L).translationY(dp(12).toFloat()).scaleX(0.94f).scaleY(0.94f).alpha(0f)
+                .setDuration(340L).setInterpolator(spotlightSoftEase).start()
+        }
 
-        val blurDur = if (fromPull) 220L else 260L
-        backdropBlur.animate().alpha(1f).setDuration(blurDur).setInterpolator(spotlightEaseOut)
+        val blurDur = if (fromPull) 440L else 480L
+        backdropBlur.animate().alpha(1f).setDuration(blurDur).setInterpolator(spotlightSoftEase)
             .withEndAction {
                 if (searchOverlay === overlay && searchSessionToken == sessionToken) {
                     hideWorkspaceBehindSearch()
                 }
             }.start()
-        bottomFeather.animate().alpha(1f).setDuration(blurDur).setInterpolator(spotlightEaseOut).start()
+        bottomFeather.animate().alpha(1f).setDuration(blurDur).setInterpolator(spotlightSoftEase).start()
 
         val launchMotion = {
             if (searchOverlay === overlay && searchSessionToken == sessionToken) {
-                searchPill.pivotX = searchPill.width.coerceAtLeast(1) * 0.5f
-                searchPill.pivotY = searchPill.height.coerceAtLeast(1) * 0.5f
+                val sw = scroll.width.coerceAtLeast(width).coerceAtLeast(1)
+                val sh = scroll.height.coerceAtLeast(height).coerceAtLeast(1)
+                scroll.pivotX = sw * 0.5f
+                scroll.pivotY = (topSafe + dp(115)).toFloat().coerceAtMost(sh * 0.42f)
+
+                val pW = searchPill.width.coerceAtLeast(1)
+                val pH = searchPill.height.coerceAtLeast(1)
+                searchPill.pivotX = pW * 0.5f
+                searchPill.pivotY = pH * 0.5f
+                closeBtn.pivotX = closeBtn.width.coerceAtLeast(1) * 0.5f
+                closeBtn.pivotY = closeBtn.height.coerceAtLeast(1) * 0.5f
+
+                // 1) Floating panel + subtle waterfall stagger driven by soft rubbery springs.
+                val seedVy = if (fromPull) (releaseVy * 0.14f).coerceIn(0f, 320f * d) else 0f
+                startSearchSpring(scroll, DynamicAnimation.TRANSLATION_Y, 0f, if (fromPull) 155f else 150f, 0.84f, seedVy)
+                startSearchSpring(scroll, DynamicAnimation.SCALE_X, 1f, 160f, 0.84f)
+                startSearchSpring(scroll, DynamicAnimation.SCALE_Y, 1f, 160f, 0.84f)
                 scroll.animate().cancel()
-                scroll.animate().alpha(1f).translationY(0f)
-                    .setDuration(if (fromPull) 240L else 270L)
-                    .setInterpolator(spotlightEaseOut)
+                scroll.animate().alpha(1f)
+                    .setStartDelay(if (fromPull) 50L else 70L)
+                    .setDuration(if (fromPull) 390L else 420L)
+                    .setInterpolator(spotlightFadeEase)
                     .start()
 
-                bottomDock.animate().cancel()
-                bottomDock.animate().alpha(1f).translationY(-holder.getImeInset().toFloat())
-                    .setDuration(255L).setInterpolator(spotlightEaseOut)
-                    .start()
+                startSearchSpring(suggestionsWrap, DynamicAnimation.TRANSLATION_Y, 0f, 165f, 0.82f)
+                startSearchSpring(countHeader, DynamicAnimation.TRANSLATION_Y, 0f, 138f, 0.85f)
+                startSearchSpring(sectionDivider, DynamicAnimation.TRANSLATION_Y, 0f, 138f, 0.85f)
+                startSearchSpring(resultsCard, DynamicAnimation.TRANSLATION_Y, 0f, 135f, 0.85f)
 
-                searchPill.animate().cancel()
-                searchPill.animate().scaleX(1f).scaleY(1f)
-                    .setDuration(260L).setInterpolator(spotlightEaseOut).start()
+                // 2) Continuous shared-element elastic morph from Home searchButton (tap) or dreamy upward rise (pull).
+                if (!fromPull) {
+                    val m = computeSearchPillMorphDelta(searchPill, bottomDock, includeDockTranslation = false)
+                    val dx = m[0]; val dy = m[1]; val startSx = m[2]; val startSy = m[3]
+                    searchPill.translationX = dx
+                    searchPill.translationY = dy
+                    searchPill.scaleX = startSx
+                    searchPill.scaleY = startSy
+                    searchPill.alpha = 0.18f
 
-                closeBtn.animate().cancel()
-                closeBtn.animate().alpha(1f).scaleX(1f).scaleY(1f)
-                    .setStartDelay(25L).setDuration(230L).setInterpolator(spotlightEaseOut).start()
+                    searchButton.animate().cancel()
+                    searchButton.animate().setStartDelay(0L)
+                        .translationY(-dy * 0.22f)
+                        .scaleX(1.24f).scaleY(1.08f)
+                        .alpha(0f)
+                        .setDuration(270L)
+                        .setInterpolator(spotlightFadeEase)
+                        .start()
+
+                    searchPill.animate().cancel()
+                    searchPill.animate().setStartDelay(0L).alpha(1f)
+                        .setDuration(270L)
+                        .setInterpolator(spotlightFadeEase)
+                        .start()
+                    startSearchSpring(searchPill, DynamicAnimation.TRANSLATION_X, 0f, 165f, 0.80f)
+                    startSearchSpring(searchPill, DynamicAnimation.TRANSLATION_Y, 0f, 165f, 0.80f)
+                    startSearchSpring(searchPill, DynamicAnimation.SCALE_X, 1f, 155f, 0.72f)
+                    startSearchSpring(searchPill, DynamicAnimation.SCALE_Y, 1f, 175f, 0.76f)
+                } else {
+                    searchPill.translationX = 0f
+                    searchPill.translationY = dp(52).toFloat()
+                    searchPill.scaleX = 0.78f
+                    searchPill.scaleY = 0.86f
+                    searchPill.alpha = 0f
+                    searchPill.animate().cancel()
+                    searchPill.animate().alpha(1f)
+                        .setStartDelay(55L)
+                        .setDuration(380L)
+                        .setInterpolator(spotlightFadeEase)
+                        .start()
+                    startSearchSpring(searchPill, DynamicAnimation.TRANSLATION_Y, 0f, 155f, 0.78f)
+                    startSearchSpring(searchPill, DynamicAnimation.SCALE_X, 1f, 150f, 0.74f)
+                    startSearchSpring(searchPill, DynamicAnimation.SCALE_Y, 1f, 165f, 0.78f)
+                }
+
+                // 3) Staggered buoyant bloom for detached circular × close button tucked beside the pill.
+                val closeDelay = if (fromPull) 150L else 135L
+                val closeRunnable = Runnable {
+                    pendingSearchCloseBtnAnim = null
+                    if (searchOverlay === overlay && searchSessionToken == sessionToken) {
+                        closeBtn.animate().cancel()
+                        closeBtn.animate().alpha(1f)
+                            .setDuration(300L).setInterpolator(spotlightFadeEase).start()
+                        startSearchSpring(closeBtn, DynamicAnimation.TRANSLATION_X, 0f, 175f, 0.74f)
+                        startSearchSpring(closeBtn, DynamicAnimation.SCALE_X, 1f, 180f, 0.70f)
+                        startSearchSpring(closeBtn, DynamicAnimation.SCALE_Y, 1f, 180f, 0.70f)
+                    }
+                }
+                pendingSearchCloseBtnAnim = closeRunnable
+                postDelayed(closeRunnable, closeDelay)
             }
         }
         val ovto = overlay.viewTreeObserver
@@ -9151,7 +9402,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             launchMotion()
         }
 
-        // Open keyboard strictly AFTER entrance settles (zero competing background row batches!).
+        // Open soft keyboard softly AFTER the unhurried entrance unfolds (auto-cancelled if user starts scrolling).
         input.requestFocus()
         val imeRunnable = Runnable {
             pendingSearchIme = null
@@ -9161,7 +9412,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             }
         }
         pendingSearchIme = imeRunnable
-        postDelayed(imeRunnable, 310L)
+        postDelayed(imeRunnable, 430L)
 
         if (controller.apps.isNotEmpty()) {
             val refreshRunnable = Runnable {
@@ -9171,7 +9422,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                 }
             }
             pendingSearchRefresh = refreshRunnable
-            postDelayed(refreshRunnable, 650L)
+            postDelayed(refreshRunnable, 760L)
         }
         perf.recordWork("home.searchOpen", (android.os.SystemClock.elapsedRealtimeNanos() - tOpenNs) / 1_000_000.0)
     }
@@ -9193,13 +9444,9 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         val wasFromPull = searchOpenedFromPull
         searchOpenedFromPull = false
         searchButton.animate().cancel()
-        if (animated && view.isAttachedToWindow) {
-            searchButton.animate().scaleX(1f).scaleY(1f).alpha(1f)
-                .setStartDelay(55L).setDuration(230L).setInterpolator(spotlightEaseOut).start()
-        } else {
-            searchButton.scaleX = 1f; searchButton.scaleY = 1f; searchButton.alpha = 1f
-        }
         if (!animated || !view.isAttachedToWindow) {
+            searchButton.translationY = 0f
+            searchButton.scaleX = 1f; searchButton.scaleY = 1f; searchButton.alpha = 1f
             view.animate().cancel()
             removeView(view)
             syncJiggleState(animateStop = false)
@@ -9213,44 +9460,90 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         val pill = holder?.searchPill ?: view.findViewWithTag<View>("searchBarPill")
         val closeCircle = holder?.closeBtn ?: view.findViewWithTag<View>("searchCloseBtn")
         val blur = holder?.backdropBlur ?: view.findViewWithTag<View>("searchBlurBackdrop")
+        val feather = holder?.bottomFeather
+
         panel?.let {
+            it.pivotX = it.width.coerceAtLeast(1) * 0.5f
+            it.pivotY = (topSafe + dp(115)).toFloat().coerceAtMost(it.height.coerceAtLeast(1) * 0.42f)
             it.animate().cancel()
-            it.animate()
-                .translationY(if (wasFromPull) -dp(16).toFloat() else dp(18).toFloat())
+            it.animate().setStartDelay(0L)
+                .translationY(if (wasFromPull) -dp(38).toFloat() else dp(38).toFloat())
+                .scaleX(0.94f).scaleY(0.94f)
                 .alpha(0f)
-                .setDuration(180L)
-                .setInterpolator(spotlightEaseInOut)
+                .setDuration(340L)
+                .setInterpolator(spotlightCloseEase)
                 .start()
         }
         closeCircle?.let {
             it.animate().cancel()
-            it.animate().scaleX(0.72f).scaleY(0.72f).alpha(0f)
-                .setDuration(155L).setInterpolator(spotlightEaseInOut).start()
-        }
-        pill?.let {
-            it.pivotX = it.width.coerceAtLeast(1) * 0.5f
-            it.pivotY = it.height.coerceAtLeast(1) * 0.5f
-            it.animate().cancel()
-            it.animate()
-                .scaleX(if (wasFromPull) 0.92f else 0.76f)
-                .scaleY(if (wasFromPull) 0.95f else 0.92f)
-                .setDuration(200L).setInterpolator(spotlightEaseInOut).start()
-        }
-        dockRow?.let {
-            it.animate().cancel()
-            it.animate()
-                .translationY(it.translationY + dp(22))
+            it.animate().setStartDelay(0L)
+                .translationX(dp(20).toFloat())
+                .scaleX(0.45f).scaleY(0.45f)
                 .alpha(0f)
-                .setDuration(195L).setInterpolator(spotlightEaseInOut)
+                .setDuration(250L)
+                .setInterpolator(spotlightCloseEase)
                 .start()
+        }
+        dockRow?.animate()?.cancel()
+        if (!wasFromPull && pill != null && dockRow != null) {
+            val m = computeSearchPillMorphDelta(pill, dockRow, includeDockTranslation = true)
+            val dx = m[0]; val dy = m[1]; val targetSx = m[2]; val targetSy = m[3]
+            pill.pivotX = pill.width.coerceAtLeast(1) * 0.5f
+            pill.pivotY = pill.height.coerceAtLeast(1) * 0.5f
+            pill.animate().cancel()
+            pill.animate().setStartDelay(0L)
+                .translationX(dx).translationY(dy)
+                .scaleX(targetSx).scaleY(targetSy)
+                .alpha(0f)
+                .setDuration(390L)
+                .setInterpolator(spotlightCloseEase)
+                .start()
+
+            // Cross-morph Home searchButton smoothly back into its resting slot.
+            searchButton.translationY = (-dy * 0.14f).coerceIn(-dp(36).toFloat(), dp(36).toFloat())
+            searchButton.scaleX = 1.20f
+            searchButton.scaleY = 1.06f
+            searchButton.alpha = 0f
+            searchButton.animate()
+                .translationY(0f).scaleX(1f).scaleY(1f).alpha(1f)
+                .setStartDelay(120L)
+                .setDuration(340L)
+                .setInterpolator(spotlightSoftEase)
+                .start()
+        } else {
+            pill?.let {
+                it.pivotX = it.width.coerceAtLeast(1) * 0.5f
+                it.pivotY = it.height.coerceAtLeast(1) * 0.5f
+                it.animate().cancel()
+                it.animate().setStartDelay(0L)
+                    .translationY(dp(48).toFloat())
+                    .scaleX(0.80f).scaleY(0.88f)
+                    .alpha(0f)
+                    .setDuration(360L)
+                    .setInterpolator(spotlightCloseEase)
+                    .start()
+            }
+            searchButton.translationY = dp(10).toFloat()
+            searchButton.scaleX = 0.94f
+            searchButton.scaleY = 0.94f
+            searchButton.animate()
+                .translationY(0f).scaleX(1f).scaleY(1f).alpha(1f)
+                .setStartDelay(120L)
+                .setDuration(340L)
+                .setInterpolator(spotlightSoftEase)
+                .start()
+        }
+        feather?.let {
+            it.animate().cancel()
+            it.animate().alpha(0f).setDuration(380L).setInterpolator(spotlightSoftEase).start()
         }
         blur?.let {
             it.animate().cancel()
-            it.animate().alpha(0f).setDuration(235L).setInterpolator(spotlightEaseInOut).start()
+            it.animate().alpha(0f).setDuration(430L).setInterpolator(spotlightSoftEase).start()
         }
         view.animate().cancel()
-        view.animate().alpha(0f).setDuration(240L)
-            .setInterpolator(spotlightEaseInOut)
+        view.animate().alpha(0f).setDuration(445L)
+            .setInterpolator(spotlightSoftEase)
             .withEndAction {
                 if (searchSessionToken == closeToken && searchOverlay !== view) {
                     removeView(view)
@@ -9351,15 +9644,16 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                 recyclePullVelocity()
                 pullTouchId=MotionEvent.INVALID_POINTER_ID
                 parent?.requestDisallowInterceptTouchEvent(false)
-                if(open) openSearchFromPull() else cancelPullSearch()
+                if(open) openSearchFromPull(vy) else cancelPullSearch()
                 // A tap in the gesture lane is still a normal tap, not a search.
                 return pulling && event.actionMasked==MotionEvent.ACTION_UP
             }
         }
         return false
     }
-    private fun openSearchFromPull() {
+    private fun openSearchFromPull(releaseVelocityPx: Float = 0f) {
         performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+        pullOpenVelocityPx = releaseVelocityPx.coerceAtLeast(0f)
         pullSearch.handoffIntoSheet()
         pullGesture.cancel()
         recyclePullVelocity()
@@ -9378,8 +9672,8 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         if(hadPull && searchOverlay==null && folderWindow==null) {
             setSearchPullDepth(0f, animated=true, updatePullVeil=true)
             searchButton.animate().cancel()
-            searchButton.animate().alpha(1f).scaleX(1f).scaleY(1f)
-                .setDuration(240L).setInterpolator(spotlightEaseOut).start()
+            searchButton.animate().translationY(0f).alpha(1f).scaleX(1f).scaleY(1f)
+                .setDuration(360L).setInterpolator(spotlightSoftEase).start()
         } else if (searchOverlay == null) {
             pullBlurScrim.animate().cancel()
             pullBlurScrim.alpha = 0f

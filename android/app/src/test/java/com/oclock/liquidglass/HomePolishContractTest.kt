@@ -908,7 +908,7 @@ class HomePolishContractTest {
         fixtureWithApps(listOf("Camera","Notes","MyCam","Music")) { home,_,_,traverse ->
             home.setActive(true)
             traverse(); traverse()
-            method("openSearchFromPull").invoke(home)
+            method("openSearchFromPull", Float::class.javaPrimitiveType!!).invoke(home, 0f)
             traverse()
             val overlay=field("searchOverlay").get(home) as FrameLayout
             assertEquals("searchGlass",overlay.tag)
@@ -2916,6 +2916,44 @@ class HomePolishContractTest {
             assertNotNull("cachedSpotlight should remain warm right after close", field("cachedSpotlight").get(home))
             home.trimMemoryCaches(aggressive = true)
             assertNull("Aggressive memory trim while closed must release cachedSpotlight", field("cachedSpotlight").get(home))
+        }
+    }
+
+    @Test fun v193_spotlightUsesSoftSpringsSharedPillMorphAndSmoothPullHandoff() {
+        fixtureWithApps((1..40).map { "App %02d".format(it) }) { home, _, _, traverse ->
+            val pull = field("pullSearch").get(home) as HomeSearchPullView
+            pull.setPull(0.1f, false)
+            val earlyAlpha = pull.alpha
+            pull.setPull(0.4f, false)
+            val middleAlpha = pull.alpha
+            pull.setPull(0.8f, true)
+            assertTrue("pull preview must fade in progressively", earlyAlpha < middleAlpha && middleAlpha < pull.alpha)
+            pull.hide(false)
+
+            method("openSearchSheet", Boolean::class.javaPrimitiveType!!).invoke(home, false)
+            traverse()
+            val overlay = field("searchOverlay").get(home) as ViewGroup
+            val pill = overlay.findViewWithTag<View>("searchBarPill")
+            val dock = overlay.findViewWithTag<View>("searchBottomDock")
+            assertNotNull(field("pendingSearchIme").get(home))
+            val morph = method("computeSearchPillMorphDelta", View::class.java, View::class.java, Boolean::class.javaPrimitiveType!!)
+            val resting = morph.invoke(home, pill, dock, true) as FloatArray
+            dock.translationY = -100f
+            val lifted = morph.invoke(home, pill, dock, true) as FloatArray
+            assertEquals("IME-lifted capsule must target the same home button", resting[1] + 100f, lifted[1], 0.01f)
+            dock.translationY = 0f
+
+            method("closeSearch", Boolean::class.javaPrimitiveType!!).invoke(home, false)
+            assertNull("closing must cancel deferred keyboard", field("pendingSearchIme").get(home))
+            assertNull(field("pendingSearchCloseBtnAnim").get(home))
+            val homeButton = field("searchButton").get(home) as View
+            assertEquals(0f, homeButton.translationY, 0.01f)
+            assertEquals(1f, homeButton.alpha, 0.01f)
+
+            method("openSearchSheet", Boolean::class.javaPrimitiveType!!).invoke(home, false)
+            traverse()
+            assertSame("rapid reopen must reuse the warmed overlay", overlay, field("searchOverlay").get(home))
+            method("closeSearch", Boolean::class.javaPrimitiveType!!).invoke(home, false)
         }
     }
 
