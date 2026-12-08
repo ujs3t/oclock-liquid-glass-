@@ -444,7 +444,7 @@ internal class HomeEditItemView(context: Context, private val editing: () -> Boo
                     val steps=((dx+dy)/(48*d)).toInt()
                     if(steps!=lastSteps) { lastSteps=steps; performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK) }
                 }
-                else if(!deleting && !dragging && (abs(dx)>maxOf(slop * 1.5f, 12f*d) || abs(dy)>maxOf(slop * 1.5f, 12f*d))) {
+                else if(!deleting && !dragging && (abs(dx)>maxOf(slop * 1.1f, 10f*d) || abs(dy)>maxOf(slop * 1.1f, 10f*d))) {
                     beginEditMove()
                 }
             }
