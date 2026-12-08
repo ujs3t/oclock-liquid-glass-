@@ -424,6 +424,25 @@ It is replaced by a single sampled scene.
   ordering, symmetry, preview always below the settle). Node source contracts:
   38/38. Kotlin unit tests, lint and APK build remain CI-verified.
 
+## 1.9.3 — Softer, more fluid Spotlight transitions
+
+- Added a slower shared-capsule transition between the Home search button and the Spotlight search pill, with spring-driven movement and a gradual crossfade on open and close.
+- Softened the pull-down preview and handoff, panel entrance, close button, backdrop and swipe-to-dismiss rebound. The opening motion responds to pull velocity while preserving the virtualized results list and warm overlay from 1.9.2.
+- Deferred keyboard opening to 430 ms and synchronize the dock with IME animation frames on Android 11+. Cancel the pending keyboard when the user begins scrolling; older versions use a softened fallback.
+- Added coverage for progressive pull opacity, IME-aware morph coordinates, pending-work cancellation and warm reuse. Node tests, Android unit tests, lint, APK build and browser smoke tests passed in CI. Actual visual smoothness should still be checked on device.
+
+### Verified in-place update
+
+| field | value |
+| --- | --- |
+| version | `1.9.3` (`versionCode 1491`) |
+| APK | `OClock-Liquid-Glass-v1.4.0.apk` (7,686,369 bytes) |
+| APK SHA-256 | `89b8e90c31ecdb85ee47e46392993ae7812ec44f008110da2fae35304a2b8447` |
+| signer SHA-256 | `35ec93335665eac40130730f9f7e24e68edc2e483dbea9ab2824b6c0a56a630a` (unchanged) |
+| download | https://github.com/ujs3t/oclock-liquid-glass-/releases/download/v1.4.0-debug/OClock-Liquid-Glass-v1.4.0.apk |
+| CI | PR #8 run `48074705751`; release PR #38 run `48076017765`, both successful |
+| release commit | `fecb184aa5b04e786dfe66ba42f1168b9b9623aa` (temporary release PR closed; workflow restored) |
+
 ## 1.9.2 — Zero-jank virtualized Spotlight search (open & scroll) and removal of per-app `+` add buttons
 
 - **Eliminated Spotlight open & scroll frame drops identified in real-device `PerfMonitor` trace (`INFINIX X6725` / Unisoc T606 Go, SDK 35, `v1.9.1 / 1476`, where `home_search` accounted for `67/75` frame drops and `61/65` severe drops across two reproducible bursts). (`LauncherHomeView.kt`)**
