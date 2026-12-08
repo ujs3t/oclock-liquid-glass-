@@ -9585,7 +9585,9 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
     private fun openAppDrawer(): HomeAppDrawerView {
         appDrawer?.let { return it }
         cancelPullSearch()
-        val drawer = HomeAppDrawerView(context, topSafe, bottomSafe, { controller.iconMode },
+        val drawer = HomeAppDrawerView(context, topSafe, bottomSafe,
+            blurView = SearchBlurBackdropView(context),
+            bindHomeIcon = { app, image, tile -> applyAppIconStyle(app, app.key, image, tile) },
             onLaunch = { app -> closeAppDrawer(false); launchApp(app.key) },
             onAppInfo = { app -> controller.appInfo(app.key) },
             onClose = { closeAppDrawer(true) },
@@ -9595,8 +9597,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         if (controller.apps.isEmpty()) controller.refreshApps()
         addView(drawer, LayoutParams(-1, -1))
         drawer.bringToFront()
-        drawer.alpha = 0f
-        drawer.translationY = height * .45f
+        drawer.setDragProgress(0f)
         onBannerBackdropDirty?.invoke(true)
         return drawer
     }
@@ -9608,12 +9609,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         drawerOwnsTouch = false
         drawerVelocity?.recycle(); drawerVelocity = null
         parent?.requestDisallowInterceptTouchEvent(false)
-        drawer.animate().cancel()
-        if (animated && drawer.isAttachedToWindow) {
-            drawer.isClickable = false
-            drawer.animate().translationY(height * .35f).alpha(0f).setDuration(340L)
-                .setInterpolator(spotlightCloseEase).withEndAction { removeView(drawer); onBannerBackdropDirty?.invoke(true) }.start()
-        } else {
+        drawer.dismiss(animated) {
             removeView(drawer)
             onBannerBackdropDirty?.invoke(true)
         }
@@ -9647,9 +9643,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                 if (drawerGesture.move(event.getX(index), event.getY(index))) {
                     val panel = openAppDrawer()
                     val p = drawerGesture.progress
-                    panel.animate().cancel()
-                    panel.translationY = height * .45f * (1f - p)
-                    panel.alpha = .32f + .68f * p
+                    panel.setDragProgress(p)
                     return true
                 }
             }
@@ -9663,8 +9657,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                 drawerVelocity?.recycle(); drawerVelocity = null
                 if (dragging) {
                     if (shouldOpen) {
-                        appDrawer?.animate()?.translationY(0f)?.alpha(1f)?.setDuration(440L)
-                            ?.setInterpolator(spotlightSoftEase)?.start()
+                        appDrawer?.settleOpen(velocity)
                     } else closeAppDrawer(true)
                     return true
                 }

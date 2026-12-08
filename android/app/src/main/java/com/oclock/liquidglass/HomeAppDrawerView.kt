@@ -9,23 +9,29 @@ import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.View
 import android.view.ViewGroup
+import android.view.animation.PathInterpolator
+import android.widget.AbsListView
 import android.widget.BaseAdapter
 import android.widget.FrameLayout
-import android.widget.GridView
-import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ListView
+import android.widget.ScrollView
 import android.widget.TextView
+import androidx.dynamicanimation.animation.DynamicAnimation
+import androidx.dynamicanimation.animation.SpringAnimation
+import androidx.dynamicanimation.animation.SpringForce
 import java.text.Normalizer
 import java.util.Locale
 import kotlin.math.roundToInt
 
-/** Scrollable, recycled app library with a pinned alphabetical rail. */
+/** Vertical, recycled app library over the same cached wallpaper blur used by Spotlight. */
 internal class HomeAppDrawerView(
     context: Context,
     topInset: Int,
     bottomInset: Int,
-    private val iconMode: () -> HomeIconMode,
+    private val blurView: View,
+    private val bindHomeIcon: (LaunchableApp, ImageView, HomeSurfaceFrame) -> Unit,
     private val onLaunch: (LaunchableApp) -> Unit,
     private val onAppInfo: (LaunchableApp) -> Unit,
     private val onClose: () -> Unit,
@@ -33,90 +39,168 @@ internal class HomeAppDrawerView(
 ) : FrameLayout(context) {
     private val density = resources.displayMetrics.density
     private fun dp(v: Int) = (v * density).roundToInt()
-    private fun pill(color: Int, radius: Int = 24) = GradientDrawable().apply {
+    private val softEase = PathInterpolator(.20f, .72f, .24f, 1f)
+    private val closeEase = PathInterpolator(.34f, .06f, .22f, 1f)
+    private var settling: SpringAnimation? = null
+    private fun surface(color: Int, radius: Int) = GradientDrawable().apply {
         setColor(color); cornerRadius = dp(radius).toFloat()
     }
-    private val rail = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+    private val content = LinearLayout(context).apply {
+        tag = "appDrawerContent"; orientation = LinearLayout.VERTICAL
+        setPadding(dp(16), topInset + dp(12), dp(16), bottomInset + dp(8))
+        clipChildren = false; clipToPadding = false
+    }
+    private val rail = LinearLayout(context).apply {
+        orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL
+        setPadding(0, dp(5), 0, dp(5))
+    }
     private val title = TextView(context).apply {
-        text = "مكتبة التطبيقات"; setTextColor(Color.WHITE); textSize = 24f
-        typeface = Typeface.create("sans-serif-medium", Typeface.BOLD); gravity = Gravity.END or Gravity.CENTER_VERTICAL
+        text = "مكتبة التطبيقات"; setTextColor(Color.WHITE); textSize = 23f
+        typeface = Typeface.create("sans-serif-medium", Typeface.BOLD); gravity = Gravity.END
     }
     private val subtitle = TextView(context).apply {
-        setTextColor(0xB9FFFFFF.toInt()); textSize = 12f; gravity = Gravity.END
+        setTextColor(0xB8FFFFFF.toInt()); textSize = 12f; gravity = Gravity.END
     }
-    private val grid = GridView(context).apply {
-        tag = "appDrawerGrid"; numColumns = 4; horizontalSpacing = dp(4); verticalSpacing = dp(8)
-        stretchMode = GridView.STRETCH_COLUMN_WIDTH; setPadding(dp(10), dp(8), dp(10), bottomInset + dp(25))
-        clipToPadding = false; isVerticalScrollBarEnabled = false; selector = android.graphics.drawable.ColorDrawable(Color.TRANSPARENT)
-        overScrollMode = OVER_SCROLL_IF_CONTENT_SCROLLS
+    private val list = ListView(context).apply {
+        tag = "appDrawerList"; divider = null; dividerHeight = 0
+        setPadding(dp(8), dp(7), dp(8), dp(16)); clipToPadding = false
+        isVerticalScrollBarEnabled = false; overScrollMode = OVER_SCROLL_IF_CONTENT_SCROLLS
+        selector = android.graphics.drawable.ColorDrawable(Color.TRANSPARENT)
+        background = surface(0x1EFFFFFF, 24)
     }
     private var allApps: List<LaunchableApp> = emptyList()
     private var shownApps: List<LaunchableApp> = emptyList()
     private var selected: String? = null
     private var lettersByKey: Map<String, String> = emptyMap()
     private fun letterOf(app: LaunchableApp) = lettersByKey[app.key] ?: letter(app.label)
+
+    private class RowHolder(val root: LinearLayout, val heading: TextView, val icon: ImageView,
+                            val tile: HomeSurfaceFrame, val label: TextView)
     private val adapter = object : BaseAdapter() {
         override fun getCount() = shownApps.size
         override fun getItem(position: Int) = shownApps[position]
         override fun getItemId(position: Int) = position.toLong()
         override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
-            val tile = (convertView as? LinearLayout) ?: LinearLayout(context).apply {
-                orientation = LinearLayout.VERTICAL; gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-                layoutParams = android.widget.AbsListView.LayoutParams(-1, dp(112))
-                addView(ImageView(context).apply {
+            val holder = (convertView?.tag as? RowHolder) ?: run {
+                val root = LinearLayout(context).apply {
+                    orientation = LinearLayout.VERTICAL
+                    layoutParams = AbsListView.LayoutParams(-1, -2)
+                }
+                val heading = TextView(context).apply {
+                    setTextColor(0xAEFFFFFF.toInt()); textSize = 12f
+                    typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                    gravity = Gravity.END or Gravity.CENTER_VERTICAL
+                    setPadding(dp(12), 0, dp(12), 0)
+                }
+                root.addView(heading, LinearLayout.LayoutParams(-1, dp(27)))
+                val row = LinearLayout(context).apply {
+                    orientation = LinearLayout.HORIZONTAL; layoutDirection = LAYOUT_DIRECTION_RTL
+                    gravity = Gravity.CENTER_VERTICAL; setPadding(dp(9), dp(4), dp(9), dp(4))
+                    background = surface(0x10FFFFFF, 19)
+                }
+                val tile = HomeSurfaceFrame(context, 15f, matte = false)
+                val icon = ImageView(context).apply {
                     scaleType = ImageView.ScaleType.FIT_CENTER
                     importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
-                }, LinearLayout.LayoutParams(dp(58), dp(58)))
-                addView(TextView(context).apply {
-                    setTextColor(Color.WHITE); textSize = 12f; gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-                    maxLines = 2; ellipsize = TextUtils.TruncateAt.END; setPadding(dp(3), dp(7), dp(3), 0)
-                }, LinearLayout.LayoutParams(-1, dp(48)))
+                }
+                tile.addView(icon, FrameLayout.LayoutParams(-1, -1))
+                row.addView(tile, LinearLayout.LayoutParams(dp(52), dp(52)))
+                val label = TextView(context).apply {
+                    setTextColor(Color.WHITE); textSize = 15f; maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END; gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                    typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                    setPadding(dp(10), 0, dp(12), 0)
+                }
+                row.addView(label, LinearLayout.LayoutParams(0, -1, 1f))
+                root.addView(row, LinearLayout.LayoutParams(-1, dp(64)).apply { bottomMargin = dp(4) })
+                RowHolder(root, heading, icon, tile, label).also { root.tag = it }
             }
             val app = shownApps[position]
-            (tile.getChildAt(0) as ImageView).setImageDrawable(app.iconFor(iconMode()))
-            (tile.getChildAt(1) as TextView).text = app.label
-            tile.contentDescription = app.label
-            return tile
+            val group = letterOf(app)
+            holder.heading.visibility = if (position == 0 || letterOf(shownApps[position - 1]) != group) VISIBLE else GONE
+            holder.heading.text = group
+            holder.label.text = app.label
+            bindHomeIcon(app, holder.icon, holder.tile)
+            holder.root.contentDescription = app.label
+            return holder.root
         }
     }
+
     init {
         tag = "appDrawer"; isClickable = true; isFocusable = true
-        background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-            intArrayOf(0xFA222834.toInt(), 0xFC111722.toInt(), 0xFE0A0E17.toInt()))
-        val body = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL; setPadding(0, topInset + dp(12), 0, 0)
-        }
-        addView(body, LayoutParams(-1, -1))
-        val handle = View(context).apply { background = pill(0x72FFFFFF, 4); contentDescription = "إغلاق مكتبة التطبيقات"; setOnClickListener { onClose() } }
-        body.addView(handle, LinearLayout.LayoutParams(dp(42), dp(4)).apply { gravity = Gravity.CENTER; bottomMargin = dp(16) })
-        val header = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(20), 0, dp(20), 0) }
+        clipChildren = false; clipToPadding = false
+        blurView.tag = "appDrawerBlur"
+        blurView.isClickable = false
+        addView(blurView, LayoutParams(-1, -1))
+        addView(content, LayoutParams(-1, -1))
+
+        val handle = View(context).apply { background = surface(0x78FFFFFF, 4); contentDescription = "إغلاق مكتبة التطبيقات"; setOnClickListener { onClose() } }
+        content.addView(handle, LinearLayout.LayoutParams(dp(38), dp(4)).apply { gravity = Gravity.CENTER; bottomMargin = dp(14) })
+        val header = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL }
         val close = TextView(context).apply {
             text = "×"; textSize = 25f; gravity = Gravity.CENTER; setTextColor(Color.WHITE)
-            background = pill(0x3DFFFFFF); contentDescription = "إغلاق مكتبة التطبيقات"; setOnClickListener { onClose() }
+            background = surface(0x2CFFFFFF, 22); contentDescription = "إغلاق مكتبة التطبيقات"; setOnClickListener { onClose() }
         }
         header.addView(close, LinearLayout.LayoutParams(dp(42), dp(42)))
         val heading = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL; addView(title); addView(subtitle) }
         header.addView(heading, LinearLayout.LayoutParams(0, -2, 1f))
-        body.addView(header, LinearLayout.LayoutParams(-1, dp(58)))
-        val search = TextView(context).apply {
-            tag = "appDrawerSearch"; text = "⌕    البحث في التطبيقات"; textSize = 15f; gravity = Gravity.CENTER_VERTICAL or Gravity.END
-            setPadding(dp(18), 0, dp(18), 0); setTextColor(0xD7FFFFFF.toInt()); background = pill(0x26FFFFFF)
-            contentDescription = "البحث في التطبيقات"; setOnClickListener { onSearch() }
+        content.addView(header, LinearLayout.LayoutParams(-1, dp(58)))
+
+        val search = LinearLayout(context).apply {
+            tag = "appDrawerSearch"; orientation = LinearLayout.HORIZONTAL; layoutDirection = LAYOUT_DIRECTION_RTL
+            gravity = Gravity.CENTER_VERTICAL; setPadding(dp(16), 0, dp(16), 0)
+            background = surface(0x2AFFFFFF, 24); contentDescription = "البحث في التطبيقات"; setOnClickListener { onSearch() }
         }
-        body.addView(search, LinearLayout.LayoutParams(-1, dp(46)).apply { setMargins(dp(20), dp(10), dp(20), dp(12)) })
-        val railScroll = HorizontalScrollView(context).apply {
-            tag = "appDrawerAlphabet"; isHorizontalScrollBarEnabled = false; isFillViewport = false
-            setPadding(dp(16), 0, dp(16), 0); clipToPadding = false
-            addView(rail, LayoutParams(-2, -1))
+        search.addView(MenuIconTile(context, MenuGlyph.SEARCH).apply { setGlyphTint(0xCFFFFFFF.toInt()) }, LinearLayout.LayoutParams(dp(19), dp(19)))
+        search.addView(TextView(context).apply {
+            text = "البحث في التطبيقات"; textSize = 14f; setTextColor(0xD2FFFFFF.toInt())
+            gravity = Gravity.START or Gravity.CENTER_VERTICAL; setPadding(0, 0, dp(9), 0)
+        }, LinearLayout.LayoutParams(0, -1, 1f))
+        content.addView(search, LinearLayout.LayoutParams(-1, dp(48)).apply { topMargin = dp(8); bottomMargin = dp(12) })
+
+        val browsing = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.TOP }
+        val railScroll = ScrollView(context).apply {
+            tag = "appDrawerAlphabet"; isVerticalScrollBarEnabled = false
+            background = surface(0x24FFFFFF, 22); isFillViewport = false
+            addView(rail, LayoutParams(-1, -2))
         }
-        body.addView(railScroll, LinearLayout.LayoutParams(-1, dp(44)))
-        body.addView(grid, LinearLayout.LayoutParams(-1, 0, 1f))
-        grid.adapter = adapter
-        grid.setOnItemClickListener { _, _, position, _ -> shownApps.getOrNull(position)?.let(onLaunch) }
-        grid.setOnItemLongClickListener { _, _, position, _ ->
-            shownApps.getOrNull(position)?.let { onAppInfo(it) }; true
-        }
+        browsing.addView(railScroll, LinearLayout.LayoutParams(dp(38), -1).apply { marginEnd = dp(8) })
+        browsing.addView(list, LinearLayout.LayoutParams(0, -1, 1f))
+        content.addView(browsing, LinearLayout.LayoutParams(-1, 0, 1f))
+        list.adapter = adapter
+        list.setOnItemClickListener { _, _, position, _ -> shownApps.getOrNull(position)?.let(onLaunch) }
+        list.setOnItemLongClickListener { _, _, position, _ -> shownApps.getOrNull(position)?.let(onAppInfo); true }
         updateApps(emptyList())
+    }
+
+    /** Finger-driven content translation with a stationary cached blur; no full-screen render effect. */
+    fun setDragProgress(value: Float) {
+        settling?.cancel(); settling = null
+        content.animate().cancel(); blurView.animate().cancel()
+        val p = value.coerceIn(0f, 1f)
+        content.translationY = dp(180) * (1f - p)
+        content.scaleX = .97f + .03f * p; content.scaleY = .97f + .03f * p
+        content.alpha = (.25f + .75f * p).coerceIn(0f, 1f)
+        blurView.alpha = (.18f + .82f * p).coerceIn(0f, 1f)
+    }
+    fun settleOpen(velocityY: Float) {
+        settling?.cancel()
+        settling = SpringAnimation(content, DynamicAnimation.TRANSLATION_Y).apply {
+            spring = SpringForce(0f).apply { stiffness = 145f; dampingRatio = .82f }
+            setStartVelocity(velocityY.coerceIn(-dp(750).toFloat(), 0f) * .16f)
+            start()
+        }
+        content.animate().alpha(1f).scaleX(1f).scaleY(1f).setStartDelay(0L).setDuration(410L).setInterpolator(softEase).start()
+        blurView.animate().alpha(1f).setStartDelay(0L).setDuration(430L).setInterpolator(softEase).start()
+    }
+    fun dismiss(animated: Boolean, done: () -> Unit) {
+        settling?.cancel(); settling = null
+        content.animate().cancel(); blurView.animate().cancel()
+        if (!animated || !isAttachedToWindow) { done(); return }
+        content.animate().translationY(dp(115).toFloat()).scaleX(.97f).scaleY(.97f).alpha(0f)
+            .setStartDelay(0L).setDuration(330L).setInterpolator(closeEase).start()
+        blurView.animate().alpha(0f).setStartDelay(0L).setDuration(370L).setInterpolator(closeEase)
+            .withEndAction(done).start()
     }
     companion object {
         private val combiningMarks = Regex("\\p{Mn}+")
@@ -137,28 +221,28 @@ internal class HomeAppDrawerView(
     }
     private fun render() {
         shownApps = selected?.let { key -> allApps.filter { letterOf(it) == key } } ?: allApps
-        subtitle.text = if (selected == null) "${allApps.size} تطبيق • اضغط مطولاً على حرف لتصفية التطبيقات" else "تطبيقات ${selected} • اضغط الكل للعودة"
-        adapter.notifyDataSetChanged(); grid.setSelection(0)
+        subtitle.text = if (selected == null) "${allApps.size} تطبيق • اضغط مطولاً على حرف" else "تطبيقات ${selected} • اضغط الكل للعودة"
+        adapter.notifyDataSetChanged(); list.setSelection(0)
         rail.removeAllViews()
         fun addLetter(text: String, isActive: Boolean, click: () -> Unit, longClick: (() -> Unit)? = null) {
             val tab = TextView(context).apply {
-                this.text = text; textSize = 14f; gravity = Gravity.CENTER
-                setTextColor(if (isActive) Color.WHITE else 0xB9FFFFFF.toInt())
+                this.text = text; textSize = if (text == "الكل") 10f else 12f; gravity = Gravity.CENTER
+                setTextColor(if (isActive) Color.WHITE else 0xC3FFFFFF.toInt())
                 typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                background = pill(if (isActive) 0x4AFFFFFF else Color.TRANSPARENT, 18)
+                background = surface(if (isActive) 0x48FFFFFF else Color.TRANSPARENT, 14)
                 contentDescription = if (text == "الكل") "كل التطبيقات" else "حرف $text، اضغط مطولاً لعرض تطبيقاته"
                 tag = "appDrawerLetter:$text"
                 setOnClickListener { click() }
                 if (longClick != null) setOnLongClickListener { performHapticFeedback(HapticFeedbackConstants.LONG_PRESS); longClick(); true }
             }
-            rail.addView(tab, LinearLayout.LayoutParams(if (text == "الكل") dp(52) else dp(38), dp(36)).apply { marginEnd = dp(3) })
+            rail.addView(tab, LinearLayout.LayoutParams(dp(32), dp(32)))
         }
         addLetter("الكل", selected == null, { selected = null; render() })
         allApps.map { letterOf(it) }.distinct().forEach { key ->
             addLetter(key, selected == key, {
                 if (selected != null) { selected = null; render() }
                 val index = allApps.indexOfFirst { letterOf(it) == key }
-                if (index >= 0) grid.smoothScrollToPosition(index)
+                if (index >= 0) list.setSelection(index)
             }, { selected = key; render() })
         }
     }

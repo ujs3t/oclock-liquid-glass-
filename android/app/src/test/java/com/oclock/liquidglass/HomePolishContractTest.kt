@@ -2967,7 +2967,7 @@ class HomePolishContractTest {
             pull.hide(false)
             val drawer = method("openAppDrawer").invoke(home) as HomeAppDrawerView
             traverse()
-            val grid = drawer.findViewWithTag<android.widget.GridView>("appDrawerGrid")
+            val grid = drawer.findViewWithTag<android.widget.ListView>("appDrawerList")
             assertEquals(5, grid.adapter.count)
             val letter = drawer.findViewWithTag<View>("appDrawerLetter:A")
             assertNotNull(letter)
@@ -2996,6 +2996,32 @@ class HomePolishContractTest {
             assertNotNull("upward Home gesture opens the app library", field("appDrawer").get(home))
             assertTrue(home.goHome())
             assertNull(field("appDrawer").get(home))
+        }
+    }
+
+    @Test fun v195_appDrawerUsesBlurVerticalRecyclingAndHomeIconStyling() {
+        fixtureWithApps((1..90).map { "App %02d".format(it) }) { home, controller, _, traverse ->
+            home.setActive(true)
+            val drawer = method("openAppDrawer").invoke(home) as HomeAppDrawerView
+            traverse()
+            val blur = drawer.findViewWithTag<View>("appDrawerBlur")
+            val content = drawer.findViewWithTag<View>("appDrawerContent")
+            val list = drawer.findViewWithTag<android.widget.ListView>("appDrawerList")
+            assertNotNull(blur); assertNotNull(content); assertNotNull(list)
+            assertTrue("library must reuse Spotlight's preblurred wallpaper renderer", blur.javaClass.name.contains("SearchBlurBackdropView"))
+            assertTrue("content moves while the blur remains stationary", content.translationY > 0f && blur.translationY == 0f)
+            assertEquals(90, list.adapter.count)
+            assertTrue("large library must recycle a bounded number of rows", list.childCount < 25)
+            val first = list.adapter.getView(0, null, list)
+            val tile = descendants(first).filterIsInstance<HomeSurfaceFrame>().first()
+            val matte = HomeSurfaceFrame::class.java.getDeclaredField("matte").apply { isAccessible = true }
+            assertEquals("drawer icon uses the same dark matte tile as Home", controller.iconMode == HomeIconMode.DARK, matte.getBoolean(tile))
+            val img = descendants(tile).filterIsInstance<android.widget.ImageView>().first()
+            assertTrue("dark Home icons use inset glyphs", img.paddingLeft > 0)
+            val recycled = list.adapter.getView(1, first, list)
+            assertSame("scroll rebinds the existing row", first, recycled)
+            drawer.settleOpen(0f)
+            method("closeAppDrawer", Boolean::class.javaPrimitiveType!!).invoke(home, false)
         }
     }
 
