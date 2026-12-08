@@ -2957,6 +2957,31 @@ class HomePolishContractTest {
         }
     }
 
+    @Test fun v194_appDrawerFiltersByLongPressAndRestoresAllApps() {
+        fixtureWithApps(listOf("Apple", "Amazon", "Browser", "ألعاب", "إعدادات")) { home, _, _, traverse ->
+            home.setActive(true)
+            val pull = field("pullSearch").get(home) as HomeSearchPullView
+            pull.setPull(.8f, true)
+            pull.setPull(.4f, false)
+            assertEquals("اترك للإلغاء", pull.contentDescription.toString())
+            pull.hide(false)
+            val drawer = method("openAppDrawer").invoke(home) as HomeAppDrawerView
+            traverse()
+            val grid = drawer.findViewWithTag<android.widget.GridView>("appDrawerGrid")
+            assertEquals(5, grid.adapter.count)
+            val letter = drawer.findViewWithTag<View>("appDrawerLetter:A")
+            assertNotNull(letter)
+            assertTrue(letter.performLongClick())
+            assertEquals(2, grid.adapter.count)
+            assertTrue((0 until grid.adapter.count).all { (grid.adapter.getItem(it) as LaunchableApp).label.startsWith("A") })
+            drawer.findViewWithTag<View>("appDrawerLetter:الكل").performClick()
+            assertEquals(5, grid.adapter.count)
+            assertEquals("ا", HomeAppDrawerView.letter("إعدادات"))
+            assertTrue(home.goHome())
+            assertNull(field("appDrawer").get(home))
+        }
+    }
+
     private fun method(name:String,vararg args:Class<*>)=LauncherHomeView::class.java.getDeclaredMethod(name,*args).apply { isAccessible=true }
     private fun fixture(test:(LauncherHomeView,LauncherController,List<LaunchableApp>,()->Unit)->Unit) = fixtureWithApps(listOf("A","B"),test)
     private fun fixtureWithApps(appNames:List<String>, test:(LauncherHomeView,LauncherController,List<LaunchableApp>,()->Unit)->Unit) {

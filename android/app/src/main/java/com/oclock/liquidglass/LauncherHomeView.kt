@@ -656,6 +656,11 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
     private val searchButtonIcon: MenuIconTile
     private var lastLayout: List<HomeItem>? = null
     private var searchOverlay: FrameLayout? = null
+    private var appDrawer: HomeAppDrawerView? = null
+    private val drawerGesture = HomeAppDrawerGesture(ViewConfiguration.get(context).scaledTouchSlop.toFloat(), dp(220).toFloat())
+    private var drawerTouchId = MotionEvent.INVALID_POINTER_ID
+    private var drawerOwnsTouch = false
+    private var drawerVelocity: VelocityTracker? = null
     private var searchOpenedFromPull = false
     private var refreshSearch: (() -> Unit)? = null
     private var pendingSearchRefresh: Runnable? = null
@@ -809,10 +814,10 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                 item!=null && item.kind!="app"
             }
         }
-        controller.onChanged = { if(resizeSession==null && !suppressPersistRebuild) rebuild(); refreshSearch?.invoke(); appearanceRefresh?.invoke() }
+        controller.onChanged = { if(resizeSession==null && !suppressPersistRebuild) rebuild(); refreshSearch?.invoke(); appDrawer?.updateApps(controller.apps); appearanceRefresh?.invoke() }
         controller.onChooseWidget={ showProviderGallery() }
-        controller.onIconsChanged = { refreshAppIcons(); refreshSearch?.invoke(); appearanceRefresh?.invoke() }
-        controller.onIconColorsChanged = { refreshAppIcons(); refreshSearch?.invoke(); appearanceRefresh?.invoke() }
+        controller.onIconsChanged = { refreshAppIcons(); refreshSearch?.invoke(); appDrawer?.updateApps(controller.apps); appearanceRefresh?.invoke() }
+        controller.onIconColorsChanged = { refreshAppIcons(); refreshSearch?.invoke(); appDrawer?.updateApps(controller.apps); appearanceRefresh?.invoke() }
         controller.onWidgetColorsChanged = { itemId ->
             workspaceItems().firstOrNull { it.tag == itemId }?.let { applyWidgetColorStyle(it, itemId) }
         }
@@ -1123,13 +1128,14 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             rebuild(); post(tick); syncJiggleState(animateStop = false); syncPerfHomeContext(); updatePerfUi(perf.snapshot()); scheduleSpritePrewarm()
         } else {
             controller.setVisible(false)
-            HomeEditItemView.interactiveBakeLimit = HomeEditItemView.MAX_SPRITE_BAKES_PER_FRAME; stopJiggleLoop(animateReset = false); releaseBannerBlurBuffers(); closeGlassSheet(); cancelMenuSprings(); cancelSearchSprings(); cancelPendingSearchWork(); cancelPullSearch(); restoreWorkspaceVisibilityAfterSearch(); cachedSpotlight = null; finishDrag(false); finishWidgetResize(false); cancelDropSprings(); pendingAbsorbSlot=null; resizeSpring?.cancel(); resizeSpring=null; reflowMotion.finish(); dragGhostMotion.finish(); cancelReveal(); closeSearch(); setSearchPullDepth(0f,false); removeCallbacks(edgeScroll); edgeDirection = 0; dragId = null; dragMovedFromOrigin = false; dragStartedOutsideEdit = false; dragOriginSlot = null; dragGrabOffset = null; setFolderDropTarget(null); pager.stop(); perfRecChip.visibility = GONE; syncPerfHomeContext()
+            HomeEditItemView.interactiveBakeLimit = HomeEditItemView.MAX_SPRITE_BAKES_PER_FRAME; stopJiggleLoop(animateReset = false); releaseBannerBlurBuffers(); closeAppDrawer(false); closeGlassSheet(); cancelMenuSprings(); cancelSearchSprings(); cancelPendingSearchWork(); cancelPullSearch(); restoreWorkspaceVisibilityAfterSearch(); cachedSpotlight = null; finishDrag(false); finishWidgetResize(false); cancelDropSprings(); pendingAbsorbSlot=null; resizeSpring?.cancel(); resizeSpring=null; reflowMotion.finish(); dragGhostMotion.finish(); cancelReveal(); closeSearch(); setSearchPullDepth(0f,false); removeCallbacks(edgeScroll); edgeDirection = 0; dragId = null; dragMovedFromOrigin = false; dragStartedOutsideEdit = false; dragOriginSlot = null; dragGrabOffset = null; setFolderDropTarget(null); pager.stop(); perfRecChip.visibility = GONE; syncPerfHomeContext()
         }
     }
     fun resetHome() {
-        closeGlassSheet(); cancelPullSearch(); closeSearch(); if (editing) setEditing(false); pager.showPage(0)
+        closeGlassSheet(); closeAppDrawer(false); cancelPullSearch(); closeSearch(); if (editing) setEditing(false); pager.showPage(0)
     }
     fun goHome(): Boolean {
+        if (appDrawer != null) { closeAppDrawer(true); return true }
         val overlay=glassOverlay
         if(overlay!=null) {
             val isFolder=(overlay.tag as? String)?.startsWith("folder:")==true
@@ -9559,7 +9565,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
     }
     private fun pullSearchEligible() =
         active && !editing && dragId==null && resizeSession==null && glassOverlay==null &&
-            searchOverlay==null && folderWindow==null && folderDrag==null && !pager.isMoving && !pullOwnsTouch
+            searchOverlay==null && appDrawer==null && folderWindow==null && folderDrag==null && !pager.isMoving && !pullOwnsTouch
     private fun isPointOnFolderTile(x: Float, y: Float): Boolean {
         val pg = pager.getChildAt(pager.currentPage) as? ViewGroup ?: return false
         val relX = x - pager.left + pager.scrollX - pg.left
@@ -9572,6 +9578,91 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                 relX >= child.left && relX <= child.right &&
                 relY >= child.top && relY <= child.bottom) {
                 return true
+            }
+        }
+        return false
+    }
+    private fun openAppDrawer(): HomeAppDrawerView {
+        appDrawer?.let { return it }
+        cancelPullSearch()
+        val drawer = HomeAppDrawerView(context, topSafe, bottomSafe, { controller.iconMode },
+            onLaunch = { app -> closeAppDrawer(false); launchApp(app.key) },
+            onAppInfo = { app -> controller.appInfo(app.key) },
+            onClose = { closeAppDrawer(true) },
+            onSearch = { closeAppDrawer(false); openSearchSheet(false) })
+        appDrawer = drawer
+        drawer.updateApps(controller.apps)
+        if (controller.apps.isEmpty()) controller.refreshApps()
+        addView(drawer, LayoutParams(-1, -1))
+        drawer.bringToFront()
+        drawer.alpha = 0f
+        drawer.translationY = height * .45f
+        onBannerBackdropDirty?.invoke(true)
+        return drawer
+    }
+    private fun closeAppDrawer(animated: Boolean) {
+        val drawer = appDrawer ?: return
+        appDrawer = null
+        drawerGesture.cancel()
+        drawerTouchId = MotionEvent.INVALID_POINTER_ID
+        drawerOwnsTouch = false
+        drawerVelocity?.recycle(); drawerVelocity = null
+        parent?.requestDisallowInterceptTouchEvent(false)
+        drawer.animate().cancel()
+        if (animated && drawer.isAttachedToWindow) {
+            drawer.isClickable = false
+            drawer.animate().translationY(height * .35f).alpha(0f).setDuration(340L)
+                .setInterpolator(spotlightCloseEase).withEndAction { removeView(drawer); onBannerBackdropDirty?.invoke(true) }.start()
+        } else {
+            removeView(drawer)
+            onBannerBackdropDirty?.invoke(true)
+        }
+    }
+    private fun handleDrawerGesture(event: MotionEvent): Boolean {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                drawerVelocity?.recycle(); drawerVelocity = null
+                drawerGesture.down(event.x, event.y, width, height, maxOf(bottomSafe, dp(24)),
+                    pullSearchEligible() && !isPointOnFolderTile(event.x, event.y))
+                if (drawerGesture.state == HomeAppDrawerGesture.State.TRACKING) {
+                    drawerTouchId = event.getPointerId(event.actionIndex)
+                    drawerVelocity = VelocityTracker.obtain().apply { addMovement(event) }
+                }
+            }
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                drawerGesture.cancel(); drawerTouchId = MotionEvent.INVALID_POINTER_ID
+                drawerVelocity?.recycle(); drawerVelocity = null
+                if (drawerOwnsTouch) closeAppDrawer(true)
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (drawerTouchId == MotionEvent.INVALID_POINTER_ID) return false
+                val index = event.findPointerIndex(drawerTouchId)
+                if (index < 0) { drawerGesture.cancel(); if (drawerOwnsTouch) closeAppDrawer(true); return false }
+                drawerVelocity?.addMovement(event)
+                if (drawerGesture.move(event.getX(index), event.getY(index))) {
+                    val panel = openAppDrawer()
+                    val p = drawerGesture.progress
+                    panel.animate().cancel()
+                    panel.translationY = height * .45f * (1f - p)
+                    panel.alpha = .32f + .68f * p
+                    return true
+                }
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                if (drawerTouchId == MotionEvent.INVALID_POINTER_ID) return false
+                drawerVelocity?.addMovement(event); drawerVelocity?.computeCurrentVelocity(1000)
+                val velocity = drawerVelocity?.getYVelocity(drawerTouchId) ?: 0f
+                val dragging = drawerGesture.state == HomeAppDrawerGesture.State.DRAGGING
+                val shouldOpen = event.actionMasked == MotionEvent.ACTION_UP && drawerGesture.release(velocity / d)
+                drawerGesture.cancel(); drawerTouchId = MotionEvent.INVALID_POINTER_ID
+                drawerVelocity?.recycle(); drawerVelocity = null
+                if (dragging) {
+                    if (shouldOpen) {
+                        appDrawer?.animate()?.translationY(0f)?.alpha(1f)?.setDuration(440L)
+                            ?.setInterpolator(spotlightSoftEase)?.start()
+                    } else closeAppDrawer(true)
+                    return true
+                }
             }
         }
         return false
@@ -10693,6 +10784,22 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         if (activeFolderItemDrag != null) {
             return handleFolderItemDragEvent(event)
         }
+        if (drawerOwnsTouch) {
+            handleDrawerGesture(event)
+            if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL ||
+                drawerGesture.state == HomeAppDrawerGesture.State.IDLE) drawerOwnsTouch = false
+            return true
+        }
+        if (appDrawer == null && handleDrawerGesture(event) && drawerGesture.state == HomeAppDrawerGesture.State.DRAGGING) {
+            drawerOwnsTouch = true
+            cancelPullSearch()
+            val cancel = MotionEvent.obtain(event)
+            cancel.action = MotionEvent.ACTION_CANCEL
+            super.dispatchTouchEvent(cancel)
+            cancel.recycle()
+            parent?.requestDisallowInterceptTouchEvent(true)
+            return true
+        }
         if(pullOwnsTouch) {
             handlePullSearch(event)
             if(event.actionMasked==MotionEvent.ACTION_UP || event.actionMasked==MotionEvent.ACTION_CANCEL ||
@@ -10716,9 +10823,9 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         }
         return super.dispatchTouchEvent(event)
     }
-    fun close() { clearFolderDissolveGhosts(); cancelFolderItemDrag(); closeGlassSheet(); cancelPullSearch(); finishWidgetResize(false); resizeSpring?.cancel(); resizeSpring=null; finishDrag(false); reflowMotion.finish(); setActive(false); removeCallbacks(settled); removeCallbacks(tick); removeCallbacks(edgeScroll); pager.stop() }
+    fun close() { closeAppDrawer(false); clearFolderDissolveGhosts(); cancelFolderItemDrag(); closeGlassSheet(); cancelPullSearch(); finishWidgetResize(false); resizeSpring?.cancel(); resizeSpring=null; finishDrag(false); reflowMotion.finish(); setActive(false); removeCallbacks(settled); removeCallbacks(tick); removeCallbacks(edgeScroll); pager.stop() }
     init { rebuild() }
-    override fun onDetachedFromWindow() { stopJiggleLoop(animateReset = false); clearFolderDissolveGhosts(); removeCallbacks(deferredWidgetListen); idlePrewarmPosted = false; releaseBannerBlurBuffers(); resetMenuAnchorTransform(); cancelFolderItemDrag(); closeGlassSheet(); cancelPullSearch(); finishDrag(false); finishWidgetResize(false); resizeSpring?.cancel(); resizeSpring=null; reflowMotion.finish(); removeCallbacks(settled); cancelReveal(); removeCallbacks(tick); removeCallbacks(edgeScroll); pager.stop(); super.onDetachedFromWindow() }
+    override fun onDetachedFromWindow() { closeAppDrawer(false); stopJiggleLoop(animateReset = false); clearFolderDissolveGhosts(); removeCallbacks(deferredWidgetListen); idlePrewarmPosted = false; releaseBannerBlurBuffers(); resetMenuAnchorTransform(); cancelFolderItemDrag(); closeGlassSheet(); cancelPullSearch(); finishDrag(false); finishWidgetResize(false); resizeSpring?.cancel(); resizeSpring=null; reflowMotion.finish(); removeCallbacks(settled); cancelReveal(); removeCallbacks(tick); removeCallbacks(edgeScroll); pager.stop(); super.onDetachedFromWindow() }
 }
 
 /**

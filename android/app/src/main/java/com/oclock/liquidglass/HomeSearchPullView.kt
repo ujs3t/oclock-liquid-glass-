@@ -129,6 +129,13 @@ internal class HomeSearchPullView(
     var ready: Boolean = false
         private set
     private var lastReady: Boolean? = null
+    private var hasReachedReady = false
+    private val progressTrack = View(context).apply {
+        background = GradientDrawable().apply { cornerRadius = dp(3).toFloat(); setColor(0x44FFFFFF) }
+        pivotX = 0f
+        scaleX = 0f
+        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+    }
 
     init {
         visibility = GONE
@@ -146,6 +153,9 @@ internal class HomeSearchPullView(
         content.addView(glyph, LinearLayout.LayoutParams(dp(16), dp(16)).apply { marginEnd = dp(7) })
         content.addView(label, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
         frostSurface.addView(content, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        frostSurface.addView(progressTrack, LayoutParams(dp(104), dp(3), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
+            bottomMargin = dp(5)
+        })
     }
 
     fun show() {
@@ -170,10 +180,14 @@ internal class HomeSearchPullView(
         // Smoothstep fade-in over a wider pull span so the capsule breathes in instead of snapping.
         val aT = ((p - 0.06f) / 0.72f).coerceIn(0f, 1f)
         alpha = aT * aT * (3f - 2f * aT)
+        progressTrack.scaleX = (p / .72f).coerceIn(0f, 1f)
+        progressTrack.alpha = (0.35f + visual * 0.65f).coerceIn(0f, 1f)
+        if (openReady) hasReachedReady = true
         if (lastReady != openReady) {
             val crossed = lastReady != null
             lastReady = openReady
-            label.text = if (openReady) "اترك للبحث" else "اسحب للبحث"
+            label.text = if (openReady) "اترك للبحث" else if (hasReachedReady) "اترك للإلغاء" else "اسحب للبحث"
+            contentDescription = label.text
             tintBg.setColor(if (openReady) Color.argb(162, 42, 46, 58) else Color.argb(136, 28, 31, 40))
             rimAlpha = if (openReady) 242 else 188
             glyph.setGlyphTint(0xFFFFFFFF.toInt())
@@ -225,6 +239,9 @@ internal class HomeSearchPullView(
         progress = 0f
         ready = false
         lastReady = null
+        hasReachedReady = false
+        progressTrack.scaleX = 0f
+        contentDescription = null
         glyph.scaleX = 1f; glyph.scaleY = 1f
         label.alpha = 1f
         label.text = "اسحب للبحث"
