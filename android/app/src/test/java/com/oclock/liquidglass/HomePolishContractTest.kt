@@ -3143,23 +3143,29 @@ class HomePolishContractTest {
         fixtureWithApps(names) { home, _, _, traverse ->
             home.setActive(true)
             val drawer = method("openAppDrawer").invoke(home) as HomeAppDrawerView
-            drawer.setDragProgress(1f); traverse()
+            drawer.setDragProgress(1f)
+            fun layoutDrawer() {
+                drawer.measure(View.MeasureSpec.makeMeasureSpec(400, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(860, View.MeasureSpec.EXACTLY))
+                drawer.layout(0, 0, 400, 860)
+            }
+            layoutDrawer()
             val grid = drawer.findViewWithTag<android.widget.GridView>("appDrawerGrid")
+            assertTrue("grid must be measured and have visible children", grid.width > 0 && grid.childCount > 0)
             val marker = drawer.findViewWithTag<View>("appDrawerAlphabetMarker")
             val markerKey = HomeAppDrawerView::class.java.getDeclaredField("markerKey").apply { isAccessible = true }
             assertEquals("الكل", markerKey.get(drawer))
             val layoutChildren = android.widget.GridView::class.java.getDeclaredMethod("layoutChildren").apply { isAccessible = true }
-            grid.setSelection(20); layoutChildren.invoke(grid); traverse()
+            grid.setSelection(20); layoutChildren.invoke(grid)
             assertEquals("scrolling to the B section moves the same marker", "B", markerKey.get(drawer))
             assertSame(marker, drawer.findViewWithTag<View>("appDrawerAlphabetMarker"))
-            grid.setSelection(0); layoutChildren.invoke(grid); traverse()
+            grid.setSelection(0); layoutChildren.invoke(grid)
             assertEquals("returning to the top restores all", "الكل", markerKey.get(drawer))
             drawer.findViewWithTag<View>("appDrawerLetter:C").performClick()
             assertEquals("a letter tap also selects the marker", "C", markerKey.get(drawer))
 
             val labels = listOf("خرائط", "متجر Play", "ملاحظات Keep", "تمام لوحة المفاتيح العربية")
             val mixed = labels.mapIndexed { i, label -> LaunchableApp(ComponentName("mixed.$i", "Main"), label, ColorDrawable(Color.WHITE)) }
-            drawer.updateApps(mixed); traverse()
+            drawer.updateApps(mixed); layoutDrawer(); layoutChildren.invoke(grid)
             assertEquals("category or data reset returns marker to all", "الكل", markerKey.get(drawer))
             for (i in 0 until grid.childCount) {
                 val cell = grid.getChildAt(i) as ViewGroup
