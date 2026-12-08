@@ -143,7 +143,9 @@ internal class HomeAppDrawerView(
                     typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
                     layoutDirection = LAYOUT_DIRECTION_LTR
                     textDirection = TEXT_DIRECTION_FIRST_STRONG
-                    breakStrategy = android.text.Layout.BREAK_STRATEGY_SIMPLE
+                    if (android.os.Build.VERSION.SDK_INT >= 29) {
+                        breakStrategy = android.graphics.text.LineBreaker.BREAK_STRATEGY_SIMPLE
+                    }
                     hyphenationFrequency = android.text.Layout.HYPHENATION_FREQUENCY_NONE
                     setPadding(dp(2), dp(6), dp(2), 0)
                 }
