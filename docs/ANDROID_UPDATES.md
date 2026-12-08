@@ -424,6 +424,25 @@ It is replaced by a single sampled scene.
   ordering, symmetry, preview always below the settle). Node source contracts:
   38/38. Kotlin unit tests, lint and APK build remain CI-verified.
 
+## 1.9.4 — Swipe-up app library and clearer search pull
+
+- Added a swipe-up app library with a pinned horizontal alphabetical rail, recycled four-column app grid, launch and app-info actions, search entry point and Home/back dismissal. Tap a letter to navigate; long-press it to filter to that letter; tap All to clear the filter. Indexing normalizes Arabic diacritics and letter variants and groups digits under `#`.
+- The upward gesture begins in the lower Home area, respects the navigation inset and leaves horizontal page swipes and folder gestures available. The library follows the finger and settles or dismisses based on the release.
+- Search pull now displays a progress indicator and distinguishes release-to-search from release-to-cancel when reversing a ready pull; release behaviour matches the displayed state. Existing Spotlight virtualization remains intact.
+- Coverage includes directional gesture rejection/commit, real Home touch dispatch, Arabic indexing, long-press filtering, restoring all apps, and search cancellation. Node tests, Android unit tests, lint, APK build and browser smoke tests passed; device animation and performance remain to be verified on hardware.
+
+### Verified in-place update
+
+| field | value |
+| --- | --- |
+| version | `1.9.4` (`versionCode 1504`) |
+| APK | `OClock-Liquid-Glass-v1.4.0.apk` (7,700,085 bytes) |
+| APK SHA-256 | `0f9e81c7333575ed43ae84529099afa396df83e80896e9482f348011b9eb5411` |
+| signer SHA-256 | `35ec93335665eac40130730f9f7e24e68edc2e483dbea9ab2824b6c0a56a630a` (unchanged) |
+| download | https://github.com/ujs3t/oclock-liquid-glass-/releases/download/v1.4.0-debug/OClock-Liquid-Glass-v1.4.0.apk |
+| CI | PR #8 run `48093127707`; release PR #39 run `48094918697`, both successful |
+| release commit | `e243be909da2134df36d4147e59ec6806cb937f1` (temporary release PR closed; original workflow restored) |
+
 ## 1.9.3 — Softer, more fluid Spotlight transitions
 
 - Added a slower shared-capsule transition between the Home search button and the Spotlight search pill, with spring-driven movement and a gradual crossfade on open and close.
