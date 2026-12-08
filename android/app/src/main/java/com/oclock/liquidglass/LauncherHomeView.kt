@@ -10165,6 +10165,12 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         dragMovedFromOrigin=false; dragStartedOutsideEdit=false; dragOriginSlot=null; dragGrabOffset=null
         queuedDrop=null; queuedDragEnd=null
         edgeDirection=0; removeCallbacks(edgeScroll)
+        // A software drag shadow or a temporary hidden/reparented folder must never leave
+        // its cached display list flat or sampling its former wallpaper position.
+        if (endedId != null && controller.layout.items.any { it.id == endedId && it.kind == "folder" }) {
+            (findWorkspaceView(endedId) as? ViewGroup)?.getChildAt(0)
+                ?.let { (it as? HomeGlassFrame)?.requestGlassRefresh() }
+        }
         val layoutChanged = moved || folderId != null || session.baseline != controller.layout.items
         if (layoutChanged) {
             lastLayout=controller.layout.items.map { it.copy() }
@@ -10405,6 +10411,9 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                 else continue
             val parent=if(item.inDock) dock else pager.getChildAt(item.page) as? FrameLayout
             if(parent==null) continue
+            if (item.kind == "folder" && item.id in movedIds) {
+                ((view as? ViewGroup)?.getChildAt(0) as? HomeGlassFrame)?.requestGlassRefresh()
+            }
             if(view.parent!==parent) {
                 val oldParent = view.parent as? ViewGroup
                 oldParent?.removeView(view)
@@ -10857,7 +10866,9 @@ private class SafeDragShadowBuilder(
             Bitmap.createBitmap(bw,bh,Bitmap.Config.ARGB_8888).also { bmp ->
                 val c=Canvas(bmp)
                 c.scale(bw.toFloat()/shadowW,bh.toFloat()/shadowH)
-                view.draw(c)
+                val previous = HomeGlassFrame.dragShadowSnapshotMode
+                HomeGlassFrame.dragShadowSnapshotMode = true
+                try { view.draw(c) } finally { HomeGlassFrame.dragShadowSnapshotMode = previous }
             }
         }.getOrNull()
     }

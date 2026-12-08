@@ -2967,7 +2967,7 @@ class HomePolishContractTest {
             pull.hide(false)
             val drawer = method("openAppDrawer").invoke(home) as HomeAppDrawerView
             traverse()
-            val grid = drawer.findViewWithTag<android.widget.ListView>("appDrawerList")
+            val grid = drawer.findViewWithTag<android.widget.GridView>("appDrawerGrid")
             assertEquals(5, grid.adapter.count)
             val letter = drawer.findViewWithTag<View>("appDrawerLetter:A")
             assertNotNull(letter)
@@ -3006,12 +3006,13 @@ class HomePolishContractTest {
             traverse()
             val blur = drawer.findViewWithTag<View>("appDrawerBlur")
             val content = drawer.findViewWithTag<View>("appDrawerContent")
-            val list = drawer.findViewWithTag<android.widget.ListView>("appDrawerList")
+            val list = drawer.findViewWithTag<android.widget.GridView>("appDrawerGrid")
             assertNotNull(blur); assertNotNull(content); assertNotNull(list)
             assertTrue("library must reuse Spotlight's preblurred wallpaper renderer", blur.javaClass.name.contains("SearchBlurBackdropView"))
             assertTrue("content moves while the blur remains stationary", content.translationY > 0f && blur.translationY == 0f)
             assertEquals(90, list.adapter.count)
-            assertTrue("large library must recycle a bounded number of rows", list.childCount < 25)
+            assertTrue("large library must recycle a bounded number of tiles", list.childCount < 45)
+            assertEquals("library uses a four-column grid", 4, list.numColumns)
             val first = list.adapter.getView(0, null, list)
             val tile = descendants(first).filterIsInstance<HomeSurfaceFrame>().first()
             val matte = HomeSurfaceFrame::class.java.getDeclaredField("matte").apply { isAccessible = true }
@@ -3022,6 +3023,63 @@ class HomePolishContractTest {
             assertSame("scroll rebinds the existing row", first, recycled)
             drawer.settleOpen(0f)
             method("closeAppDrawer", Boolean::class.javaPrimitiveType!!).invoke(home, false)
+        }
+    }
+
+    @Test fun v196_drawerShowsGridAndRealCategoryFilters() {
+        fixtureWithApps(listOf("Apple", "Arcade", "Browser")) { home, _, apps, traverse ->
+            home.setActive(true)
+            val drawer = method("openAppDrawer").invoke(home) as HomeAppDrawerView
+            traverse()
+            val grid = drawer.findViewWithTag<android.widget.GridView>("appDrawerGrid")
+            assertEquals(4, grid.numColumns)
+            assertNotNull(drawer.findViewWithTag<View>("appDrawerAlphabet"))
+            assertNotNull(drawer.findViewWithTag<View>("appDrawerCategories"))
+            assertEquals("ألعاب", HomeAppDrawerView.categoryLabel(android.content.pm.ApplicationInfo.CATEGORY_GAME))
+            assertNull(HomeAppDrawerView.categoryLabel(android.content.pm.ApplicationInfo.CATEGORY_UNDEFINED))
+            val categories = HomeAppDrawerView::class.java.getDeclaredField("categoryByPackage").apply { isAccessible = true }
+            categories.set(drawer, mapOf(apps[1].component.packageName to "ألعاب"))
+            HomeAppDrawerView::class.java.getDeclaredMethod("renderCategories").apply { isAccessible = true }.invoke(drawer)
+            drawer.findViewWithTag<View>("appDrawerCategory:ألعاب").performClick()
+            assertEquals(1, grid.adapter.count)
+            assertEquals("Arcade", (grid.adapter.getItem(0) as LaunchableApp).label)
+            drawer.findViewWithTag<View>("appDrawerCategory:الكل").performClick()
+            assertEquals(3, grid.adapter.count)
+            method("closeAppDrawer", Boolean::class.javaPrimitiveType!!).invoke(home, false)
+        }
+    }
+
+    @Test fun v196_dragShadowAndFolderMovesPreserveLiveGlassState() {
+        fixtureWithApps(listOf("One", "Two")) { home, controller, apps, traverse ->
+            home.setActive(true)
+            val folder = HomeItem("glassFolder", "folder", "${apps[0].key}\n${apps[1].key}", page = 0, cell = 3)
+            controller.layout.items.add(folder)
+            method("rebuild").invoke(home); traverse(); traverse()
+            val wrapper = descendants(home).first { it.tag == folder.id } as HomeEditItemView
+            val glass = descendants(wrapper).filterIsInstance<HomeGlassFrame>().single()
+            val needs = HomeGlassFrame::class.java.getDeclaredField("needsGlassRefresh").apply { isAccessible = true }
+            val pending = HomeGlassFrame::class.java.getDeclaredField("pendingGlassRedraw").apply { isAccessible = true }
+            val lastX = HomeGlassFrame::class.java.getDeclaredField("lastDrawnGx").apply { isAccessible = true }
+            val hasDrawn = HomeGlassFrame::class.java.getDeclaredField("hasDrawnOnce").apply { isAccessible = true }
+            needs.setBoolean(glass, true); pending.setBoolean(glass, true)
+            lastX.setFloat(glass, 123f); hasDrawn.setBoolean(glass, true)
+            val shadow = Class.forName("com.oclock.liquidglass.SafeDragShadowBuilder")
+                .getDeclaredConstructor(View::class.java, Float::class.javaPrimitiveType, Float::class.javaPrimitiveType)
+                .apply { isAccessible = true }
+            shadow.newInstance(wrapper, 20f, 20f)
+            assertTrue("software drag snapshot must not consume a hardware redraw", needs.getBoolean(glass) && pending.getBoolean(glass))
+            assertEquals("software snapshot must not replace hardware transform", 123f, lastX.getFloat(glass), .01f)
+            assertFalse("snapshot flag must be restored", HomeGlassFrame.dragShadowSnapshotMode)
+
+            val session = HomeDragSession(controller.layout, folder.id)
+            field("dragId").set(home, folder.id); field("dragSession").set(home, session)
+            val moved = session.preview(0, 6)!!
+            needs.setBoolean(glass, false); pending.setBoolean(glass, false)
+            method("applyEditLayout", List::class.java).invoke(home, moved)
+            assertTrue("moving a folder must mark its refraction dirty", needs.getBoolean(glass))
+            needs.setBoolean(glass, false); pending.setBoolean(glass, false)
+            method("finishDrag", Boolean::class.javaPrimitiveType!!).invoke(home, false)
+            assertTrue("cancel or return to its old slot must refresh the live glass", needs.getBoolean(glass))
         }
     }
 

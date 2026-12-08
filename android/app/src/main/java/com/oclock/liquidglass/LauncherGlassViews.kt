@@ -238,23 +238,30 @@ internal open class HomeGlassFrame(context: Context, private val backdrop: Liqui
             canvas.drawRoundRect(rect,radiusDp*d,radiusDp*d,paint)
             return
         }
-        pendingGlassRedraw=false
-        needsGlassRefresh=false
+        // Drag-shadow bitmaps are software snapshots, not the live hardware display list.
+        // They must not consume a pending live refresh or claim a transform was drawn.
+        val shadowSnapshot = !canvas.isHardwareAccelerated && dragShadowSnapshotMode
+        if (!shadowSnapshot) {
+            pendingGlassRedraw=false
+            needsGlassRefresh=false
+        }
         val timing = perf.isSamplingActive
         val t0 = if (timing) android.os.SystemClock.elapsedRealtimeNanos() else 0L
         super.onDraw(canvas)
         readTransform()
         val x=gx; val y=gy
         val sx=if(gsx>.02f) gsx else 1f; val sy=if(gsy>.02f) gsy else 1f
-        hasDrawnOnce = true
-        lastDrawnGx = x; lastDrawnGy = y; lastDrawnGsx = gsx; lastDrawnGsy = gsy
         val source=backdrop.compositedShader ?: backdrop.wallShader
         val frost=backdrop.blurredShader
-        lastShaderRef = source
-        lastFrostRef = frost
-        lastWallLeft = backdrop.wallLeft
-        lastWallTop = backdrop.wallTop
-        lastWallScaleX = backdrop.wallScaleX
+        if (!shadowSnapshot) {
+            hasDrawnOnce = true
+            lastDrawnGx = x; lastDrawnGy = y; lastDrawnGsx = gsx; lastDrawnGsy = gsy
+            lastShaderRef = source
+            lastFrostRef = frost
+            lastWallLeft = backdrop.wallLeft
+            lastWallTop = backdrop.wallTop
+            lastWallScaleX = backdrop.wallScaleX
+        }
         if(Build.VERSION.SDK_INT>=33 && source!=null && canvas.isHardwareAccelerated) {
             val material=activeShader() ?: return
             material.setInputShader("wall",source)
@@ -267,14 +274,14 @@ internal open class HomeGlassFrame(context: Context, private val backdrop: Liqui
             // drag still refracts the wallpaper pixel that is physically behind it.
             material.setFloatUniform("scl",sx,sy)
             paint.shader=material; canvas.drawRect(rect,paint); paint.shader=null
-            drawnWithGlass = true
+            if (!shadowSnapshot) drawnWithGlass = true
         } else if(backdrop.wallBitmap!=null) {
             lens.draw(canvas,x,y,sx,sy)
-            drawnWithGlass = true
+            if (!shadowSnapshot) drawnWithGlass = true
         } else {
             paint.shader=null; paint.color=0x30ffffff
             canvas.drawRoundRect(rect,radiusDp*d,radiusDp*d,paint)
-            drawnWithGlass = false
+            if (!shadowSnapshot) drawnWithGlass = false
         }
         if (timing) {
             perf.noteGlassDraw()
@@ -302,6 +309,8 @@ internal open class HomeGlassFrame(context: Context, private val backdrop: Liqui
     companion object {
         /** Skip 6-ring CPU lens ray paths & inner-light allocation during tiny pre-blur software snapshots. */
         internal var fastBlurSnapshotMode: Boolean = false
+        /** A full-quality software drag shadow must not overwrite live hardware draw bookkeeping. */
+        internal var dragShadowSnapshotMode: Boolean = false
         private const val HOME_GLASS="""
             uniform shader wall;
             uniform shader frost;
