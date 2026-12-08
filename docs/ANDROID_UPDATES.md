@@ -4,6 +4,26 @@ The installable 1.4 channel is `v1.4.0-debug`. Its `update.json` is uploaded
 **after** the APK, with an increasing CI build code, APK SHA-256 and size.
 The old 1.3 download channel is retained for historical links, not used by 1.4 clients.
 
+## 1.9.9: folder glass, edit paging, and widget placement
+
+- Restore opaque lens paint before live shader/fallback draws and restore the
+  paint after fast snapshots, so a preceding translucent draw cannot erase
+  the wallpaper refraction on subsequent frames.
+- In edit mode quick horizontal swipes may page normally; holding an item
+  deliberately starts a move, while the resize grip retains direct control.
+- Prepare the application drawer while idle and start its slide below the
+  viewport; keep the previous closing transition. Navigate to the actual page
+  of a newly placed built-in or third-party widget.
+- Node contracts (65), Android unit tests, lint, browser smoke, APK signing and
+  alignment passed in CI runs `48164059401` and `48165601261` (attempt 2).
+  Real-device frame times, glass visuals and gesture feel remain unverified.
+
+The update channel reports version `1.9.9`, code `1553`, APK size `7712781`,
+SHA-256 `29b5d1ae3eede6a075fbb0ad71659aed27a41b1fc2298dcc6abf4f261472151c`,
+and the original signer `35ec93335665eac40130730f9f7e24e68edc2e483dbea9ab2824b6c0a56a630a`.
+Release workflow merge commit: `8cbe905fd72b1a0b0b680ece92ebc834b076cc17`.
+The original release asset name is retained for update compatibility.
+
 ## 1.9.8: elastic alphabet marker and drawer rendering
 
 - A reusable spring-driven indicator follows the visible alphabet section; the
