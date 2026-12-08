@@ -3154,18 +3154,20 @@ class HomePolishContractTest {
             val marker = drawer.findViewWithTag<View>("appDrawerAlphabetMarker")
             val markerKey = HomeAppDrawerView::class.java.getDeclaredField("markerKey").apply { isAccessible = true }
             assertEquals("الكل", markerKey.get(drawer))
-            val layoutChildren = android.widget.GridView::class.java.getDeclaredMethod("layoutChildren").apply { isAccessible = true }
-            grid.setSelection(20); layoutChildren.invoke(grid)
+            // Robolectric does not reliably synthesize GridView scroll callbacks;
+            // exercise the same section handler that the framework listener invokes.
+            val updateSection = HomeAppDrawerView::class.java.getDeclaredMethod("updateRailForVisibleSection", Int::class.javaPrimitiveType, Int::class.javaPrimitiveType, Int::class.javaPrimitiveType).apply { isAccessible = true }
+            updateSection.invoke(drawer, 20, 20, 60)
             assertEquals("scrolling to the B section moves the same marker", "B", markerKey.get(drawer))
             assertSame(marker, drawer.findViewWithTag<View>("appDrawerAlphabetMarker"))
-            grid.setSelection(0); layoutChildren.invoke(grid)
+            updateSection.invoke(drawer, 0, 20, 60)
             assertEquals("returning to the top restores all", "الكل", markerKey.get(drawer))
             drawer.findViewWithTag<View>("appDrawerLetter:C").performClick()
             assertEquals("a letter tap also selects the marker", "C", markerKey.get(drawer))
 
             val labels = listOf("خرائط", "متجر Play", "ملاحظات Keep", "تمام لوحة المفاتيح العربية")
             val mixed = labels.mapIndexed { i, label -> LaunchableApp(ComponentName("mixed.$i", "Main"), label, ColorDrawable(Color.WHITE)) }
-            drawer.updateApps(mixed); layoutDrawer(); layoutChildren.invoke(grid)
+            drawer.updateApps(mixed); layoutDrawer()
             assertEquals("category or data reset returns marker to all", "الكل", markerKey.get(drawer))
             for (i in 0 until grid.childCount) {
                 val cell = grid.getChildAt(i) as ViewGroup

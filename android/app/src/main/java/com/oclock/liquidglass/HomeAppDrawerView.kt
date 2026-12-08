@@ -219,10 +219,7 @@ internal class HomeAppDrawerView(
         grid.setOnScrollListener(object : AbsListView.OnScrollListener {
             override fun onScrollStateChanged(view: AbsListView, state: Int) = Unit
             override fun onScroll(view: AbsListView, first: Int, visible: Int, total: Int) {
-                if (previewActive || total == 0 || visible == 0) return
-                val atStart = first == 0 && !grid.canScrollVertically(-1)
-                val key = if (atStart) "الكل" else shownApps.getOrNull(first)?.let(::letterOf) ?: "الكل"
-                moveRailMarker(key, true)
+                updateRailForVisibleSection(first, visible, total)
             }
         })
         rail.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> moveRailMarker(markerKey, false) }
@@ -335,6 +332,13 @@ internal class HomeAppDrawerView(
         tab("الكل", null)
         labels.filter { it in categoryByPackage.values }.forEach { tab(it, it) }
     }
+    private fun updateRailForVisibleSection(first: Int, visible: Int, total: Int) {
+        if (previewActive || total == 0 || visible == 0) return
+        val atStart = first == 0 && !grid.canScrollVertically(-1)
+        val key = if (atStart) "الكل" else shownApps.getOrNull(first)?.let(::letterOf) ?: "الكل"
+        moveRailMarker(key, true)
+    }
+
     /** One reusable indicator follows the visible section without rebuilding the rail. */
     private fun moveRailMarker(key: String, animated: Boolean) {
         val tab = rail.findViewWithTag<View>("appDrawerLetter:$key") ?: return
