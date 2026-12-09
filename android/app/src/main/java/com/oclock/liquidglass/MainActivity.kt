@@ -634,7 +634,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
             val seedWall = cachedCustomWall ?: cachedPreset ?: WallpaperEngine.makeInstantBackdropPlaceholder(cfg.wall)
             backdrop.updateWallAndSubject(seedWall, cachedCustomSubj, cfg.depth && cachedCustomSubj != null, seedW, seedH, 1f)
             backdrop.updateBlurredBackdrop(seedWall, seedW, seedH, 1f)
-            homeBackdrop.updateWallAndSubject(seedWall, cachedCustomSubj, cfg.depth && cachedCustomSubj != null, seedW, seedH, 1f)
+            homeBackdrop.updateWallAndSubject(seedWall, null, false, seedW, seedH, 1f)
             homeBackdrop.updateBlurredBackdrop(seedWall, seedW, seedH, 1f)
             applyHomeWallpaper()
 
@@ -2140,8 +2140,13 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
             subjectView.scaleX = wallZoom
             subjectView.scaleY = wallZoom
             subjectView.translationY = 0f
-            subjectView.alpha = 1f
         }
+
+        // Foreground cutouts are lock-only, including a bundled character. Fade
+        // with the same interruptible unlock frame and restore on relock.
+        val lockDepthAlpha = LockDepthVisibility.alphaForHomeReveal(unlockFrame.homeAlpha)
+        depthRevealView.alpha = lockDepthAlpha
+        if (!isDepthRevealAnimating) subjectView.alpha = lockDepthAlpha
 
         val artClock = clockView.activeArtifact
         val inkTopPx = ((artClock?.inkTopDp ?: 18f) * dens) * max(0.35f, clockView.scaleY)
@@ -2398,7 +2403,6 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         val shared = cfg.homeWallpaperShared
         val wallId = cfg.homeWall
         val lockBmp = currentWallBmp ?: backdrop.wallBitmap ?: return
-        val lockSubject = if (cfg.depth) customSubjectBmp else null
         val shellW = max(1, phoneShell.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels)
         val shellH = max(1, phoneShell.height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels)
         fun install(bmp: Bitmap, subject: Bitmap?, zoom: Float) {
@@ -2419,7 +2423,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
             homeView.refreshGlass()
         }
         if (shared) {
-            install(lockBmp, lockSubject, wallView.scaleX)
+            install(lockBmp, null, wallView.scaleX)
         } else {
             // Decoding custom files and generating uncached presets never block the UI.
             bgExecutor.execute {
@@ -4100,7 +4104,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
             baseScale = baseWallZoom,
             clockCenterY = clockCenterY,
             onFrameProgress = { t, liftAlpha, liftScale, liftTyPx, wallDip, clockDip ->
-                subjectView.alpha = liftAlpha
+                subjectView.alpha = liftAlpha * LockDepthVisibility.alphaForHomeReveal(unlockFrame.homeAlpha)
                 subjectView.scaleX = liftScale
                 subjectView.scaleY = liftScale
                 subjectView.translationY = liftTyPx
@@ -4202,7 +4206,44 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         runLockScreenDepthActivation(forceAiExtract = true)
     }
 
-    override fun onPickManualSubject() = launchPhotoPicker(REQ_SUBJECT)
+    override fun onPickManualSubject() {
+        cancelDepthActivationFlow()
+        launchPhotoPicker(REQ_SUBJECT)
+    }
+
+    override fun onSelectDefaultDenji() {
+        if (!wallpaperEditorFromLock || wallpaperChoiceSaving) return
+        haptic("pop")
+        cancelDepthActivationFlow()
+        val myGen = ++depthFlowGen
+        bgExecutor.execute {
+            val bmp = try {
+                assets.open("subjects/denji.png").use { BitmapFactory.decodeStream(it) }
+            } catch (_: Throwable) { null }
+            val staged = if (bmp != null) store.stageSubjectImage(bmp) else null
+            mainHandler.post {
+                if (isDestroyed || myGen != depthFlowGen) { staged?.delete(); return@post }
+                if (bmp == null || staged == null || !store.commitSubjectImage(staged, bmp)) {
+                    staged?.delete()
+                    showToast("تعذر تجهيز شخصية دينجي")
+                    return@post
+                }
+                customSubjectBmp = bmp
+                cfg.hasCustomSubject = true
+                cfg.depth = true
+                store.save(cfg)
+                applyWallpaperAndTheme(reRenderClock = false)
+                editorSheet.syncFromConfig()
+                if (editorSheet.isOpen) editorSheet.close()
+                mainHandler.postDelayed({
+                    if (!isDestroyed && !isUnlocked && cfg.depth && customSubjectBmp === bmp) {
+                        playDepthSeparationReveal(bmp)
+                    }
+                }, 180L)
+                island.pulse("تمت إضافة دينجي أمام الساعة ✓", 0xFF38BDF8.toInt(), 1600L)
+            }
+        }
+    }
 
     override fun onInnerShadowChanged() {
         smartMorphAnim?.cancel()

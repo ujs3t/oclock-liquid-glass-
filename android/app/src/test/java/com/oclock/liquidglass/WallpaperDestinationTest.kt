@@ -6,6 +6,7 @@ import android.graphics.Typeface
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
+import android.widget.LinearLayout
 import android.widget.TextView
 import java.lang.reflect.Proxy
 import org.junit.Assert.*
@@ -120,5 +121,59 @@ class WallpaperDestinationTest {
         assertEquals(View.GONE, controls.visibility)
         editor.setLockDepthControlsVisible(true)
         assertEquals(View.VISIBLE, controls.visibility)
+    }
+    @Test fun wallpaperActionsStayOnOneRowAndOnlyLockActionsHideOnHome() {
+        val context = RuntimeEnvironment.getApplication()
+        val events = mutableListOf<String>()
+        val callbacks = Proxy.newProxyInstance(EditorSheetView.EditorCallbacks::class.java.classLoader,
+            arrayOf(EditorSheetView.EditorCallbacks::class.java)) { _, method, _ -> events.add(method.name); null } as EditorSheetView.EditorCallbacks
+        val editor = EditorSheetView(context, LockConfig(), PerfMonitor(context),
+            LiquidGlassShaders.BackdropState(), { FrameLayout(context) }, { Typeface.DEFAULT }, callbacks)
+        editor.ensureBodiesBuilt()
+        editor.setLockDepthControlsVisible(true)
+        val field = EditorSheetView::class.java.getDeclaredField("wallpaperActionsRow").apply { isAccessible = true }
+        val row = field.get(editor) as LinearLayout
+        assertEquals(4, row.childCount)
+        row.measure(View.MeasureSpec.makeMeasureSpec(320, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(160, View.MeasureSpec.AT_MOST))
+        row.layout(0, 0, row.measuredWidth, row.measuredHeight)
+        val tops = (0 until 4).map { row.getChildAt(it).top }.toSet()
+        assertEquals(1, tops.size)
+        for (i in 0 until 4) {
+            val child = row.getChildAt(i)
+            assertEquals(View.VISIBLE, child.visibility)
+            assertTrue(child.width > 0 && child.left >= 0 && child.right <= 320)
+            assertTrue(child.performClick())
+        }
+        assertEquals(listOf("onPickCustomWall", "onExtractAiDepth", "onPickManualSubject", "onSelectDefaultDenji"), events)
+        editor.setLockDepthControlsVisible(false)
+        assertEquals(View.VISIBLE, row.getChildAt(0).visibility)
+        for (i in 1 until 4) assertEquals(View.GONE, row.getChildAt(i).visibility)
+    }
+
+    @Test fun bundledSubjectStagesSafelyAndSurvivesReload() {
+        val context = RuntimeEnvironment.getApplication()
+        val store = StateStore(context)
+        StateStore.clearRamCaches()
+        val old = Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.RED) }
+        val character = Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.BLUE) }
+        assertTrue(store.saveCustomSubject(old))
+        val stage = store.stageSubjectImage(character)!!
+        StateStore.clearRamCaches()
+        assertTrue(Color.red(store.loadCustomSubject()!!.getPixel(1, 1)) > 200)
+        assertTrue(store.commitSubjectImage(stage, character))
+        store.save(LockConfig(wall = "dusk", depth = true, hasCustomSubject = true))
+        StateStore.clearRamCaches()
+        val loaded = StateStore(context)
+        assertEquals("dusk", loaded.load().wall)
+        assertTrue(loaded.load().hasCustomSubject)
+        assertTrue(Color.blue(loaded.loadCustomSubject()!!.getPixel(1, 1)) > 200)
+    }
+
+    @Test fun foregroundDisappearsContinuouslyWhenUnlockingToHome() {
+        assertEquals(1f, LockDepthVisibility.alphaForHomeReveal(0f), 0.001f)
+        assertEquals(0.5f, LockDepthVisibility.alphaForHomeReveal(0.5f), 0.001f)
+        assertEquals(0f, LockDepthVisibility.alphaForHomeReveal(1f), 0.001f)
+        assertEquals(0f, LockDepthVisibility.alphaForHomeReveal(2f), 0.001f)
     }
 }

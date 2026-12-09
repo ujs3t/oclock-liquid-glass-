@@ -1,3 +1,8 @@
+### 1.9.17 — one-row wallpaper actions and bundled Denji
+
+- Group device photo, AI cutout, manual foreground, and an illustrated Denji foreground in a single responsive glass action row; the three depth/character actions remain lock-customizer-only. Preset wallpapers remain in their own horizontal gallery and use the existing three-destination picker.
+- The bundled AI-generated illustration has a transparent background; its selection is prepared off-thread, persisted separately from the wallpaper, and activates the existing depth reveal. Choosing it does not replace either wallpaper. Lock foreground and its glass sample fade out for Home and return on relock.
+
 ### 1.9.16 — one wallpaper picker and explicit destinations
 
 - One wallpaper gallery opens an animated Liquid Glass destination panel for lock screen, Home or both; choosing lock alone preserves the previous Home wallpaper, including custom photos.

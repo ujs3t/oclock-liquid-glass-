@@ -5,6 +5,7 @@ import android.annotation.SuppressLint
 import android.app.AlertDialog
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -67,6 +68,7 @@ class EditorSheetView(
         fun onPickCustomWall()
         fun onExtractAiDepth()
         fun onPickManualSubject()
+        fun onSelectDefaultDenji()
         fun onInnerShadowChanged()
         fun onToggleWeather()
         fun onToggleMusic()
@@ -155,6 +157,9 @@ class EditorSheetView(
     // Wallpaper & Lock customizer controls
     private val wallThumbs = HashMap<String, FrameLayout>()
     private lateinit var lockDepthControls: View
+    private lateinit var wallpaperActionsRow: LinearLayout
+    private lateinit var wallpaperPhotoTile: IosWallActionTile
+    private val lockOnlyWallpaperActions = ArrayList<View>()
     private var showLockDepthControls = true
     private var destinationOverlay: FrameLayout? = null
     private var destinationCancel: (() -> Unit)? = null
@@ -1442,6 +1447,7 @@ class EditorSheetView(
         init {
             setWillNotDraw(false)
             isClickable = true
+            contentDescription = label
             layoutParams = LinearLayout.LayoutParams((64f * dens).roundToInt(), (68f * dens).roundToInt()).apply {
                 marginEnd = (8f * dens).roundToInt()
             }
@@ -1454,7 +1460,19 @@ class EditorSheetView(
             }
             val iconColor = if (accentBg) 0xFF7DD3FC.toInt() else Color.WHITE
             val circleColor = if (accentBg) Color.argb(46, 56, 189, 248) else Color.argb(26, 255, 255, 255)
-            iconCircle = object : View(context) {
+            val icon: View = if (iconId == "denji") {
+                ImageView(context).apply {
+                    scaleType = ImageView.ScaleType.CENTER_CROP
+                    try { context.assets.open("subjects/denji_thumb.png").use { setImageBitmap(BitmapFactory.decodeStream(it)) } }
+                    catch (_: Exception) { setBackgroundColor(circleColor) }
+                    clipToOutline = true
+                    outlineProvider = object : android.view.ViewOutlineProvider() {
+                        override fun getOutline(v: View, outline: android.graphics.Outline) {
+                            outline.setOval(0, 0, v.width, v.height)
+                        }
+                    }
+                }
+            } else object : View(context) {
                 private val bgP = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = circleColor }
                 override fun onDraw(canvas: Canvas) {
                     val cx = width * 0.5f
@@ -1462,7 +1480,8 @@ class EditorSheetView(
                     canvas.drawCircle(cx, cy, min(width, height) * 0.48f, bgP)
                     drawIosGlyph(canvas, iconId, cx, cy, min(width, height) * 0.56f, iconColor)
                 }
-            }.apply {
+            }
+            iconCircle = icon.apply {
                 val sz = (29f * dens).roundToInt()
                 layoutParams = LinearLayout.LayoutParams(sz, sz).apply { bottomMargin = (4f * dens).roundToInt() }
             }
@@ -2527,6 +2546,24 @@ class EditorSheetView(
         // 1. Wallpapers + Depth iOS Card
         body.addView(secHeader("اختر خلفية"))
         val wallCard = GlassSectionCard(context, padHdp = 12f, padVdp = 10f)
+        // All actions share one compact row; presets remain in their own scrollable gallery.
+        wallpaperActionsRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutDirection = LAYOUT_DIRECTION_RTL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        wallpaperPhotoTile = IosWallActionTile(context, "gallery", "صور جهازي") { callbacks.onPickCustomWall() }
+        aiDepthBtn = IosWallActionTile(context, "ai", "عزل AI", accentBg = true) { callbacks.onExtractAiDepth() }
+        val manualTile = IosWallActionTile(context, "subject", "أمام الساعة") { callbacks.onPickManualSubject() }
+        val denjiTile = IosWallActionTile(context, "denji", "دينجي الافتراضي") { callbacks.onSelectDefaultDenji() }
+        lockOnlyWallpaperActions.addAll(listOf(aiDepthBtn, manualTile, denjiTile))
+        for (tile in listOf(wallpaperPhotoTile, aiDepthBtn, manualTile, denjiTile)) {
+            wallpaperActionsRow.addView(tile, LinearLayout.LayoutParams(0, (68f * dens).roundToInt(), 1f).apply {
+                marginEnd = (5f * dens).roundToInt()
+            })
+        }
+        wallCard.addView(wallpaperActionsRow, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        updateWallpaperActionVisibility()
         val wallScroll = RubberHorizontalScrollView(context).apply {
             layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
             onScrollOrRubber = { invalidateVisibleGlass(this) }
@@ -2536,7 +2573,6 @@ class EditorSheetView(
             layoutDirection = LAYOUT_DIRECTION_LTR
             gravity = Gravity.CENTER_VERTICAL
         }
-        wallRow.addView(IosWallActionTile(context, "gallery", "إضافة صورة") { callbacks.onPickCustomWall() })
         for (pw in PresetWall.entries) {
             val boxGrad = GradientDrawable().apply {
                 cornerRadius = 13f * dens
@@ -2569,20 +2605,12 @@ class EditorSheetView(
             wallRow.addView(box)
         }
         wallScroll.addView(wallRow)
-        wallCard.addView(wallScroll)
+        wallCard.addView(wallScroll, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+            topMargin = (10f * dens).roundToInt()
+        })
 
         val depthControls = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
         lockDepthControls = depthControls
-        val depthActions = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            layoutDirection = LAYOUT_DIRECTION_LTR
-        }
-        aiDepthBtn = IosWallActionTile(context, "ai", "عزل AI", accentBg = true) { callbacks.onExtractAiDepth() }
-        depthActions.addView(aiDepthBtn)
-        depthActions.addView(IosWallActionTile(context, "subject", "أمام الساعة") { callbacks.onPickManualSubject() })
-        depthControls.addView(depthActions, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-            topMargin = (10f * dens).roundToInt()
-        })
         depthControls.addView(makeHairlineDivider(indented = false))
         togDepth = IosToggleRow(
             context, iconId = "depth", badgeTint = 0xFF38BDF8.toInt(),
@@ -3098,10 +3126,20 @@ class EditorSheetView(
         }
     }
 
+    private fun updateWallpaperActionVisibility() {
+        if (!::wallpaperActionsRow.isInitialized) return
+        for (tile in lockOnlyWallpaperActions) tile.visibility = if (showLockDepthControls) View.VISIBLE else View.GONE
+        wallpaperPhotoTile.layoutParams = LinearLayout.LayoutParams(
+            if (showLockDepthControls) 0 else (68f * dens).roundToInt(),
+            (68f * dens).roundToInt(), if (showLockDepthControls) 1f else 0f
+        ).apply { marginEnd = (5f * dens).roundToInt() }
+    }
+
     fun setLockDepthControlsVisible(visible: Boolean) {
         showLockDepthControls = visible
         if (bodiesBuilt) {
             lockDepthControls.visibility = if (visible) View.VISIBLE else View.GONE
+            updateWallpaperActionVisibility()
             lastActiveWallId = ""
             syncFromConfig()
         }
