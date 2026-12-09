@@ -257,12 +257,6 @@ class LiquidGlassSwitchView(
         intArrayOf(Color.argb(120, 255, 255, 255), Color.argb(24, 255, 255, 255), Color.TRANSPARENT),
         floatArrayOf(0f, 0.38f, 1f), Shader.TileMode.CLAMP
     )
-    /** Thin, sharp white inner shadow hugging the capsule edge. */
-    private val innerWhiteShader = RadialGradient(
-        0.5f, 0.5f, 0.60f,
-        intArrayOf(Color.argb(0, 255, 255, 255), Color.argb(0, 255, 255, 255), Color.argb(205, 255, 255, 255)),
-        floatArrayOf(0.0f, 0.74f, 1f), Shader.TileMode.CLAMP
-    )
 
     init {
         isClickable = true
