@@ -9,6 +9,7 @@ Diagnosed from the user's screenshot against the iOS 27 reference images:
 Also new: the white fill drains with the reference alpha spring (1.0 → 0.1 → 0.04 at the end), the inner white shadow is thin and sharp (inner white ring only at 74% of the radius, 205 alpha), and there is a single continuous 1.1dp white stroke plus a soft halo instead of stacked outlines.
 
 The web preview mirrors all three fixes (74×40 box, clamped thumb, glass only while `is-glass`).
+- Signed update: versionCode `1704`, APK SHA-256 `733bc97c7ac1c7d97dd41c28400f0a32e52c6d49b7c9c23d511ab8d51c0cb6d0`, stable signer `35ec93335665eac40130730f9f7e24e68edc2e483dbea9ab2824b6c0a56a630a`. CI `48404300555` passed Node (73 tests), browser smoke, Android unit tests, lint, APK build, signature verification and publication (release merge `5152e08`).
 
 ### 1.9.25 — real refraction, one clean capsule stroke, inner white shadow
 
