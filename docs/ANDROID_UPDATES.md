@@ -4,6 +4,7 @@
 - Glass treatment while inflated: translucent white body plus a milky highlight top-left, a cool bottom tint, a crisp **1–1.8dp white mask rim**, an outer dark hairline that defines the capsule exactly where it leaves the track, a specular arc on the upper edge, and a floating shadow. It fades back to solid white when it settles on the other side.
 - The capsule geometry is a pure function (`knobSizeDp`) and is asserted in Robolectric: capsule wider than tall, taller than the track, and still inside the view.
 - The web preview uses the same rule: the knob becomes a 40×32 glass capsule that overflows the 51×31 track while it moves.
+- Signed update: versionCode `1675`, APK SHA-256 `a452f2dedcb5f8b448946e1e6b687235f1098cf147a718398469b3cc51710d9c`, stable signer `35ec93335665eac40130730f9f7e24e68edc2e483dbea9ab2824b6c0a56a630a`. CI `48362690046` passed Node (75 tests), browser smoke, 227 Android unit tests, lint, APK build, signature verification and publication (release merge `15fff2e`).
 
 ### 1.9.22 — the switch now looks like the iPhone one in the screenshot
 
