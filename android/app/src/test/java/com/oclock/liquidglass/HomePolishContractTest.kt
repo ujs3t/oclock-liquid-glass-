@@ -3323,11 +3323,11 @@ class HomePolishContractTest {
     }
 
     @Test fun v1912_softLensOnlyOnDockAndDrawerSearch() {
-        fixture { home, controller, _, traverse ->
+        fixture { home, controller, apps, traverse ->
             home.setActive(true)
             val dock = field("dock").get(home) as HomeGlassFrame
             assertTrue("dock uses the soft optical profile", dock.softRefraction)
-            val folder = HomeItem("soft-test-folder", "folder", title = "Folder", cell = 4)
+            val folder = HomeItem("soft-test-folder", "folder", "${apps[0].key}\n${apps[1].key}", cell = 4)
             controller.layout.items.add(folder)
             method("rebuild").invoke(home); traverse()
             val wrapper = descendants(home).first { it.tag == folder.id } as HomeEditItemView
