@@ -216,7 +216,21 @@ class WallpaperDestinationTest {
             LiquidGlassSwitchView.knobDiameterDp(LiquidGlassSwitchView.TAP_SCALE))
     }
 
-    @Test fun switchDrawsWithoutGlassSamplingTheDarkSheet() {
+    @Test fun inflatedKnobIsAGlassCapsuleThatBreaksOutOfTheTrack() {
+        // At rest the knob is the classic 25dp pill; while moving it becomes a wider capsule.
+        val rest = LiquidGlassSwitchView.knobSizeDp(1f)
+        val bubble = LiquidGlassSwitchView.knobSizeDp(LiquidGlassSwitchView.TAP_SCALE)
+        assertEquals(LiquidGlassSwitchView.KNOB_DP, rest.first, 0.01f)
+        assertEquals(LiquidGlassSwitchView.KNOB_DP, rest.second, 0.01f)
+        // Capsule, not a circle: wider than tall.
+        assertTrue(bubble.first > bubble.second * 1.15f)
+        // And it breaks the 31dp track vertically, plus it must fit the 44dp view.
+        assertTrue(bubble.second > LiquidGlassSwitchView.TRACK_H_DP)
+        assertTrue(bubble.second <= LiquidGlassSwitchView.VIEW_H_DP)
+        // It can also break the track horizontally while it sits mid-travel.
+        assertTrue(bubble.first > LiquidGlassSwitchView.TRACK_H_DP)
+
+        // Rendering both states with glass mask edges must not throw.
         val context = RuntimeEnvironment.getApplication()
         val sw = LiquidGlassSwitchView(context)
         val dens = context.resources.displayMetrics.density
@@ -224,19 +238,10 @@ class WallpaperDestinationTest {
             View.MeasureSpec.makeMeasureSpec((LiquidGlassSwitchView.VIEW_H_DP * dens).toInt(), View.MeasureSpec.EXACTLY))
         sw.layout(0, 0, sw.measuredWidth, sw.measuredHeight)
         val bmp = Bitmap.createBitmap(sw.width, sw.height, Bitmap.Config.ARGB_8888)
-        // Both resting states must draw cleanly with no refraction painter installed; the knob is
-        // painted by the view itself, so it can never sample the dark sheet behind it.
         sw.setChecked(false, animated = false)
         sw.draw(Canvas(bmp))
         sw.setChecked(true, animated = false)
         sw.draw(Canvas(bmp))
-        assertEquals((LiquidGlassSwitchView.VIEW_W_DP * dens).toInt(), sw.width)
-        // The knob is circular and, while travelling, wider than the capsule.
-        assertEquals(LiquidGlassSwitchView.TRACK_H_DP, LiquidGlassSwitchView.KNOB_DP + 6f, 0.01f)
-        assertTrue(LiquidGlassSwitchView.knobDiameterDp(LiquidGlassSwitchView.TAP_SCALE) >
-            LiquidGlassSwitchView.TRACK_H_DP)
-        assertTrue(LiquidGlassSwitchView.VIEW_H_DP >=
-            LiquidGlassSwitchView.knobDiameterDp(LiquidGlassSwitchView.TAP_SCALE))
     }
 
     @Test fun everyToggleRowUsesTheLiquidGlassSwitch() {

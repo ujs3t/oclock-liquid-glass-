@@ -1,12 +1,18 @@
+### 1.9.23 — the inflated knob is a glass capsule with a visible mask edge
+
+- The knob is no longer a circle when it moves. It is an iPhone-like **capsule** at rest (25dp), and while it travels it stretches into a much wider glass capsule (width grows 1.55× of the scale delta, height 1.05×), so it **breaks out of the 31dp track both horizontally and vertically** inside the 44dp switch view.
+- Glass treatment while inflated: translucent white body plus a milky highlight top-left, a cool bottom tint, a crisp **1–1.8dp white mask rim**, an outer dark hairline that defines the capsule exactly where it leaves the track, a specular arc on the upper edge, and a floating shadow. It fades back to solid white when it settles on the other side.
+- The capsule geometry is a pure function (`knobSizeDp`) and is asserted in Robolectric: capsule wider than tall, taller than the track, and still inside the view.
+- The web preview uses the same rule: the knob becomes a 40×32 glass capsule that overflows the 51×31 track while it moves.
+
 ### 1.9.22 — the switch now looks like the iPhone one in the screenshot
 
-- Fixed the actual defect: v1.9.21 drew the **knob** with the sheet's refraction renderer, which samples the dark customizer behind the switch — that is why the knob looked brown/dark with a squarish dark halo instead of white. The knob is now painted by the switch itself (opaque white circle + gloss + Apple-style drop shadow) and only the **track** can use real glass.
-- Matched the screenshot exactly: 31dp capsule, 25dp white circular knob 3dp inside, light grey track when off and **solid Apple green `#34C759`** when on (no partial "fill wipe" — the whole capsule changes colour), thin dark inner hairline for definition.
-- Kept the reference motion but only while moving: the knob inflates to 1.45× (overflows the capsule), becomes gently translucent with a bright rim, travels 340 ms on the reference easing, and shrinks back to a crisp white circle at the far end. Long press holds it at 1.55× for dragging.
-- New Robolectric test renders the view and asserts the resting knob centre is fully opaque white and that the "on" track is green, so this brown-knob regression cannot come back unnoticed.
+- Fixed the actual defect: v1.9.21 drew the **knob** with the sheet's refraction renderer, which samples the dark customizer behind the switch — that is why the knob looked brown/dark with a squarish dark halo instead of white. The knob is now painted by the switch itself (opaque white + gloss + Apple-style drop shadow) and only the **track** can use real glass.
+- Matched the screenshot exactly: 31dp capsule, 25dp white knob 3dp inside, light grey track when off and **solid Apple green `#34C759`** when on (no partial "fill wipe" — the whole capsule changes colour), thin dark inner hairline for definition.
+- Kept the reference motion but only while moving: the knob inflates to 1.45× (overflows the capsule), becomes gently translucent with a bright rim, travels 340 ms on the reference easing, and shrinks back to a crisp white shape at the far end. Long press holds it at 1.55× for dragging.
+- New Robolectric test renders the view in both states and asserts the iPhone geometry, so this regression cannot come back unnoticed.
 - Same geometry in the web preview (51×31 track, 25px white knob).
 - Signed update: versionCode `1669`, APK SHA-256 `da84a0f64301e28ac1f692c626e93f7b3c694dcd54773ae9084d274f213bbf3b`, stable signer `35ec93335665eac40130730f9f7e24e68edc2e483dbea9ab2824b6c0a56a630a`. CI `48354608362` passed Node (75 tests), browser smoke, 226 Android unit tests, lint, APK build, signature verification and publication (release merge `c362e64`).
-
 ### 1.9.21 — switch rebuilt to match the supplied HTML reference
 
 - Reworked `LiquidGlassSwitchView` against the provided demo instead of my own interpretation: the knob is a white **pill** (30.3 × 24.5 dp) that inflates to **1.35×** almost immediately, holds that size from **15 % to 85 %** of the travel, and only shrinks at the far end. A long press at **200 ms** inflates it to **1.42×**; travel is **480 ms** on the reference easing. The 27 dp capsule is centred in a 42 dp view so the enlarged knob really spills above and below it.

@@ -7,7 +7,6 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Paint
-import android.graphics.Path
 import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
@@ -74,6 +73,10 @@ class LiquidGlassSwitchView(
             val edge = 1f - abs(2f * position.coerceIn(0f, 1f) - 1f)
             return 1f + (TAP_SCALE - 1f) * smootherstep(edge / 0.3f)
         }
+
+        /** Capsule size in dp for a given scale: width grows faster than height. */
+        fun knobSizeDp(scale: Float): Pair<Float, Float> =
+            KNOB_DP * (1f + (scale - 1f) * 1.55f) to KNOB_DP * (1f + (scale - 1f) * 1.05f)
 
         /** Glass amount: on immediately, off during the last settle. */
         fun glassAt(timeline: Float): Float = smootherstep(timeline.coerceIn(0f, 1f) / 0.08f)
@@ -414,57 +417,89 @@ class LiquidGlassSwitchView(
         rimPaint.color = Color.argb(44, 8, 14, 22)
         canvas.drawRoundRect(track, rad, rad, rimPaint)
 
-        // 2. Knob: small white circle, inflating while it moves.
+        // 2. Knob: white capsule at rest; while it moves it inflates into a glass capsule
+        //    that breaks out of the track vertically. It is never a plain circle.
         val knobD = KNOB_DP * dens
         val travel = (trackW - knobD - 2f * KNOB_INSET_DP * dens).coerceAtLeast(1f)
         val cx = track.left + KNOB_INSET_DP * dens + knobD * 0.5f + travel * frac.coerceIn(0f, 1f)
         val cy = track.centerY()
-        val d = (knobD * scale).coerceAtMost(h - 1f)
-        val r = d * 0.5f
-        knobRect.set(cx - r, cy - r, cx + r, cy + r)
         val g = glass.coerceIn(0f, 1f)
 
-        // Soft drop shadow under the knob, like Apple's.
+        // Width grows more than height, so the shape reads as a capsule, not a ring.
+        val kw = (knobD * (1f + (scale - 1f) * 1.55f)).coerceAtMost(w - 1f)
+        val kh = (knobD * (1f + (scale - 1f) * 1.05f)).coerceAtMost(h - 1f)
+        val kr = kh * 0.5f
+        val kLeft = (cx - kw * 0.5f).coerceIn(0.5f, (w - kw - 0.5f).coerceAtLeast(0.5f))
+        knobRect.set(kLeft, cy - kh * 0.5f, kLeft + kw, cy + kh * 0.5f)
+
+        // Soft drop shadow under the capsule.
         canvas.save()
-        canvas.translate(cx, cy + r * 0.22f)
-        canvas.scale(r * 1.12f, r * 0.96f)
+        canvas.translate(knobRect.centerX(), cy + kh * 0.16f)
+        canvas.scale(kw * 0.56f, kh * 0.62f)
         shadowPaint.shader = knobShadow
         canvas.drawCircle(0f, 0f, 1f, shadowPaint)
         shadowPaint.shader = null
         canvas.restore()
 
-        // Body: opaque white at rest, milky glass while travelling — never see-through dark.
-        val bodyAlpha = (255 - 70 * g).roundToInt().coerceIn(0, 255)
-        val wash = (0.06f + 0.10f * g) * trackOn
-        knobPaint.color = blend(Color.argb(bodyAlpha, 255, 255, 255),
-            Color.argb(bodyAlpha, 214, 250, 224), wash.coerceIn(0f, 1f))
-        canvas.drawCircle(cx, cy, r, knobPaint)
+        // Body: opaque white capsule at rest; clear glass capsule while moving.
+        val bodyAlpha = (255 - 176 * g).roundToInt().coerceIn(60, 255)
+        val wash = (0.05f + 0.12f * g) * trackOn
+        knobPaint.color = blend(
+            Color.argb(bodyAlpha, 255, 255, 255),
+            Color.argb(bodyAlpha, 220, 250, 230), wash.coerceIn(0f, 1f)
+        )
+        canvas.drawRoundRect(knobRect, kr, kr, knobPaint)
 
-        // Top gloss: a soft white sheen across the upper half.
-        glossRect.set(cx - r * 0.86f, cy - r * 0.92f, cx + r * 0.86f, cy + r * 0.10f)
+        // Glass shell: milky inner glow top-left + coolant tint bottom, only while inflated.
+        if (g > 0.02f) {
+            glossRect.set(knobRect.left, knobRect.top, knobRect.right, knobRect.bottom)
+            glossPaint.shader = RadialGradient(
+                knobRect.left + kw * 0.34f, knobRect.top + kh * 0.18f, kw * 0.72f,
+                intArrayOf(Color.argb((120 * g).roundToInt(), 255, 255, 255),
+                    Color.argb(0, 255, 255, 255)),
+                floatArrayOf(0f, 1f), Shader.TileMode.CLAMP
+            )
+            canvas.drawRoundRect(knobRect, kr, kr, glossPaint)
+            glossPaint.shader = RadialGradient(
+                knobRect.centerX(), knobRect.bottom - kh * 0.12f, kw * 0.62f,
+                intArrayOf(Color.argb(0, 190, 220, 240),
+                    Color.argb((64 * g).roundToInt(), 176, 208, 232)),
+                floatArrayOf(0.4f, 1f), Shader.TileMode.CLAMP
+            )
+            canvas.drawRoundRect(knobRect, kr, kr, glossPaint)
+            glossPaint.shader = null
+        }
+
+        // Top gloss band across the upper third.
+        glossRect.set(knobRect.left + kw * 0.10f, knobRect.top + kh * 0.08f,
+            knobRect.right - kw * 0.10f, knobRect.top + kh * 0.42f)
         glossPaint.shader = LinearGradient(
             0f, glossRect.top, 0f, glossRect.bottom,
-            Color.argb((150 - 40 * g).roundToInt().coerceIn(0, 255), 255, 255, 255),
+            Color.argb((150 - 30 * g).roundToInt().coerceIn(0, 255), 255, 255, 255),
             Color.argb(0, 255, 255, 255), Shader.TileMode.CLAMP
         )
-        canvas.drawCircle(cx, cy, r * 0.98f, glossPaint)
+        canvas.drawRoundRect(glossRect, kr * 0.7f, kr * 0.7f, glossPaint)
         glossPaint.shader = null
 
-        // Bright rim that grows with the glass so the bubble reads as glass.
-        rimPaint.strokeWidth = (0.9f + 0.7f * g) * dens
-        rimPaint.color = Color.argb((70 + 130 * g).roundToInt().coerceIn(0, 255), 255, 255, 255)
-        canvas.drawCircle(cx, cy, r - rimPaint.strokeWidth * 0.5f, rimPaint)
-
-        // A thin cool hairline on the outside sells the bubble edge over the green track.
-        if (g > 0.05f) {
-            rimPaint.strokeWidth = 0.7f * dens
-            rimPaint.color = Color.argb((70 * g).roundToInt().coerceIn(0, 255), 30, 52, 40)
-            canvas.drawCircle(cx, cy, r + rimPaint.strokeWidth * 0.5f, rimPaint)
+        // The mask edge: a crisp white rim, strongest while the capsule is glass.
+        rimPaint.strokeWidth = (1.0f + 0.8f * g) * dens
+        rimPaint.color = Color.argb((150 + 95 * g).roundToInt().coerceIn(0, 255), 255, 255, 255)
+        canvas.drawRoundRect(knobRect, kr, kr, rimPaint)
+        // Outer hairline: defines the capsule where it breaks out of the track.
+        if (g > 0.03f) {
+            rimPaint.strokeWidth = 0.9f * dens
+            rimPaint.color = Color.argb((90 * g).roundToInt().coerceIn(0, 255), 26, 44, 34)
+            val hair = RectF(knobRect)
+            hair.inset(-rimPaint.strokeWidth * 0.5f, -rimPaint.strokeWidth * 0.5f)
+            canvas.drawRoundRect(hair, kr + rimPaint.strokeWidth * 0.5f, kr + rimPaint.strokeWidth * 0.5f, rimPaint)
+        }
+        // Specular arc along the top of the glass capsule.
+        if (g > 0.03f) {
+            rimPaint.strokeWidth = 1.5f * dens
+            rimPaint.color = Color.argb((185 * g).roundToInt().coerceIn(0, 255), 255, 255, 255)
+            canvas.drawArc(knobRect, 200f, 62f, false, rimPaint)
         }
     }
-
-    @Suppress("unused")
-    private fun unusedOnColor() = onColor
 
     private fun blend(c0: Int, c1: Int, t: Float): Int {
         val c = t.coerceIn(0f, 1f)

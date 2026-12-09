@@ -804,7 +804,7 @@ body.editing #edit{will-change:transform}
   85%{transform:translateX(var(--x2,0)) scale(var(--pk,1.45))}
   100%{transform:translateX(var(--ex,0)) scale(1)}
 }
-/* toggles — iPhone switch: grey→green capsule, white circular knob that inflates while moving */
+/* toggles — iPhone switch with a glass capsule knob that breaks out of the track */
 .t-row{display:flex;flex-direction:column;gap:2px;padding:2px 0}
 .t-row .t-btn{display:none}
 .sw-row{
@@ -815,32 +815,42 @@ body.editing #edit{will-change:transform}
 }
 .sw-row .sw-label{flex:1;text-align:right}
 .sw{
-  position:relative;flex:none;width:54px;height:44px;padding:0;background:transparent;
+  position:relative;flex:none;width:60px;height:44px;padding:0;background:transparent;
   overflow:visible;border-radius:999px;
 }
 .sw .sw-track{
   position:absolute;left:50%;top:50%;width:51px;height:31px;margin:-15.5px 0 0 -25.5px;border-radius:999px;
   background:linear-gradient(180deg,#eef0f4,#dbdee5);
   box-shadow:inset 0 0 0 1px rgba(8,14,22,.16);
-  transition:background .3s ease;
+  transition:background-color .3s ease;
 }
 .sw[aria-checked="true"] .sw-track{background-color:#34c759;background-image:none;box-shadow:inset 0 0 0 1px rgba(8,14,22,.10)}
 .sw .sw-knob{
-  position:absolute;left:50%;top:50%;width:25px;height:25px;margin:-12.5px 0 0 -22.5px;border-radius:50%;
+  position:absolute;left:50%;top:50%;width:25px;height:25px;margin:-12.5px 0 0 -21.5px;border-radius:999px;
   background:#fff;z-index:3;pointer-events:none;
-  box-shadow:0 1.5px 3px rgba(8,14,22,.24), inset 0 -1px 1px rgba(170,182,198,.28);
-  transition:transform .3s cubic-bezier(.32,.72,0,1), background-color .2s ease;
+  box-shadow:0 1.5px 3px rgba(8,14,22,.24), inset 0 0 0 1px rgba(255,255,255,.9);
+  transition:transform .3s cubic-bezier(.32,.72,0,1), background-color .2s ease, box-shadow .2s ease;
   will-change:transform;
 }
 .sw .sw-knob::after{
-  content:'';position:absolute;left:12%;right:12%;top:4%;height:48%;border-radius:50%;
+  content:'';position:absolute;left:10%;right:10%;top:3%;height:44%;border-radius:999px;
   background:linear-gradient(180deg,rgba(255,255,255,.95),rgba(255,255,255,0));
 }
 .sw .sw-knob.is-glass{
-  background:rgba(255,255,255,.86);
-  box-shadow:0 2px 7px rgba(8,14,22,.26), inset 0 0 0 1.4px rgba(255,255,255,.95), inset 0 -2px 4px rgba(190,210,225,.35);
+  background:rgba(255,255,255,.26);
+  backdrop-filter:blur(6px) saturate(1.5);
+  -webkit-backdrop-filter:blur(6px) saturate(1.5);
+  box-shadow:
+    0 0 0 1.2px rgba(255,255,255,.98),
+    0 0 0 2.4px rgba(30,48,36,.16),
+    inset 0 2px 6px rgba(255,255,255,.55),
+    inset 0 -6px 10px rgba(190,216,236,.42),
+    0 3px 10px rgba(8,14,22,.24);
 }
-.sw.grab .sw-knob{transition:transform .2s cubic-bezier(.32,.72,0,1), background-color .12s ease-out}
+/* capsule mask: wider than the track, clearly breaking its bounds */
+.sw .sw-knob.is-glass{width:40px;height:32px;margin-left:-29px;margin-top:-16px}
+.sw[aria-checked="true"] .sw-knob.is-glass{margin-left:-11px}
+.sw.grab .sw-knob{transition:transform .2s cubic-bezier(.32,.72,0,1), background-color .12s ease, box-shadow .12s ease}
 @media (prefers-reduced-motion:reduce){.sw .sw-knob,.sw .sw-track{transition:none}}
 /* ─────────────── Toast ─────────────── */
 #toast{
