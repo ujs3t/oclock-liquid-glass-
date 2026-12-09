@@ -717,6 +717,127 @@ object LiquidGlassShaders {
     private val SIN_76 = sin(Math.toRadians(76.0)).toFloat()
     private var mainCardShader: RuntimeShader? = null
 
+    /**
+     * Capsule-sized liquid glass for the sheet switches: the same Snell/Fresnel optics as the
+     * cards, tuned for a small capsule the finger drags around. Unlike the card shader it does not
+     * square anything off — the radius passed in is the capsule radius, so the glass keeps the
+     * 146×92 capsule silhouette of the reference and never renders a rectangular lens.
+     */
+    private const val CAPSULE_AGSL = """
+        uniform shader uBackdrop;
+        uniform shader uBlurBackdrop;
+        uniform float2 uCardOrigin;
+        uniform float2 uCardSize;
+        uniform float uRadius;
+        uniform float uBezel;
+        uniform float uThick;
+        uniform float uIor;
+        uniform float4 uGlassBg;
+        uniform float uInnerShadow;
+        uniform float2 uLightDir;
+        uniform float uPreBlurred;
+        uniform float uDensity;
+
+        float sdRoundBox(float2 p, float2 b, float r) {
+            float2 q = abs(p) - b + r;
+            return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+        }
+
+        half4 main(float2 fragCoord) {
+            float2 halfSz = uCardSize * 0.5;
+            float r = min(uRadius, min(halfSz.x, halfSz.y));
+            float2 p = fragCoord - halfSz;
+            float dd = sdRoundBox(p, halfSz, r);
+            if (dd > 1.4) return half4(0.0);
+
+            float depth = max(0.0, -dd);
+            float dens = max(1.0, uDensity);
+            float bezel = max(1.5, uBezel);
+
+            // Snell-style normal on the rounded rim: the surface bends toward the centre.
+            float2 n = float2(0.0);
+            float edgeT = clamp(1.0 - depth / (bezel * 2.2), 0.0, 1.0);
+            if (depth < bezel * 2.2) {
+                float2 q = p;
+                float2 c = clamp(q, -halfSz + r, halfSz - r);
+                float2 dir = q - c;
+                float len = max(length(dir), 0.0001);
+                n = dir / len;
+            }
+            float bend = pow(edgeT, 1.6) * (uIor - 1.0) * uThick * 1.35;
+            float2 offs = n * bend * bezel * 0.55;
+
+            half4 base = uBackdrop.eval(uCardOrigin + fragCoord + offs);
+            half4 soft = uBlurBackdrop.eval(uCardOrigin + fragCoord + offs);
+            half3 col = mix(soft.rgb, base.rgb, mix(0.55, 0.92, uPreBlurred));
+
+            // Fresnel rim + inner white shadow (the two things that make it read as glass).
+            float light = dot(n, uLightDir) * 0.5 + 0.5;
+            float fres = pow(edgeT, 3.0) * mix(0.82, 1.18, light);
+            col += fres * 0.55;
+            float inner = smoothstep(0.0, bezel * 2.6, depth);
+            col = mix(col + uInnerShadow * 0.55, col, inner);
+
+            // Colour wash from the track (off grey → on green).
+            col = mix(col, uGlassBg.rgb, uGlassBg.a * 0.55);
+
+            float alpha = clamp(uGlassBg.a * 0.55 + fres * 0.45, 0.0, 1.0);
+            return half4(half3(col), alpha);
+        }
+    """
+
+    @RequiresApi(33)
+    fun createCapsuleShader(): RuntimeShader = RuntimeShader(CAPSULE_AGSL)
+
+    private var mainCapsuleShader: RuntimeShader? = null
+
+    @RequiresApi(33)
+    fun acquireCapsuleShader(): RuntimeShader {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            return mainCapsuleShader ?: RuntimeShader(CAPSULE_AGSL).also { mainCapsuleShader = it }
+        }
+        return createCapsuleShader()
+    }
+
+    @RequiresApi(33)
+    fun configureCapsuleShader(
+        shader: RuntimeShader,
+        backdrop: BitmapShader,
+        blurBackdrop: BitmapShader,
+        cardX: Float,
+        cardY: Float,
+        cardW: Float,
+        cardH: Float,
+        radiusPx: Float,
+        bezelPx: Float,
+        thickPx: Float,
+        ior: Float,
+        glassBg: Int,
+        innerShadow: Float,
+        preBlurred: Boolean,
+        density: Float
+    ) {
+        shader.setInputShader("uBackdrop", backdrop)
+        shader.setInputShader("uBlurBackdrop", blurBackdrop)
+        shader.setFloatUniform("uCardOrigin", cardX, cardY)
+        shader.setFloatUniform("uCardSize", cardW, cardH)
+        shader.setFloatUniform("uRadius", radiusPx)
+        shader.setFloatUniform("uBezel", bezelPx)
+        shader.setFloatUniform("uThick", thickPx)
+        shader.setFloatUniform("uIor", ior)
+        shader.setFloatUniform(
+            "uGlassBg",
+            Color.red(glassBg) / 255f,
+            Color.green(glassBg) / 255f,
+            Color.blue(glassBg) / 255f,
+            Color.alpha(glassBg) / 255f
+        )
+        shader.setFloatUniform("uInnerShadow", innerShadow)
+        shader.setFloatUniform("uLightDir", COS_55, SIN_55)
+        shader.setFloatUniform("uPreBlurred", if (preBlurred) 1f else 0f)
+        shader.setFloatUniform("uDensity", density)
+    }
+
     @RequiresApi(33)
     fun createCardShader(): RuntimeShader = RuntimeShader(CARD_AGSL)
 

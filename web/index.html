@@ -826,28 +826,28 @@ body.editing #edit{will-change:transform}
 }
 .sw .sw-thumb{
   position:absolute;left:50%;top:50%;width:49.275px;height:31.05px;margin:-15.525px 0 0 -24.6375px;
-  border-radius:999px;background:rgba(255,255,255,1);z-index:3;pointer-events:none;
-  box-shadow:0 4px 22px rgba(0,0,0,.1);
-  will-change:transform,background-color;
+  border-radius:999px;background:rgba(255,255,255,.10);z-index:3;pointer-events:none;
+  /* real backdrop refraction: the wallpaper behind the capsule is bent and saturated */
+  backdrop-filter:blur(1.2px) saturate(1.6) brightness(1.06);
+  -webkit-backdrop-filter:blur(1.2px) saturate(1.6) brightness(1.06);
+  /* one continuous stroke + white inner shadow, no second outline */
+  box-shadow:
+    0 0 0 1.3px rgba(255,255,255,.94),
+    0 0 0 2.6px rgba(255,255,255,.14),
+    0 4px 22px rgba(0,0,0,.1),
+    inset 0 0 9px 2.5px rgba(255,255,255,.82),
+    inset 0 1px 1px rgba(255,255,255,.95);
+  will-change:transform,background-color,width,height;
 }
-/* the mask edge: always visible, brightens while the capsule is inflated */
-.sw .sw-thumb::before{
-  content:'';position:absolute;inset:0;border-radius:inherit;pointer-events:none;
-  box-shadow:inset 0 0 0 1.1px rgba(255,255,255,.59), 0 0 0 .8px rgba(12,20,16,.22);
-}
-/* specular sheen + inset shadows from the reference box-shadow list */
+/* specular sheen on top of the glass */
 .sw .sw-thumb::after{
   content:'';position:absolute;inset:0;border-radius:inherit;pointer-events:none;
-  background:linear-gradient(180deg,rgba(255,255,255,.84),rgba(255,255,255,.18) 42%,rgba(255,255,255,0) 100%);
-  opacity:.70;
-}
-.sw .sw-thumb.is-glass::after{
-  opacity:1;
   background:
-    linear-gradient(180deg,rgba(255,255,255,.80),rgba(255,255,255,.16) 45%,rgba(255,255,255,0) 100%),
-    radial-gradient(120% 90% at 50% 0%,rgba(6,12,20,.21),rgba(6,12,20,0) 55%),
-    radial-gradient(120% 90% at 50% 100%,rgba(255,255,255,.24),rgba(255,255,255,0) 55%);
+    linear-gradient(180deg,rgba(255,255,255,.62),rgba(255,255,255,.10) 46%,rgba(255,255,255,0) 100%),
+    radial-gradient(120% 90% at 50% 108%,rgba(255,255,255,.30),rgba(255,255,255,0) 58%);
+  opacity:.72;
 }
+.sw .sw-thumb.is-glass::after{opacity:1}
 @media (prefers-reduced-motion:reduce){.sw .sw-thumb{will-change:auto}}
 /* ─────────────── Toast ─────────────── */
 #toast{
@@ -4680,7 +4680,7 @@ const Editor = (() => {
         thumb.style.marginLeft = (-THUMB_W * sc / 2).toFixed(2) + 'px';
         thumb.style.marginTop = (-THUMB_H * sc / 2).toFixed(2) + 'px';
         thumb.style.transform = `translateX(${(posSpring.x * TRAVEL).toFixed(2)}px)`;
-        thumb.style.backgroundColor = `rgba(255,255,255,${alphaSpring.x.toFixed(3)})`;
+        thumb.style.backgroundColor = `rgba(255,255,255,${(alphaSpring.x * 0.92).toFixed(3)})`;
         thumb.classList.toggle('is-glass', alphaSpring.x < 0.97);
         const ct = Math.min(1, Math.max(0, colorSpring.x));
         const lerp = (a, b) => Math.round(a + (b - a) * ct);

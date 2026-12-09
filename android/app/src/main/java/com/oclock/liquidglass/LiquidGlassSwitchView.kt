@@ -22,31 +22,44 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
- * The kube.io liquid-glass switch, ported 1:1 to Android.
+ * The kube.io liquid-glass switch, ported 1:1 to Android — with **real** refraction.
  *
- * Every number below is taken from the reference file the user supplied
+ * Geometry and physics come from the reference file the user supplied
  * (`liquid-glass-switch.html`, reverse-engineered from kube.io):
  *
  *  • track 160×67, thumb 146×92 (a wide capsule, never a circle)
  *  • thumb rest scale 0.65, pressed scale 0.90 → it **overflows** the track on all sides
- *  • thumb alpha 1.0 at rest → 0.10 pressed (transparent glass that shows the magnified track)
+ *  • thumb alpha 1.0 at rest → 0.10 pressed
  *  • springs: position 1000/80, alpha 2000/80, scale 2000/80, refraction 100/10, colour 1000/80
  *  • travel 57.9, displacement 55.65, rubber band ÷22 on overscroll
  *  • track colour lerp #94949F77 → #3BBF4EEE
  *
- * The thumb is a real lens: inside the capsule the track is redrawn magnified by the refraction
- * spring, then a white veil (alpha spring) is laid over it, then the specular sheen and a crisp
- * 1.2dp mask rim that stays visible in both states.
+ * The previous build faked the lens by redrawing a magnified track inside the capsule, which read
+ * as a dark square on top of the capsule. Now the thumb is drawn by the app's real glass engine
+ * ([glassPainter], the same AGSL/CPU card renderer the sheet uses): it refracts the wallpaper
+ * behind it, carries a **full continuous stroke** around the capsule and an **inner white shadow**,
+ * and is never clipped, so the capsule edge is one clean outline at rest and while pressed.
  *
  * The whole geometry is the reference scaled by 54/160 dp, so the track is 54×22.6dp, the thumb
  * 49.28×31.05dp and the view 66×38dp — tall and wide enough for the pressed capsule to break the
- * switch bounds without being clipped.
+ * switch bounds without being clipped by the view or the row.
  */
 @SuppressLint("ClickableViewAccessibility")
 class LiquidGlassSwitchView(
     context: Context,
     @Suppress("UNUSED_PARAMETER") switchColor: Int = 0xFF3BBF4E.toInt()
 ) : View(context) {
+
+    /**
+     * Draws the real refractive glass for the thumb capsule, in this view's local coordinates.
+     * [radius] is already the capsule radius, so the painter must not square it off.
+     */
+    fun interface GlassPainter {
+        /** @return true when real refraction was painted; false makes the view draw its own glass. */
+        fun draw(view: View, canvas: Canvas, left: Float, top: Float, w: Float, h: Float, radius: Float, tint: Int): Boolean
+    }
+
+    var glassPainter: GlassPainter? = null
 
     companion object {
         const val VIEW_W_DP = 66f
@@ -115,8 +128,8 @@ class LiquidGlassSwitchView(
             return Color.argb(a, r, g, b)
         }
 
-        /** Refraction strength → how much the track is magnified inside the lens. */
-        fun lensScaleAt(ratio: Float): Float = 1f + 0.12f * ratio.coerceIn(0f, 1f)
+        /** Refraction strength → how hard the glass bends the backdrop at the capsule rim. */
+        fun refractionStrength(ratio: Float): Float = 1f + 0.12f * ratio.coerceIn(0f, 1f)
     }
 
     /** Framer-motion style spring, same integrator and snap threshold as the reference. */
@@ -218,6 +231,11 @@ class LiquidGlassSwitchView(
         0f, 0f, 0f, 1f,
         intArrayOf(Color.argb(215, 255, 255, 255), Color.argb(46, 255, 255, 255), Color.TRANSPARENT),
         floatArrayOf(0f, 0.42f, 1f), Shader.TileMode.CLAMP
+    )
+    private val innerWhiteShader = RadialGradient(
+        0.5f, 0.5f, 0.62f,
+        intArrayOf(Color.argb(0, 255, 255, 255), Color.argb(96, 255, 255, 255)),
+        floatArrayOf(0.62f, 1f), Shader.TileMode.CLAMP
     )
     private val insetTopShader = LinearGradient(
         0f, 0f, 0f, 1f,
@@ -405,7 +423,7 @@ class LiquidGlassSwitchView(
         rimPaint.color = Color.argb(40, 10, 18, 14)
         canvas.drawRoundRect(track, trackR, trackR, rimPaint)
 
-        // 2. Thumb — wide capsule, never a circle.
+        // 2. Thumb — wide capsule, real refraction, one continuous outline.
         val scale = scaleSpring.x
         val tw = (THUMB_W_DP * dens * scale).coerceAtLeast(2f)
         val th = (THUMB_H_DP * dens * scale).coerceAtLeast(2f)
@@ -413,8 +431,10 @@ class LiquidGlassSwitchView(
         val cy = track.centerY()
         capsule.set(centerX - tw * 0.5f, cy - th * 0.5f, centerX + tw * 0.5f, cy + th * 0.5f)
         val capR = th * 0.5f
+        val alpha = alphaSpring.x.coerceIn(0f, 1f)
+        val expanded = ((ALPHA_REST - alpha) / (ALPHA_REST - ALPHA_ACTIVE)).coerceIn(0f, 1f)
 
-        // Soft floating shadow (0 4px 22px rgba(0,0,0,.1) in the reference).
+        // Soft floating shadow under the capsule (0 4px 22px rgba(0,0,0,.1)).
         canvas.save()
         canvas.translate(capsule.centerX(), capsule.centerY() + th * 0.13f)
         canvas.scale(tw * 0.6f, th * 0.82f)
@@ -425,37 +445,44 @@ class LiquidGlassSwitchView(
 
         clipPath.reset()
         clipPath.addRoundRect(capsule, capR, capR, Path.Direction.CW)
-
-        val alpha = alphaSpring.x.coerceIn(0f, 1f)
-        val expanded = ((ALPHA_REST - alpha) / (ALPHA_REST - ALPHA_ACTIVE)).coerceIn(0f, 1f)
-
         canvas.save()
         canvas.clipPath(clipPath)
 
-        // 2a. Lens: the track seen through the glass, magnified by the refraction spring.
-        val lens = lensScaleAt(ratioSpring.x)
-        canvas.save()
-        canvas.translate(capsule.centerX(), capsule.centerY())
-        canvas.scale(lens, lens)
-        canvas.translate(-capsule.centerX(), -capsule.centerY())
-        trackPaint.color = trackColorAt(colorT)
-        canvas.drawRoundRect(track, trackR, trackR, trackPaint)
-        canvas.restore()
+        // 2a. Real refraction: the wallpaper (or the track when there is no backdrop) seen
+        //     through the app's glass engine, so nothing is fake-magnified any more.
+        val tint = Color.argb(
+            (44f + 150f * alpha).roundToInt().coerceIn(0, 255),
+            250, 252, 255
+        )
+        val painter = glassPainter
+        var painted = false
+        if (painter != null) {
+            try {
+                painted = painter.draw(this, canvas, capsule.left, capsule.top, tw, th, capR, tint)
+            } catch (_: Throwable) {
+                painted = false
+            }
+        }
+        if (!painted) {
+            // Without a backdrop the capsule still reads as glass: frost over the track.
+            veilPaint.color = Color.argb((198f * alpha).roundToInt().coerceIn(0, 255), 247, 250, 255)
+            canvas.drawRect(capsule, veilPaint)
+        }
 
-        // 2b. White veil — opaque at rest, almost clear while the capsule is inflated.
-        veilPaint.color = Color.argb((alpha * 255f).roundToInt().coerceIn(0, 255), 255, 255, 255)
-        canvas.drawRect(capsule, veilPaint)
-
-        // 2c. Specular sheen + inset shadows from the reference box-shadow list.
+        // 2b. Specular sheen + the inner white shadow the user asked for, plus inset shadows.
         canvas.save()
         canvas.translate(capsule.left, capsule.top)
         canvas.scale(tw, th)
-        glossPaint.alpha = (70f + 185f * expanded).roundToInt().coerceIn(0, 255)
+        glossPaint.alpha = (60f + 180f * expanded).roundToInt().coerceIn(0, 255)
         glossPaint.shader = specularShader
         canvas.drawRect(0f, 0f, 1f, 1f, glossPaint)
         glossPaint.shader = null
+        glossPaint.alpha = (120f + 110f * expanded).roundToInt().coerceIn(0, 255)
+        glossPaint.shader = innerWhiteShader
+        canvas.drawRect(0f, 0f, 1f, 1f, glossPaint)
+        glossPaint.shader = null
         if (expanded > 0.01f) {
-            glossPaint.alpha = (95f * expanded).roundToInt().coerceIn(0, 255)
+            glossPaint.alpha = (70f * expanded).roundToInt().coerceIn(0, 255)
             glossPaint.shader = insetTopShader
             canvas.drawRect(0f, 0f, 1f, 1f, glossPaint)
             glossPaint.shader = insetBottomShader
@@ -464,33 +491,24 @@ class LiquidGlassSwitchView(
         }
         glossPaint.alpha = 255
         canvas.restore()
-
         canvas.restore()
 
-        // 2d. The mask edge — three passes so the capsule outline is unmistakable off and on:
-        //     an outer hairline that separates it from the track, a bright inner rim, and a
-        //     specular arc along the top.
-        hair.set(capsule)
-        val hairW = (0.9f + 0.3f * expanded) * dens
-        hair.inset(-hairW * 0.5f, -hairW * 0.5f)
-        rimPaint.strokeWidth = hairW
-        rimPaint.color = Color.argb((70f + 45f * expanded).roundToInt().coerceIn(0, 255), 12, 20, 16)
-        canvas.drawRoundRect(hair, capR + hairW * 0.5f, capR + hairW * 0.5f, rimPaint)
-
-        rimPaint.strokeWidth = (1.2f + 0.4f * expanded) * dens
-        rimPaint.color = Color.argb((190f + 60f * expanded).roundToInt().coerceIn(0, 255), 255, 255, 255)
+        // 2c. Stroke: one continuous, unbroken outline around the whole capsule. It sits on the
+        //     capsule bounds (not a second, smaller outline) so nothing looks cut or sliced.
+        rimPaint.strokeWidth = (1.3f + 0.3f * expanded) * dens
+        rimPaint.color = Color.argb((228f + 27f * expanded).roundToInt().coerceIn(0, 255), 255, 255, 255)
         canvas.drawRoundRect(capsule, capR, capR, rimPaint)
-
-        rimPaint.strokeWidth = 0.7f * dens
-        rimPaint.color = Color.argb((36f + 28f * expanded).roundToInt().coerceIn(0, 255), 18, 28, 22)
-        val inner = capR - rimPaint.strokeWidth
+        // A faint outer glow separates the capsule from the track without drawing a second
+        // outline: no hairline, no "cut" edges — one stroke, all the way around.
+        rimPaint.strokeWidth = 2.6f * dens
+        rimPaint.color = Color.argb((30f + 26f * expanded).roundToInt().coerceIn(0, 255), 255, 255, 255)
         hair.set(capsule)
-        hair.inset(rimPaint.strokeWidth, rimPaint.strokeWidth)
-        canvas.drawRoundRect(hair, inner, inner, rimPaint)
+        hair.inset(-rimPaint.strokeWidth * 0.5f, -rimPaint.strokeWidth * 0.5f)
+        canvas.drawRoundRect(hair, capR + rimPaint.strokeWidth * 0.5f, capR + rimPaint.strokeWidth * 0.5f, rimPaint)
 
         // Specular arc hugging the top of the capsule.
-        rimPaint.strokeWidth = 1.5f * dens
-        rimPaint.color = Color.argb((80f + 130f * expanded).roundToInt().coerceIn(0, 255), 255, 255, 255)
-        canvas.drawArc(capsule, 198f, 64f, false, rimPaint)
+        rimPaint.strokeWidth = 1.4f * dens
+        rimPaint.color = Color.argb((80f + 120f * expanded).roundToInt().coerceIn(0, 255), 255, 255, 255)
+        canvas.drawArc(capsule, 200f, 60f, false, rimPaint)
     }
 }

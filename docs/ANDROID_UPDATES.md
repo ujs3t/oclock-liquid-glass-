@@ -1,3 +1,14 @@
+### 1.9.25 — real refraction, one clean capsule stroke, inner white shadow
+
+- The dark rectangle that appeared on top of the capsule is gone. It was not glass: the old code faked the lens by redrawing a magnified track clipped to a rounded rect, and when that paint was skipped you saw straight through to the dark sheet.
+- The capsule is now drawn by a dedicated **real-refraction painter** (`LiquidGlassSwitchPainter`) that samples the live wallpaper through the app's glass engine:
+  - new `CAPSULE_AGSL` shader: capsule SDF (radius = half height, so the silhouette can never square off), Snell rim bend from `ior 1.42`, Fresnel white rim, inner white shadow, and a light-direction term;
+  - the wallpaper is bent at the rim (offset driven by the reference refraction spring) instead of being redrawn magnified;
+  - CPU fallback samples the wallpaper bitmap inside the capsule when the GPU shader is unavailable, so the switch never loses its glass.
+- The painter returns whether it actually painted. If no backdrop is ready the view frosts itself, so the capsule can never become a transparent hole again.
+- Mask edge reworked: **one continuous 1.3dp stroke** around the whole capsule, a soft outer glow instead of a second dark outline, and a specular arc. The extra inner hairline that read as a "cut" is removed, and the capsule is given 4dp of row padding plus a 3dp end margin so nothing is clipped.
+- Web preview matches: `backdrop-filter: blur + saturate + brightness`, one 1.3px stroke, white inner shadow.
+
 ### 1.9.24 — the switch is now the reference kube.io liquid-glass switch, ported 1:1
 
 - Replaced my previous design entirely with the file the user supplied (`liquid-glass-switch.html`). Every constant is copied verbatim, no tuning:

@@ -233,8 +233,8 @@ class WallpaperDestinationTest {
         assertEquals(191, Color.green(LiquidGlassSwitchView.trackColorAt(1f)))
         assertEquals(78, Color.blue(LiquidGlassSwitchView.trackColorAt(1f)))
         // Refraction spring range maps onto a real lens magnification.
-        assertTrue(LiquidGlassSwitchView.lensScaleAt(LiquidGlassSwitchView.RATIO_ACTIVE) >
-            LiquidGlassSwitchView.lensScaleAt(LiquidGlassSwitchView.RATIO_REST))
+        assertTrue(LiquidGlassSwitchView.refractionStrength(LiquidGlassSwitchView.RATIO_ACTIVE) >
+            LiquidGlassSwitchView.refractionStrength(LiquidGlassSwitchView.RATIO_REST))
     }
 
     @Test fun switchDrawsBothStatesAndSpringsWithoutBlurLayers() {

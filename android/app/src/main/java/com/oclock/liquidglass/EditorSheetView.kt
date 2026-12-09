@@ -1635,6 +1635,9 @@ class EditorSheetView(
         }
     }
 
+    /** Real refractive glass for every switch capsule in this sheet. */
+    private val switchGlass = LiquidGlassSwitchPainter(backdrop, perf)
+
     @SuppressLint("ClickableViewAccessibility")
     private inner class IosToggleRow(
         context: Context,
@@ -1644,9 +1647,14 @@ class EditorSheetView(
         switchColor: Int = 0xFF30D158.toInt(),
         private val onToggle: () -> Unit
     ) : LinearLayout(context) {
-        // The switch is the kube.io reference ported 1:1: the thumb magnifies the track it covers
-        // through its own lens instead of sampling the sheet, so it can never turn brown.
-        private val switchView = LiquidGlassSwitchView(context, switchColor)
+        // The switch is the kube.io reference ported 1:1, with real refraction: the capsule is
+        // drawn by the same glass engine as the sheet cards, so it bends the wallpaper behind it
+        // (no fake magnification, no rectangular lens).
+        private val switchView = LiquidGlassSwitchView(context, switchColor).apply {
+            glassPainter = LiquidGlassSwitchView.GlassPainter { view, canvas, l, t, w, h, radius, tint ->
+                switchGlass.draw(view, canvas, l, t, w, h, radius, tint)
+            }
+        }
         private var initDone = false
         private val pressBg = GradientDrawable().apply {
             setColor(Color.TRANSPARENT)
@@ -1658,7 +1666,7 @@ class EditorSheetView(
             gravity = Gravity.CENTER_VERTICAL
             isClickable = true
             background = pressBg
-            setPadding((4f * dens).roundToInt(), (7f * dens).roundToInt(), (4f * dens).roundToInt(), (7f * dens).roundToInt())
+            setPadding((4f * dens).roundToInt(), (6f * dens).roundToInt(), (4f * dens).roundToInt(), (6f * dens).roundToInt())
             layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
 
             addView(makeIconBadge(iconId, badgeTint))
@@ -1670,10 +1678,16 @@ class EditorSheetView(
                 layoutParams = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
             }
             addView(tv)
-            addView(switchView)
-            // The switch view is taller and wider than its track so the pressed glass capsule can
-            // spill past the capsule on every side; the row keeps a stable 40dp height.
-            setPadding(paddingLeft, (1f * dens).roundToInt(), paddingRight, (1f * dens).roundToInt())
+            addView(switchView, LayoutParams(
+                (LiquidGlassSwitchView.VIEW_W_DP * dens).roundToInt(),
+                (LiquidGlassSwitchView.VIEW_H_DP * dens).roundToInt()
+            ).apply {
+                // Keep the capsule stroke and its shadow clear of the section card edge.
+                marginEnd = (3f * dens).roundToInt()
+            })
+            // The capsule is taller than the row's text line, so give the row the extra height:
+            // one clean outline, nothing clipped at the top or bottom.
+            setPadding(paddingLeft, (4f * dens).roundToInt(), paddingRight, (4f * dens).roundToInt())
 
             setOnTouchListener { _, ev ->
                 when (ev.actionMasked) {
@@ -1721,7 +1735,7 @@ class EditorSheetView(
             gravity = Gravity.CENTER_VERTICAL
             isClickable = true
             background = pressBg
-            setPadding((4f * dens).roundToInt(), (7f * dens).roundToInt(), (4f * dens).roundToInt(), (7f * dens).roundToInt())
+            setPadding((4f * dens).roundToInt(), (6f * dens).roundToInt(), (4f * dens).roundToInt(), (6f * dens).roundToInt())
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
 
             addView(makeIconBadge(iconId, badgeTint))
