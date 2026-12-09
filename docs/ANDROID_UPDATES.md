@@ -12,6 +12,8 @@
 - `EditorSheetView` no longer installs a glass painter on the switch (that path was what turned the knob brown over the dark sheet) and the row height stays stable at ~40dp.
 - The web preview mirrors the identical spring engine and constants (`TRACK 54×22.6`, `THUMB 49.28×31.05`, `TRAVEL 19.54`, same stiffness/damping), driven by `requestAnimationFrame` with the same rubber band and 50 % commit.
 - Robolectric test `switchIsTheKubeReferencePortedVerbatim` pins every reference number so they cannot drift again.
+- Geometry uses the exact scaled values, not rounded ones: track `54×22.6125dp`, thumb `49.275×31.05dp`, travel `19.54125dp`.
+- Signed update: versionCode `1684`, APK SHA-256 `7af361fdfe172db2aa6e6cc2a0318d5a99c84b75533019f2cf7a4a1966d3601c`, stable signer `35ec93335665eac40130730f9f7e24e68edc2e483dbea9ab2824b6c0a56a630a`. CI `48379473733` passed Node (73 tests), browser smoke, Android unit tests, lint, APK build, signature verification and publication (release merge `3caff01`).
 
 ### 1.9.23 — the inflated knob is a glass capsule with a visible mask edge
 
