@@ -145,29 +145,12 @@ class WallpaperDestinationTest {
             assertTrue(child.width > 0 && child.left >= 0 && child.right <= 320)
             assertTrue(child.performClick())
         }
-        assertEquals(listOf("onPickCustomWall", "onExtractAiDepth", "onPickManualSubject", "onSelectDefaultDenji"), events)
+        assertEquals(listOf("onPickCustomWall", "onExtractAiDepth", "onPickManualSubject", "onSelectYutaWallpaper"), events)
         editor.setLockDepthControlsVisible(false)
         assertEquals(View.VISIBLE, row.getChildAt(0).visibility)
-        for (i in 1 until 4) assertEquals(View.GONE, row.getChildAt(i).visibility)
-    }
-
-    @Test fun bundledSubjectStagesSafelyAndSurvivesReload() {
-        val context = RuntimeEnvironment.getApplication()
-        val store = StateStore(context)
-        StateStore.clearRamCaches()
-        val old = Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.RED) }
-        val character = Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.BLUE) }
-        assertTrue(store.saveCustomSubject(old))
-        val stage = store.stageSubjectImage(character)!!
-        StateStore.clearRamCaches()
-        assertTrue(Color.red(store.loadCustomSubject()!!.getPixel(1, 1)) > 200)
-        assertTrue(store.commitSubjectImage(stage, character))
-        store.save(LockConfig(wall = "dusk", depth = true, hasCustomSubject = true))
-        StateStore.clearRamCaches()
-        val loaded = StateStore(context)
-        assertEquals("dusk", loaded.load().wall)
-        assertTrue(loaded.load().hasCustomSubject)
-        assertTrue(Color.blue(loaded.loadCustomSubject()!!.getPixel(1, 1)) > 200)
+        assertEquals(View.GONE, row.getChildAt(1).visibility)
+        assertEquals(View.GONE, row.getChildAt(2).visibility)
+        assertEquals(View.VISIBLE, row.getChildAt(3).visibility)
     }
 
     @Test fun foregroundDisappearsContinuouslyWhenUnlockingToHome() {
@@ -175,5 +158,28 @@ class WallpaperDestinationTest {
         assertEquals(0.5f, LockDepthVisibility.alphaForHomeReveal(0.5f), 0.001f)
         assertEquals(0f, LockDepthVisibility.alphaForHomeReveal(1f), 0.001f)
         assertEquals(0f, LockDepthVisibility.alphaForHomeReveal(2f), 0.001f)
+    }
+    @Test fun bundledYutaUsesExistingCustomWallpaperPersistence() {
+        val source = WallpaperSource.BUNDLED_YUTA
+        assertEquals("custom", WallpaperSource.targetWallId(null, source))
+        assertEquals("custom", WallpaperSource.targetWallId("content://image", null))
+        assertEquals("dusk", WallpaperSource.targetWallId(null, "dusk"))
+        val context = RuntimeEnvironment.getApplication()
+        context.getSharedPreferences("lock_glass_native_v1", 0).edit().clear().commit()
+        StateStore.clearRamCaches()
+        val store = StateStore(context)
+        val photo = Bitmap.createBitmap(6, 6, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.BLUE) }
+        val stage = store.stageWallpaperImage(photo)!!
+        assertTrue(store.commitWallpaperImage(stage, photo, home = false))
+        val cfg = LockConfig()
+        WallpaperDestinationPlan.forChoice(WallpaperDestination.BOTH, true)
+            .applyTo(cfg, WallpaperSource.targetWallId(null, source))
+        store.save(cfg)
+        StateStore.clearRamCaches()
+        val fresh = StateStore(context)
+        assertEquals("custom", fresh.load().wall)
+        assertTrue(fresh.load().homeWallpaperShared)
+        assertFalse(fresh.load().depth)
+        assertTrue(Color.blue(fresh.loadCustomWall()!!.getPixel(1, 1)) > 200)
     }
 }

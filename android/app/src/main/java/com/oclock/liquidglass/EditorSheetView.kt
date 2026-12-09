@@ -64,11 +64,10 @@ class EditorSheetView(
         fun onGeometryCommit()
         fun onFormatToggled()
         fun onColorOrOpacityChanged()
-        fun onWallpaperPresetSelected(wallId: String)
         fun onPickCustomWall()
         fun onExtractAiDepth()
         fun onPickManualSubject()
-        fun onSelectDefaultDenji()
+        fun onSelectYutaWallpaper()
         fun onInnerShadowChanged()
         fun onToggleWeather()
         fun onToggleMusic()
@@ -155,10 +154,10 @@ class EditorSheetView(
     private val innerSwatches = HashMap<String, View>()
 
     // Wallpaper & Lock customizer controls
-    private val wallThumbs = HashMap<String, FrameLayout>()
     private lateinit var lockDepthControls: View
     private lateinit var wallpaperActionsRow: LinearLayout
     private lateinit var wallpaperPhotoTile: IosWallActionTile
+    private lateinit var yutaWallpaperTile: IosWallActionTile
     private val lockOnlyWallpaperActions = ArrayList<View>()
     private var showLockDepthControls = true
     private var destinationOverlay: FrameLayout? = null
@@ -220,14 +219,12 @@ class EditorSheetView(
     private var lastSyncedProSwatchCol = 0
     private var lastActiveSwatchId = ""
     private var lastActiveInnerHex = ""
-    private var lastActiveWallId = ""
     private lateinit var hueTrackGrad: GradientDrawable
     private lateinit var toneTrackGrad: GradientDrawable
     private lateinit var opacityTrackGrad: GradientDrawable
     private lateinit var proSwatchGrad: GradientDrawable
     private val colorSwatchGrads = HashMap<String, GradientDrawable>()
     private val innerSwatchGrads = HashMap<String, GradientDrawable>()
-    private val wallThumbGrads = HashMap<String, GradientDrawable>()
 
     private val sheetSpringCallback = object : Choreographer.FrameCallback {
         override fun doFrame(frameTimeNanos: Long) {
@@ -1460,10 +1457,10 @@ class EditorSheetView(
             }
             val iconColor = if (accentBg) 0xFF7DD3FC.toInt() else Color.WHITE
             val circleColor = if (accentBg) Color.argb(46, 56, 189, 248) else Color.argb(26, 255, 255, 255)
-            val icon: View = if (iconId == "denji") {
+            val icon: View = if (iconId == "yuta") {
                 ImageView(context).apply {
                     scaleType = ImageView.ScaleType.CENTER_CROP
-                    try { context.assets.open("subjects/denji_thumb.png").use { setImageBitmap(BitmapFactory.decodeStream(it)) } }
+                    try { context.assets.open("wallpapers/yuta_thumb.jpg").use { setImageBitmap(BitmapFactory.decodeStream(it)) } }
                     catch (_: Exception) { setBackgroundColor(circleColor) }
                     clipToOutline = true
                     outlineProvider = object : android.view.ViewOutlineProvider() {
@@ -2546,7 +2543,7 @@ class EditorSheetView(
         // 1. Wallpapers + Depth iOS Card
         body.addView(secHeader("اختر خلفية"))
         val wallCard = GlassSectionCard(context, padHdp = 12f, padVdp = 10f)
-        // All actions share one compact row; presets remain in their own scrollable gallery.
+        // One row: choose a photo or use the bundled wallpaper; lock-only depth tools stay alongside them.
         wallpaperActionsRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutDirection = LAYOUT_DIRECTION_RTL
@@ -2555,60 +2552,15 @@ class EditorSheetView(
         wallpaperPhotoTile = IosWallActionTile(context, "gallery", "صور جهازي") { callbacks.onPickCustomWall() }
         aiDepthBtn = IosWallActionTile(context, "ai", "عزل AI", accentBg = true) { callbacks.onExtractAiDepth() }
         val manualTile = IosWallActionTile(context, "subject", "أمام الساعة") { callbacks.onPickManualSubject() }
-        val denjiTile = IosWallActionTile(context, "denji", "دينجي الافتراضي") { callbacks.onSelectDefaultDenji() }
-        lockOnlyWallpaperActions.addAll(listOf(aiDepthBtn, manualTile, denjiTile))
-        for (tile in listOf(wallpaperPhotoTile, aiDepthBtn, manualTile, denjiTile)) {
+        yutaWallpaperTile = IosWallActionTile(context, "yuta", "خلفية يوتا") { callbacks.onSelectYutaWallpaper() }
+        lockOnlyWallpaperActions.addAll(listOf(aiDepthBtn, manualTile))
+        for (tile in listOf(wallpaperPhotoTile, aiDepthBtn, manualTile, yutaWallpaperTile)) {
             wallpaperActionsRow.addView(tile, LinearLayout.LayoutParams(0, (68f * dens).roundToInt(), 1f).apply {
                 marginEnd = (5f * dens).roundToInt()
             })
         }
         wallCard.addView(wallpaperActionsRow, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         updateWallpaperActionVisibility()
-        val wallScroll = RubberHorizontalScrollView(context).apply {
-            layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
-            onScrollOrRubber = { invalidateVisibleGlass(this) }
-        }
-        val wallRow = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            layoutDirection = LAYOUT_DIRECTION_LTR
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        for (pw in PresetWall.entries) {
-            val boxGrad = GradientDrawable().apply {
-                cornerRadius = 13f * dens
-                setStroke((0.8f * dens).roundToInt(), Color.argb(40, 255, 255, 255))
-            }
-            wallThumbGrads[pw.id] = boxGrad
-            val box = FrameLayout(context).apply {
-                layoutParams = LinearLayout.LayoutParams((54f * dens).roundToInt(), (68f * dens).roundToInt()).apply {
-                    marginEnd = (8f * dens).roundToInt()
-                }
-                foreground = boxGrad
-                val img = ImageView(context).apply {
-                    layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
-                    scaleType = ImageView.ScaleType.CENTER_CROP
-                    setImageBitmap(WallpaperEngine.getThumb(pw.id, null))
-                    clipToOutline = true
-                    outlineProvider = object : android.view.ViewOutlineProvider() {
-                        override fun getOutline(v: View, outline: android.graphics.Outline) {
-                            outline.setRoundRect(0, 0, v.width, v.height, 13f * dens)
-                        }
-                    }
-                }
-                addView(img)
-                setOnClickListener {
-                    callbacks.onWallpaperPresetSelected(pw.id)
-                    syncFromConfig()
-                }
-            }
-            wallThumbs[pw.id] = box
-            wallRow.addView(box)
-        }
-        wallScroll.addView(wallRow)
-        wallCard.addView(wallScroll, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-            topMargin = (10f * dens).roundToInt()
-        })
-
         val depthControls = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
         lockDepthControls = depthControls
         depthControls.addView(makeHairlineDivider(indented = false))
@@ -2997,22 +2949,6 @@ class EditorSheetView(
         }
         syncProUi()
 
-        val activeWallId = if (showLockDepthControls || cfg.homeWallpaperShared) cfg.wall else cfg.homeWall
-        if (activeWallId != lastActiveWallId) {
-            for ((id, boxGrad) in wallThumbGrads) {
-                val active = activeWallId == id
-                val wasActive = lastActiveWallId == id
-                if (active || wasActive || lastActiveWallId.isEmpty()) {
-                    boxGrad.setStroke(
-                        (if (active) 2.2f else 0.8f * dens).roundToInt(),
-                        if (active) 0xFFB3DFFF.toInt() else Color.argb(40, 255, 255, 255)
-                    )
-                    wallThumbs[id]?.invalidate()
-                }
-            }
-            lastActiveWallId = activeWallId
-        }
-
         inOpSeek.progress = cfg.innerOpacity
         inOpVal.text = "${cfg.innerOpacity}%"
         inThSeek.progress = (cfg.innerThickness * 10f).roundToInt().coerceIn(0, 80)
@@ -3129,10 +3065,12 @@ class EditorSheetView(
     private fun updateWallpaperActionVisibility() {
         if (!::wallpaperActionsRow.isInitialized) return
         for (tile in lockOnlyWallpaperActions) tile.visibility = if (showLockDepthControls) View.VISIBLE else View.GONE
-        wallpaperPhotoTile.layoutParams = LinearLayout.LayoutParams(
-            if (showLockDepthControls) 0 else (68f * dens).roundToInt(),
-            (68f * dens).roundToInt(), if (showLockDepthControls) 1f else 0f
-        ).apply { marginEnd = (5f * dens).roundToInt() }
+        for (tile in listOf(wallpaperPhotoTile, yutaWallpaperTile)) {
+            tile.layoutParams = LinearLayout.LayoutParams(
+                if (showLockDepthControls) 0 else (68f * dens).roundToInt(),
+                (68f * dens).roundToInt(), if (showLockDepthControls) 1f else 0f
+            ).apply { marginEnd = (5f * dens).roundToInt() }
+        }
     }
 
     fun setLockDepthControlsVisible(visible: Boolean) {
@@ -3140,7 +3078,6 @@ class EditorSheetView(
         if (bodiesBuilt) {
             lockDepthControls.visibility = if (visible) View.VISIBLE else View.GONE
             updateWallpaperActionVisibility()
-            lastActiveWallId = ""
             syncFromConfig()
         }
     }

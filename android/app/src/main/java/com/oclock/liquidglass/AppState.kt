@@ -416,23 +416,6 @@ class StateStore(private val context: Context) {
         catch (_: Throwable) { null }
     }
 
-    /** Stage an extracted or bundled foreground without replacing the current live subject. */
-    fun stageSubjectImage(bmp: Bitmap): File? {
-        var staged: File? = null
-        return try {
-            val file = File.createTempFile("subject_choice_", ".png", context.cacheDir)
-            staged = file
-            val ok = FileOutputStream(file).use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
-            if (ok) file else { file.delete(); null }
-        } catch (_: Throwable) { staged?.delete(); null }
-    }
-
-    fun commitSubjectImage(staged: File, bmp: Bitmap): Boolean {
-        if (!staged.renameTo(subjectFile)) return false
-        cachedCustomSubject = bmp
-        return true
-    }
-
     fun saveCustomSubject(bmp: Bitmap): Boolean {
         cachedCustomSubject = bmp
         return try {

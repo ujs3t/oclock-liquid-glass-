@@ -3980,10 +3980,10 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         store.save(cfg)
     }
 
-    override fun onWallpaperPresetSelected(wallId: String) {
+    override fun onSelectYutaWallpaper() {
         if (wallpaperChoiceSaving) return
         haptic("tick")
-        pendingWallpaperPreset = wallId
+        pendingWallpaperPreset = WallpaperSource.BUNDLED_YUTA
         pendingWallpaperUri = null
         showPendingWallpaperChoice()
     }
@@ -4004,8 +4004,13 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         if (uri == null && preset == null) return
         val token = ++wallpaperChoiceToken
         bgExecutor.execute {
-            val bmp = if (uri != null) decodeUriBitmap(Uri.parse(uri), 1920)
-                else WallpaperEngine.getWallpaper(preset ?: "angel", null)
+            val bmp = when {
+                uri != null -> decodeUriBitmap(Uri.parse(uri), 1920)
+                preset == WallpaperSource.BUNDLED_YUTA -> try {
+                    assets.open("wallpapers/yuta_sky.jpg").use { BitmapFactory.decodeStream(it) }
+                } catch (_: Throwable) { null }
+                else -> WallpaperEngine.getWallpaper(preset ?: "angel", null)
+            }
             mainHandler.post {
                 if (isDestroyed || !editorSheet.isOpen || token != wallpaperChoiceToken) return@post
                 if (bmp == null) {
@@ -4014,7 +4019,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
                     return@post
                 }
                 editorSheet.showWallpaperDestination(bmp, { destination ->
-                    applyWallpaperChoice(destination, if (uri != null) "custom" else preset ?: "angel", bmp)
+                    applyWallpaperChoice(destination, WallpaperSource.targetWallId(uri, preset), bmp)
                 }, { clearPendingWallpaperChoice() })
             }
         }
@@ -4209,40 +4214,6 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
     override fun onPickManualSubject() {
         cancelDepthActivationFlow()
         launchPhotoPicker(REQ_SUBJECT)
-    }
-
-    override fun onSelectDefaultDenji() {
-        if (!wallpaperEditorFromLock || wallpaperChoiceSaving) return
-        haptic("pop")
-        cancelDepthActivationFlow()
-        val myGen = ++depthFlowGen
-        bgExecutor.execute {
-            val bmp = try {
-                assets.open("subjects/denji.png").use { BitmapFactory.decodeStream(it) }
-            } catch (_: Throwable) { null }
-            val staged = if (bmp != null) store.stageSubjectImage(bmp) else null
-            mainHandler.post {
-                if (isDestroyed || myGen != depthFlowGen) { staged?.delete(); return@post }
-                if (bmp == null || staged == null || !store.commitSubjectImage(staged, bmp)) {
-                    staged?.delete()
-                    showToast("تعذر تجهيز شخصية دينجي")
-                    return@post
-                }
-                customSubjectBmp = bmp
-                cfg.hasCustomSubject = true
-                cfg.depth = true
-                store.save(cfg)
-                applyWallpaperAndTheme(reRenderClock = false)
-                editorSheet.syncFromConfig()
-                if (editorSheet.isOpen) editorSheet.close()
-                mainHandler.postDelayed({
-                    if (!isDestroyed && !isUnlocked && cfg.depth && customSubjectBmp === bmp) {
-                        playDepthSeparationReveal(bmp)
-                    }
-                }, 180L)
-                island.pulse("تمت إضافة دينجي أمام الساعة ✓", 0xFF38BDF8.toInt(), 1600L)
-            }
-        }
     }
 
     override fun onInnerShadowChanged() {

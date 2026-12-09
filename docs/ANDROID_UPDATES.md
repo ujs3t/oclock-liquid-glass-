@@ -1,3 +1,8 @@
+### 1.9.18 — Yuta sky wallpaper and simplified choices
+
+- Remove the Denji action and the gradient-preset gallery; the wallpaper customizer now presents one row of device photo, AI depth, manual foreground and the bundled Yuta sky wallpaper. On Home, the lock-only depth actions remain hidden.
+- The AI-generated cinematic Yuta image is a complete wallpaper, not a pre-cut character. Selecting it uses the existing lock/Home/both chooser and saves it as an independent photo; depth extraction is only started on explicit user action. Existing wallpaper and foreground files are retained during upgrade.
+
 ### 1.9.17 — one-row wallpaper actions and bundled Denji
 
 - Group device photo, AI cutout, manual foreground, and an illustrated Denji foreground in a single responsive glass action row; the three depth/character actions remain lock-customizer-only. Preset wallpapers remain in their own horizontal gallery and use the existing three-destination picker.
