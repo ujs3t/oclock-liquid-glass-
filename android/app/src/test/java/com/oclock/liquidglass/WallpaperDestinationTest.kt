@@ -211,13 +211,17 @@ class WallpaperDestinationTest {
         assertEquals(1000f, LiquidGlassSwitchView.POS_STIFFNESS, 0.001f)
         assertEquals(2000f, LiquidGlassSwitchView.SCALE_STIFFNESS, 0.001f)
         assertEquals(80f, LiquidGlassSwitchView.SPRING_DAMPING, 0.001f)
-        // The thumb is a wide capsule that breaks the track on every axis when pressed.
+        // The thumb is a wide capsule (146×92), never a circle.
         assertTrue(LiquidGlassSwitchView.thumbWidthDp(1f) >
-            LiquidGlassSwitchView.thumbHeightDp(1f) * 1.5f)
-        assertTrue(LiquidGlassSwitchView.thumbHeightDp(LiquidGlassSwitchView.ACTIVE_SCALE) >
-            LiquidGlassSwitchView.TRACK_H_DP)
-        assertTrue(LiquidGlassSwitchView.thumbWidthDp(1f) > LiquidGlassSwitchView.TRACK_W_DP * 0.9f)
-        assertTrue(LiquidGlassSwitchView.thumbHeightDp(1f) > LiquidGlassSwitchView.VIEW_H_DP)
+            LiquidGlassSwitchView.thumbHeightDp(1f) * 1.55f)
+        // Pressed to 0.90 it grows past the 54×22.6dp track on every side…
+        val pressedW = LiquidGlassSwitchView.thumbWidthDp(LiquidGlassSwitchView.ACTIVE_SCALE)
+        val pressedH = LiquidGlassSwitchView.thumbHeightDp(LiquidGlassSwitchView.ACTIVE_SCALE)
+        assertTrue(pressedH > LiquidGlassSwitchView.TRACK_H_DP)
+        assertTrue(pressedW > LiquidGlassSwitchView.THUMB_W_DP * 0.65f)
+        // …while still fitting inside the 66×38dp view, so the mask edge is never clipped.
+        assertTrue(pressedW <= LiquidGlassSwitchView.VIEW_W_DP)
+        assertTrue(pressedH <= LiquidGlassSwitchView.VIEW_H_DP)
         // Rubber band matches the reference ÷22, colour matches #94949F77 → #3BBF4EEE.
         assertEquals(-0.1f / 22f, LiquidGlassSwitchView.rubberBand(-0.1f), 0.0001f)
         assertEquals(1f + 0.22f / 22f, LiquidGlassSwitchView.rubberBand(1.22f), 0.0001f)
