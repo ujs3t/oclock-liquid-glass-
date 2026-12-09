@@ -5,6 +5,7 @@
 - Kept the reference motion but only while moving: the knob inflates to 1.45× (overflows the capsule), becomes gently translucent with a bright rim, travels 340 ms on the reference easing, and shrinks back to a crisp white circle at the far end. Long press holds it at 1.55× for dragging.
 - New Robolectric test renders the view and asserts the resting knob centre is fully opaque white and that the "on" track is green, so this brown-knob regression cannot come back unnoticed.
 - Same geometry in the web preview (51×31 track, 25px white knob).
+- Signed update: versionCode `1669`, APK SHA-256 `da84a0f64301e28ac1f692c626e93f7b3c694dcd54773ae9084d274f213bbf3b`, stable signer `35ec93335665eac40130730f9f7e24e68edc2e483dbea9ab2824b6c0a56a630a`. CI `48354608362` passed Node (75 tests), browser smoke, 226 Android unit tests, lint, APK build, signature verification and publication (release merge `c362e64`).
 
 ### 1.9.21 — switch rebuilt to match the supplied HTML reference
 
