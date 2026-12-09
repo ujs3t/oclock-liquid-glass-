@@ -2589,7 +2589,7 @@ test('v1.9.19 keeps three wallpaper choices and drops the bundled Yuta image', (
 
 
 
-test('v1.9.28 switch glass is one smooth pass: no rings, no stripes, no outline', () => {
+test('v1.9.29 switch glass follows the kube.io reference: no rings, no stripes, no stroke', () => {
   const lg = readFileSync('android/app/src/main/java/com/oclock/liquidglass/LiquidGlassSwitchView.kt', 'utf8');
   const painterFile = readFileSync('android/app/src/main/java/com/oclock/liquidglass/LiquidGlassSwitchPainter.kt', 'utf8');
   const testFile = readFileSync('android/app/src/test/java/com/oclock/liquidglass/WallpaperDestinationTest.kt', 'utf8');
@@ -2600,19 +2600,23 @@ test('v1.9.28 switch glass is one smooth pass: no rings, no stripes, no outline'
   assert.match(lg, /const val ACTIVE_SCALE = 0\.90f/);
   // White disc at rest, glass only while moving.
   assert.match(lg, /if \(glass < 0\.02f\) \{[\s\S]{0,240}veilPaint\.color = Color\.WHITE/);
-  // ONE smooth gradient pass per effect (no nested ring loops anywhere).
-  assert.match(lg, /private val innerGlowShader = RadialGradient\(/);
-  assert.match(lg, /private val edgeBendShader = RadialGradient\(/);
+  // Reference-accurate refraction: the kube.io displacement + specular maps (thumb-filter),
+  // which define the internal capsule curvature — not hand-painted radial rings.
+  assert.match(painterFile, /switch_displacement\.png/);
+  assert.match(painterFile, /switch_specular\.png/);
+  assert.match(painterFile, /displacementScaleRefPx/);
+  assert.match(painterFile, /specular/i);
   assert.doesNotMatch(lg, /while \(i < SOFT_STEPS\)/);
   assert.doesNotMatch(lg, /for \(k in 0 until BAND_STEPS\)/);
   assert.doesNotMatch(lg, /fun drawRefractionFold\(/);
-  // The capsule is fully filled (it used to leave 5.3dp of bare backdrop = stripes).
+  // No stroke pass around the capsule.
+  assert.doesNotMatch(lg, /canvas\.drawRoundRect\(capsule, capR, capR, rimPaint\)/);
+  // The capsule is fully filled by the painter and the wiring passes origin/refraction scale.
   const sheet = readFileSync('android/app/src/main/java/com/oclock/liquidglass/EditorSheetView.kt', 'utf8');
   assert.match(sheet, /LiquidGlassSwitchView\.THUMB_W_DP \* d/);
   assert.match(sheet, /LiquidGlassSwitchView\.THUMB_H_DP \* d/);
+  assert.match(sheet, /computeShellOrigin\(view\)/);
   assert.match(painterFile, /private fun withAlpha\(color: Int, f: Float\): Int/);
-  // No stroke pass around the capsule.
-  assert.doesNotMatch(lg, /canvas\.drawRoundRect\(capsule, capR, capR, rimPaint\)/);
   assert.match(testFile, /refractionEdgeIsWideAndSoftAndTheBorderStrokeIsGone/);
 });
 

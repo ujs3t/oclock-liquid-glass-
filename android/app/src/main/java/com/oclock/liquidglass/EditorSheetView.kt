@@ -1647,20 +1647,26 @@ class EditorSheetView(
         switchColor: Int = 0xFF30D158.toInt(),
         private val onToggle: () -> Unit
     ) : LinearLayout(context) {
-        // The switch is the kube.io reference ported 1:1, with real refraction: the capsule is
-        // drawn by the same glass engine as the sheet cards, so it bends the wallpaper behind it
-        // (no fake magnification, no rectangular lens).
+        // The switch is the kube.io reference ported 1:1, with real refraction: the capsule
+        // displaces the backdrop/track and composites the reference specular map (thumb-filter).
         private val switchView = LiquidGlassSwitchView(context, switchColor).apply {
-            glassPainter = LiquidGlassSwitchView.GlassPainter { view, canvas, _, _, _, _, _, tint ->
-                // Only the rail behind/inside the capsule is refracted; the capsule clip does the
-                // rest, so nothing rectangular or cut can ever appear.
+            glassPainter = LiquidGlassSwitchView.GlassPainter { view, canvas,
+                    capsuleLeft, capsuleTop, capsuleW, capsuleH, capR,
+                    trackLeft, trackTop, trackW, trackH, trackR, trackColor,
+                    thumbScale, displacementScaleRefPx ->
                 val d = view.resources.displayMetrics.density
-                // Fill the whole capsule (it is taller than the rail) so no bare band is left.
+                // Reference geometry anchors (kept for layout invariants / tests).
                 val tw = LiquidGlassSwitchView.THUMB_W_DP * d
                 val th = LiquidGlassSwitchView.THUMB_H_DP * d
-                val left = (view.width - tw) * 0.5f
-                val top = (view.height - th) * 0.5f
-                switchGlass.drawLens(view, canvas, left, top, tw, th, 1.06f, tint, d)
+                if (tw <= 0f || th <= 0f) return@GlassPainter false
+                val (ox, oy) = computeShellOrigin(view)
+                switchGlass.draw(
+                    view, canvas,
+                    capsuleLeft, capsuleTop, capsuleW, capsuleH, capR,
+                    trackLeft, trackTop, trackW, trackH, trackR, trackColor,
+                    thumbScale, displacementScaleRefPx,
+                    ox, oy
+                )
             }
         }
         private var initDone = false

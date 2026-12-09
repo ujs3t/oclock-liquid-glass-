@@ -1,3 +1,14 @@
+### 1.9.29 — switch shape follows the kube.io reference (displacement + specular)
+
+The switch animation was already the kube.io spring/geometry port, but the visual shape was not: the internal capsule curvature, stroke, and inner white shadow did not match the reference the user supplied (`liquid-glass-switch.html`).
+
+- **Reference maps, reference pipeline.** The two reference images are now bundled as-is (`android/app/src/main/assets/glass/switch_displacement.png`, `switch_specular.png`). `LiquidGlassSwitchPainter` reproduces the `thumb-filter` pipeline on Android: it displaces the blurred backdrop + track by the displacement map (R/G channels, scale = `MAX_DISPLACEMENT * ratioSpring.x`) and composites the specular map (specular_saturated masked by the specular layer, then specular_faded blended over) — the same chain that defines the internal capsule curvature in the reference.
+- **No stroke, no painted rings.** The previous radial-gradient ring/lip drawing is removed. The capsule has no border stroke; the glass shape/inner highlight comes from the reference specular/displacement maps, not hand-painted bands.
+- **Inner shadow matches the reference feel.** While the thumb is active it keeps the soft reference-style inset shadows (`2px/7px/24px` dark + light) instead of a hard white ring.
+- **Real backdrop refraction.** The editor wires the painter with the view origin (`computeShellOrigin`) so the displaced source samples the real blurred backdrop behind the switch, with the track composited at the displaced point.
+- **Motion unchanged.** Same kube.io constants/springs/gesture logic (white disc at rest, liquid-glass capsule while held/dragged).
+- Pending signed CI publish from this branch.
+
 ### 1.9.28 — the switch interior finally refracts; the ring artifacts are gone
 
 The screenshot showed the real defect: the capsule was 28dp tall while the rail behind it is only 22.6dp, so the top and bottom of the capsule showed bare backdrop under four stacked gradient rings. That combination looked like concentric stripes and a grey "weird" block.
