@@ -1,3 +1,9 @@
+### 1.9.16 — one wallpaper picker and explicit destinations
+
+- One wallpaper gallery opens an animated Liquid Glass destination panel for lock screen, Home or both; choosing lock alone preserves the previous Home wallpaper, including custom photos.
+- The character-depth actions are shown only when the customizer was opened from the lock screen. Applying a new lock wallpaper clears the old cutout without automatically extracting a new one; Home-only changes preserve the lock and its depth settings.
+- Wallpaper image encoding is staged off-thread before committing; cancelled choices do not modify wallpaper files. Pending picker choices and the editor origin survive activity recreation.
+
 ### 1.9.15 — independent Home wallpaper
 
 - The lock wallpaper customizer offers a shared wallpaper or a separate Home preset/device photo. Independent images are stored separately and the chosen mode and image survive restarts; legacy settings default to sharing.

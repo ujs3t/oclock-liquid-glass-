@@ -4,6 +4,7 @@ import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.app.AlertDialog
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -62,10 +63,7 @@ class EditorSheetView(
         fun onGeometryCommit()
         fun onFormatToggled()
         fun onColorOrOpacityChanged()
-        fun onWallSelected(wallId: String)
-        fun onHomeWallpaperModeChanged(shared: Boolean)
-        fun onHomeWallSelected(wallId: String)
-        fun onPickCustomHomeWall()
+        fun onWallpaperPresetSelected(wallId: String)
         fun onPickCustomWall()
         fun onExtractAiDepth()
         fun onPickManualSubject()
@@ -156,10 +154,10 @@ class EditorSheetView(
 
     // Wallpaper & Lock customizer controls
     private val wallThumbs = HashMap<String, FrameLayout>()
-    private lateinit var homeWallMode: IosSegmentedControl
-    private lateinit var homeWallChoices: View
-    private val homeWallThumbGrads = HashMap<String, GradientDrawable>()
-    private val homeWallThumbs = HashMap<String, FrameLayout>()
+    private lateinit var lockDepthControls: View
+    private var showLockDepthControls = true
+    private var destinationOverlay: FrameLayout? = null
+    private var destinationCancel: (() -> Unit)? = null
     private lateinit var aiDepthBtn: IosWallActionTile
     private lateinit var aiDepthStatus: TextView
 
@@ -2527,7 +2525,7 @@ class EditorSheetView(
     // ─────────────── Wallpaper, Depth & Lock-Screen Sheet Content ───────────────
     private fun buildWallpaperBody(body: LinearLayout) {
         // 1. Wallpapers + Depth iOS Card
-        body.addView(secHeader("خلفية شاشة القفل والعمق"))
+        body.addView(secHeader("اختر خلفية"))
         val wallCard = GlassSectionCard(context, padHdp = 12f, padVdp = 10f)
         val wallScroll = RubberHorizontalScrollView(context).apply {
             layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
@@ -2538,6 +2536,7 @@ class EditorSheetView(
             layoutDirection = LAYOUT_DIRECTION_LTR
             gravity = Gravity.CENTER_VERTICAL
         }
+        wallRow.addView(IosWallActionTile(context, "gallery", "إضافة صورة") { callbacks.onPickCustomWall() })
         for (pw in PresetWall.entries) {
             val boxGrad = GradientDrawable().apply {
                 cornerRadius = 13f * dens
@@ -2562,37 +2561,44 @@ class EditorSheetView(
                 }
                 addView(img)
                 setOnClickListener {
-                    callbacks.onWallSelected(pw.id)
+                    callbacks.onWallpaperPresetSelected(pw.id)
                     syncFromConfig()
                 }
             }
             wallThumbs[pw.id] = box
             wallRow.addView(box)
         }
-        wallRow.addView(IosWallActionTile(context, "gallery", "صور جهازي") { callbacks.onPickCustomWall() })
-        aiDepthBtn = IosWallActionTile(context, "ai", "عزل AI", accentBg = true) { callbacks.onExtractAiDepth() }
-        wallRow.addView(aiDepthBtn)
-        wallRow.addView(IosWallActionTile(context, "subject", "أمام الساعة") { callbacks.onPickManualSubject() })
         wallScroll.addView(wallRow)
         wallCard.addView(wallScroll)
 
-        wallCard.addView(makeHairlineDivider(indented = false).apply {
-            (layoutParams as LinearLayout.LayoutParams).topMargin = (10f * dens).roundToInt()
-            (layoutParams as LinearLayout.LayoutParams).bottomMargin = (4f * dens).roundToInt()
-        })
-
-        togDepth = IosToggleRow(
-            context,
-            iconId = "depth",
-            badgeTint = 0xFF38BDF8.toInt(),
-            label = "تأثير العمق",
-            switchColor = 0xFF0A84FF.toInt()
-        ) {
-            callbacks.onToggleDepth()
-            syncFromConfig()
+        val depthControls = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        lockDepthControls = depthControls
+        val depthActions = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutDirection = LAYOUT_DIRECTION_LTR
         }
-        wallCard.addView(togDepth)
-
+        aiDepthBtn = IosWallActionTile(context, "ai", "عزل AI", accentBg = true) { callbacks.onExtractAiDepth() }
+        depthActions.addView(aiDepthBtn)
+        depthActions.addView(IosWallActionTile(context, "subject", "أمام الساعة") { callbacks.onPickManualSubject() })
+        depthControls.addView(depthActions, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+            topMargin = (10f * dens).roundToInt()
+        })
+        depthControls.addView(makeHairlineDivider(indented = false))
+        togDepth = IosToggleRow(
+            context, iconId = "depth", badgeTint = 0xFF38BDF8.toInt(),
+            label = "تأثير العمق", switchColor = 0xFF0A84FF.toInt()
+        ) { callbacks.onToggleDepth(); syncFromConfig() }
+        depthControls.addView(togDepth)
+        aiDepthStatus = TextView(context).apply {
+            text = ""
+            visibility = View.GONE
+            setTextColor(Color.argb(175, 255, 255, 255))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            setPadding((4f * dens).roundToInt(), (4f * dens).roundToInt(), (4f * dens).roundToInt(), 0)
+        }
+        depthControls.addView(aiDepthStatus)
+        depthControls.visibility = if (showLockDepthControls) View.VISIBLE else View.GONE
+        wallCard.addView(depthControls)
         wallCard.addView(makeHairlineDivider())
 
         togSmartWallTheme = IosToggleRow(
@@ -2608,62 +2614,7 @@ class EditorSheetView(
         }
         wallCard.addView(togSmartWallTheme)
 
-        aiDepthStatus = TextView(context).apply {
-            text = ""
-            visibility = View.GONE
-            setTextColor(Color.argb(175, 255, 255, 255))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-            setPadding((4f * dens).roundToInt(), (4f * dens).roundToInt(), (4f * dens).roundToInt(), 0)
-        }
-        wallCard.addView(aiDepthStatus)
         body.addView(wallCard)
-
-        body.addView(secHeader("خلفية الشاشة الرئيسية"))
-        val homeCard = GlassSectionCard(context, padHdp = 12f, padVdp = 10f)
-        homeWallMode = IosSegmentedControl(context, "نفس القفل", "خلفية مختلفة") { index ->
-            callbacks.onHomeWallpaperModeChanged(index == 0)
-            syncFromConfig()
-        }
-        homeCard.addView(homeWallMode, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, (44f * dens).roundToInt()))
-        val homeScroll = RubberHorizontalScrollView(context).apply {
-            layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                topMargin = (12f * dens).roundToInt()
-            }
-            onScrollOrRubber = { invalidateVisibleGlass(this) }
-        }
-        val homeRow = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            layoutDirection = LAYOUT_DIRECTION_LTR
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        for (pw in PresetWall.entries) {
-            val border = GradientDrawable().apply { cornerRadius = 13f * dens }
-            val box = FrameLayout(context).apply {
-                layoutParams = LinearLayout.LayoutParams((54f * dens).roundToInt(), (68f * dens).roundToInt()).apply { marginEnd = (8f * dens).roundToInt() }
-                foreground = border
-                addView(ImageView(context).apply {
-                    layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
-                    scaleType = ImageView.ScaleType.CENTER_CROP
-                    setImageBitmap(WallpaperEngine.getThumb(pw.id, null))
-                    clipToOutline = true
-                    outlineProvider = object : android.view.ViewOutlineProvider() {
-                        override fun getOutline(v: View, outline: android.graphics.Outline) {
-                            outline.setRoundRect(0, 0, v.width, v.height, 13f * dens)
-                        }
-                    }
-                })
-                contentDescription = pw.title
-                setOnClickListener { callbacks.onHomeWallSelected(pw.id); syncFromConfig() }
-            }
-            homeWallThumbGrads[pw.id] = border
-            homeWallThumbs[pw.id] = box
-            homeRow.addView(box)
-        }
-        homeRow.addView(IosWallActionTile(context, "gallery", "صور جهازي") { callbacks.onPickCustomHomeWall() })
-        homeScroll.addView(homeRow)
-        homeWallChoices = homeScroll
-        homeCard.addView(homeScroll)
-        body.addView(homeCard)
 
         // 2. Grouped iOS Toggle Switch Rows
         body.addView(secHeader("عناصر الشاشة"))
@@ -3018,17 +2969,10 @@ class EditorSheetView(
         }
         syncProUi()
 
-        homeWallMode.setSelectedIndex(if (cfg.homeWallpaperShared) 0 else 1)
-        homeWallChoices.visibility = if (cfg.homeWallpaperShared) View.GONE else View.VISIBLE
-        for ((id, border) in homeWallThumbGrads) {
-            val active = cfg.homeWall == id
-            border.setStroke(((if (active) 2.2f else 0.8f) * dens).roundToInt(),
-                if (active) 0xFFB3DFFF.toInt() else Color.argb(40, 255, 255, 255))
-            homeWallThumbs[id]?.invalidate()
-        }
-        if (cfg.wall != lastActiveWallId) {
+        val activeWallId = if (showLockDepthControls || cfg.homeWallpaperShared) cfg.wall else cfg.homeWall
+        if (activeWallId != lastActiveWallId) {
             for ((id, boxGrad) in wallThumbGrads) {
-                val active = cfg.wall == id
+                val active = activeWallId == id
                 val wasActive = lastActiveWallId == id
                 if (active || wasActive || lastActiveWallId.isEmpty()) {
                     boxGrad.setStroke(
@@ -3038,7 +2982,7 @@ class EditorSheetView(
                     wallThumbs[id]?.invalidate()
                 }
             }
-            lastActiveWallId = cfg.wall
+            lastActiveWallId = activeWallId
         }
 
         inOpSeek.progress = cfg.innerOpacity
@@ -3152,6 +3096,101 @@ class EditorSheetView(
             wallScrollView.translationX = 0f
             clockScrollView.visibility = INVISIBLE
         }
+    }
+
+    fun setLockDepthControlsVisible(visible: Boolean) {
+        showLockDepthControls = visible
+        if (bodiesBuilt) {
+            lockDepthControls.visibility = if (visible) View.VISIBLE else View.GONE
+            lastActiveWallId = ""
+            syncFromConfig()
+        }
+    }
+
+    fun dismissWallpaperDestination(): Boolean {
+        val overlay = destinationOverlay ?: return false
+        destinationOverlay = null
+        removeView(overlay)
+        val cancel = destinationCancel
+        destinationCancel = null
+        cancel?.invoke()
+        return true
+    }
+
+    /** A single destination picker, using the same glass and spring vocabulary as the editor. */
+    fun showWallpaperDestination(preview: Bitmap, onChoose: (WallpaperDestination) -> Unit, onCancel: () -> Unit) {
+        dismissWallpaperDestination()
+        destinationCancel = onCancel
+        val overlay = FrameLayout(context).apply {
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
+            setBackgroundColor(Color.argb(128, 0, 0, 0))
+            isClickable = true
+            setOnClickListener { dismissWallpaperDestination() }
+        }
+        val card = GlassSectionCard(context, padHdp = 18f, padVdp = 16f).apply {
+            isClickable = true
+            layoutDirection = LAYOUT_DIRECTION_RTL
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER).apply {
+                leftMargin = (26f * dens).roundToInt()
+                rightMargin = (26f * dens).roundToInt()
+            }
+        }
+        val title = TextView(context).apply {
+            text = "تعيين الخلفية"
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+        }
+        card.addView(title, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        val subtitle = TextView(context).apply {
+            text = "أين تريد عرض هذه الصورة؟"
+            gravity = Gravity.CENTER
+            setTextColor(Color.argb(185, 255, 255, 255))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+        }
+        card.addView(subtitle, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { topMargin = (5f * dens).roundToInt() })
+        val image = ImageView(context).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            setImageBitmap(preview)
+            clipToOutline = true
+            outlineProvider = object : android.view.ViewOutlineProvider() {
+                override fun getOutline(v: View, outline: android.graphics.Outline) {
+                    outline.setRoundRect(0, 0, v.width, v.height, 16f * dens)
+                }
+            }
+        }
+        card.addView(image, LinearLayout.LayoutParams((78f * dens).roundToInt(), (104f * dens).roundToInt()).apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+            topMargin = (12f * dens).roundToInt()
+            bottomMargin = (8f * dens).roundToInt()
+        })
+        for ((label, destination) in listOf(
+            "شاشة القفل" to WallpaperDestination.LOCK,
+            "الشاشة الرئيسية" to WallpaperDestination.HOME,
+            "كلاهما" to WallpaperDestination.BOTH
+        )) {
+            card.addView(GlassPillButton(context, label, radiusDp = 16f) {
+                destinationCancel = null
+                destinationOverlay = null
+                removeView(overlay)
+                onChoose(destination)
+            }, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, (43f * dens).roundToInt()).apply {
+                topMargin = (7f * dens).roundToInt()
+            })
+        }
+        card.addView(GlassPillButton(context, "إلغاء", radiusDp = 16f) { dismissWallpaperDestination() },
+            LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, (40f * dens).roundToInt()).apply { topMargin = (7f * dens).roundToInt() })
+        overlay.addView(card)
+        addView(overlay)
+        destinationOverlay = overlay
+        overlay.alpha = 0f
+        card.scaleX = 0.92f
+        card.scaleY = 0.92f
+        card.translationY = 16f * dens
+        overlay.animate().alpha(1f).setDuration(180L).start()
+        card.animate().scaleX(1f).scaleY(1f).translationY(0f).setDuration(360L)
+            .setInterpolator(OvershootInterpolator(1.25f)).setUpdateListener { card.invalidate() }.start()
     }
 
     fun open(mode: Mode = Mode.WALLPAPER) {
@@ -3291,6 +3330,7 @@ class EditorSheetView(
     }
 
     fun close(afterClose: (() -> Unit)? = null) {
+        dismissWallpaperDestination()
         if (!isOpen && !sheetClosing) { afterClose?.invoke(); return }
         if (afterClose != null) afterSheetClosed = afterClose
         isOpen = false

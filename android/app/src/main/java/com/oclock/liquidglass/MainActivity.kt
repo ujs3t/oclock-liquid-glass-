@@ -88,7 +88,6 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         private const val REQ_SUBJECT = 102
         private const val REQ_AUDIO = 103
         private const val REQ_ART = 104
-        private const val REQ_HOME_WALL = 105
         private const val REQ_MEDIA_PERM = 202
     }
 
@@ -107,6 +106,11 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
     private val homeBackdrop = LiquidGlassShaders.BackdropState()
     private lateinit var homeWallView: ImageView
     private var homeWallRenderToken = 0
+    private var wallpaperEditorFromLock = true
+    private var pendingWallpaperUri: String? = null
+    private var pendingWallpaperPreset: String? = null
+    private var wallpaperChoiceToken = 0
+    private var wallpaperChoiceSaving = false
 
     private lateinit var rootFrame: FrameLayout
     private lateinit var phoneShell: FrameLayout
@@ -438,6 +442,9 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
             isAppearanceLightNavigationBars = false
         }
 
+        wallpaperEditorFromLock = savedInstanceState?.getBoolean("wallpaper_editor_from_lock", true) ?: true
+        pendingWallpaperUri = savedInstanceState?.getString("pending_wallpaper_uri")
+        pendingWallpaperPreset = savedInstanceState?.getString("pending_wallpaper_preset")
         store = StateStore(this)
         cfg = store.load()
         controlCenterConfig = store.loadControlCenterConfig()
@@ -652,6 +659,16 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
             }
         }
 
+        if (pendingWallpaperUri != null || pendingWallpaperPreset != null) {
+            phoneShell.post {
+                if (!isDestroyed) {
+                    editorSheet.setLockDepthControlsVisible(wallpaperEditorFromLock)
+                    media.setSheetOpen(true)
+                    editorSheet.open(EditorSheetView.Mode.WALLPAPER)
+                    showPendingWallpaperChoice()
+                }
+            }
+        }
         phoneShell.post {
             updateDateLabel()
             layoutScreenPositions()
@@ -666,6 +683,13 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
                 homeView.prewarmSpritesIdle()
             }
         }, 460L)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putBoolean("wallpaper_editor_from_lock", wallpaperEditorFromLock)
+        outState.putString("pending_wallpaper_uri", pendingWallpaperUri)
+        outState.putString("pending_wallpaper_preset", pendingWallpaperPreset)
+        super.onSaveInstanceState(outState)
     }
 
     private fun buildUi() {
@@ -1738,6 +1762,8 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         if (::notificationCenter.isInitialized && notificationCenter.expandFrac > 0.05f) {
             notificationCenter.collapseScrollIfExpanded()
         }
+        wallpaperEditorFromLock = !isUnlocked
+        editorSheet.setLockDepthControlsVisible(wallpaperEditorFromLock)
         media.setSheetOpen(true)
         editorSheet.open(EditorSheetView.Mode.CLOCK)
     }
@@ -1749,6 +1775,8 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
             notificationCenter.collapseScrollIfExpanded()
         }
         haptic("heavy")
+        wallpaperEditorFromLock = !isUnlocked
+        editorSheet.setLockDepthControlsVisible(wallpaperEditorFromLock)
         media.setSheetOpen(true)
         editorSheet.open(EditorSheetView.Mode.WALLPAPER)
     }
@@ -3649,6 +3677,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
             ::notifShadeOverlay.isInitialized && notifShadeOverlay.handleBackPressed() -> {}
             musicLibraryOverlay.isOpen -> musicLibraryOverlay.close()
             resizeOverlay.isOpen -> resizeOverlay.close()
+            editorSheet.isOpen && editorSheet.dismissWallpaperDestination() -> {}
             editorSheet.isOpen -> editorSheet.close()
             ::passcodeOverlay.isInitialized && passcodeOverlay.isOpen -> passcodeOverlay.closeAnimated()
             island.isExpanded -> island.collapseIfExpanded()
@@ -3792,49 +3821,21 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
                 media.loadLocalAudio(uri)
                 island.pulse("تم اختيار مقطع صوتي", 0xFF30D158.toInt(), 1600L)
             }
-            REQ_HOME_WALL -> {
-                bgExecutor.execute {
-                    val bmp = decodeUriBitmap(uri, maxSide = 1920) ?: return@execute
-                    val saved = store.saveCustomHomeWall(bmp)
-                    mainHandler.post {
-                        if (isDestroyed) return@post
-                        if (!saved) { showToast("تعذر حفظ صورة الشاشة الرئيسية"); return@post }
-                        cfg.homeWall = "custom"
-                        cfg.hasCustomHomeWall = true
-                        cfg.homeWallpaperShared = false
-                        store.save(cfg)
-                        applyHomeWallpaper()
-                        editorSheet.syncFromConfig()
-                    }
+            REQ_WALL -> {
+                pendingWallpaperUri = uri.toString()
+                pendingWallpaperPreset = null
+                if (!editorSheet.isOpen) {
+                    editorSheet.setLockDepthControlsVisible(wallpaperEditorFromLock)
+                    media.setSheetOpen(true)
+                    editorSheet.open(EditorSheetView.Mode.WALLPAPER)
                 }
+                showPendingWallpaperChoice()
             }
-            REQ_WALL, REQ_SUBJECT, REQ_ART -> {
+            REQ_SUBJECT, REQ_ART -> {
                 bgExecutor.execute {
                     val bmp = decodeUriBitmap(uri, maxSide = if (requestCode == REQ_ART) 512 else 1920) ?: return@execute
                     mainHandler.post {
                         when (requestCode) {
-                            REQ_WALL -> {
-                                val prevColors = currentColors
-                                val prevCfg = cfg.copy()
-                                customWallBmp = bmp
-                                cfg.wall = "custom"
-                                cfg.hasCustomWall = store.saveCustomWall(bmp)
-                                cfg.hasCustomSubject = false
-                                customSubjectBmp = null
-                                store.clearCustomSubject()
-                                store.save(cfg)
-                                applyWallpaperAndTheme(reRenderClock = true)
-                                if (cfg.smartWallTheme || cfg.clockGlassPreset) {
-                                    runSmartWallpaperHarmony(
-                                        bmp = bmp,
-                                        animated = true,
-                                        playEffect = true,
-                                        prevColorsOverride = prevColors,
-                                        prevConfigOverride = prevCfg
-                                    )
-                                }
-                                if (cfg.depth) onExtractAiDepth()
-                            }
                             REQ_SUBJECT -> {
                                 customSubjectBmp = bmp
                                 cfg.depth = true
@@ -3889,6 +3890,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
 
     // ─────────────── EditorCallbacks ───────────────
     override fun onClose() {
+        if (!wallpaperChoiceSaving) clearPendingWallpaperChoice()
         media.setSheetOpen(false)
         animateEditorStage(clockTarget = 0f, wallTarget = 0f)
     }
@@ -3974,48 +3976,99 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         store.save(cfg)
     }
 
-    override fun onWallSelected(wallId: String) {
+    override fun onWallpaperPresetSelected(wallId: String) {
+        if (wallpaperChoiceSaving) return
         haptic("tick")
-        cancelDepthActivationFlow()
-        val prevColors = currentColors
-        val prevCfg = cfg.copy()
-        cfg.wall = wallId
-        customSubjectBmp = null
-        cfg.hasCustomSubject = false
-        cfg.depth = false
-        store.clearCustomSubject()
-        store.save(cfg)
-        applyWallpaperAndTheme(reRenderClock = true)
-        if (cfg.smartWallTheme || cfg.clockGlassPreset) {
-            currentWallBmp?.let { bmp ->
-                runSmartWallpaperHarmony(
-                    bmp = bmp,
-                    animated = true,
-                    playEffect = true,
-                    prevColorsOverride = prevColors,
-                    prevConfigOverride = prevCfg
-                )
+        pendingWallpaperPreset = wallId
+        pendingWallpaperUri = null
+        showPendingWallpaperChoice()
+    }
+
+    override fun onPickCustomWall() {
+        if (!wallpaperChoiceSaving) launchPhotoPicker(REQ_WALL)
+    }
+
+    private fun clearPendingWallpaperChoice() {
+        wallpaperChoiceToken++
+        pendingWallpaperUri = null
+        pendingWallpaperPreset = null
+    }
+
+    private fun showPendingWallpaperChoice() {
+        val uri = pendingWallpaperUri
+        val preset = pendingWallpaperPreset
+        if (uri == null && preset == null) return
+        val token = ++wallpaperChoiceToken
+        bgExecutor.execute {
+            val bmp = if (uri != null) decodeUriBitmap(Uri.parse(uri), 1920)
+                else WallpaperEngine.getWallpaper(preset ?: "angel", null)
+            mainHandler.post {
+                if (isDestroyed || !editorSheet.isOpen || token != wallpaperChoiceToken) return@post
+                if (bmp == null) {
+                    clearPendingWallpaperChoice()
+                    showToast("تعذر فتح الصورة، اختر صورة أخرى")
+                    return@post
+                }
+                editorSheet.showWallpaperDestination(bmp, { destination ->
+                    applyWallpaperChoice(destination, if (uri != null) "custom" else preset ?: "angel", bmp)
+                }, { clearPendingWallpaperChoice() })
             }
         }
     }
 
-    override fun onHomeWallpaperModeChanged(shared: Boolean) {
-        haptic("tick")
-        cfg.homeWallpaperShared = shared
-        store.save(cfg)
-        applyHomeWallpaper()
+    private fun applyWallpaperChoice(destination: WallpaperDestination, wallId: String, bmp: Bitmap) {
+        if (wallpaperChoiceSaving) return
+        wallpaperChoiceSaving = true
+        val plan = WallpaperDestinationPlan.forChoice(destination, cfg.homeWallpaperShared)
+        val oldWall = cfg.wall
+        val oldCustom = customWallBmp
+        val prevColors = currentColors
+        val prevCfg = cfg.copy()
+        bgExecutor.execute {
+            // Prepare private files before touching either live wallpaper. The rename and
+            // settings update happen together on the UI thread only if this editor survives.
+            val previousShared = if (plan.preserveSharedHome && oldWall == "custom")
+                oldCustom ?: store.loadCustomWall() else null
+            val oldStage = if (plan.preserveSharedHome && oldWall == "custom" && previousShared != null)
+                store.stageWallpaperImage(previousShared) else null
+            val newStage = if (wallId == "custom") store.stageWallpaperImage(bmp) else null
+            val prepared = (!plan.preserveSharedHome || oldWall != "custom" || oldStage != null) &&
+                (wallId != "custom" || newStage != null)
+            mainHandler.post {
+                wallpaperChoiceSaving = false
+                if (isDestroyed) { oldStage?.delete(); newStage?.delete(); return@post }
+                val savedOld = prepared && (oldStage == null ||
+                    (previousShared != null && store.commitWallpaperImage(oldStage, previousShared, home = true)))
+                val saved = savedOld && (newStage == null ||
+                    store.commitWallpaperImage(newStage, bmp, home = destination == WallpaperDestination.HOME))
+                oldStage?.delete()
+                newStage?.delete()
+                if (!saved) {
+                    showToast("تعذر حفظ الخلفية، حاول مرة أخرى")
+                    if (editorSheet.isOpen) showPendingWallpaperChoice() else clearPendingWallpaperChoice()
+                    return@post
+                }
+                plan.applyTo(cfg, wallId)
+                if (plan.changeLock) {
+                    cancelDepthActivationFlow()
+                    if (wallId == "custom") customWallBmp = bmp
+                    customSubjectBmp = null
+                    store.clearCustomSubject()
+                }
+                store.save(cfg)
+                clearPendingWallpaperChoice()
+                if (plan.changeLock) {
+                    applyWallpaperAndTheme(reRenderClock = true)
+                    if (cfg.smartWallTheme || cfg.clockGlassPreset) {
+                        runSmartWallpaperHarmony(bmp, animated = true, playEffect = true,
+                            prevColorsOverride = prevColors, prevConfigOverride = prevCfg)
+                    }
+                } else applyHomeWallpaper()
+                editorSheet.syncFromConfig()
+                showToast("تم تعيين الخلفية ✓")
+            }
+        }
     }
-
-    override fun onHomeWallSelected(wallId: String) {
-        haptic("tick")
-        cfg.homeWall = wallId
-        cfg.homeWallpaperShared = false
-        store.save(cfg)
-        applyHomeWallpaper()
-    }
-
-    override fun onPickCustomHomeWall() = launchPhotoPicker(REQ_HOME_WALL)
-    override fun onPickCustomWall() = launchPhotoPicker(REQ_WALL)
 
     private fun cancelDepthActivationFlow() {
         depthFlowGen++

@@ -363,15 +363,12 @@ class StateStore(private val context: Context) {
     fun peekCachedCustomSubject(): Bitmap? = Companion.peekCachedCustomSubject()
 
     fun saveCustomWall(bmp: Bitmap): Boolean {
-        cachedCustomWall = bmp
+        val temp = File(context.filesDir, "custom_wall.tmp")
         return try {
-            FileOutputStream(wallFile).use { fos ->
-                bmp.compress(Bitmap.CompressFormat.JPEG, 90, fos)
-            }
-            true
-        } catch (_: Throwable) {
-            false
-        }
+            val ok = FileOutputStream(temp).use { bmp.compress(Bitmap.CompressFormat.JPEG, 90, it) }
+            if (!ok || !temp.renameTo(wallFile)) { temp.delete(); false }
+            else { cachedCustomWall = bmp; true }
+        } catch (_: Throwable) { temp.delete(); false }
     }
 
     fun loadCustomWall(): Bitmap? {
@@ -382,6 +379,23 @@ class StateStore(private val context: Context) {
         } catch (_: Throwable) {
             null
         }
+    }
+
+    /** Prepare an image off-thread. A cancelled or destroyed editor never alters a live wallpaper. */
+    fun stageWallpaperImage(bmp: Bitmap): File? {
+        var temp: File? = null
+        return try {
+            temp = File.createTempFile("wall_choice_", ".jpg", context.cacheDir)
+            val ok = FileOutputStream(temp).use { bmp.compress(Bitmap.CompressFormat.JPEG, 90, it) }
+            if (ok) temp else { temp.delete(); null }
+        } catch (_: Throwable) { temp?.delete(); null }
+    }
+
+    fun commitWallpaperImage(staged: File, bmp: Bitmap, home: Boolean): Boolean {
+        val target = if (home) homeWallFile else wallFile
+        if (!staged.renameTo(target)) return false
+        if (home) cachedCustomHomeWall = bmp else cachedCustomWall = bmp
+        return true
     }
 
     fun peekCachedCustomHomeWall(): Bitmap? = cachedCustomHomeWall?.takeIf { !it.isRecycled }
