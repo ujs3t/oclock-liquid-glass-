@@ -649,7 +649,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
     }
     // Thicker capsule optics: the dock bends and chromatically splits the
     // wallpaper behind it instead of reading as a plain translucent strip.
-    private val dock = HomeGlassFrame(context, backdrop, perf, shell, 34f, 1.55f)
+    private val dock = HomeGlassFrame(context, backdrop, perf, shell, 34f, 1.55f).apply { softRefraction = true }
     private val dots = HomePageDotsView(context)
     private val tools = LinearLayout(context)
     private val searchButton: SettingsGlassPill

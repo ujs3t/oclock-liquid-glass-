@@ -174,6 +174,7 @@ internal class HomeAppDrawerView(
         }
         content.addView(handle, LinearLayout.LayoutParams(dp(38), dp(4)).apply { gravity = Gravity.CENTER; bottomMargin = dp(10) })
         val search = createGlassSurface(25f).apply {
+            (this as? HomeGlassFrame)?.softRefraction = true
             tag = "appDrawerSearch"; contentDescription = "البحث في التطبيقات"
             isClickable = true; isFocusable = true
             setOnClickListener { onSearch() }

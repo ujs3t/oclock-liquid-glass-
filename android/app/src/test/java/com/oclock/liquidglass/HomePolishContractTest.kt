@@ -3322,6 +3322,27 @@ class HomePolishContractTest {
         } finally { pager.stop(); ac.pause().stop().destroy() }
     }
 
+    @Test fun v1912_softLensOnlyOnDockAndDrawerSearch() {
+        fixture { home, controller, _, traverse ->
+            home.setActive(true)
+            val dock = field("dock").get(home) as HomeGlassFrame
+            assertTrue("dock uses the soft optical profile", dock.softRefraction)
+            val folder = HomeItem("soft-test-folder", "folder", title = "Folder", cell = 4)
+            controller.layout.items.add(folder)
+            method("rebuild").invoke(home); traverse()
+            val wrapper = descendants(home).first { it.tag == folder.id } as HomeEditItemView
+            assertFalse("folder glass retains its own optics", descendants(wrapper).filterIsInstance<HomeGlassFrame>().single().softRefraction)
+            val drawer = method("openAppDrawer").invoke(home) as HomeAppDrawerView
+            traverse(); drawer.setDragProgress(1f); traverse()
+            val search = drawer.findViewWithTag<HomeGlassFrame>("appDrawerSearch")
+            val bubble = drawer.findViewWithTag<HomeGlassFrame>("appDrawerLetterBubble")
+            assertTrue("drawer search uses the soft optical profile", search.softRefraction)
+            assertFalse("letter bubble retains the default glass", bubble.softRefraction)
+            search.performClick()
+            assertNotNull("search remains tappable with the new optical profile", field("pendingDrawerSearch").get(home))
+        }
+    }
+
     @Test fun v1911_pageOutsideGridAndLiquidDots() {
         fixture { home, controller, apps, traverse ->
             home.setActive(true)

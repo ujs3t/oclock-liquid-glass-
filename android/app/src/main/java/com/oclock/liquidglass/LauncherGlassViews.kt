@@ -37,6 +37,9 @@ internal open class HomeGlassFrame(context: Context, private val backdrop: Liqui
     private val rect=RectF()
     private val d=resources.displayMetrics.density
     private val lens=HomeLensFallback(backdrop,shell,opticalPower)
+    /** Softer lens reserved for broad dock/search capsules, not folder glass. */
+    internal var softRefraction = false
+        set(value) { if (field != value) { field = value; invalidate() } }
     private var innerLight: Bitmap?=null
     // The wallpaper sample is baked into this view's display list, so the lens
     // must know the exact window rectangle and accumulated scale it is part of.
@@ -272,6 +275,7 @@ internal open class HomeGlassFrame(context: Context, private val backdrop: Liqui
             material.setFloatUniform("origin",x,y); material.setFloatUniform("size",width.toFloat(),height.toFloat())
             material.setFloatUniform("radius",radiusDp*d); material.setFloatUniform("density",d)
             material.setFloatUniform("power",opticalPower)
+            material.setFloatUniform("softRim", if (softRefraction) 1f else 0f)
             // Screen-space sampling: a card that is being scaled by a spring or a
             // drag still refracts the wallpaper pixel that is physically behind it.
             material.setFloatUniform("scl",sx,sy)
@@ -281,7 +285,7 @@ internal open class HomeGlassFrame(context: Context, private val backdrop: Liqui
             paint.shader=material; canvas.drawRect(rect,paint); paint.shader=null
             if (!shadowSnapshot) drawnWithGlass = true
         } else if(backdrop.wallBitmap!=null) {
-            lens.draw(canvas,x,y,sx,sy)
+            lens.draw(canvas,x,y,sx,sy,softRefraction)
             if (!shadowSnapshot) drawnWithGlass = true
         } else {
             paint.shader=null; paint.color=0x30ffffff
@@ -303,11 +307,16 @@ internal open class HomeGlassFrame(context: Context, private val backdrop: Liqui
             val lightSh = if (Build.VERSION.SDK_INT >= 33 && canvas.isHardwareAccelerated) {
                 instanceLightShader ?: HomeInnerLight.createGpuShader()?.also { instanceLightShader = it }
             } else null
+            val lightAlpha = if (softRefraction) 120 else 255
             if (cached != null && !cached.isRecycled && !canvas.isHardwareAccelerated) {
-                canvas.drawBitmap(cached, null, rect, paint)
-            } else if (!HomeInnerLight.drawWithShader(canvas, rect, radiusDp*d, d, paint, shaderOverride = lightSh)) {
+                val previousAlpha = paint.alpha
+                paint.alpha = lightAlpha; canvas.drawBitmap(cached, null, rect, paint); paint.alpha = previousAlpha
+            } else if (!HomeInnerLight.drawWithShader(canvas, rect, radiusDp*d, d, paint, alpha = lightAlpha, shaderOverride = lightSh)) {
+                val previousAlpha = paint.alpha
+                paint.alpha = lightAlpha
                 (cached ?: HomeInnerLight.bitmap(width, height, radiusDp*d, d).also { innerLight = it })
                     ?.let { canvas.drawBitmap(it, null, rect, paint) }
+                paint.alpha = previousAlpha
             }
         }
     }
@@ -325,6 +334,7 @@ internal open class HomeGlassFrame(context: Context, private val backdrop: Liqui
             uniform float radius;
             uniform float density;
             uniform float power;
+            uniform float softRim;
             uniform float2 scl;
             half4 main(float2 p) {
                 float2 h=size*0.5;
@@ -351,32 +361,37 @@ internal open class HomeGlassFrame(context: Context, private val backdrop: Liqui
                     disp=(-band*pow(base,0.25)/(-eta+fac*snz))*(-fac*slope*snz)*max(0.65,power);
                     edge=1.0-smoothstep(band*0.78,band,depth);
                 }
-                float2 basePos=origin+p*scl-n*disp*edge+(p-h)*0.045*(1.0-edge);
+                // Ease refraction in from the outer boundary and out at the
+                // inner boundary; do not abruptly pull sharp wallpaper across it.
+                float rimBlend=smoothstep(0.0,band*0.38,depth)*edge;
+                float bendAmount=mix(edge,rimBlend*0.48,softRim);
+                float2 basePos=origin+p*scl-n*disp*bendAmount+(p-h)*0.045*(1.0-edge);
                 half3 sharp=wall.eval(basePos).rgb;
                 // Chromatic separation is optical, confined to the refracting rim.
-                float ca=(0.55+0.018*abs(disp))*density*edge;
+                float ca=(0.55+0.018*abs(disp))*density*edge*mix(1.0,0.22,softRim);
                 half3 color=(ca>0.02)
                     ? half3(wall.eval(basePos+n*ca).r,sharp.g,wall.eval(basePos-n*ca).b)
                     : sharp;
                 // The prepared soft backdrop gives small cards an iOS-like body
                 // without paying for a blur kernel per card per frame.
                 if(hasFrost>0.5) {
-                    float2 frostPos=origin+p*scl-n*disp*edge*0.35;
+                    float2 frostPos=origin+p*scl-n*disp*bendAmount*0.35;
                     half3 soft=frost.eval(frostPos).rgb;
-                    color=mix(color,soft,0.16*hasFrost);
+                    color=mix(color,soft,(0.16+softRim*(0.24+0.28*edge))*hasFrost);
                 }
                 if(power>1.01) {
                     // The dock is a thicker lens: split the rim into RGB, bend the
                     // wallpaper along the capsule and add a restrained specular lift.
                     // Dispersion belongs to the rounded rim, not the entire
                     // middle of a wide dock; edge already follows the exact SDF.
-                    float dockBand=edge;
+                    float dockBand=edge*mix(1.0,0.18,softRim);
                     float split=(0.7+0.05*abs(disp))*density*dockBand;
                     float wave=sin((p.x-p.y)*0.055/density)*density*0.8*dockBand;
                     float2 dir=normalize(n+float2(0.0001,0.0));
                     float2 tangent=float2(-dir.y,dir.x);
                     float2 bend=tangent*wave;
-                    color=half3(wall.eval(basePos+dir*split+bend).r,color.g,wall.eval(basePos-dir*split-bend).b);
+                    half3 dispersed=half3(wall.eval(basePos+dir*split+bend).r,color.g,wall.eval(basePos-dir*split-bend).b);
+                    color=mix(color,dispersed,mix(1.0,0.18,softRim));
                     color=mix(color,half3(1.0),0.025*dockBand);
                 }
                 // Directional liquid-glass specular and a faint top sheen.
@@ -385,7 +400,7 @@ internal open class HomeGlassFrame(context: Context, private val backdrop: Liqui
                     float2 lightDir=normalize(float2(-0.45,-0.82));
                     float ndl=clamp(dot(n,lightDir)*0.5+0.5,0.0,1.0);
                     float spec=pow(ndl,7.0)*(1.0-smoothstep(0.0,specBand,depth));
-                    color=mix(color,half3(1.0),clamp(spec*0.58,0.0,0.72));
+                    color=mix(color,half3(1.0),clamp(spec*mix(0.58,0.22,softRim),0.0,0.72));
                 }
                 float top=pow(1.0-clamp(p.y/max(size.y,1.0),0.0,1.0),2.0);
                 color=mix(color,half3(1.0),0.048+0.064*top);
@@ -1025,7 +1040,7 @@ private class HomeLensFallback(private val backdrop: LiquidGlassShaders.Backdrop
             if(inner.width()>0 && inner.height()>0) rings[i].addRoundRect(inner,max(0f,r-b),max(0f,r-b),Path.Direction.CW)
         }
     }
-    fun draw(canvas:Canvas,x:Float,y:Float,nodeScaleX:Float,nodeScaleY:Float) {
+    fun draw(canvas:Canvas,x:Float,y:Float,nodeScaleX:Float,nodeScaleY:Float,softRim:Boolean=false) {
         val wall=backdrop.wallBitmap ?: return
         val source=backdrop.compositedBitmap ?: wall
         if(bitmap!==source) { bitmap=source; shader=BitmapShader(source,Shader.TileMode.CLAMP,Shader.TileMode.CLAMP) }
@@ -1044,7 +1059,13 @@ private class HomeLensFallback(private val backdrop: LiquidGlassShaders.Backdrop
         // let that alpha turn the next wallpaper/refraction pass transparent.
         paint.color = Color.WHITE
         material.setLocalMatrix(base); paint.shader=material; canvas.drawRoundRect(rect,radius,radius,paint)
-        for(i in rings.indices) { refracted.set(base); val mag=1f+(6-i)*.028f*opticalPower; refracted.postScale(mag,mag,w/2,h/2); material.setLocalMatrix(refracted); canvas.drawPath(rings[i],paint) }
+        for(i in rings.indices) {
+            refracted.set(base)
+            val mag=1f+(6-i)*.028f*opticalPower*(if (softRim) .3f else 1f)
+            refracted.postScale(mag,mag,w/2,h/2); material.setLocalMatrix(refracted)
+            paint.alpha = if (softRim) (26 + i * 6) else 255
+            canvas.drawPath(rings[i],paint)
+        }
         paint.shader=null; paint.color=0x10ffffff; canvas.drawRoundRect(rect,radius,radius,paint)
     }
 }
