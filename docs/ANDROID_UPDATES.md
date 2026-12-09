@@ -5,6 +5,7 @@
 - The web preview's toggle chips are now the same glass switch rows, with tap, slow drag and settle-to-side behaviour.
 - Rendering stays cheap (two capsules and one path, no blur, bitmaps or layer effects) so all nine switch rows in the sheet remain smooth.
 - Tests: Node contract checks for the three-choice row, absence of the Yuta assets, and the tap/long-press/drag gesture code; Robolectric covers the gesture contract (requests only, no self flip), long-press haptic, slow drag threshold, and that every toggle row uses the new view.
+- Signed update: versionCode `1634`, APK SHA-256 `49e89eb8e0830a9249cbf4729f9b057dee876ad03313fe66cef1af267783d639`, stable signer `35ec93335665eac40130730f9f7e24e68edc2e483dbea9ab2824b6c0a56a630a`. CI `48321598394` passed Node (74 tests), browser smoke, 224 Android unit tests, lint, APK build, signature verification and publication (release merge `6111248`).
 
 ### 1.9.18 — Yuta sky wallpaper and simplified choices
 
