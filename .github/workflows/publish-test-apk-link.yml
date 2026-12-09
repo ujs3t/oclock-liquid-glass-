@@ -1,8 +1,6 @@
 name: Publish test APK link
 on:
   workflow_dispatch:
-  push:
-    branches: ['arena/d9045192-oclock-liquid-glass']
 permissions:
   contents: write
 jobs:
@@ -24,7 +22,7 @@ jobs:
           sha256sum OClock-v1.9.29-switch-fix.apk | tee apk.sha256
           SHA=$(cut -d' ' -f1 apk.sha256)
           SIZE=$(stat -c%s OClock-v1.9.29-switch-fix.apk)
-          SHA="$SHA" SIZE="$SIZE" python3 -c "import json,os; m={'versionCode':1723,'versionName':'1.9.29','apkUrl':'https://github.com/ujs3t/oclock-liquid-glass-/releases/download/test-v1.9.29-switch-fix/OClock-v1.9.29-switch-fix.apk','sha256':os.environ['SHA'],'size':int(os.environ['SIZE']),'note':'Test build from PR #64. Disposable PR signer (not the official in-place update channel).'}; open('update-test.json','w').write(json.dumps(m,indent=2)+'\\n'); print(json.dumps(m,indent=2))" 
+          SHA="$SHA" SIZE="$SIZE" python3 -c "import json,os; m={'versionCode':1723,'versionName':'1.9.29','apkUrl':'https://github.com/ujs3t/oclock-liquid-glass-/releases/download/test-v1.9.29-switch-fix/OClock-v1.9.29-switch-fix.apk','sha256':os.environ['SHA'],'size':int(os.environ['SIZE']),'note':'Test build from PR #64. Disposable PR signer (not the official in-place update channel).'}; open('update-test.json','w').write(json.dumps(m,indent=2)+'\\n'); print(json.dumps(m,indent=2))"
       - name: Upload to test release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
