@@ -21,6 +21,10 @@ class LiquidGlassSwitchPainter(
     @Suppress("unused") private val backdrop: LiquidGlassShaders.BackdropState,
     @Suppress("unused") private val perf: PerfMonitor
 ) {
+    private companion object {
+        const val EDGE_STEPS = 6
+    }
+
     /** The capsule lens: `originX/Y` is the track origin, `lens` the refraction magnification. */
     fun drawLens(
         view: View,
@@ -46,14 +50,21 @@ class LiquidGlassSwitchPainter(
         canvas.translate(-cx, -cy)
         val rail = RectF(trackLeft, trackTop, trackLeft + trackW, trackTop + trackH)
         canvas.drawRoundRect(rail, r, r, paint)
-        // Refracted rail edge: a thin bright line where the glass bends the end of the rail.
+        // Refracted rail edge: a WIDE, soft gradient instead of a crisp line — the bend ramps in
+        // over several dp and fades to zero, so the edge never looks sharp or drawn.
         paint.style = Paint.Style.STROKE
-        paint.strokeWidth = (1.2f + 0.5f * (lens - 1f)) * dens
-        paint.color = Color.argb(
-            (70f * (lens - 1f)).roundToInt().coerceIn(0, 130),
-            255, 255, 255
-        )
-        canvas.drawRoundRect(rail, r, r, paint)
+        val soft = (5.5f + 3.0f * (lens - 1f)) * dens
+        var i = 0
+        while (i < EDGE_STEPS) {
+            val t = (i + 0.5f) / EDGE_STEPS
+            val a = (96f * Math.pow((1f - t).toDouble(), 2.2).toFloat()).roundToInt().coerceIn(0, 140)
+            if (a > 0) {
+                paint.strokeWidth = (soft / EDGE_STEPS) * 1.8f
+                paint.color = Color.argb(a, 255, 255, 255)
+                canvas.drawRoundRect(rail, r, r, paint)
+            }
+            i++
+        }
         canvas.restore()
     }
 

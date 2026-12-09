@@ -1,3 +1,10 @@
+### 1.9.27 — wide soft refraction edge, no border stroke, fading inner white
+
+- **Refraction edge is now wide and soft.** `REFRACTION_EDGE_DP = 9.5`: the bend ramps in across the band instead of landing on a 1px line, and the bright fold decays exponentially (2.4 exponent) to exactly zero. The painter edge that used to be a crisp stroke is now six stacked low-alpha passes over ~5.5–8.5dp, so the boundary reads as bent light.
+- **The border stroke is removed.** No stroke pass is drawn around the capsule at all (glass or rest) and the dark outer hairline is gone — the capsule is defined by the refracted rail, the drop shadow and the inner light.
+- **Inner white shadow uses the flash/camera contract.** It is now [ShortcutInnerLight] itself: `0.3` thickness, 76° key light, exponent `2.40 → 1.72`, `FADE = 1`, directional term `((|cos|−0.24)/0.76)^1.75`, capped at `0.94` — i.e. a soft glow that fades to zero on the unlit sides, drawn as six nested rings, never a line.
+- Test `refractionEdgeIsWideAndSoftAndTheBorderStrokeIsGone` pins the width, the monotonic decay and the absence of the stroke regex.
+
 ### 1.9.26 — the disc stays white; glass only while it moves; nothing is ever cut
 
 Diagnosed from the user's screenshot against the iOS 27 reference images:
