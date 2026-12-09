@@ -4,6 +4,7 @@
 - The switch view is now 56×40dp with the track centred at 27dp so the bubble has room to overflow; the row trims its padding by the same gap so the settings list keeps its old height. Geometry lives in `bubbleShape()` and is covered by a Robolectric assertion (equal radius at both resting ends, radius past the capsule mid-travel, capped when grabbed).
 - The web preview mirrors the same sequence with a DOM thumb that becomes a 36px glass bubble and a fill that scales from the left.
 - Gestures are unchanged: tap flips, long press grabs with a light haptic, a slow horizontal drag tracks the finger and settles to the released side, vertical swipes still scroll the sheet.
+- Signed update: versionCode `1644`, APK SHA-256 `c76659a808701434592e097797caacaf24dea4e1d30a0e80a512dd163a44e6dd`, stable signer `35ec93335665eac40130730f9f7e24e68edc2e483dbea9ab2824b6c0a56a630a`. CI `48326877507` passed Node (75 tests), browser smoke, Android unit tests including the new bubble-geometry test, lint, APK build, signature verification and publication (release merge `49b06b0`).
 
 ### 1.9.19 — liquid-glass switches and three wallpaper choices
 
