@@ -53,6 +53,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
     private var lastBlurFraction=0f
     private var pendingResizeCommit: List<HomeItem>?=null
     private var glassOverlay: FrameLayout?=null
+    private var closingMenuOverlay: FrameLayout? = null
     /** Currently pressed anchor tile & inner icon view deformed in lockstep with [MenuDragPanel.morphProgress]. */
     private var activeMenuAnchor: View?=null
     private var activeMenuAnchorTile: View?=null
@@ -2956,7 +2957,8 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         currentBody=initialBody
         panel.addView(stage,LayoutParams(-1,LayoutParams.WRAP_CONTENT))
         panel.setMorphContentTarget(stage)
-        overlay.addView(panel,LayoutParams(menuW,LayoutParams.WRAP_CONTENT))
+        // Position and bridge geometry are in physical home coordinates even in RTL.
+        overlay.addView(panel,LayoutParams(menuW,LayoutParams.WRAP_CONTENT,Gravity.TOP or Gravity.LEFT))
         // Lift the anchored card smoothly above the soft keyboard when typing a folder name.
         overlay.setOnApplyWindowInsetsListener { _, insets ->
             val newIme=if(android.os.Build.VERSION.SDK_INT>=30) {
@@ -3063,6 +3065,8 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                 if (timing) {
                     perf.recordWork("home.menuGooFrame", (android.os.SystemClock.elapsedRealtimeNanos() - t0) / 1_000_000.0)
                 }
+            } else if (gooBridge.visibility != GONE) {
+                gooBridge.visibility = GONE
             }
         }
         // #1D1E20 Liquid Glass droplet morph glued directly to the distorted icon/folder tile.
@@ -4847,7 +4851,20 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
     private fun closeGlassSheet(animated:Boolean=false) {
         closeGlassSheetInternal(animated, initialVelocityY = 0f)
     }
+    private fun disposeClosingMenuOverlay() {
+        val old = closingMenuOverlay ?: return
+        closingMenuOverlay = null
+        old.animate().cancel()
+        val panel = (0 until old.childCount).map { old.getChildAt(it) }.filterIsInstance<MenuDragPanel>().firstOrNull()
+        panel?.onMorphProgress = null
+        panel?.stopMorphSpring()
+        panel?.releaseBackdrop()
+        old.findViewWithTag<MenuGooBridgeView>("menuGooBridge")?.visibility = GONE
+        if (old.parent === this) removeView(old)
+        resetMenuAnchorTransform()
+    }
     private fun closeGlassSheetInternal(animated:Boolean, initialVelocityY:Float) {
+        if (!animated) disposeClosingMenuOverlay()
         appearanceRefresh=null
         perfSheetUpdater=null
         controller.cancelWidgetPreviewLoads()
@@ -4904,9 +4921,13 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             // Reverse liquid droplet collapse straight back into the anchor icon (which swells to absorb it).
             val dragPanel=panel as? MenuDragPanel
             if(dragPanel!=null && overlay.isAttachedToWindow) {
+                disposeClosingMenuOverlay()
+                closingMenuOverlay = overlay
                 overlay.isClickable=false
                 overlay.animate().alpha(0f).setDuration(195L).start()
                 dragPanel.animateLiquidClose {
+                    if (closingMenuOverlay !== overlay) return@animateLiquidClose
+                    closingMenuOverlay = null
                     dragPanel.onMorphProgress = null
                     dragPanel.releaseBackdrop()
                     resetMenuAnchorTransform()

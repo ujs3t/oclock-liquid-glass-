@@ -1446,7 +1446,8 @@ internal class MenuDragPanel(context: Context) : FrameLayout(context) {
     /** Current anchor-facing outer Y coordinate of the morphing droplet in parent overlay space. */
     fun currentDropletAnchorEdgeY(): Float {
         val ph = (if (height > 0) height else travelPanelH).coerceAtLeast(1).toFloat()
-        return if (anchorSide > 0f) translationY + ph else translationY
+        val localY = if (anchorSide > 0f) ph else 0f
+        return top + translationY + pivotY + (localY - pivotY) * scaleY
     }
 
     /** Current anchor-aligned X center of the morphing droplet base in parent overlay space. */
@@ -1454,7 +1455,8 @@ internal class MenuDragPanel(context: Context) : FrameLayout(context) {
         val pw = (if (width > 0) width else travelPanelW).coerceAtLeast(1).toFloat()
         val p = morphProgress.coerceIn(0f, 1f)
         val ax = pw * (0.5f + anchorU * 0.40f)
-        return translationX + lerp(ax, lerp(ax, pw * 0.5f, 0.35f), smoothstep(0.10f, 0.65f, p))
+        val localX = lerp(ax, lerp(ax, pw * 0.5f, 0.35f), smoothstep(0.10f, 0.65f, p))
+        return left + translationX + pivotX + (localX - pivotX) * scaleX
     }
 
     /** Current horizontal width of the morphing droplet in px. */
@@ -2045,7 +2047,16 @@ internal class MenuGooBridgeView(context: Context) : View(context) {
         retractAmt: Float
     ) {
         val active = neckAmt > 0.008f || retractAmt > 0.008f || bulgeAmt > 0.06f
-        if (!active) {
+        // The bridge is a tiny local connection, never a screen-wide streak.
+        // A layout/animation interruption can temporarily produce stale endpoints;
+        // do not draw those (or any non-finite geometry) until they line up again.
+        val finite = icx.isFinite() && iEdgeY.isFinite() && iWidth.isFinite() &&
+            mcx.isFinite() && mEdgeY.isFinite() && mWidth.isFinite() &&
+            bulgeAmt.isFinite() && neckAmt.isFinite() && waistFrac.isFinite() && retractAmt.isFinite()
+        val closeEnough = finite && iWidth > 1f && mWidth > 1f &&
+            abs(mcx - icx) <= max(48f * d, iWidth * 1.25f) &&
+            abs(mEdgeY - iEdgeY) <= max(80f * d, iWidth * 1.5f)
+        if (!active || !closeEnough) {
             if (visibility != GONE) visibility = GONE
             return
         }
@@ -2066,6 +2077,15 @@ internal class MenuGooBridgeView(context: Context) : View(context) {
 
     override fun onDraw(canvas: Canvas) {
         if (width <= 1 || height <= 1) return
+        val pad = max(iconBaseW, menuBaseW.coerceAtMost(iconBaseW * 1.5f)) * 0.65f + 8f * d
+        val save = canvas.save()
+        canvas.clipRect(min(iconCx, menuCx) - pad, min(iconEdgeY, menuEdgeY) - pad,
+            max(iconCx, menuCx) + pad, max(iconEdgeY, menuEdgeY) + pad)
+        drawLocalBridge(canvas)
+        canvas.restoreToCount(save)
+    }
+
+    private fun drawLocalBridge(canvas: Canvas) {
         val dir = if (menuBelow) 1f else -1f
         val overlapIcon = 7.5f * d
         val overlapMenu = 9f * d

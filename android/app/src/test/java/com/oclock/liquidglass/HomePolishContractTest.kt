@@ -3322,6 +3322,60 @@ class HomePolishContractTest {
         } finally { pager.stop(); ac.pause().stop().destroy() }
     }
 
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    @Test fun v1913_menuBridgeNeverDrawsRemoteStreaks() {
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        val bridge = MenuGooBridgeView(activity)
+        bridge.layout(0, 0, 400, 860)
+        bridge.setEdgeColors(Color.WHITE)
+        fun update(x: Float, y: Float) = bridge.updateGeometry(200f, 400f, 60f, x, y, 70f, true, .8f, .8f, .45f, 0f)
+        update(210f, 430f)
+        assertEquals(View.VISIBLE, bridge.visibility)
+        val bitmap = android.graphics.Bitmap.createBitmap(400, 860, android.graphics.Bitmap.Config.ARGB_8888)
+        bridge.draw(android.graphics.Canvas(bitmap))
+        var localPixels = 0; var farPixels = 0
+        for (y in 300 until 500) for (x in 0 until 400) {
+            if (Color.alpha(bitmap.getPixel(x, y)) > 0) {
+                if (x in 140..270) localPixels++ else farPixels++
+            }
+        }
+        assertTrue("the local liquid tether remains visible", localPixels > 0)
+        assertEquals("the tether must not paint streaks far from its icon", 0, farPixels)
+        update(10f, 430f)
+        assertEquals("a detached horizontal endpoint must never draw", View.GONE, bridge.visibility)
+        update(210f, 800f)
+        assertEquals("a detached vertical endpoint must never draw", View.GONE, bridge.visibility)
+        update(Float.NaN, 430f)
+        assertEquals("invalid geometry must never draw", View.GONE, bridge.visibility)
+        bitmap.recycle()
+        activity.finish()
+    }
+
+    @Test fun v1913_reopeningMenuCleansInterruptedClose() {
+        fixture { home, controller, _, traverse ->
+            home.setActive(true); traverse()
+            val first = controller.layout.items.first { it.id == "a" }
+            val second = controller.layout.items.first { it.id == "b" }
+            method("showItemMenu", HomeItem::class.java).invoke(home, first); traverse()
+            val old = field("glassOverlay").get(home) as FrameLayout
+            val oldPanel = old.getChildAt(0) as MenuDragPanel
+            oldPanel.applyMorphProgress(.45f)
+            method("closeGlassSheet", Boolean::class.javaPrimitiveType!!).invoke(home, true)
+            method("showItemMenu", HomeItem::class.java).invoke(home, second); traverse()
+            assertNull("interrupted closing menu is removed", old.parent)
+            assertNull("old animation cannot control the new anchor", oldPanel.onMorphProgress)
+            val current = field("glassOverlay").get(home) as FrameLayout
+            assertNotSame(old, current)
+            val panel = current.getChildAt(0) as MenuDragPanel
+            panel.applyMorphProgress(.45f)
+            assertTrue("new animation retains its own anchor", descendants(home).first { it.tag == "b" }.scaleY > 1f)
+            assertEquals("panel uses a physical left origin even in RTL", 0, panel.left)
+            method("closeGlassSheet", Boolean::class.javaPrimitiveType!!).invoke(home, false)
+            assertNull(current.parent)
+            assertNull(field("closingMenuOverlay").get(home))
+        }
+    }
+
     @Test fun v1912_softLensOnlyOnDockAndDrawerSearch() {
         fixture { home, controller, apps, traverse ->
             home.setActive(true)
