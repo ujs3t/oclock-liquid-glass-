@@ -1,3 +1,10 @@
+### 1.9.14 — stable drawer labels and smooth glass interior
+
+- Recycled four-column app-library cells explicitly measure and center the icon and full-width two-line label; alphabet jumps use a complete row without filtering the grid.
+- Smooth the small glass lens's optical rim across the bevel to avoid a plateau terminating as a visible inner square, and blend fallback rings instead of opaque steps. Live refraction and folder preview content remain intact.
+- Signed release `48285836617` passed Node, browser, Android unit tests, lint and APK/signature verification using a temporary Maven mirror. The Android GPU shader and real-device appearance still require visual verification.
+- Published `versionCode 1593`, SHA-256 `4d675dfea98f69f4f19a2a897cb50201c8fd482296624feac47c85f9d292dad2`; stable signer `35ec93335665eac40130730f9f7e24e68edc2e483dbea9ab2824b6c0a56a630a`, release merge `7217d620f49bcdbaa525d208ff266dfa72bd9ab4`.
+
 ### 1.9.13 — prevent stray context-menu animation artifacts
 
 - Confine the liquid tether to valid nearby icon/menu geometry and clip it to that local region; account for the panel's actual layout/transform and give it a physical left origin.
