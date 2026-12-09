@@ -6,6 +6,7 @@ The screenshot showed the real defect: the capsule was 28dp tall while the rail 
 - **One smooth pass per effect.** Every ring loop is deleted (`SOFT_STEPS`, `BAND_STEPS`, `FOLD_STEPS`, `drawRefractionFold`). The inner white light and the rim bend are each a **single radial gradient** with monotonic stops (0 → 0 → 58 → 232), so there is no banding at any density.
 - **The switch body itself is what refracts.** `drawLens` now draws the rail plus a bent band at each end, so the switch looks broken by the glass instead of getting an outline drawn over it. No decorative outline was added anywhere.
 - Only one thin bright lip remains at the rim (`0.8 + 0.5·glass` dp, 120 alpha max) — the refraction edge, not a border.
+- Signed update: versionCode `1718`, APK SHA-256 `568caf16ff1a208e55716167f4ea796da8e08c0b361cb6933e532ad7c69a5270`, stable signer `35ec93335665eac40130730f9f7e24e68edc2e483dbea9ab2824b6c0a56a630a`. CI `48413708257` passed Node (73 tests), the Kotlin guard, browser smoke, Android unit tests, lint, APK build, signature verification and publication (release merge `7965239`).
 
 ### 1.9.27 — wide soft refraction edge, no border stroke, fading inner white
 
