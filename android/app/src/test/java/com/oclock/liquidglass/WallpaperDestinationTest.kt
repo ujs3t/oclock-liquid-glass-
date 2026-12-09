@@ -247,6 +247,20 @@ class WallpaperDestinationTest {
         assertTrue(LiquidGlassSwitchView.glassAmount(0.55f) in 0.3f..0.7f)
     }
 
+    @Test fun refractionEdgeIsWideAndSoftAndTheBorderStrokeIsGone() {
+        // The edge band is wide (it used to be a 1px stroke).
+        assertEquals(9.5f, LiquidGlassSwitchView.REFRACTION_EDGE_DP, 0.001f)
+        // The bend falls off monotonically from the rim inward and reaches zero at the centre.
+        val edge = LiquidGlassSwitchView.refractionFoldAlpha(0f, 1f)
+        val mid = LiquidGlassSwitchView.refractionFoldAlpha(0.5f, 1f)
+        val inner = LiquidGlassSwitchView.refractionFoldAlpha(1f, 1f)
+        assertTrue(edge > mid)
+        assertTrue(mid > inner)
+        assertEquals(0f, inner, 0.001f)
+        // With no glass there is no bend at all.
+        assertEquals(0f, LiquidGlassSwitchView.refractionFoldAlpha(0f, 0f), 0.001f)
+    }
+
     @Test fun switchRendersWithoutClippingItsCapsule() {
         val context = RuntimeEnvironment.getApplication()
         val sw = LiquidGlassSwitchView(context)

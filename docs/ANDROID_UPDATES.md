@@ -1,3 +1,12 @@
+### 1.9.28 — the switch interior finally refracts; the ring artifacts are gone
+
+The screenshot showed the real defect: the capsule was 28dp tall while the rail behind it is only 22.6dp, so the top and bottom of the capsule showed bare backdrop under four stacked gradient rings. That combination looked like concentric stripes and a grey "weird" block.
+
+- **The capsule is fully filled.** The painter now draws glass across the whole capsule (49.275×31.05dp), not just the 22.6dp rail, so no bare band can appear at the top or bottom.
+- **One smooth pass per effect.** Every ring loop is deleted (`SOFT_STEPS`, `BAND_STEPS`, `FOLD_STEPS`, `drawRefractionFold`). The inner white light and the rim bend are each a **single radial gradient** with monotonic stops (0 → 0 → 58 → 232), so there is no banding at any density.
+- **The switch body itself is what refracts.** `drawLens` now draws the rail plus a bent band at each end, so the switch looks broken by the glass instead of getting an outline drawn over it. No decorative outline was added anywhere.
+- Only one thin bright lip remains at the rim (`0.8 + 0.5·glass` dp, 120 alpha max) — the refraction edge, not a border.
+
 ### 1.9.27 — wide soft refraction edge, no border stroke, fading inner white
 
 - **Refraction edge is now wide and soft.** `REFRACTION_EDGE_DP = 9.5`: the bend ramps in across the band instead of landing on a 1px line, and the bright fold decays exponentially (2.4 exponent) to exactly zero. The painter edge that used to be a crisp stroke is now six stacked low-alpha passes over ~5.5–8.5dp, so the boundary reads as bent light.

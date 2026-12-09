@@ -99,9 +99,6 @@ class LiquidGlassSwitchView(
          */
         const val REFRACTION_EDGE_DP = 9.5f
         private const val THUMB_CENTER_RATIO = 51.05f / TRACK_REF_W
-        private const val SOFT_STEPS = 6
-        private const val BAND_STEPS = 5
-        private const val FOLD_STEPS = 7
         private const val RUBBER_DIVISOR = 22f
         private const val OFF_R = 148
         private const val OFF_G = 148
@@ -251,6 +248,31 @@ class LiquidGlassSwitchView(
         0f, 0.16f, 1f,
         intArrayOf(Color.argb(58, 6, 12, 20), Color.argb(16, 6, 12, 20), Color.TRANSPARENT),
         floatArrayOf(0.42f, 0.80f, 1f), Shader.TileMode.CLAMP
+    )
+    /**
+     * Inner white light: a radial falloff that is pure white at the rim and reaches zero well
+     * before the centre. One continuous gradient — never stacked rings.
+     */
+    private val innerGlowShader = RadialGradient(
+        0.5f, 0.5f, 0.52f,
+        intArrayOf(
+            Color.argb(0, 255, 255, 255),
+            Color.argb(0, 255, 255, 255),
+            Color.argb(58, 255, 255, 255),
+            Color.argb(232, 255, 255, 255)
+        ),
+        floatArrayOf(0f, 0.52f, 0.82f, 1f), Shader.TileMode.CLAMP
+    )
+    /** The refraction bend itself: a soft cool-white gradient hugging the rim, fading to zero. */
+    private val edgeBendShader = RadialGradient(
+        0.5f, 0.5f, 0.52f,
+        intArrayOf(
+            Color.argb(0, 236, 245, 255),
+            Color.argb(0, 236, 245, 255),
+            Color.argb(30, 236, 245, 255),
+            Color.argb(96, 255, 255, 255)
+        ),
+        floatArrayOf(0f, 0.55f, 0.86f, 1f), Shader.TileMode.CLAMP
     )
     private val specularShader = LinearGradient(
         0f, 0f, 0f, 1f,
@@ -510,90 +532,29 @@ class LiquidGlassSwitchView(
         glossPaint.alpha = 255
         canvas.restore()
 
-        // 2e. White inner shadow with the exact flash/camera-contract: 0.3 thickness, 76° key
-        //     light, exponential fade 2.4 → 1.72, strictly zero on the unlit sides — a soft
-        //     directional glow, never a stroke.
+        // 2e. One smooth glass pass — the wide refraction bend plus the fading inner white are a
+        //     single continuous gradient. No rings, no bands, no stacked outlines.
         if (glass > 0.02f) {
-            val edge = (REFRACTION_EDGE_DP * 0.5f + ShortcutInnerLight.THICKNESS * 4.8f + 0.45f) * dens
-            var i = 0
-            while (i < SOFT_STEPS) {
-                val t = (i + 0.5f) / SOFT_STEPS
-                // Nested insets: each ring sits one step further inside the capsule.
-                val d = edge * (1f - t)
-                hair.set(capsule)
-                if (hair.width() > 2f * d && hair.height() > 2f * d) {
-                    hair.inset(d, d)
-                    val r = (capR - d).coerceAtLeast(0.5f)
-                    // Normal of the ring at its top-left corner drives the 76° key light.
-                    val nx = -0.7071f
-                    val ny = -0.7071f
-                    val a = ShortcutInnerLight.alpha(edge * t, nx, ny, dens)
-                    if (a > 0.002f) {
-                        rimPaint.strokeWidth = (edge / SOFT_STEPS) * 1.6f
-                        rimPaint.color = Color.argb(
-                            (a * 255f * glass).roundToInt().coerceIn(0, 255), 255, 255, 255
-                        )
-                        canvas.drawRoundRect(hair, r, r, rimPaint)
-                    }
-                }
-                i++
-            }
-        }
-
-        // 3. Refraction edge — wide and soft. Two parts:
-        //    a) a broad translucent rim inside the capsule that bends the backdrop (no line),
-        //    b) a bright fold that decays exponentially over REFRACTION_EDGE_DP, so the boundary
-        //       reads as bent light rather than a drawn outline.
-        if (glass > 0.02f) {
-            // (a) soft breadth: several very low-alpha rings spread across the edge band.
-            val bandW = (REFRACTION_EDGE_DP * dens).coerceAtMost(min(tw, th) * 0.42f)
-            for (k in 0 until BAND_STEPS) {
-                val f = (k + 0.5f) / BAND_STEPS
-                val inset = bandW * f * 0.5f
-                hair.set(capsule)
-                if (hair.width() <= 2f * inset || hair.height() <= 2f * inset) continue
-                hair.inset(inset, inset)
-                val r = (capR - inset).coerceAtLeast(0.5f)
-                val a = (26f * (1f - f) * glass).roundToInt().coerceIn(0, 255)
-                if (a <= 0) continue
-                rimPaint.strokeWidth = (bandW / BAND_STEPS) * 2.2f
-                rimPaint.color = Color.argb(a, 236, 245, 255)
-                canvas.drawRoundRect(hair, r, r, rimPaint)
-            }
-            // (b) the fold: exponential decay from the capsule edge inward, wide and soft.
-            drawRefractionFold(canvas, capsule, capR, tw, th, glass)
-        }
-        // No stroke pass at rest either: the white disc is defined by its fill, its drop shadow
-        // and the soft inner white light, exactly like the camera/flash buttons.
-    }
-
-    /**
-     * The refracted fold: a thin bright band hugging the capsule edge whose intensity falls off
-     * exponentially toward the centre (2.4 → 1.72 exponent, like [ShortcutInnerLight]). Drawn as a
-     * few nested rings so it is smooth at any density, and it fades to exactly zero.
-     */
-    private fun drawRefractionFold(
-        canvas: Canvas,
-        capsule: RectF,
-        capR: Float,
-        tw: Float,
-        th: Float,
-        glass: Float
-    ) {
-        val limitPx = (REFRACTION_EDGE_DP * dens).coerceAtMost(min(tw, th) * 0.5f)
-        var i = 0
-        while (i < FOLD_STEPS) {
-            val t = (i + 0.5f) / FOLD_STEPS
-            val depth = limitPx * t
-            val a = refractionFoldAlpha(t, glass).roundToInt().coerceIn(0, 255)
+            canvas.save()
+            canvas.translate(capsule.left, capsule.top)
+            canvas.scale(tw, th)
+            glossPaint.alpha = (255f * glass).roundToInt().coerceIn(0, 255)
+            glossPaint.shader = edgeBendShader
+            canvas.drawRect(0f, 0f, 1f, 1f, glossPaint)
+            glossPaint.alpha = (255f * glass).roundToInt().coerceIn(0, 255)
+            glossPaint.shader = innerGlowShader
+            canvas.drawRect(0f, 0f, 1f, 1f, glossPaint)
+            glossPaint.shader = null
+            glossPaint.alpha = 255
+            canvas.restore()
+            // One thin bright lip right at the edge (that is the "refracted" rim of the capsule).
             hair.set(capsule)
-            if (hair.width() <= 2f * depth || hair.height() <= 2f * depth) { i++; continue }
-            hair.inset(depth, depth)
-            val r = (capR - depth).coerceAtLeast(0.5f)
-            rimPaint.strokeWidth = (limitPx / FOLD_STEPS) * 1.5f
-            rimPaint.color = Color.argb(a, 255, 255, 255)
+            val lip = (0.8f + 0.5f * glass) * dens
+            hair.inset(lip * 0.5f, lip * 0.5f)
+            rimPaint.strokeWidth = lip
+            rimPaint.color = Color.argb((120f * glass).roundToInt().coerceIn(0, 255), 255, 255, 255)
+            val r = (capR - lip * 0.5f).coerceAtLeast(0.5f)
             canvas.drawRoundRect(hair, r, r, rimPaint)
-            i++
         }
     }
 }

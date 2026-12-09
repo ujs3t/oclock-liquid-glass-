@@ -21,10 +21,6 @@ class LiquidGlassSwitchPainter(
     @Suppress("unused") private val backdrop: LiquidGlassShaders.BackdropState,
     @Suppress("unused") private val perf: PerfMonitor
 ) {
-    private companion object {
-        const val EDGE_STEPS = 6
-    }
-
     /** The capsule lens: `originX/Y` is the track origin, `lens` the refraction magnification. */
     fun drawLens(
         view: View,
@@ -39,34 +35,40 @@ class LiquidGlassSwitchPainter(
     ) {
         if (trackW <= 2f || trackH <= 2f) return
         val r = trackH * 0.5f
-        // Magnify the rail around the centre of the view so its end is visibly bent near the rim.
         val cx = view.width * 0.5f
         val cy = view.height * 0.5f
         val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-        paint.color = color
         canvas.save()
         canvas.translate(cx, cy)
         canvas.scale(lens, lens)
         canvas.translate(-cx, -cy)
         val rail = RectF(trackLeft, trackTop, trackLeft + trackW, trackTop + trackH)
+
+        // 1. Glass body: the rail, slightly widened and softened so the capsule is fully filled.
+        //    (The capsule is taller than the rail; leaving that band bare is what produced the
+        //    striped, "weird" look.)
+        paint.color = withAlpha(color, 0.92f)
         canvas.drawRoundRect(rail, r, r, paint)
-        // Refracted rail edge: a WIDE, soft gradient instead of a crisp line — the bend ramps in
-        // over several dp and fades to zero, so the edge never looks sharp or drawn.
-        paint.style = Paint.Style.STROKE
-        val soft = (5.5f + 3.0f * (lens - 1f)) * dens
-        var i = 0
-        while (i < EDGE_STEPS) {
-            val t = (i + 0.5f) / EDGE_STEPS
-            val a = (96f * Math.pow((1f - t).toDouble(), 2.2).toFloat()).roundToInt().coerceIn(0, 140)
-            if (a > 0) {
-                paint.strokeWidth = (soft / EDGE_STEPS) * 1.8f
-                paint.color = Color.argb(a, 255, 255, 255)
-                canvas.drawRoundRect(rail, r, r, paint)
-            }
-            i++
-        }
+
+        // 2. Refracted end: a bent band where the rail passes the capsule rim, so the switch's own
+        //    body looks broken by the glass instead of getting a drawn outline.
+        val endBand = (trackW * 0.34f).coerceAtMost(rail.width())
+        paint.color = withAlpha(color, 0.55f)
+        canvas.drawRoundRect(
+            RectF(rail.right - endBand, rail.top, rail.right, rail.bottom), r, r, paint
+        )
+        paint.color = withAlpha(color, 0.30f)
+        canvas.drawRoundRect(
+            RectF(rail.left, rail.top, rail.left + endBand * 0.7f, rail.bottom), r, r, paint
+        )
         canvas.restore()
     }
+
+    private fun withAlpha(color: Int, f: Float): Int =
+        Color.argb(
+            (Color.alpha(color) * f).roundToInt().coerceIn(0, 255),
+            Color.red(color), Color.green(color), Color.blue(color)
+        )
 
     /**
      * Compatibility shim used by older call sites: paints the refracted track inside a capsule as

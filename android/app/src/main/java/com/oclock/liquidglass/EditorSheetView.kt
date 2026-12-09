@@ -1655,11 +1655,12 @@ class EditorSheetView(
                 // Only the rail behind/inside the capsule is refracted; the capsule clip does the
                 // rest, so nothing rectangular or cut can ever appear.
                 val d = view.resources.displayMetrics.density
-                val tw = LiquidGlassSwitchView.TRACK_W_DP * d
-                val th = LiquidGlassSwitchView.TRACK_H_DP * d
-                val left = (view.width - tw) * 0.5f + LiquidGlassSwitchView.TRACK_SHIFT_DP * d
+                // Fill the whole capsule (it is taller than the rail) so no bare band is left.
+                val tw = LiquidGlassSwitchView.THUMB_W_DP * d
+                val th = LiquidGlassSwitchView.THUMB_H_DP * d
+                val left = (view.width - tw) * 0.5f
                 val top = (view.height - th) * 0.5f
-                switchGlass.drawLens(view, canvas, left, top, tw, th, 1.22f, tint, d)
+                switchGlass.drawLens(view, canvas, left, top, tw, th, 1.06f, tint, d)
             }
         }
         private var initDone = false
