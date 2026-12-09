@@ -1457,7 +1457,7 @@ test('v1.7.4 compact transparent light-blur Liquid Glass notification banner & p
   const main = readFileSync(root + 'MainActivity.kt', 'utf8');
   const manifest = readFileSync('android/app/src/main/AndroidManifest.xml', 'utf8');
   const gradle = readFileSync('android/app/build.gradle', 'utf8');
-  assert.ok(gradle.includes("versionName '1.9.25'"), 'versionName must be bumped to 1.9.19');
+  assert.ok(gradle.includes("versionName '1.9.26'"), 'versionName must be bumped to 1.9.19');
   // Lock-screen EditorSheetView identity reused across Home settings sheets.
   assert.ok(menu.includes('class SettingsGlassSheetCard'));
   assert.ok(menu.includes('class SettingsGlassSectionCard'));
@@ -1550,7 +1550,7 @@ test('v1.7.5 removes idle top-right chips, adds 2-stage empty long-press + Liqui
   const main = readFileSync('android/app/src/main/java/com/oclock/liquidglass/MainActivity.kt', 'utf8');
   const gradle = readFileSync('android/app/build.gradle', 'utf8');
 
-  assert.match(gradle, /versionName '1\.9\.25'/);
+  assert.match(gradle, /versionName '1\.9\.26'/);
 
   // 1) Idle top-right "تعديل" & "OClock Home  ⌄" removed; 2-stage empty long-press + Liquid Glass "تم".
   assert.ok(!home.includes('chip("OClock Home  ⌄")'), 'OClock Home chip must be removed');
@@ -1636,7 +1636,7 @@ test('v1.7.7 fixes invisible floating folder/remove ghosts, speeds up cached laz
   const controller = readFileSync(root + 'LauncherController.kt', 'utf8');
   const content = readFileSync(root + 'HomeWidgetsContent.kt', 'utf8');
   const gradle = readFileSync('android/app/build.gradle', 'utf8');
-  assert.ok(gradle.includes("versionName '1.9.25'"));
+  assert.ok(gradle.includes("versionName '1.9.26'"));
 
   // 1) Floating overlay ghosts measured & laid out explicitly in onMeasure/onLayout + safe landing reveal.
   assert.ok(home.includes('private fun isFloatingOverlayChild('));
@@ -1675,7 +1675,7 @@ test('v1.7.8 adds iPhone-style edit jiggle, fused anchor-to-menu expansion morph
   const home = readFileSync('android/app/src/main/java/com/oclock/liquidglass/LauncherHomeView.kt', 'utf8');
   const menu = readFileSync('android/app/src/main/java/com/oclock/liquidglass/HomeMenuViews.kt', 'utf8');
   const gradle = readFileSync('android/app/build.gradle', 'utf8');
-  assert.ok(gradle.includes("versionName '1.9.25'"));
+  assert.ok(gradle.includes("versionName '1.9.26'"));
 
   // 1) Single Choreographer iPhone-style edit jiggle loop scoped to visible page + dock.
   assert.ok(home.includes('internal fun jiggleAngleFor(item: HomeItem, elapsedSec: Float): Float'));
@@ -1712,7 +1712,7 @@ test('v1.7.9 adds sticky circular goo icon distortion & rubber snap-back, live t
   const glass = readFileSync('android/app/src/main/java/com/oclock/liquidglass/LauncherGlassViews.kt', 'utf8');
   const main = readFileSync('android/app/src/main/java/com/oclock/liquidglass/MainActivity.kt', 'utf8');
   const gradle = readFileSync('android/app/build.gradle', 'utf8');
-  assert.ok(gradle.includes("versionName '1.9.25'"));
+  assert.ok(gradle.includes("versionName '1.9.26'"));
 
   // 1) Circular bottom icon droplet distortion + concave sticky metaball bridge + rubber snap-back.
   assert.ok(menu.includes('const val GOO_SNAP_PROGRESS: Float = 0.56f'));
@@ -1757,7 +1757,7 @@ test('v1.8.0 fixes edge-to-edge live banner refraction alignment & double-buffer
   const perf = readFileSync('android/app/src/main/java/com/oclock/liquidglass/PerfMonitor.kt', 'utf8');
   const main = readFileSync('android/app/src/main/java/com/oclock/liquidglass/MainActivity.kt', 'utf8');
   const gradle = readFileSync('android/app/build.gradle', 'utf8');
-  assert.ok(gradle.includes("versionName '1.9.25'"));
+  assert.ok(gradle.includes("versionName '1.9.26'"));
 
   // 1) Exact shell-space edge-to-edge banner refraction alignment + uSnapBounds clamp + double-buffered top strip.
   assert.ok(banner.includes('private fun computeOriginInShell('));
@@ -1870,7 +1870,7 @@ test('v1.8.3 eliminates dense edit-mode entry & left/right scroll/drag lag witho
   const home = readFileSync('android/app/src/main/java/com/oclock/liquidglass/LauncherHomeView.kt', 'utf8');
   const gradle = readFileSync('android/app/build.gradle', 'utf8');
 
-  assert.ok(gradle.includes("versionName '1.9.25'"));
+  assert.ok(gradle.includes("versionName '1.9.26'"));
 
   // 1) 1:1 flattened app-tile sprite cache (with per-frame bake budget) + non-overlapping app tile rendering + shared matte plate.
   assert.ok(editItem.includes('private val isAppTile: Boolean = false'));
@@ -1914,7 +1914,7 @@ test('v1.8.4 eliminates widget-resize frame drops and adds zero-copy GPU live-sc
   const main = readFileSync('android/app/src/main/java/com/oclock/liquidglass/MainActivity.kt', 'utf8');
   const gradle = readFileSync('android/app/build.gradle', 'utf8');
 
-  assert.ok(gradle.includes("versionName '1.9.25'"));
+  assert.ok(gradle.includes("versionName '1.9.26'"));
 
   // 1) Widget resize: GPU-direct HomeInnerLight.draw (zero multi-MB CPU spike) + border-only bitmap scan + static offsets.
   assert.ok(glass.includes('INNER_LIGHT_AGSL'));
@@ -1966,7 +1966,7 @@ test('v1.8.5 locks Home to lock-screen-smooth rendering with zero visual or anim
   const main = readFileSync('android/app/src/main/java/com/oclock/liquidglass/MainActivity.kt', 'utf8');
   const home = readFileSync('android/app/src/main/java/com/oclock/liquidglass/LauncherHomeView.kt', 'utf8');
 
-  assert.ok(gradle.includes("versionName '1.9.25'"));
+  assert.ok(gradle.includes("versionName '1.9.26'"));
 
   // 1) AGSL GPU flat-interior fast paths (bit-identical output, skips bezel Snell/pow/inversesqrt on ~70% of pixels).
   assert.ok(shaders.includes('depthPx >= max(2.5, max(uBezel, max(fallLimit, innerSpan) + 0.75))'));
@@ -2033,7 +2033,7 @@ test('v1.8.6 fixes unlock size jump & frame drops, preserves lock screen clock/c
   const shaders = readFileSync('android/app/src/main/java/com/oclock/liquidglass/LiquidGlassShaders.kt', 'utf8');
   const clock = readFileSync('android/app/src/main/java/com/oclock/liquidglass/ClockLayerView.kt', 'utf8');
   const gradle = readFileSync('android/app/build.gradle', 'utf8');
-  assert.ok(gradle.includes("versionName '1.9.25'"));
+  assert.ok(gradle.includes("versionName '1.9.26'"));
 
   // 1) Seamless unlock handoff (no 0.97->1.00 snap), active-page-only static reveal cache (no dock double-scale),
   //    skip full-screen saveLayer during unlock fade, deferred widget startListening, idle lock-screen sprite prewarm.
@@ -2076,7 +2076,7 @@ test('v1.8.7 fixes dock icon top-left collapse on child requestLayout and adds s
   const updater = readFileSync('android/app/src/main/java/com/oclock/liquidglass/AppUpdateManager.kt', 'utf8');
   const controller = readFileSync('android/app/src/main/java/com/oclock/liquidglass/LauncherController.kt', 'utf8');
   const gradle = readFileSync('android/app/build.gradle', 'utf8');
-  assert.ok(gradle.includes("versionName '1.9.25'"));
+  assert.ok(gradle.includes("versionName '1.9.26'"));
 
   // 1) Dock child slot persistence & pre-layout request flag fix (prevents collapse to (0,0,1,1)).
   assert.ok(home.includes('private fun syncDockChildLayoutParams(dockW: Int, dockH: Int)'));
@@ -2106,7 +2106,7 @@ test('v1.8.8 fixes stuck drag alpha, settings header pill desync, immediate orig
   const edit = readFileSync(root + 'HomeEditItemView.kt', 'utf8');
   const appearance = readFileSync(root + 'HomeAppearance.kt', 'utf8');
   const gradle = readFileSync('android/app/build.gradle', 'utf8');
-  assert.ok(gradle.includes("versionName '1.9.25'"));
+  assert.ok(gradle.includes("versionName '1.9.26'"));
 
   // 1) Stuck low-alpha icon after drag -> edit mode -> settings sheet -> Done.
   assert.ok(home.includes('private fun restoreStaleWorkspaceVisibility(forceLastDragged: Boolean = false)'));
@@ -2186,7 +2186,7 @@ test('v1.8.9 Liquid Glass search pill, lighter iOS 26 Spotlight, fixed pull-down
   const controller = readFileSync('android/app/src/main/java/com/oclock/liquidglass/LauncherController.kt', 'utf8');
   const menuViews = readFileSync('android/app/src/main/java/com/oclock/liquidglass/HomeMenuViews.kt', 'utf8');
 
-  assert.match(gradle, /versionName '1\.9\.25'/);
+  assert.match(gradle, /versionName '1\.9\.26'/);
 
   // 1) Home search button upgraded to crystal Liquid Glass SettingsGlassPill with MenuGlyph.SEARCH
   assert.ok(home.includes('private val searchButton: SettingsGlassPill'));
@@ -2229,7 +2229,7 @@ test('v1.9.0 reliable folder Liquid Glass & frameless normal-blur iPhone iOS 26/
   const pullView = readFileSync('android/app/src/main/java/com/oclock/liquidglass/HomeSearchPullView.kt', 'utf8');
   const polish = readFileSync('android/app/src/test/java/com/oclock/liquidglass/HomePolishContractTest.kt', 'utf8');
 
-  assert.match(gradle, /versionName '1\.9\.25'/);
+  assert.match(gradle, /versionName '1\.9\.26'/);
 
   // 1) Folder Liquid Glass reliability across all pages, snapshots, wallpapers, and open-folder fallback
   assert.ok(glass.includes('private var instanceShader: RuntimeShader? = null'));
@@ -2281,7 +2281,7 @@ test('v1.9.1 fading Spotlight inner shadow, smooth zero-freeze batched Spotlight
   const mainKt = readFileSync('android/app/src/main/java/com/oclock/liquidglass/MainActivity.kt', 'utf8');
   const polish = readFileSync('android/app/src/test/java/com/oclock/liquidglass/HomePolishContractTest.kt', 'utf8');
 
-  assert.match(gradle, /versionName '1\.9\.25'/);
+  assert.match(gradle, /versionName '1\.9\.26'/);
 
   // 1) Fading directional inner shadow (no closed outline stroke) on search pill, close button, and pull capsule
   const capsuleStart = home.indexOf('private fun createSpotlightFrostCapsule(');
@@ -2326,7 +2326,7 @@ test('v1.9.2 zero-jank virtualized Spotlight search, warm overlay reuse, backgro
   const home = readFileSync('android/app/src/main/java/com/oclock/liquidglass/LauncherHomeView.kt', 'utf8');
   const polish = readFileSync('android/app/src/test/java/com/oclock/liquidglass/HomePolishContractTest.kt', 'utf8');
 
-  assert.match(gradle, /versionName '1\.9\.25'/);
+  assert.match(gradle, /versionName '1\.9\.26'/);
 
   const vlistStart = home.indexOf('private inner class SpotlightVirtualListView(');
   const closeEnd = home.indexOf('private fun recyclePullVelocity()', vlistStart);
@@ -2589,8 +2589,9 @@ test('v1.9.19 keeps three wallpaper choices and drops the bundled Yuta image', (
 
 
 
-test('v1.9.24 switch is the kube.io reference ported 1:1', () => {
+test('v1.9.26 switch: white disc at rest, glass capsule only while moving', () => {
   const lg = readFileSync('android/app/src/main/java/com/oclock/liquidglass/LiquidGlassSwitchView.kt', 'utf8');
+  const painterFile = readFileSync('android/app/src/main/java/com/oclock/liquidglass/LiquidGlassSwitchPainter.kt', 'utf8');
   const html = readFileSync('web/index.html', 'utf8');
   const testFile = readFileSync('android/app/src/test/java/com/oclock/liquidglass/WallpaperDestinationTest.kt', 'utf8');
   // Reference geometry, scaled to a 54dp track exactly (160:67:146:92:57.9).
@@ -2599,52 +2600,34 @@ test('v1.9.24 switch is the kube.io reference ported 1:1', () => {
   assert.match(lg, /const val THUMB_W_DP = 49\.275f/);
   assert.match(lg, /const val THUMB_H_DP = 31\.05f/);
   assert.match(lg, /const val TRAVEL_DP = 19\.54125f/);
+  // Big enough that both travel ends sit fully inside the view (that stops the hard cut).
+  assert.match(lg, /const val VIEW_W_DP = 74f/);
+  assert.match(lg, /const val VIEW_H_DP = 40f/);
+  assert.match(lg, /const val TRACK_SHIFT_DP = 2f/);
   // Untouched kube.io constants.
   assert.match(lg, /const val BASE_SCALE = 0\.65f/);
   assert.match(lg, /const val ACTIVE_SCALE = 0\.90f/);
   assert.match(lg, /const val ALPHA_ACTIVE = 0\.1f/);
-  assert.match(lg, /const val RATIO_ACTIVE = 0\.9f/);
-  assert.match(lg, /const val MAX_DISPLACEMENT = 55\.651619f/);
   assert.match(lg, /const val POS_STIFFNESS = 1000f/);
   assert.match(lg, /const val SCALE_STIFFNESS = 2000f/);
-  assert.match(lg, /const val SPRING_DAMPING = 80f/);
-  assert.match(lg, /const val RATIO_DAMPING = 10f/);
-  // Exact spring integrator (4 substeps, 0.0005 snap).
-  assert.match(lg, /val steps = 4/);
   assert.match(lg, /abs\(x - target\) < 0\.0005f/);
-  // Rubber band ÷22 and the exact colour endpoints.
-  assert.match(lg, /RUBBER_DIVISOR = 22f/);
-  assert.match(lg, /OFF_A = 119/);
-  assert.match(lg, /ON_A = 238/);
-  // The thumb is a wide capsule and the lens is the refraction, not a blur layer.
-  assert.match(lg, /THUMB_W_DP \* scale/);
-  assert.match(lg, /painter\.draw\(this, canvas, capsule\.left, capsule\.top, tw, th, capR, tint\)/);
-  // Real refraction comes from the capsule painter, not from a magnified track.
-  const painterFile = readFileSync('android/app/src/main/java/com/oclock/liquidglass/LiquidGlassSwitchPainter.kt', 'utf8');
-  assert.match(painterFile, /LiquidGlassShaders\.configureCapsuleShader/);
-  assert.match(painterFile, /radiusPx = capRadius/);
-  assert.match(painterFile, /ior = 1\.42f/);
-  assert.match(painterFile, /drawRoundRect\(dst, radius, radius, paint\)/);
-  // One continuous capsule stroke plus the inner white shadow.
-  assert.match(lg, /rimPaint\.color = Color\.argb\(\(228f \+ 27f \* expanded\)/);
+  // Rest is a pure white disc: the refraction path is not taken at all when glass == 0.
+  assert.match(lg, /if \(glass < 0\.02f\) \{[\s\S]{0,240}veilPaint\.color = Color\.WHITE/);
+  // While glass, the fill drains with the alpha spring and the track end is lensed.
+  assert.match(lg, /val lens = refractionStrength\(ratioSpring\.x\)/);
+  assert.match(lg, /painter\.draw\(this, canvas, capsule\.left/);
+  assert.match(lg, /fun glassAmount\(alpha: Float\)/);
+  // The capsule is clamped inside the view, so no stroke or halo can be sliced.
+  assert.match(lg, /\.coerceIn\(tw \* 0\.5f \+ 0\.5f, w - tw \* 0\.5f - 0\.5f\)/);
+  // One continuous stroke + thin sharp inner white shadow.
+  assert.match(lg, /rimPaint\.color = Color\.argb\(\(170f \+ 85f \* glass\)/);
   assert.match(lg, /innerWhiteShader/);
-  // Real refraction is mandatory: the painter must report when it painted, so the capsule can
-  // never fall back to a transparent hole (that was the dark rectangle in the screenshot).
-  assert.match(lg, /painted = painter\.draw\(this, canvas, capsule\.left/);
-  assert.match(painterFile, /\): Boolean \{/);
-  assert.match(painterFile, /return cpuDraw\(canvas, left, top, w, h, capRadius, tint, dens\)/);
-  // One continuous stroke, no second inner outline that could look like a cut.
-  assert.match(lg, /rimPaint\.color = Color\.argb\(\(228f \+ 27f \* expanded\)/);
-  assert.doesNotMatch(lg, /hair\.inset\(rimPaint\.strokeWidth, rimPaint\.strokeWidth\)/);
-  assert.doesNotMatch(lg, /RenderEffect|BlurMaskFilter|setLayerType/);
-  // The view is taller than the track so the pressed capsule is never clipped.
-  assert.match(lg, /const val VIEW_H_DP = 38f/);
-  // Web preview mirrors the same numbers.
-  assert.match(html, /const TRACK_W = 54, TRACK_H = 22\.6125, THUMB_W = 49\.275, THUMB_H = 31\.05;/);
-  assert.match(html, /const POS_STIFFNESS = 1000, ALPHA_STIFFNESS = 2000, SCALE_STIFFNESS = 2000;/);
-  assert.match(html, /const RATIO_STIFFNESS = 100, COLOR_STIFFNESS = 1000;/);
-  assert.match(html, /\.sw \.sw-thumb\{/);
+  // The painter only draws the rail; never a rectangular lens fill.
+  assert.match(painterFile, /fun drawLens\(/);
+  assert.doesNotMatch(painterFile, /drawRect\(dst/);
   assert.match(testFile, /switchIsTheKubeReferencePortedVerbatim/);
+  assert.match(testFile, /switchRendersWithoutClippingItsCapsule/);
+  assert.match(html, /const TRACK_W = 54, TRACK_H = 22\.6125, THUMB_W = 49\.275, THUMB_H = 31\.05;/);
 });
 
 

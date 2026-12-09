@@ -1651,8 +1651,15 @@ class EditorSheetView(
         // drawn by the same glass engine as the sheet cards, so it bends the wallpaper behind it
         // (no fake magnification, no rectangular lens).
         private val switchView = LiquidGlassSwitchView(context, switchColor).apply {
-            glassPainter = LiquidGlassSwitchView.GlassPainter { view, canvas, l, t, w, h, radius, tint ->
-                switchGlass.draw(view, canvas, l, t, w, h, radius, tint)
+            glassPainter = LiquidGlassSwitchView.GlassPainter { view, canvas, _, _, _, _, _, tint ->
+                // Only the rail behind/inside the capsule is refracted; the capsule clip does the
+                // rest, so nothing rectangular or cut can ever appear.
+                val d = view.resources.displayMetrics.density
+                val tw = LiquidGlassSwitchView.TRACK_W_DP * d
+                val th = LiquidGlassSwitchView.TRACK_H_DP * d
+                val left = (view.width - tw) * 0.5f + LiquidGlassSwitchView.TRACK_SHIFT_DP * d
+                val top = (view.height - th) * 0.5f
+                switchGlass.drawLens(view, canvas, left, top, tw, th, 1.22f, tint, d)
             }
         }
         private var initDone = false
@@ -1683,11 +1690,11 @@ class EditorSheetView(
                 (LiquidGlassSwitchView.VIEW_H_DP * dens).roundToInt()
             ).apply {
                 // Keep the capsule stroke and its shadow clear of the section card edge.
-                marginEnd = (3f * dens).roundToInt()
+                marginEnd = (2f * dens).roundToInt()
             })
             // The capsule is taller than the row's text line, so give the row the extra height:
             // one clean outline, nothing clipped at the top or bottom.
-            setPadding(paddingLeft, (4f * dens).roundToInt(), paddingRight, (4f * dens).roundToInt())
+            setPadding(paddingLeft, (2f * dens).roundToInt(), paddingRight, (2f * dens).roundToInt())
 
             setOnTouchListener { _, ev ->
                 when (ev.actionMasked) {

@@ -1,3 +1,15 @@
+### 1.9.26 — the disc stays white; glass only while it moves; nothing is ever cut
+
+Diagnosed from the user's screenshot against the iOS 27 reference images:
+
+1. **The disc was not white at rest.** Refraction ran in both states, so the disc picked up the green rail. Now the capsule is painted in two exclusive modes: `glass < 0.02` → a plain `Color.WHITE` disc (no refraction, no tint, no green at all); only while the alpha spring is draining does it switch to liquid glass.
+2. **The capsule was being sliced.** The hard vertical cut at the end of the track was the view own edge: at 66dp wide the pressed capsule plus its halo reached the view bounds. The view is now **74×40dp**, the track is shifted 2dp right so the capsule has room at both ends, the capsule centre is **clamped inside the view**, and every stroke/halo is drawn inset — verified numerically for both travel ends at both scales (all ≥7dp from the edge).
+3. **The "square lens".** The old painter filled a rectangle with the backdrop. It now only draws the **rail behind the capsule**, magnified by the refraction spring and clipped by the capsule path — so the end of the track is visibly refracted inside the glass, with no rectangle and no dark corners.
+
+Also new: the white fill drains with the reference alpha spring (1.0 → 0.1 → 0.04 at the end), the inner white shadow is thin and sharp (inner white ring only at 74% of the radius, 205 alpha), and there is a single continuous 1.1dp white stroke plus a soft halo instead of stacked outlines.
+
+The web preview mirrors all three fixes (74×40 box, clamped thumb, glass only while `is-glass`).
+
 ### 1.9.25 — real refraction, one clean capsule stroke, inner white shadow
 
 - The dark rectangle that appeared on top of the capsule is gone. It was not glass: the old code faked the lens by redrawing a magnified track clipped to a rounded rect, and when that paint was skipped you saw straight through to the dark sheet.

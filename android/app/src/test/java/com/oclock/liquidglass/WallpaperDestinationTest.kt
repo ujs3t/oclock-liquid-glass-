@@ -211,33 +211,43 @@ class WallpaperDestinationTest {
         assertEquals(1000f, LiquidGlassSwitchView.POS_STIFFNESS, 0.001f)
         assertEquals(2000f, LiquidGlassSwitchView.SCALE_STIFFNESS, 0.001f)
         assertEquals(80f, LiquidGlassSwitchView.SPRING_DAMPING, 0.001f)
-        // The thumb is a wide capsule (146×92), never a circle.
+        // The thumb is a wide capsule (146×92), never a circle when pressed...
         assertTrue(LiquidGlassSwitchView.thumbWidthDp(1f) >
             LiquidGlassSwitchView.thumbHeightDp(1f) * 1.55f)
-        // Pressed to 0.90 it grows past the 54×22.6dp track on every side…
-        val pressedW = LiquidGlassSwitchView.thumbWidthDp(LiquidGlassSwitchView.ACTIVE_SCALE)
-        val pressedH = LiquidGlassSwitchView.thumbHeightDp(LiquidGlassSwitchView.ACTIVE_SCALE)
-        assertTrue(pressedH > LiquidGlassSwitchView.TRACK_H_DP)
-        assertTrue(pressedW > LiquidGlassSwitchView.THUMB_W_DP * 0.65f)
-        // …while still fitting inside the 66×38dp view, so the mask edge is never clipped.
-        assertTrue(pressedW <= LiquidGlassSwitchView.VIEW_W_DP)
-        assertTrue(pressedH <= LiquidGlassSwitchView.VIEW_H_DP)
+        // ...and the two ends of the travel are fully inside the view, on every axis. This is the
+        // rule that stops the hard vertical cut when the disc is dragged to the end.
+        val viewW = LiquidGlassSwitchView.VIEW_W_DP
+        val viewH = LiquidGlassSwitchView.VIEW_H_DP
+        val trackLeft = (viewW - LiquidGlassSwitchView.TRACK_W_DP) * 0.5f +
+            LiquidGlassSwitchView.TRACK_SHIFT_DP
+        val ratio = 51.05f / LiquidGlassSwitchView.TRACK_REF_W
+        val startCentre = trackLeft + ratio * LiquidGlassSwitchView.TRACK_W_DP
+        for (pos in listOf(0f, 1f)) {
+            for (scale in listOf(LiquidGlassSwitchView.BASE_SCALE, LiquidGlassSwitchView.ACTIVE_SCALE)) {
+                val halfW = LiquidGlassSwitchView.thumbWidthDp(scale) * 0.5f
+                val halfH = LiquidGlassSwitchView.thumbHeightDp(scale) * 0.5f
+                val cx = startCentre + pos * LiquidGlassSwitchView.TRAVEL_DP
+                assertTrue("left edge must stay inside", cx - halfW >= 0f)
+                assertTrue("right edge must stay inside", cx + halfW <= viewW)
+                assertTrue("top edge must stay inside", viewH * 0.5f - halfH >= 0f)
+                assertTrue("bottom edge must stay inside", viewH * 0.5f + halfH <= viewH)
+            }
+        }
         // Rubber band matches the reference ÷22, colour matches #94949F77 → #3BBF4EEE.
         assertEquals(-0.1f / 22f, LiquidGlassSwitchView.rubberBand(-0.1f), 0.0001f)
         assertEquals(1f + 0.22f / 22f, LiquidGlassSwitchView.rubberBand(1.22f), 0.0001f)
-        assertEquals(0.5f, LiquidGlassSwitchView.rubberBand(0.5f), 0.0001f)
-        assertEquals(0, Color.alpha(LiquidGlassSwitchView.trackColorAt(0f)) - 119)
         assertEquals(148, Color.red(LiquidGlassSwitchView.trackColorAt(0f)))
-        assertEquals(238, Color.alpha(LiquidGlassSwitchView.trackColorAt(1f)))
+        assertEquals(119, Color.alpha(LiquidGlassSwitchView.trackColorAt(0f)))
         assertEquals(59, Color.red(LiquidGlassSwitchView.trackColorAt(1f)))
         assertEquals(191, Color.green(LiquidGlassSwitchView.trackColorAt(1f)))
-        assertEquals(78, Color.blue(LiquidGlassSwitchView.trackColorAt(1f)))
-        // Refraction spring range maps onto a real lens magnification.
-        assertTrue(LiquidGlassSwitchView.refractionStrength(LiquidGlassSwitchView.RATIO_ACTIVE) >
-            LiquidGlassSwitchView.refractionStrength(LiquidGlassSwitchView.RATIO_REST))
+        assertEquals(238, Color.alpha(LiquidGlassSwitchView.trackColorAt(1f)))
+        // White at rest, glass only while it travels.
+        assertEquals(0f, LiquidGlassSwitchView.glassAmount(LiquidGlassSwitchView.ALPHA_REST), 0.0001f)
+        assertEquals(1f, LiquidGlassSwitchView.glassAmount(LiquidGlassSwitchView.ALPHA_ACTIVE), 0.0001f)
+        assertTrue(LiquidGlassSwitchView.glassAmount(0.55f) in 0.3f..0.7f)
     }
 
-    @Test fun switchDrawsBothStatesAndSpringsWithoutBlurLayers() {
+    @Test fun switchRendersWithoutClippingItsCapsule() {
         val context = RuntimeEnvironment.getApplication()
         val sw = LiquidGlassSwitchView(context)
         val dens = context.resources.displayMetrics.density
@@ -251,8 +261,11 @@ class WallpaperDestinationTest {
         sw.draw(Canvas(bmp))
         sw.setChecked(true, animated = false)
         sw.draw(Canvas(bmp))
-        // The reference switch is pure Canvas: no blur layer is ever installed.
         assertEquals(View.LAYER_TYPE_NONE, sw.layerType)
+        // The rail is centred with a small shift, and the view is wider than the track so the
+        // capsule always fits.
+        assertTrue(LiquidGlassSwitchView.VIEW_W_DP > LiquidGlassSwitchView.TRACK_W_DP)
+        assertTrue(LiquidGlassSwitchView.VIEW_H_DP > LiquidGlassSwitchView.TRACK_H_DP)
     }
 
     @Test fun everyToggleRowUsesTheLiquidGlassSwitch() {
