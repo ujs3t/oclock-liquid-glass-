@@ -63,6 +63,9 @@ class EditorSheetView(
         fun onFormatToggled()
         fun onColorOrOpacityChanged()
         fun onWallSelected(wallId: String)
+        fun onHomeWallpaperModeChanged(shared: Boolean)
+        fun onHomeWallSelected(wallId: String)
+        fun onPickCustomHomeWall()
         fun onPickCustomWall()
         fun onExtractAiDepth()
         fun onPickManualSubject()
@@ -153,6 +156,10 @@ class EditorSheetView(
 
     // Wallpaper & Lock customizer controls
     private val wallThumbs = HashMap<String, FrameLayout>()
+    private lateinit var homeWallMode: IosSegmentedControl
+    private lateinit var homeWallChoices: View
+    private val homeWallThumbGrads = HashMap<String, GradientDrawable>()
+    private val homeWallThumbs = HashMap<String, FrameLayout>()
     private lateinit var aiDepthBtn: IosWallActionTile
     private lateinit var aiDepthStatus: TextView
 
@@ -2520,7 +2527,7 @@ class EditorSheetView(
     // ─────────────── Wallpaper, Depth & Lock-Screen Sheet Content ───────────────
     private fun buildWallpaperBody(body: LinearLayout) {
         // 1. Wallpapers + Depth iOS Card
-        body.addView(secHeader("الخلفية والعمق"))
+        body.addView(secHeader("خلفية شاشة القفل والعمق"))
         val wallCard = GlassSectionCard(context, padHdp = 12f, padVdp = 10f)
         val wallScroll = RubberHorizontalScrollView(context).apply {
             layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
@@ -2555,7 +2562,6 @@ class EditorSheetView(
                 }
                 addView(img)
                 setOnClickListener {
-                    cfg.wall = pw.id
                     callbacks.onWallSelected(pw.id)
                     syncFromConfig()
                 }
@@ -2611,6 +2617,53 @@ class EditorSheetView(
         }
         wallCard.addView(aiDepthStatus)
         body.addView(wallCard)
+
+        body.addView(secHeader("خلفية الشاشة الرئيسية"))
+        val homeCard = GlassSectionCard(context, padHdp = 12f, padVdp = 10f)
+        homeWallMode = IosSegmentedControl(context, "نفس القفل", "خلفية مختلفة") { index ->
+            callbacks.onHomeWallpaperModeChanged(index == 0)
+            syncFromConfig()
+        }
+        homeCard.addView(homeWallMode, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, (44f * dens).roundToInt()))
+        val homeScroll = RubberHorizontalScrollView(context).apply {
+            layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                topMargin = (12f * dens).roundToInt()
+            }
+            onScrollOrRubber = { invalidateVisibleGlass(this) }
+        }
+        val homeRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutDirection = LAYOUT_DIRECTION_LTR
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        for (pw in PresetWall.entries) {
+            val border = GradientDrawable().apply { cornerRadius = 13f * dens }
+            val box = FrameLayout(context).apply {
+                layoutParams = LinearLayout.LayoutParams((54f * dens).roundToInt(), (68f * dens).roundToInt()).apply { marginEnd = (8f * dens).roundToInt() }
+                foreground = border
+                addView(ImageView(context).apply {
+                    layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
+                    scaleType = ImageView.ScaleType.CENTER_CROP
+                    setImageBitmap(WallpaperEngine.getThumb(pw.id, null))
+                    clipToOutline = true
+                    outlineProvider = object : android.view.ViewOutlineProvider() {
+                        override fun getOutline(v: View, outline: android.graphics.Outline) {
+                            outline.setRoundRect(0, 0, v.width, v.height, 13f * dens)
+                        }
+                    }
+                })
+                contentDescription = pw.title
+                setOnClickListener { callbacks.onHomeWallSelected(pw.id); syncFromConfig() }
+            }
+            homeWallThumbGrads[pw.id] = border
+            homeWallThumbs[pw.id] = box
+            homeRow.addView(box)
+        }
+        homeRow.addView(IosWallActionTile(context, "gallery", "صور جهازي") { callbacks.onPickCustomHomeWall() })
+        homeScroll.addView(homeRow)
+        homeWallChoices = homeScroll
+        homeCard.addView(homeScroll)
+        body.addView(homeCard)
 
         // 2. Grouped iOS Toggle Switch Rows
         body.addView(secHeader("عناصر الشاشة"))
@@ -2965,6 +3018,14 @@ class EditorSheetView(
         }
         syncProUi()
 
+        homeWallMode.setSelectedIndex(if (cfg.homeWallpaperShared) 0 else 1)
+        homeWallChoices.visibility = if (cfg.homeWallpaperShared) View.GONE else View.VISIBLE
+        for ((id, border) in homeWallThumbGrads) {
+            val active = cfg.homeWall == id
+            border.setStroke(((if (active) 2.2f else 0.8f) * dens).roundToInt(),
+                if (active) 0xFFB3DFFF.toInt() else Color.argb(40, 255, 255, 255))
+            homeWallThumbs[id]?.invalidate()
+        }
         if (cfg.wall != lastActiveWallId) {
             for ((id, boxGrad) in wallThumbGrads) {
                 val active = cfg.wall == id

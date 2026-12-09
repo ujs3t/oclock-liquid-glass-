@@ -88,6 +88,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         private const val REQ_SUBJECT = 102
         private const val REQ_AUDIO = 103
         private const val REQ_ART = 104
+        private const val REQ_HOME_WALL = 105
         private const val REQ_MEDIA_PERM = 202
     }
 
@@ -103,6 +104,9 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
     private lateinit var adaptive: AdaptiveTheme
     private lateinit var aiDepth: AIDepthManager
     private val backdrop = LiquidGlassShaders.BackdropState()
+    private val homeBackdrop = LiquidGlassShaders.BackdropState()
+    private lateinit var homeWallView: ImageView
+    private var homeWallRenderToken = 0
 
     private lateinit var rootFrame: FrameLayout
     private lateinit var phoneShell: FrameLayout
@@ -623,6 +627,9 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
             val seedWall = cachedCustomWall ?: cachedPreset ?: WallpaperEngine.makeInstantBackdropPlaceholder(cfg.wall)
             backdrop.updateWallAndSubject(seedWall, cachedCustomSubj, cfg.depth && cachedCustomSubj != null, seedW, seedH, 1f)
             backdrop.updateBlurredBackdrop(seedWall, seedW, seedH, 1f)
+            homeBackdrop.updateWallAndSubject(seedWall, cachedCustomSubj, cfg.depth && cachedCustomSubj != null, seedW, seedH, 1f)
+            homeBackdrop.updateBlurredBackdrop(seedWall, seedW, seedH, 1f)
+            applyHomeWallpaper()
 
             val needWall = cfg.hasCustomWall && cachedCustomWall == null
             val needSubj = cfg.hasCustomSubject && cachedCustomSubj == null
@@ -983,9 +990,19 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         bottomRow.addView(shRight)
         phoneShell.addView(bottomRow)
 
+        // Crossfade only the independently selected wallpaper; the lock layer and depth
+        // remain untouched underneath. It stays below the launcher and system overlays.
+        homeWallView = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
+            visibility = View.INVISIBLE
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        phoneShell.addView(homeWallView)
+
         // Real Android home workspace, behind the PIN overlay and system-style chrome.
         homeController = LauncherController(this) { showToast(it) }
-        homeView = LauncherHomeView(this, homeController, backdrop, perf, phoneShell,
+        homeView = LauncherHomeView(this, homeController, homeBackdrop, perf, phoneShell,
             customize = { openWallpaperCustomizer() },
             lock = { setUnlocked(false) },
             music = { val track = media.currentTrack(); (if (track.contentUri != null) track.title else "اختر موسيقى من جهازك") to (track.contentUri != null && media.isPlaying()) },
@@ -1363,6 +1380,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
                     if (bmp != null) {
                         val subj = if (cfg.depth) customSubjectBmp else null
                         backdrop.updateWallAndSubject(bmp, subj, cfg.depth, max(1, phoneShell.width), max(1, phoneShell.height), wallView.scaleX)
+                        applyHomeWallpaper()
                         refreshAllGlass()
                     }
                     scheduleClockRender(force = false)
@@ -2190,6 +2208,10 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
             val nextHomeVis = if (homeAlpha > 0.005f) View.VISIBLE else View.INVISIBLE
             if (homeView.visibility != nextHomeVis) homeView.visibility = nextHomeVis
             homeView.alpha = homeAlpha
+            val wallAlpha = if (cfg.homeWallpaperShared) 0f else
+                (frame.homeAlpha * (1f - anyEditStage)).coerceIn(0f, 1f)
+            homeWallView.alpha = wallAlpha
+            homeWallView.visibility = if (wallAlpha > 0.005f && homeWallView.drawable != null) View.VISIBLE else View.INVISIBLE
             if (homeView.width > 0 && homeView.height > 0) {
                 val hpx = homeView.width * 0.5f
                 val hpy = homeView.height * 0.5f
@@ -2214,6 +2236,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         if (island.visibility != nextIslandVis) island.visibility = nextIslandVis
 
         backdrop.updateZoomOnly(phoneShell.width, phoneShell.height, wallZoom)
+        homeBackdrop.updateZoomOnly(phoneShell.width, phoneShell.height, if (cfg.homeWallpaperShared) wallZoom else 1f)
         if (clockContainer.alpha > 0.02f &&
             (pullEff > 0.5f || exp > 0.005f || lastClockShaderLift.isNaN() ||
                 abs(clockLift - lastClockShaderLift) >= 0.5f || abs(wallZoom - lastClockShaderZoom) >= 0.004f)
@@ -2284,6 +2307,8 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
             wallView.scaleX
         )
 
+        applyHomeWallpaper()
+
         val token = ++blurRenderToken
         val depthOn = cfg.depth
         val cachedBlurred = LiquidGlassShaders.peekSoftBlurredBackdrop(bmp, subj, depthOn, shellW, shellH)
@@ -2336,6 +2361,49 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         applyToggles()
         refreshAllGlass()
         if (reRenderClock) scheduleClockRender(force = true)
+    }
+
+    /** Keep Home's glass sampling independent of lock-screen glass and depth. */
+    private fun applyHomeWallpaper() {
+        if (!::homeWallView.isInitialized) return
+        val token = ++homeWallRenderToken
+        val shared = cfg.homeWallpaperShared
+        val wallId = cfg.homeWall
+        val lockBmp = currentWallBmp ?: backdrop.wallBitmap ?: return
+        val lockSubject = if (cfg.depth) customSubjectBmp else null
+        val shellW = max(1, phoneShell.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels)
+        val shellH = max(1, phoneShell.height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels)
+        fun install(bmp: Bitmap, subject: Bitmap?, zoom: Float) {
+            homeBackdrop.updateWallAndSubject(bmp, subject, subject != null, shellW, shellH, zoom)
+            if (!shared) homeWallView.setImageBitmap(bmp) else homeWallView.setImageDrawable(null)
+            val cached = LiquidGlassShaders.peekSoftBlurredBackdrop(bmp, subject, subject != null, shellW, shellH)
+            if (cached != null) homeBackdrop.updateBlurredBackdrop(cached, shellW, shellH, zoom)
+            else bgExecutor.execute {
+                val blurred = LiquidGlassShaders.createSoftBlurredBackdrop(bmp, subject, subject != null, shellW, shellH)
+                mainHandler.post {
+                    if (!isDestroyed && token == homeWallRenderToken) {
+                        homeBackdrop.updateBlurredBackdrop(blurred, max(1, phoneShell.width), max(1, phoneShell.height), if (shared) wallView.scaleX else 1f)
+                        homeView.refreshGlass()
+                    }
+                }
+            }
+            applyDepthAndLayerTransforms()
+            homeView.refreshGlass()
+        }
+        if (shared) {
+            install(lockBmp, lockSubject, wallView.scaleX)
+        } else {
+            // Decoding custom files and generating uncached presets never block the UI.
+            bgExecutor.execute {
+                val custom = if (wallId == "custom") store.loadCustomHomeWall() else null
+                val bmp = WallpaperEngine.getWallpaper(wallId, custom)
+                mainHandler.post {
+                    if (!isDestroyed && token == homeWallRenderToken && !cfg.homeWallpaperShared && cfg.homeWall == wallId) {
+                        install(bmp, null, 1f)
+                    }
+                }
+            }
+        }
     }
 
     private fun applyThemeColors(cols: AdaptiveColors) {
@@ -3724,6 +3792,22 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
                 media.loadLocalAudio(uri)
                 island.pulse("تم اختيار مقطع صوتي", 0xFF30D158.toInt(), 1600L)
             }
+            REQ_HOME_WALL -> {
+                bgExecutor.execute {
+                    val bmp = decodeUriBitmap(uri, maxSide = 1920) ?: return@execute
+                    val saved = store.saveCustomHomeWall(bmp)
+                    mainHandler.post {
+                        if (isDestroyed) return@post
+                        if (!saved) { showToast("تعذر حفظ صورة الشاشة الرئيسية"); return@post }
+                        cfg.homeWall = "custom"
+                        cfg.hasCustomHomeWall = true
+                        cfg.homeWallpaperShared = false
+                        store.save(cfg)
+                        applyHomeWallpaper()
+                        editorSheet.syncFromConfig()
+                    }
+                }
+            }
             REQ_WALL, REQ_SUBJECT, REQ_ART -> {
                 bgExecutor.execute {
                     val bmp = decodeUriBitmap(uri, maxSide = if (requestCode == REQ_ART) 512 else 1920) ?: return@execute
@@ -3915,6 +3999,22 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         }
     }
 
+    override fun onHomeWallpaperModeChanged(shared: Boolean) {
+        haptic("tick")
+        cfg.homeWallpaperShared = shared
+        store.save(cfg)
+        applyHomeWallpaper()
+    }
+
+    override fun onHomeWallSelected(wallId: String) {
+        haptic("tick")
+        cfg.homeWall = wallId
+        cfg.homeWallpaperShared = false
+        store.save(cfg)
+        applyHomeWallpaper()
+    }
+
+    override fun onPickCustomHomeWall() = launchPhotoPicker(REQ_HOME_WALL)
     override fun onPickCustomWall() = launchPhotoPicker(REQ_WALL)
 
     private fun cancelDepthActivationFlow() {

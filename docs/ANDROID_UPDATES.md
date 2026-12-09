@@ -1,3 +1,8 @@
+### 1.9.15 — independent Home wallpaper
+
+- The lock wallpaper customizer offers a shared wallpaper or a separate Home preset/device photo. Independent images are stored separately and the chosen mode and image survive restarts; legacy settings default to sharing.
+- The Home wallpaper crossfades with unlock, and Home glass samples its own backdrop without changing lock wallpaper or its depth subject. Device appearance and transition smoothness still require testing.
+
 ### 1.9.14 — stable drawer labels and smooth glass interior
 
 - Recycled four-column app-library cells explicitly measure and center the icon and full-width two-line label; alphabet jumps use a complete row without filtering the grid.

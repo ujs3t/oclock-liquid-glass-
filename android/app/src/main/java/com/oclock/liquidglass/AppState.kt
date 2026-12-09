@@ -85,6 +85,9 @@ data class LockNotification(
 data class LockConfig(
     var wall: String = "angel",
     var hasCustomWall: Boolean = false,
+    var homeWallpaperShared: Boolean = true,
+    var homeWall: String = "angel",
+    var hasCustomHomeWall: Boolean = false,
     var hasCustomSubject: Boolean = false,
     var font: String = "bebas",
     var clockLayout: String = "inline",
@@ -230,6 +233,7 @@ object AppConstants {
 class StateStore(private val context: Context) {
     private val prefs = context.getSharedPreferences("lock_glass_native_v1", Context.MODE_PRIVATE)
     private val wallFile = File(context.filesDir, "custom_wall.jpg")
+    private val homeWallFile = File(context.filesDir, "custom_home_wall.jpg")
     private val subjectFile = File(context.filesDir, "custom_subject.png")
 
     fun hasSavedConfig(): Boolean = prefs.contains("config")
@@ -241,6 +245,10 @@ class StateStore(private val context: Context) {
             val j = JSONObject(raw)
             cfg.wall = j.optString("wall", cfg.wall)
             cfg.hasCustomWall = j.optBoolean("hasCustomWall", false) && wallFile.exists()
+            cfg.homeWallpaperShared = j.optBoolean("homeWallpaperShared", true)
+            cfg.homeWall = j.optString("homeWall", "angel")
+            cfg.hasCustomHomeWall = j.optBoolean("hasCustomHomeWall", false) && homeWallFile.exists()
+            if (cfg.homeWall == "custom" && !cfg.hasCustomHomeWall) cfg.homeWall = "angel"
             cfg.hasCustomSubject = j.optBoolean("hasCustomSubject", false) && subjectFile.exists()
             cfg.font = j.optString("font", cfg.font)
             cfg.clockLayout = j.optString("clockLayout", cfg.clockLayout)
@@ -295,6 +303,9 @@ class StateStore(private val context: Context) {
         val j = JSONObject().apply {
             put("wall", cfg.wall)
             put("hasCustomWall", cfg.hasCustomWall && wallFile.exists())
+            put("homeWallpaperShared", cfg.homeWallpaperShared)
+            put("homeWall", cfg.homeWall)
+            put("hasCustomHomeWall", cfg.hasCustomHomeWall && homeWallFile.exists())
             put("hasCustomSubject", cfg.hasCustomSubject && subjectFile.exists())
             put("font", cfg.font)
             put("clockLayout", cfg.clockLayout)
@@ -335,6 +346,7 @@ class StateStore(private val context: Context) {
 
     companion object {
         @Volatile private var cachedCustomWall: Bitmap? = null
+        @Volatile private var cachedCustomHomeWall: Bitmap? = null
         @Volatile private var cachedCustomSubject: Bitmap? = null
 
         fun peekCachedCustomWall(): Bitmap? = cachedCustomWall?.takeIf { !it.isRecycled }
@@ -342,6 +354,7 @@ class StateStore(private val context: Context) {
         /** Drops in-memory references only; saved wallpaper/subject files on disk remain untouched. */
         fun clearRamCaches() {
             cachedCustomWall = null
+            cachedCustomHomeWall = null
             cachedCustomSubject = null
         }
     }
@@ -369,6 +382,24 @@ class StateStore(private val context: Context) {
         } catch (_: Throwable) {
             null
         }
+    }
+
+    fun peekCachedCustomHomeWall(): Bitmap? = cachedCustomHomeWall?.takeIf { !it.isRecycled }
+
+    // Separate file and cache: changing Home must never overwrite the lock or depth image.
+    fun saveCustomHomeWall(bmp: Bitmap): Boolean {
+        val temp = File(context.filesDir, "custom_home_wall.tmp")
+        return try {
+            val ok = FileOutputStream(temp).use { bmp.compress(Bitmap.CompressFormat.JPEG, 90, it) }
+            if (!ok || !temp.renameTo(homeWallFile)) { temp.delete(); false }
+            else { cachedCustomHomeWall = bmp; true }
+        } catch (_: Throwable) { temp.delete(); false }
+    }
+
+    fun loadCustomHomeWall(): Bitmap? {
+        peekCachedCustomHomeWall()?.let { return it }
+        return try { BitmapFactory.decodeFile(homeWallFile.absolutePath)?.also { cachedCustomHomeWall = it } }
+        catch (_: Throwable) { null }
     }
 
     fun saveCustomSubject(bmp: Bitmap): Boolean {
