@@ -3980,14 +3980,6 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         store.save(cfg)
     }
 
-    override fun onSelectYutaWallpaper() {
-        if (wallpaperChoiceSaving) return
-        haptic("tick")
-        pendingWallpaperPreset = WallpaperSource.BUNDLED_YUTA
-        pendingWallpaperUri = null
-        showPendingWallpaperChoice()
-    }
-
     override fun onPickCustomWall() {
         if (!wallpaperChoiceSaving) launchPhotoPicker(REQ_WALL)
     }
@@ -4006,9 +3998,6 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         bgExecutor.execute {
             val bmp = when {
                 uri != null -> decodeUriBitmap(Uri.parse(uri), 1920)
-                preset == WallpaperSource.BUNDLED_YUTA -> try {
-                    assets.open("wallpapers/yuta_sky.jpg").use { BitmapFactory.decodeStream(it) }
-                } catch (_: Throwable) { null }
                 else -> WallpaperEngine.getWallpaper(preset ?: "angel", null)
             }
             mainHandler.post {
@@ -4019,7 +4008,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
                     return@post
                 }
                 editorSheet.showWallpaperDestination(bmp, { destination ->
-                    applyWallpaperChoice(destination, WallpaperSource.targetWallId(uri, preset), bmp)
+                    applyWallpaperChoice(destination, if (uri != null) "custom" else preset ?: "angel", bmp)
                 }, { clearPendingWallpaperChoice() })
             }
         }

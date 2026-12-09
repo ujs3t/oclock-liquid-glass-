@@ -5,7 +5,6 @@ import android.annotation.SuppressLint
 import android.app.AlertDialog
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -67,7 +66,6 @@ class EditorSheetView(
         fun onPickCustomWall()
         fun onExtractAiDepth()
         fun onPickManualSubject()
-        fun onSelectYutaWallpaper()
         fun onInnerShadowChanged()
         fun onToggleWeather()
         fun onToggleMusic()
@@ -157,7 +155,6 @@ class EditorSheetView(
     private lateinit var lockDepthControls: View
     private lateinit var wallpaperActionsRow: LinearLayout
     private lateinit var wallpaperPhotoTile: IosWallActionTile
-    private lateinit var yutaWallpaperTile: IosWallActionTile
     private val lockOnlyWallpaperActions = ArrayList<View>()
     private var showLockDepthControls = true
     private var destinationOverlay: FrameLayout? = null
@@ -1457,19 +1454,7 @@ class EditorSheetView(
             }
             val iconColor = if (accentBg) 0xFF7DD3FC.toInt() else Color.WHITE
             val circleColor = if (accentBg) Color.argb(46, 56, 189, 248) else Color.argb(26, 255, 255, 255)
-            val icon: View = if (iconId == "yuta") {
-                ImageView(context).apply {
-                    scaleType = ImageView.ScaleType.CENTER_CROP
-                    try { context.assets.open("wallpapers/yuta_thumb.jpg").use { setImageBitmap(BitmapFactory.decodeStream(it)) } }
-                    catch (_: Exception) { setBackgroundColor(circleColor) }
-                    clipToOutline = true
-                    outlineProvider = object : android.view.ViewOutlineProvider() {
-                        override fun getOutline(v: View, outline: android.graphics.Outline) {
-                            outline.setOval(0, 0, v.width, v.height)
-                        }
-                    }
-                }
-            } else object : View(context) {
+            val icon: View = object : View(context) {
                 private val bgP = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = circleColor }
                 override fun onDraw(canvas: Canvas) {
                     val cx = width * 0.5f
@@ -1623,89 +1608,6 @@ class EditorSheetView(
         }
     }
 
-    // ─────────────── Authentic Animated iOS Liquid Glass Switch ───────────────
-    private inner class IosSwitchView(
-        context: Context,
-        private val onColor: Int = 0xFF30D158.toInt()
-    ) : View(context) {
-        private var checked = false
-        private var frac = 0f
-        private var anim: ValueAnimator? = null
-        private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-        private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeWidth = 0.8f * dens
-        }
-        private val thumbPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
-            setShadowLayer(4f * dens, 0f, 1.5f * dens, Color.argb(72, 0, 0, 0))
-        }
-        private val trackRect = RectF()
-        private val thumbRect = RectF()
-
-        init {
-            val w = (48f * dens).roundToInt()
-            val h = (28f * dens).roundToInt()
-            layoutParams = LinearLayout.LayoutParams(w, h)
-        }
-
-        fun setChecked(on: Boolean, animated: Boolean) {
-            if (checked == on && anim == null) return
-            checked = on
-            val target = if (on) 1f else 0f
-            if (!animated) {
-                anim?.cancel()
-                anim = null
-                frac = target
-                invalidate()
-            } else {
-                anim?.cancel()
-                val start = frac
-                anim = ValueAnimator.ofFloat(start, target).apply {
-                    duration = 230L
-                    interpolator = OvershootInterpolator(1.1f)
-                    addUpdateListener { a ->
-                        frac = (a.animatedValue as Float).coerceIn(-0.08f, 1.08f)
-                        invalidate()
-                    }
-                    start()
-                }
-            }
-        }
-
-        override fun onDraw(canvas: Canvas) {
-            val w = width.toFloat()
-            val h = height.toFloat()
-            if (w <= 4f || h <= 4f) return
-            val t = frac.coerceIn(0f, 1f)
-            val offCol = Color.argb(92, 118, 120, 134)
-            trackPaint.color = blendColors(offCol, onColor, t)
-            trackRect.set(0.5f, 0.5f, w - 0.5f, h - 0.5f)
-            val rad = h * 0.5f
-            canvas.drawRoundRect(trackRect, rad, rad, trackPaint)
-            rimPaint.color = Color.argb((34 + 34 * t).roundToInt(), 255, 255, 255)
-            canvas.drawRoundRect(trackRect, rad, rad, rimPaint)
-
-            // iOS 26 pill-elastic thumb widens gently mid-transition
-            val pad = 2.6f * dens
-            val baseThumb = h - pad * 2f
-            val stretch = sin(t * Math.PI).toFloat() * (4.2f * dens)
-            val thumbW = baseThumb + stretch
-            val travel = w - pad * 2f - thumbW
-            val left = pad + travel * frac.coerceIn(0f, 1f)
-            thumbRect.set(left, pad, left + thumbW, h - pad)
-            canvas.drawRoundRect(thumbRect, baseThumb * 0.5f, baseThumb * 0.5f, thumbPaint)
-        }
-    }
-
-    private fun blendColors(c0: Int, c1: Int, t: Float): Int {
-        val a = (Color.alpha(c0) + (Color.alpha(c1) - Color.alpha(c0)) * t).roundToInt().coerceIn(0, 255)
-        val r = (Color.red(c0) + (Color.red(c1) - Color.red(c0)) * t).roundToInt().coerceIn(0, 255)
-        val g = (Color.green(c0) + (Color.green(c1) - Color.green(c0)) * t).roundToInt().coerceIn(0, 255)
-        val b = (Color.blue(c0) + (Color.blue(c1) - Color.blue(c0)) * t).roundToInt().coerceIn(0, 255)
-        return Color.argb(a, r, g, b)
-    }
-
     // ─────────────── iOS Settings Icon Badge + Toggle Row ───────────────
     private fun makeIconBadge(iconId: String, badgeTint: Int): View {
         return object : View(context) {
@@ -1742,7 +1644,7 @@ class EditorSheetView(
         switchColor: Int = 0xFF30D158.toInt(),
         private val onToggle: () -> Unit
     ) : LinearLayout(context) {
-        private val switchView = IosSwitchView(context, switchColor)
+        private val switchView = LiquidGlassSwitchView(context, switchColor)
         private var initDone = false
         private val pressBg = GradientDrawable().apply {
             setColor(Color.TRANSPARENT)
@@ -1785,6 +1687,10 @@ class EditorSheetView(
                     else -> false
                 }
             }
+            // The switch owns the gesture (tap / long-press / slow drag); the row itself
+            // still responds to a tap anywhere else.
+            switchView.onToggleRequest = { performClick() }
+            switchView.onGrabHaptic = { callbacks.onHaptic("tick") }
             setOnClickListener { onToggle() }
         }
 
@@ -2543,7 +2449,7 @@ class EditorSheetView(
         // 1. Wallpapers + Depth iOS Card
         body.addView(secHeader("اختر خلفية"))
         val wallCard = GlassSectionCard(context, padHdp = 12f, padVdp = 10f)
-        // One row: choose a photo or use the bundled wallpaper; lock-only depth tools stay alongside them.
+        // One row: device photo, AI cutout and foreground; the depth tools stay lock-only.
         wallpaperActionsRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutDirection = LAYOUT_DIRECTION_RTL
@@ -2552,9 +2458,8 @@ class EditorSheetView(
         wallpaperPhotoTile = IosWallActionTile(context, "gallery", "صور جهازي") { callbacks.onPickCustomWall() }
         aiDepthBtn = IosWallActionTile(context, "ai", "عزل AI", accentBg = true) { callbacks.onExtractAiDepth() }
         val manualTile = IosWallActionTile(context, "subject", "أمام الساعة") { callbacks.onPickManualSubject() }
-        yutaWallpaperTile = IosWallActionTile(context, "yuta", "خلفية يوتا") { callbacks.onSelectYutaWallpaper() }
         lockOnlyWallpaperActions.addAll(listOf(aiDepthBtn, manualTile))
-        for (tile in listOf(wallpaperPhotoTile, aiDepthBtn, manualTile, yutaWallpaperTile)) {
+        for (tile in listOf(wallpaperPhotoTile, aiDepthBtn, manualTile)) {
             wallpaperActionsRow.addView(tile, LinearLayout.LayoutParams(0, (68f * dens).roundToInt(), 1f).apply {
                 marginEnd = (5f * dens).roundToInt()
             })
@@ -3065,7 +2970,7 @@ class EditorSheetView(
     private fun updateWallpaperActionVisibility() {
         if (!::wallpaperActionsRow.isInitialized) return
         for (tile in lockOnlyWallpaperActions) tile.visibility = if (showLockDepthControls) View.VISIBLE else View.GONE
-        for (tile in listOf(wallpaperPhotoTile, yutaWallpaperTile)) {
+        for (tile in listOf(wallpaperPhotoTile)) {
             tile.layoutParams = LinearLayout.LayoutParams(
                 if (showLockDepthControls) 0 else (68f * dens).roundToInt(),
                 (68f * dens).roundToInt(), if (showLockDepthControls) 1f else 0f

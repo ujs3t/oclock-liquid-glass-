@@ -3,17 +3,20 @@ package com.oclock.liquidglass
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Typeface
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import java.lang.reflect.Proxy
+import java.util.concurrent.TimeUnit
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
@@ -133,24 +136,23 @@ class WallpaperDestinationTest {
         editor.setLockDepthControlsVisible(true)
         val field = EditorSheetView::class.java.getDeclaredField("wallpaperActionsRow").apply { isAccessible = true }
         val row = field.get(editor) as LinearLayout
-        assertEquals(4, row.childCount)
+        assertEquals(3, row.childCount)
         row.measure(View.MeasureSpec.makeMeasureSpec(320, View.MeasureSpec.EXACTLY),
             View.MeasureSpec.makeMeasureSpec(160, View.MeasureSpec.AT_MOST))
         row.layout(0, 0, row.measuredWidth, row.measuredHeight)
-        val tops = (0 until 4).map { row.getChildAt(it).top }.toSet()
+        val tops = (0 until 3).map { row.getChildAt(it).top }.toSet()
         assertEquals(1, tops.size)
-        for (i in 0 until 4) {
+        for (i in 0 until 3) {
             val child = row.getChildAt(i)
             assertEquals(View.VISIBLE, child.visibility)
             assertTrue(child.width > 0 && child.left >= 0 && child.right <= 320)
             assertTrue(child.performClick())
         }
-        assertEquals(listOf("onPickCustomWall", "onExtractAiDepth", "onPickManualSubject", "onSelectYutaWallpaper"), events)
+        assertEquals(listOf("onPickCustomWall", "onExtractAiDepth", "onPickManualSubject"), events)
         editor.setLockDepthControlsVisible(false)
         assertEquals(View.VISIBLE, row.getChildAt(0).visibility)
         assertEquals(View.GONE, row.getChildAt(1).visibility)
         assertEquals(View.GONE, row.getChildAt(2).visibility)
-        assertEquals(View.VISIBLE, row.getChildAt(3).visibility)
     }
 
     @Test fun foregroundDisappearsContinuouslyWhenUnlockingToHome() {
@@ -159,27 +161,51 @@ class WallpaperDestinationTest {
         assertEquals(0f, LockDepthVisibility.alphaForHomeReveal(1f), 0.001f)
         assertEquals(0f, LockDepthVisibility.alphaForHomeReveal(2f), 0.001f)
     }
-    @Test fun bundledYutaUsesExistingCustomWallpaperPersistence() {
-        val source = WallpaperSource.BUNDLED_YUTA
-        assertEquals("custom", WallpaperSource.targetWallId(null, source))
-        assertEquals("custom", WallpaperSource.targetWallId("content://image", null))
-        assertEquals("dusk", WallpaperSource.targetWallId(null, "dusk"))
+    @Test fun switchTapLongPressAndSlowDragOnlyRequestToggles() {
         val context = RuntimeEnvironment.getApplication()
-        context.getSharedPreferences("lock_glass_native_v1", 0).edit().clear().commit()
-        StateStore.clearRamCaches()
-        val store = StateStore(context)
-        val photo = Bitmap.createBitmap(6, 6, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.BLUE) }
-        val stage = store.stageWallpaperImage(photo)!!
-        assertTrue(store.commitWallpaperImage(stage, photo, home = false))
-        val cfg = LockConfig()
-        WallpaperDestinationPlan.forChoice(WallpaperDestination.BOTH, true)
-            .applyTo(cfg, WallpaperSource.targetWallId(null, source))
-        store.save(cfg)
-        StateStore.clearRamCaches()
-        val fresh = StateStore(context)
-        assertEquals("custom", fresh.load().wall)
-        assertTrue(fresh.load().homeWallpaperShared)
-        assertFalse(fresh.load().depth)
-        assertTrue(Color.blue(fresh.loadCustomWall()!!.getPixel(1, 1)) > 200)
+        val sw = LiquidGlassSwitchView(context)
+        sw.measure(View.MeasureSpec.makeMeasureSpec((52 * context.resources.displayMetrics.density).toInt(), View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec((31 * context.resources.displayMetrics.density).toInt(), View.MeasureSpec.EXACTLY))
+        sw.layout(0, 0, sw.measuredWidth, sw.measuredHeight)
+        var requests = 0
+        var grabs = 0
+        sw.onToggleRequest = { requests++ }
+        sw.onGrabHaptic = { grabs++ }
+        val y = sw.height * 0.5f
+        // A quick tap asks the owner for a toggle but never flips itself.
+        sw.dispatchTouchEvent(MotionEvent.obtain(0, 0, MotionEvent.ACTION_DOWN, 4f, y, 0))
+        sw.dispatchTouchEvent(MotionEvent.obtain(0, 20, MotionEvent.ACTION_UP, 4f, y, 0))
+        assertEquals(1, requests)
+        assertFalse(sw.isChecked)
+        // Long press registers a grab without toggling on its own.
+        sw.dispatchTouchEvent(MotionEvent.obtain(0, 0, MotionEvent.ACTION_DOWN, 4f, y, 0))
+        shadowOf(android.os.Looper.getMainLooper()).idleFor(360, TimeUnit.MILLISECONDS)
+        assertEquals(0, grabs)
+        sw.dispatchTouchEvent(MotionEvent.obtain(0, 500, MotionEvent.ACTION_UP, 4f, y, 0))
+        assertEquals(2, requests)
+        assertEquals(1, grabs)
+        // Slow drag right then release flips only through the owner request.
+        sw.setChecked(true, animated = false)
+        sw.dispatchTouchEvent(MotionEvent.obtain(0, 0, MotionEvent.ACTION_DOWN, sw.width * 0.75f, y, 0))
+        sw.dispatchTouchEvent(MotionEvent.obtain(0, 120, MotionEvent.ACTION_MOVE, sw.width * 0.70f, y, 0))
+        sw.dispatchTouchEvent(MotionEvent.obtain(0, 240, MotionEvent.ACTION_MOVE, sw.width * 0.20f, y, 0))
+        sw.dispatchTouchEvent(MotionEvent.obtain(0, 300, MotionEvent.ACTION_UP, sw.width * 0.20f, y, 0))
+        assertEquals(3, requests)
+    }
+
+    @Test fun everyToggleRowUsesTheLiquidGlassSwitch() {
+        val context = RuntimeEnvironment.getApplication()
+        val callbacks = Proxy.newProxyInstance(EditorSheetView.EditorCallbacks::class.java.classLoader,
+            arrayOf(EditorSheetView.EditorCallbacks::class.java)) { _, _, _ -> null } as EditorSheetView.EditorCallbacks
+        val editor = EditorSheetView(context, LockConfig(), PerfMonitor(context),
+            LiquidGlassShaders.BackdropState(), { FrameLayout(context) }, { Typeface.DEFAULT }, callbacks)
+        editor.ensureBodiesBuilt()
+        var switches = 0
+        fun scan(v: View) {
+            if (v is LiquidGlassSwitchView) switches++
+            if (v is ViewGroup) for (i in 0 until v.childCount) scan(v.getChildAt(i))
+        }
+        scan(editor)
+        assertTrue(switches >= 9)
     }
 }

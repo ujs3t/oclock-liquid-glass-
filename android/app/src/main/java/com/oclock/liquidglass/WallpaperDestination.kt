@@ -35,10 +35,3 @@ data class WallpaperDestinationPlan(
         }
     }
 }
-
-/** The bundled image uses the existing custom-photo persistence and destination flow. */
-internal object WallpaperSource {
-    const val BUNDLED_YUTA = "bundled_yuta"
-    fun targetWallId(uri: String?, preset: String?): String =
-        if (uri != null || preset == BUNDLED_YUTA) "custom" else preset ?: "angel"
-}

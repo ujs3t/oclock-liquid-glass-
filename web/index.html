@@ -798,22 +798,40 @@ body.editing #edit{will-change:transform}
 .w-chip.upload svg{width:20px;height:20px}
 .w-chip.gallery{width:auto;padding:0 12px;display:flex;align-items:center;gap:6px;background:rgba(255,255,255,.14);color:#fff;font-size:11.5px;font-weight:600;white-space:nowrap}
 .w-chip.gallery svg{width:17px;height:17px;flex:none}
-/* toggles */
-.t-row{display:flex;gap:6px;flex-wrap:wrap;padding:1px 2px 2px}
-.fmt-row{display:grid;grid-template-columns:1fr 1fr;gap:8px;padding:1px 2px 4px}
-.fmt-row .t-btn{justify-content:center}
-.t-btn{
-  padding:6px 11px;border-radius:13px;
-  background:rgba(255,255,255,.09);
-  font-size:12.5px;font-weight:600;
-  color:rgba(255,255,255,.7);
-  display:flex;align-items:center;gap:6px;
-  transition:background .25s, color .25s, transform .2s var(--spring);
+/* toggles — liquid-glass switches */
+.t-row{display:flex;flex-direction:column;gap:2px;padding:2px 0}
+.t-row .t-btn{display:none}
+.sw-row{
+  display:flex;align-items:center;gap:9px;padding:7px 9px;border-radius:14px;
+  background:rgba(255,255,255,.06);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.14), inset 0 -1px 0 rgba(0,0,0,.16);
+  color:rgba(255,255,255,.86);font-size:12.5px;font-weight:600;
+  transition:background .22s, transform .18s var(--spring);
 }
-.t-btn.on{background:rgba(255,255,255,.9);color:#111}
-.t-btn:active{transform:scale(.95)}
-.t-btn svg{width:15px;height:15px}
-
+.sw-row:active{transform:scale(.992);background:rgba(255,255,255,.09)}
+.sw-row .sw-label{flex:1;text-align:right}
+.sw{
+  position:relative;flex:none;width:48px;height:29px;border-radius:999px;padding:0;
+  background:linear-gradient(180deg,rgba(238,241,246,.92),rgba(222,226,234,.86));
+  box-shadow:inset 0 0 0 1px rgba(255,255,255,.7), inset 0 2px 6px rgba(20,25,35,.18), 0 1px 2px rgba(0,0,0,.16);
+  transition:background .3s;
+}
+.sw::before{
+  content:'';position:absolute;left:3px;top:3px;bottom:3px;width:23px;border-radius:999px;
+  background:linear-gradient(180deg,rgba(255,255,255,.98),rgba(243,245,249,.94));
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.95), 0 1px 3px rgba(15,20,30,.22);
+  transition:left .3s var(--spring), width .18s var(--spring);
+}
+.sw::after{
+  content:'';position:absolute;left:6px;top:7px;height:5px;width:17px;border-radius:999px;
+  background:linear-gradient(180deg,rgba(255,255,255,.95),rgba(255,255,255,0));
+  transition:left .3s var(--spring);
+}
+.sw[aria-checked="true"]{background:linear-gradient(180deg,rgba(60,205,120,.92),rgba(48,178,100,.9))}
+.sw[aria-checked="true"]::before{left:calc(100% - 26px)}
+.sw[aria-checked="true"]::after{left:calc(100% - 23px)}
+.sw.dragging::before{width:29px}
+@media (max-width:360px){.sw{width:44px;height:27px}.sw::before{width:21px}.sw::after{width:15px}.sw[aria-checked="true"]::before{left:calc(100% - 24px)}}
 /* ─────────────── Toast ─────────────── */
 #toast{
   position:absolute;left:50%;bottom:calc(var(--safe-b) + 118px);
@@ -4577,13 +4595,39 @@ const Editor = (() => {
       ['dndOn', 'عدم الإزعاج', state.dndOn]
     ];
     row.innerHTML = items.map(([k, label, on]) => `
-      <button class="t-btn ${on ? 'on' : ''}" data-tg="${k}" aria-pressed="${on ? 'true' : 'false'}">${label}</button>`).join('') +
-      `<button class="t-btn" id="pick-audio" type="button">ملف صوتي…</button>
-       <button class="t-btn" id="pick-art" type="button">غلاف…</button>`;
-    row.querySelectorAll('[data-tg]').forEach(b => {
-      b.addEventListener('click', () => {
-        const k = b.dataset.tg;
-        state[k] = !state[k];
+      <div class="sw-row">
+        <span class="sw-label">${label}</span>
+        <button class="sw" type="button" role="switch" aria-checked="${on ? 'true' : 'false'}" aria-label="${label}" data-tg="${k}"></button>
+      </div>`).join('') +
+      `<div class="sw-row"><span class="sw-label">ملف صوتي</span><button class="t-btn" id="pick-audio" type="button" style="display:block">اختيار…</button></div>
+       <div class="sw-row"><span class="sw-label">غلاف</span><button class="t-btn" id="pick-art" type="button" style="display:block">اختيار…</button></div>`;
+    row.querySelectorAll('.sw').forEach(b => {
+      const k = b.dataset.tg;
+      let downX = 0, downY = 0, dragging = false, travel = 1, startOn = false;
+      const press = () => b.classList.add('dragging');
+      const release = () => { b.classList.remove('dragging'); };
+      b.addEventListener('pointerdown', (e) => {
+        startOn = !!state[k];
+        downX = e.clientX; downY = e.clientY; dragging = false;
+        travel = Math.max(1, b.getBoundingClientRect().width - 26);
+        press();
+        try { b.setPointerCapture(e.pointerId); } catch (_) {}
+      });
+      b.addEventListener('pointermove', (e) => {
+        if (!b.classList.contains('dragging')) return;
+        const dx = e.clientX - downX;
+        if (Math.abs(e.clientY - downY) > Math.abs(dx) && Math.abs(e.clientY - downY) > 8) { release(); return; }
+        if (Math.abs(dx) > 4) dragging = true;
+        if (dragging) b.dataset.pull = String(Math.max(0, Math.min(1, (startOn ? 1 : 0) + dx / travel)));
+      });
+      b.addEventListener('pointerup', () => {
+        const hadDrag = dragging;
+        // A dragged thumb settles to the side it was released on; a tap flips the state.
+        const pulled = hadDrag ? parseFloat(b.dataset.pull || '0') >= .5 : !state[k];
+        release();
+        delete b.dataset.pull;
+        if (hadDrag && pulled === !!state[k]) { toggles(); return; }
+        state[k] = pulled;
         save(); toggles(); applyToggles(); vib(8, 'pop');
         if (k === 'npOn') setTimeout(() => Clock.guard(), 40);
         if (k === 'dndOn') Island.pulse(state.dndOn ? 'عدم الإزعاج مفعّل' : 'إيقاف عدم الإزعاج', state.dndOn ? '#a78bfa' : '#8e8e93', 1800);
@@ -4595,6 +4639,7 @@ const Editor = (() => {
           }
         }
       });
+      b.addEventListener('pointercancel', () => { release(); toggles(); });
     });
     $('pick-audio').addEventListener('click', () => $('f-audio').click());
     $('pick-art').addEventListener('click', () => $('f-art').click());

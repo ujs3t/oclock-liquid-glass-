@@ -1,3 +1,11 @@
+### 1.9.19 — liquid-glass switches and three wallpaper choices
+
+- The bundled Yuta sky wallpaper (and its two assets) is removed; the wallpaper row is back to device photo, AI cutout and in-front-of-clock foreground, one row, with the depth tools still lock-only.
+- Every settings switch is rebuilt as `LiquidGlassSwitchView`: a milky glass capsule with a bright rim, a green tinted inner capsule and a frosted glass thumb with a curved gloss. It follows the reference clip — a tap flips with a springy thumb, a long press swells the thumb and fires a "tick" haptic with haptic grab, and a slow horizontal drag moves the thumb one-to-one with the finger and settles to the side where it was released. Vertical swipes still scroll the sheet, and a switch only asks its row to toggle, so repeated gestures during the 320 ms settle animation never desynchronise the model.
+- The web preview's toggle chips are now the same glass switch rows, with tap, slow drag and settle-to-side behaviour.
+- Rendering stays cheap (two capsules and one path, no blur, bitmaps or layer effects) so all nine switch rows in the sheet remain smooth.
+- Tests: Node contract checks for the three-choice row, absence of the Yuta assets, and the tap/long-press/drag gesture code; Robolectric covers the gesture contract (requests only, no self flip), long-press haptic, slow drag threshold, and that every toggle row uses the new view.
+
 ### 1.9.18 — Yuta sky wallpaper and simplified choices
 
 - Remove the Denji action and the gradient-preset gallery; the wallpaper customizer now presents one row of device photo, AI depth, manual foreground and the bundled Yuta sky wallpaper. On Home, the lock-only depth actions remain hidden.
