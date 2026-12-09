@@ -17,7 +17,7 @@ jobs:
       OCLOCK_DEBUG_KEYSTORE: ${{ github.workspace }}/.signing/debug.keystore
       # Same-repository verification against the legacy signer scope. This
       # preserves the update channel without moving the development branch.
-      OCLOCK_LEGACY_SIGNER_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (github.head_ref == 'arena/c68b29ae-oclock-liquid-glass' || github.head_ref == 'arena/59275b30-oclock-liquid-glass') && github.event.pull_request.base.ref == 'arena/82e52d0e-oclock-liquid-glass' }}
+      OCLOCK_LEGACY_SIGNER_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'arena/c68b29ae-oclock-liquid-glass' && github.event.pull_request.base.ref == 'arena/82e52d0e-oclock-liquid-glass' }}
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5

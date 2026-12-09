@@ -5,6 +5,7 @@
 - Real refraction is delegated: a `GlassCapsulePainter` lets the editor draw both the track and the travelling knob with the app's existing Liquid Glass card renderer, so they refract the live wallpaper instead of using flat gradients. The fallback gradients keep the standalone view self-contained for tests.
 - Gestures unchanged: short tap plays the bubble travel, long press grabs (haptic) and drags, plain horizontal drag tracks the finger, vertical swipes still scroll the sheet.
 - Tests: Node contracts for the reference constants/timeline and the painter wiring; Robolectric checks the 15→85 % hold, the pill proportions and that 1.35× overflows the capsule.
+- Signed update: versionCode `1654`, APK SHA-256 `42962fe718b4ec27969a11960da12d35e36bc70db97f002f68c5c52617b460ac`, stable signer `35ec93335665eac40130730f9f7e24e68edc2e483dbea9ab2824b6c0a56a630a`. CI `48345707893` passed Node (75 tests), browser smoke, 226 Android unit tests, lint, APK build, signature verification and publication (release merge `42c9561`).
 
 ### 1.9.20 — traveling glass bubble in every switch
 
