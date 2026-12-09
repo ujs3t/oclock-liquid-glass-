@@ -254,7 +254,6 @@ class LiquidGlassSwitchView(
         contentDescription = "تبديل"
         // Never draw outside our own bounds: the capsule is always fully contained, so it can
         // never be sliced by the row (that produced the hard vertical cut in the screenshot).
-        clipChildren = false
         layoutParams = ViewGroup.LayoutParams(
             (VIEW_W_DP * dens).roundToInt(), (VIEW_H_DP * dens).roundToInt()
         )
