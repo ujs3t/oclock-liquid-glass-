@@ -12,6 +12,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import java.lang.reflect.Proxy
 import java.util.concurrent.TimeUnit
+import kotlin.math.roundToInt
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -196,33 +197,26 @@ class WallpaperDestinationTest {
     }
 
     @Test fun knobFollowsTheReferenceBubbleTimeline() {
-        // The HTML reference: scale 1 → 1.35 by 15% of the travel, hold until 85%, shrink at 100%.
+        // A tap inflates the knob, holds, then shrinks at the far end.
         assertEquals(1f, LiquidGlassSwitchView.scaleAt(0f), 0.001f)
-        assertTrue(LiquidGlassSwitchView.scaleAt(0.06f) > 1f)
-        assertTrue(LiquidGlassSwitchView.scaleAt(0.06f) < LiquidGlassSwitchView.TAP_SCALE)
-        assertEquals(LiquidGlassSwitchView.TAP_SCALE, LiquidGlassSwitchView.scaleAt(0.15f), 0.01f)
+        assertTrue(LiquidGlassSwitchView.scaleAt(0.05f) > 1f)
+        assertEquals(LiquidGlassSwitchView.TAP_SCALE, LiquidGlassSwitchView.scaleAt(0.15f), 0.02f)
         assertEquals(LiquidGlassSwitchView.TAP_SCALE, LiquidGlassSwitchView.scaleAt(0.5f), 0.001f)
-        assertEquals(LiquidGlassSwitchView.TAP_SCALE, LiquidGlassSwitchView.scaleAt(0.85f), 0.01f)
+        assertEquals(LiquidGlassSwitchView.TAP_SCALE, LiquidGlassSwitchView.scaleAt(0.85f), 0.02f)
         assertEquals(1f, LiquidGlassSwitchView.scaleAt(1f), 0.001f)
-        // The knob is a pill: wider than tall, and at 1.35× it overflows the 27dp capsule.
-        assertTrue(LiquidGlassSwitchView.KNOB_W_DP > LiquidGlassSwitchView.KNOB_H_DP)
-        assertTrue(LiquidGlassSwitchView.KNOB_W_DP > LiquidGlassSwitchView.KNOB_H_DP * 1.15f)
-        assertTrue(LiquidGlassSwitchView.knobHeightDp(LiquidGlassSwitchView.TAP_SCALE) >
+        // iPhone geometry: circular knob inside a 31dp track, and at 1.45× it overflows it.
+        assertEquals(LiquidGlassSwitchView.TRACK_H_DP, LiquidGlassSwitchView.KNOB_DP + 6f, 0.01f)
+        assertTrue(LiquidGlassSwitchView.knobDiameterDp(LiquidGlassSwitchView.TAP_SCALE) >
             LiquidGlassSwitchView.TRACK_H_DP)
-        // Glass arrives almost immediately and only leaves at the end of the settle.
-        assertEquals(1f, LiquidGlassSwitchView.glassAt(0.06f), 0.01f)
-        assertEquals(0f, LiquidGlassSwitchView.glassAt(0f), 0.001f)
-        // The view leaves room above and below the track for the overflowing bubble.
-        assertTrue(LiquidGlassSwitchView.VIEW_H_DP - LiquidGlassSwitchView.TRACK_H_DP >
-            (LiquidGlassSwitchView.KNOB_H_DP * LiquidGlassSwitchView.TAP_SCALE -
-                LiquidGlassSwitchView.TRACK_H_DP) / 2f)
-        // Free drag inflates in the middle and is small at both ends.
         assertEquals(1f, LiquidGlassSwitchView.scaleFromEdge(0f), 0.01f)
         assertEquals(1f, LiquidGlassSwitchView.scaleFromEdge(1f), 0.01f)
-        assertEquals(LiquidGlassSwitchView.TAP_SCALE, LiquidGlassSwitchView.scaleFromEdge(0.5f), 0.01f)
+        assertEquals(LiquidGlassSwitchView.TAP_SCALE, LiquidGlassSwitchView.scaleFromEdge(0.5f), 0.02f)
+        // The view leaves room for the overflow.
+        assertTrue(LiquidGlassSwitchView.VIEW_H_DP >=
+            LiquidGlassSwitchView.knobDiameterDp(LiquidGlassSwitchView.TAP_SCALE))
     }
 
-    @Test fun knobTravelsFromSideToSideInsideTheCapsule() {
+    @Test fun switchDrawsWhiteKnobAtRestAndNeverSamplesTheDarkSheet() {
         val context = RuntimeEnvironment.getApplication()
         val sw = LiquidGlassSwitchView(context)
         val dens = context.resources.displayMetrics.density
@@ -230,11 +224,17 @@ class WallpaperDestinationTest {
             View.MeasureSpec.makeMeasureSpec((LiquidGlassSwitchView.VIEW_H_DP * dens).toInt(), View.MeasureSpec.EXACTLY))
         sw.layout(0, 0, sw.measuredWidth, sw.measuredHeight)
         sw.setChecked(false, animated = false)
-        val pixels = Bitmap.createBitmap(sw.width, sw.height, Bitmap.Config.ARGB_8888)
-        sw.draw(Canvas(pixels))
-        assertTrue(sw.width > 0 && sw.height > 0)
+        val bmp = Bitmap.createBitmap(sw.width, sw.height, Bitmap.Config.ARGB_8888)
+        sw.draw(Canvas(bmp))
+        // The knob sits on the left; its centre must be a bright, opaque white.
+        val left = (sw.width * 0.5f - LiquidGlassSwitchView.TRACK_W_DP * dens * 0.5f +
+            (LiquidGlassSwitchView.KNOB_DP * 0.5f + 3f) * dens).roundToInt()
+        val px = Color.alpha(bmp.getPixel(left, sw.height / 2))
+        assertEquals(255, px)
         sw.setChecked(true, animated = false)
-        sw.draw(Canvas(pixels))
+        sw.draw(Canvas(bmp))
+        val onPx = bmp.getPixel((sw.width * 0.5f).roundToInt(), sw.height / 2)
+        assertTrue(Color.green(onPx) > Color.red(onPx) && Color.green(onPx) > Color.blue(onPx))
     }
 
     @Test fun everyToggleRowUsesTheLiquidGlassSwitch() {

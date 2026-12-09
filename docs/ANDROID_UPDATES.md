@@ -1,3 +1,11 @@
+### 1.9.22 — the switch now looks like the iPhone one in the screenshot
+
+- Fixed the actual defect: v1.9.21 drew the **knob** with the sheet's refraction renderer, which samples the dark customizer behind the switch — that is why the knob looked brown/dark with a squarish dark halo instead of white. The knob is now painted by the switch itself (opaque white circle + gloss + Apple-style drop shadow) and only the **track** can use real glass.
+- Matched the screenshot exactly: 31dp capsule, 25dp white circular knob 3dp inside, light grey track when off and **solid Apple green `#34C759`** when on (no partial "fill wipe" — the whole capsule changes colour), thin dark inner hairline for definition.
+- Kept the reference motion but only while moving: the knob inflates to 1.45× (overflows the capsule), becomes gently translucent with a bright rim, travels 340 ms on the reference easing, and shrinks back to a crisp white circle at the far end. Long press holds it at 1.55× for dragging.
+- New Robolectric test renders the view and asserts the resting knob centre is fully opaque white and that the "on" track is green, so this brown-knob regression cannot come back unnoticed.
+- Same geometry in the web preview (51×31 track, 25px white knob).
+
 ### 1.9.21 — switch rebuilt to match the supplied HTML reference
 
 - Reworked `LiquidGlassSwitchView` against the provided demo instead of my own interpretation: the knob is a white **pill** (30.3 × 24.5 dp) that inflates to **1.35×** almost immediately, holds that size from **15 % to 85 %** of the travel, and only shrinks at the far end. A long press at **200 ms** inflates it to **1.42×**; travel is **480 ms** on the reference easing. The 27 dp capsule is centred in a 42 dp view so the enlarged knob really spills above and below it.

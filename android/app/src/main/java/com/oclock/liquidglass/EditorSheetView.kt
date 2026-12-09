@@ -1611,9 +1611,6 @@ class EditorSheetView(
     private val trackGlass = LiquidGlassCardHelper(
         backdrop, perf, 14f, 9f, 7f, 1.38f, 0.10f, innerShadow = 0.10f, useBlurredBackdrop = true
     )
-    private val knobGlass = LiquidGlassCardHelper(
-        backdrop, perf, 14f, 6f, 5f, 1.5f, 0.08f, innerShadow = 0.08f, useBlurredBackdrop = true
-    )
 
     // ─────────────── iOS Settings Icon Badge + Toggle Row ───────────────
     private fun makeIconBadge(iconId: String, badgeTint: Int): View {
@@ -1656,13 +1653,11 @@ class EditorSheetView(
             // the travelling knob, so the switch refracts the wallpaper like the reference demo.
             glassPainter = LiquidGlassSwitchView.GlassCapsulePainter { view, canvas, left, top, w, h, radius, tint ->
                 val (ox, oy) = computeShellOrigin(view)
-                val isKnob = h > LiquidGlassSwitchView.TRACK_H_DP * dens * 1.02f
-                val helper = if (isKnob) knobGlass else trackGlass
-                helper.drawRect(
+                trackGlass.drawRect(
                     view, canvas, tint, left, top, w, h, radius, ox + left, oy + top,
-                    shadowOverride = if (isKnob) 0.10f else 0.16f,
-                    innerOverride = 0.10f,
-                    thickPxOverride = (if (isKnob) 5f else 7f) * dens
+                    shadowOverride = 0.14f,
+                    innerOverride = 0.08f,
+                    thickPxOverride = 7f * dens
                 )
             }
         }
