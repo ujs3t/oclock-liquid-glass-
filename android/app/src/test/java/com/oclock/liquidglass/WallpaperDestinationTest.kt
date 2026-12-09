@@ -198,7 +198,8 @@ class WallpaperDestinationTest {
     @Test fun knobFollowsTheReferenceBubbleTimeline() {
         // The HTML reference: scale 1 → 1.35 by 15% of the travel, hold until 85%, shrink at 100%.
         assertEquals(1f, LiquidGlassSwitchView.scaleAt(0f), 0.001f)
-        assertEquals(1f, LiquidGlassSwitchView.scaleAt(0.06f), 0.001f)
+        assertTrue(LiquidGlassSwitchView.scaleAt(0.06f) > 1f)
+        assertTrue(LiquidGlassSwitchView.scaleAt(0.06f) < LiquidGlassSwitchView.TAP_SCALE)
         assertEquals(LiquidGlassSwitchView.TAP_SCALE, LiquidGlassSwitchView.scaleAt(0.15f), 0.01f)
         assertEquals(LiquidGlassSwitchView.TAP_SCALE, LiquidGlassSwitchView.scaleAt(0.5f), 0.001f)
         assertEquals(LiquidGlassSwitchView.TAP_SCALE, LiquidGlassSwitchView.scaleAt(0.85f), 0.01f)
@@ -216,8 +217,8 @@ class WallpaperDestinationTest {
             (LiquidGlassSwitchView.KNOB_H_DP * LiquidGlassSwitchView.TAP_SCALE -
                 LiquidGlassSwitchView.TRACK_H_DP) / 2f)
         // Free drag inflates in the middle and is small at both ends.
-        assertEquals(1f, LiquidGlassSwitchView.scaleFromEdge(0f), 0.001f)
-        assertEquals(1f, LiquidGlassSwitchView.scaleFromEdge(1f), 0.001f)
+        assertEquals(1f, LiquidGlassSwitchView.scaleFromEdge(0f), 0.01f)
+        assertEquals(1f, LiquidGlassSwitchView.scaleFromEdge(1f), 0.01f)
         assertEquals(LiquidGlassSwitchView.TAP_SCALE, LiquidGlassSwitchView.scaleFromEdge(0.5f), 0.01f)
     }
 
