@@ -2,6 +2,8 @@
 
 - Group device photo, AI cutout, manual foreground, and an illustrated Denji foreground in a single responsive glass action row; the three depth/character actions remain lock-customizer-only. Preset wallpapers remain in their own horizontal gallery and use the existing three-destination picker.
 - The bundled AI-generated illustration has a transparent background; its selection is prepared off-thread, persisted separately from the wallpaper, and activates the existing depth reveal. Choosing it does not replace either wallpaper. Lock foreground and its glass sample fade out for Home and return on relock.
+- Signed release CI `48301664711` passed Node (72 tests), browser smoke, Android unit tests including action-row layout, visibility and subject persistence, lint, APK and signature verification, using a temporary Maven mirror. Real-device appearance and motion still need verification.
+- Published `versionCode 1614`, SHA-256 `e9b32771d23362e6de890e441d935edf8f4501695914d1f89f745e31b404cf03`; stable signer `35ec93335665eac40130730f9f7e24e68edc2e483dbea9ab2824b6c0a56a630a`, release merge `f843ce3e74e41149d60371c61b815d6601843fb9`.
 
 ### 1.9.16 — one wallpaper picker and explicit destinations
 
