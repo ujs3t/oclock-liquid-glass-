@@ -2595,10 +2595,10 @@ test('v1.9.24 switch is the kube.io reference ported 1:1', () => {
   const testFile = readFileSync('android/app/src/test/java/com/oclock/liquidglass/WallpaperDestinationTest.kt', 'utf8');
   // Reference geometry, scaled to a 54dp track exactly (160:67:146:92:57.9).
   assert.match(lg, /const val TRACK_W_DP = 54f/);
-  assert.match(lg, /const val TRACK_H_DP = 22\.6f/);
-  assert.match(lg, /const val THUMB_W_DP = 49\.28f/);
+  assert.match(lg, /const val TRACK_H_DP = 22\.6125f/);
+  assert.match(lg, /const val THUMB_W_DP = 49\.275f/);
   assert.match(lg, /const val THUMB_H_DP = 31\.05f/);
-  assert.match(lg, /const val TRAVEL_DP = 19\.54f/);
+  assert.match(lg, /const val TRAVEL_DP = 19\.54125f/);
   // Untouched kube.io constants.
   assert.match(lg, /const val BASE_SCALE = 0\.65f/);
   assert.match(lg, /const val ACTIVE_SCALE = 0\.90f/);
@@ -2623,7 +2623,7 @@ test('v1.9.24 switch is the kube.io reference ported 1:1', () => {
   // The view is taller than the track so the pressed capsule is never clipped.
   assert.match(lg, /const val VIEW_H_DP = 38f/);
   // Web preview mirrors the same numbers.
-  assert.match(html, /const TRACK_W = 54, TRACK_H = 22\.6, THUMB_W = 49\.28, THUMB_H = 31\.05;/);
+  assert.match(html, /const TRACK_W = 54, TRACK_H = 22\.6125, THUMB_W = 49\.275, THUMB_H = 31\.05;/);
   assert.match(html, /const POS_STIFFNESS = 1000, ALPHA_STIFFNESS = 2000, SCALE_STIFFNESS = 2000;/);
   assert.match(html, /const RATIO_STIFFNESS = 100, COLOR_STIFFNESS = 1000;/);
   assert.match(html, /\.sw \.sw-thumb\{/);

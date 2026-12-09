@@ -820,12 +820,12 @@ body.editing #edit{will-change:transform}
   border:0;overflow:visible;cursor:pointer;touch-action:pan-y;
 }
 .sw .sw-track{
-  position:absolute;left:50%;top:50%;width:54px;height:22.6px;margin:-11.3px 0 0 -27px;
+  position:absolute;left:50%;top:50%;width:54px;height:22.6125px;margin:-11.30625px 0 0 -27px;
   border-radius:999px;background:rgba(148,148,159,.46667);
   box-shadow:inset 0 0 0 .8px rgba(10,18,14,.16);
 }
 .sw .sw-thumb{
-  position:absolute;left:50%;top:50%;width:49.28px;height:31.05px;margin:-15.525px 0 0 -24.64px;
+  position:absolute;left:50%;top:50%;width:49.275px;height:31.05px;margin:-15.525px 0 0 -24.6375px;
   border-radius:999px;background:rgba(255,255,255,1);z-index:3;pointer-events:none;
   box-shadow:0 4px 22px rgba(0,0,0,.1);
   will-change:transform,background-color;
@@ -4626,11 +4626,11 @@ const Editor = (() => {
       const thumb = b.querySelector('.sw-thumb');
       const track = b.querySelector('.sw-track');
       /* ---------- exact constants from kube.io (scaled to the 54dp track) ---------- */
-      const TRACK_W = 54, TRACK_H = 22.6, THUMB_W = 49.28, THUMB_H = 31.05;
+      const TRACK_W = 54, TRACK_H = 22.6125, THUMB_W = 49.275, THUMB_H = 31.05;
       const BASE_SCALE = 0.65, ACTIVE_SCALE = 0.90;
       const ALPHA_REST = 1.0, ALPHA_ACTIVE = 0.1;
       const RATIO_REST = 0.4, RATIO_ACTIVE = 0.9;
-      const TRAVEL = 19.54;
+      const TRAVEL = 19.54125;
       const POS_STIFFNESS = 1000, ALPHA_STIFFNESS = 2000, SCALE_STIFFNESS = 2000;
       const RATIO_STIFFNESS = 100, COLOR_STIFFNESS = 1000;
       const SPRING_DAMPING = 80, RATIO_DAMPING = 10;
