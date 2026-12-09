@@ -2,6 +2,8 @@
 
 - The lock wallpaper customizer offers a shared wallpaper or a separate Home preset/device photo. Independent images are stored separately and the chosen mode and image survive restarts; legacy settings default to sharing.
 - The Home wallpaper crossfades with unlock, and Home glass samples its own backdrop without changing lock wallpaper or its depth subject. Device appearance and transition smoothness still require testing.
+- Signed release CI `48291092494` passed Node (71 tests), browser smoke, Android unit tests, lint, APK and signature verification using a temporary Maven mirror. No physical-device testing was performed.
+- Published `versionCode 1600`, SHA-256 `739018ea09c74164a958a28ea5c1e02c04a48dfc68c644c730c8d8795e98d75d`; stable signer `35ec93335665eac40130730f9f7e24e68edc2e483dbea9ab2824b6c0a56a630a`, release merge `ce26fdcc78ddba593ee6d58e24b2b30c7560a8ce`.
 
 ### 1.9.14 — stable drawer labels and smooth glass interior
 
