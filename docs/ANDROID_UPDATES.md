@@ -4,6 +4,7 @@
 - **The border stroke is removed.** No stroke pass is drawn around the capsule at all (glass or rest) and the dark outer hairline is gone — the capsule is defined by the refracted rail, the drop shadow and the inner light.
 - **Inner white shadow uses the flash/camera contract.** It is now [ShortcutInnerLight] itself: `0.3` thickness, 76° key light, exponent `2.40 → 1.72`, `FADE = 1`, directional term `((|cos|−0.24)/0.76)^1.75`, capped at `0.94` — i.e. a soft glow that fades to zero on the unlit sides, drawn as six nested rings, never a line.
 - Test `refractionEdgeIsWideAndSoftAndTheBorderStrokeIsGone` pins the width, the monotonic decay and the absence of the stroke regex.
+- Signed update: versionCode `1712`, APK SHA-256 `73338e0fb429585d7466723934a16954499755a2e5645ce33914f5e71b91f8f0`, stable signer `35ec93335665eac40130730f9f7e24e68edc2e483dbea9ab2824b6c0a56a630a`. CI `48409560781` passed Node (73 tests), the new Kotlin structural guard, browser smoke, Android unit tests, lint, APK build, signature verification and publication (release merge `c8da1b4`).
 
 ### 1.9.26 — the disc stays white; glass only while it moves; nothing is ever cut
 
