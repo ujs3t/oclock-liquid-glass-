@@ -177,10 +177,11 @@ class WallpaperDestinationTest {
         sw.dispatchTouchEvent(MotionEvent.obtain(0, 20, MotionEvent.ACTION_UP, 4f, y, 0))
         assertEquals(1, requests)
         assertFalse(sw.isChecked)
-        // Long press registers a grab without toggling on its own.
+        // Long press registers a grab (haptic) without toggling on its own.
         sw.dispatchTouchEvent(MotionEvent.obtain(0, 0, MotionEvent.ACTION_DOWN, 4f, y, 0))
         shadowOf(android.os.Looper.getMainLooper()).idleFor(360, TimeUnit.MILLISECONDS)
-        assertEquals(0, grabs)
+        assertEquals(1, grabs)
+        assertEquals(1, requests)
         sw.dispatchTouchEvent(MotionEvent.obtain(0, 500, MotionEvent.ACTION_UP, 4f, y, 0))
         assertEquals(2, requests)
         assertEquals(1, grabs)
