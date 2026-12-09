@@ -1,3 +1,11 @@
+### 1.9.21 — switch rebuilt to match the supplied HTML reference
+
+- Reworked `LiquidGlassSwitchView` against the provided demo instead of my own interpretation: the knob is a white **pill** (30.3 × 24.5 dp) that inflates to **1.35×** almost immediately, holds that size from **15 % to 85 %** of the travel, and only shrinks at the far end. A long press at **200 ms** inflates it to **1.42×**; travel is **480 ms** on the reference easing. The 27 dp capsule is centred in a 42 dp view so the enlarged knob really spills above and below it.
+- The knob cross-fades to glass while it moves and back to solid white when it settles; the track is glass too and fades to green (`.6` alpha) as the switch turns on.
+- Real refraction is delegated: a `GlassCapsulePainter` lets the editor draw both the track and the travelling knob with the app's existing Liquid Glass card renderer, so they refract the live wallpaper instead of using flat gradients. The fallback gradients keep the standalone view self-contained for tests.
+- Gestures unchanged: short tap plays the bubble travel, long press grabs (haptic) and drags, plain horizontal drag tracks the finger, vertical swipes still scroll the sheet.
+- Tests: Node contracts for the reference constants/timeline and the painter wiring; Robolectric checks the 15→85 % hold, the pill proportions and that 1.35× overflows the capsule.
+
 ### 1.9.20 — traveling glass bubble in every switch
 
 - The switch thumb now follows the reference sequence exactly: small and opaque on either side, it inflates into a large transparent glass bubble while it travels (spilling past the 27dp capsule), the green fill wipes in behind it, then it shrinks back into the small white thumb on the destination side. A grabbed thumb on long press is glass as well, and the bubble carries a milky core, bright wall, cool rim, an upper specular arc and a soft drop shadow.

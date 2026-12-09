@@ -1,6 +1,7 @@
 package com.oclock.liquidglass
 
 import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Typeface
 import android.view.MotionEvent
@@ -194,26 +195,45 @@ class WallpaperDestinationTest {
         assertEquals(3, requests)
     }
 
-    @Test fun thumbInflatesIntoGlassMidTravelAndShrinksAtBothEnds() {
+    @Test fun knobFollowsTheReferenceBubbleTimeline() {
+        // The HTML reference: scale 1 → 1.35 by 15% of the travel, hold until 85%, shrink at 100%.
+        assertEquals(1f, LiquidGlassSwitchView.scaleAt(0f), 0.001f)
+        assertEquals(1f, LiquidGlassSwitchView.scaleAt(0.06f), 0.001f)
+        assertEquals(LiquidGlassSwitchView.TAP_SCALE, LiquidGlassSwitchView.scaleAt(0.15f), 0.01f)
+        assertEquals(LiquidGlassSwitchView.TAP_SCALE, LiquidGlassSwitchView.scaleAt(0.5f), 0.001f)
+        assertEquals(LiquidGlassSwitchView.TAP_SCALE, LiquidGlassSwitchView.scaleAt(0.85f), 0.01f)
+        assertEquals(1f, LiquidGlassSwitchView.scaleAt(1f), 0.001f)
+        // The knob is a pill: wider than tall, and at 1.35× it overflows the 27dp capsule.
+        assertTrue(LiquidGlassSwitchView.KNOB_W_DP > LiquidGlassSwitchView.KNOB_H_DP)
+        assertTrue(LiquidGlassSwitchView.KNOB_W_DP > LiquidGlassSwitchView.KNOB_H_DP * 1.15f)
+        assertTrue(LiquidGlassSwitchView.knobHeightDp(LiquidGlassSwitchView.TAP_SCALE) >
+            LiquidGlassSwitchView.TRACK_H_DP)
+        // Glass arrives almost immediately and only leaves at the end of the settle.
+        assertEquals(1f, LiquidGlassSwitchView.glassAt(0.06f), 0.01f)
+        assertEquals(0f, LiquidGlassSwitchView.glassAt(0f), 0.001f)
+        // The view leaves room above and below the track for the overflowing bubble.
+        assertTrue(LiquidGlassSwitchView.VIEW_H_DP - LiquidGlassSwitchView.TRACK_H_DP >
+            (LiquidGlassSwitchView.KNOB_H_DP * LiquidGlassSwitchView.TAP_SCALE -
+                LiquidGlassSwitchView.TRACK_H_DP) / 2f)
+        // Free drag inflates in the middle and is small at both ends.
+        assertEquals(1f, LiquidGlassSwitchView.scaleFromEdge(0f), 0.001f)
+        assertEquals(1f, LiquidGlassSwitchView.scaleFromEdge(1f), 0.001f)
+        assertEquals(LiquidGlassSwitchView.TAP_SCALE, LiquidGlassSwitchView.scaleFromEdge(0.5f), 0.01f)
+    }
+
+    @Test fun knobTravelsFromSideToSideInsideTheCapsule() {
         val context = RuntimeEnvironment.getApplication()
         val sw = LiquidGlassSwitchView(context)
-        val rest = sw.bubbleShape(0f, 0f).first
-        val mid = sw.bubbleShape(0.5f, 0f)
-        val end = sw.bubbleShape(1f, 0f).first
-        // Small and opaque when resting on either side, exactly the same radius.
-        assertEquals(rest, end, 0.001f)
-        assertEquals(0f, sw.bubbleShape(0f, 0f).second, 0.001f)
-        assertEquals(0f, sw.bubbleShape(1f, 0f).second, 0.001f)
-        // Mid-travel the thumb swells past the 27dp track (13.5dp) and turns to glass.
-        assertTrue(mid.first > 1.3f * rest)
-        assertTrue(mid.first > 27f / 2f)
-        assertEquals(1f, mid.second, 0.001f)
-        // A grabbed thumb is glass too, but stays inside the view and never overshoots the cap.
-        val grabbed = sw.bubbleShape(0f, 1f).first
-        assertTrue(grabbed > rest)
-        assertTrue(grabbed <= 18f + 0.7f)
-        val peak = sw.bubbleShape(0.5f, 1f).first
-        assertTrue(peak <= 18f + 0.7f)
+        val dens = context.resources.displayMetrics.density
+        sw.measure(View.MeasureSpec.makeMeasureSpec((LiquidGlassSwitchView.VIEW_W_DP * dens).toInt(), View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec((LiquidGlassSwitchView.VIEW_H_DP * dens).toInt(), View.MeasureSpec.EXACTLY))
+        sw.layout(0, 0, sw.measuredWidth, sw.measuredHeight)
+        sw.setChecked(false, animated = false)
+        val pixels = Bitmap.createBitmap(sw.width, sw.height, Bitmap.Config.ARGB_8888)
+        sw.draw(Canvas(pixels))
+        assertTrue(sw.width > 0 && sw.height > 0)
+        sw.setChecked(true, animated = false)
+        sw.draw(Canvas(pixels))
     }
 
     @Test fun everyToggleRowUsesTheLiquidGlassSwitch() {

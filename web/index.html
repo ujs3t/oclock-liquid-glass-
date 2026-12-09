@@ -798,7 +798,13 @@ body.editing #edit{will-change:transform}
 .w-chip.upload svg{width:20px;height:20px}
 .w-chip.gallery{width:auto;padding:0 12px;display:flex;align-items:center;gap:6px;background:rgba(255,255,255,.14);color:#fff;font-size:11.5px;font-weight:600;white-space:nowrap}
 .w-chip.gallery svg{width:17px;height:17px;flex:none}
-/* toggles — liquid-glass switches (thumb inflates into a glass bubble mid-travel) */
+@keyframes lg-knob-tap{
+  0%{transform:translateX(var(--sx,0)) scale(1)}
+  15%{transform:translateX(var(--x1,0)) scale(var(--pk,1.35))}
+  85%{transform:translateX(var(--x2,0)) scale(var(--pk,1.35))}
+  100%{transform:translateX(var(--ex,0)) scale(1)}
+}
+/* toggles — liquid-glass switches, matching the supplied reference (pill knob 1.35× hold) */
 .t-row{display:flex;flex-direction:column;gap:2px;padding:2px 0}
 .t-row .t-btn{display:none}
 .sw-row{
@@ -811,60 +817,32 @@ body.editing #edit{will-change:transform}
 .sw-row:active{transform:scale(.992);background:rgba(255,255,255,.09)}
 .sw-row .sw-label{flex:1;text-align:right}
 .sw{
-  position:relative;flex:none;width:52px;height:36px;border-radius:999px;padding:0;
-  background:transparent;overflow:visible;isolation:isolate;
+  position:relative;flex:none;width:56px;height:42px;border-radius:999px;padding:0;
+  background:transparent;overflow:visible;
 }
 .sw .sw-track{
-  position:absolute;left:3px;right:3px;top:50%;height:27px;margin-top:-13.5px;border-radius:999px;
-  background:linear-gradient(180deg,#e9ecf2,#d6dae2);
-  box-shadow:inset 0 0 0 1px rgba(255,255,255,.72), inset 0 2px 6px rgba(20,25,35,.16), 0 1px 2px rgba(0,0,0,.18);
-  overflow:hidden;
+  position:absolute;left:2px;right:2px;top:50%;height:27px;margin-top:-13.5px;border-radius:999px;
+  background:linear-gradient(180deg,rgba(255,255,255,.24),rgba(255,255,255,.12));
+  box-shadow:inset 0 0 0 1px rgba(255,255,255,.20), inset 0 2px 8px rgba(20,25,35,.10);
+  transition:background .35s ease;
 }
-.sw .sw-fill{
-  position:absolute;inset:0;border-radius:999px;
-  background:linear-gradient(180deg,#41cf6b,#2ab455);
-  transform:scaleX(0);transform-origin:left center;
-  transition:transform .34s var(--spring);
+.sw[aria-checked="true"] .sw-track{background:linear-gradient(180deg,rgba(48,209,88,.62),rgba(48,209,88,.58))}
+.sw .sw-knob{
+  position:absolute;left:4px;top:50%;width:30px;height:24.5px;margin-top:-12.25px;border-radius:999px;
+  background:#fff;z-index:3;
+  box-shadow:0 1px 3px rgba(10,16,24,.22), inset 0 -1px 2px rgba(160,176,196,.25);
+  transition:transform .32s cubic-bezier(.32,.72,0,1), background-color .22s ease;
+  will-change:transform;
+  pointer-events:none;
 }
-.sw[aria-checked="true"] .sw-fill{transform:scaleX(1)}
-.sw .sw-thumb{
-  position:absolute;left:6px;top:50%;width:21px;height:21px;margin-top:-10.5px;border-radius:999px;
-  background:
-    radial-gradient(circle at 32% 22%,rgba(255,255,255,.98),rgba(244,248,253,.55) 46%,rgba(226,234,244,.62) 78%,rgba(255,255,255,.96)),
-    linear-gradient(180deg,#fdfdff,#f1f4f9);
-  box-shadow:
-    0 0 0 1px rgba(255,255,255,.9),
-    0 0 0 1.6px rgba(70,86,106,.16),
-    0 2px 5px rgba(8,14,24,.22),
-    inset 0 -2px 4px rgba(150,168,190,.32),
-    inset 0 2px 3px rgba(255,255,255,.95);
-  transition:left .3s var(--spring), width .18s var(--spring), height .18s var(--spring);
-  z-index:2;
+.sw .sw-knob.is-glass{
+  background:rgba(255,255,255,.10);
+  backdrop-filter:blur(5px) saturate(1.4);
+  -webkit-backdrop-filter:blur(5px) saturate(1.4);
+  box-shadow:inset 0 0 0 1.4px rgba(255,255,255,.9), inset 0 -3px 6px rgba(190,214,236,.35), 0 2px 8px rgba(10,16,24,.20);
 }
-.sw[aria-checked="true"] .sw-thumb{left:calc(100% - 27px)}
-.sw .sw-thumb::after{
-  content:'';position:absolute;left:18%;right:18%;top:8%;height:42%;border-radius:999px;
-  background:linear-gradient(180deg,rgba(255,255,255,.95),rgba(255,255,255,0));
-}
-.sw.glass .sw-thumb{
-  width:36px;height:36px;margin-top:-18px;
-  background:
-    radial-gradient(circle at 30% 20%,rgba(255,255,255,.72),rgba(255,255,255,.18) 40%,rgba(226,236,247,.30) 72%,rgba(255,255,255,.86)),
-    radial-gradient(circle at 50% 50%,rgba(255,255,255,.55),rgba(238,244,251,.22));
-  box-shadow:
-    0 0 0 1px rgba(255,255,255,.95),
-    0 0 0 2px rgba(255,255,255,.28) inset,
-    0 3px 10px rgba(8,14,24,.20),
-    inset 0 -4px 8px rgba(176,198,222,.36);
-  backdrop-filter:blur(6px) saturate(1.2);
-  -webkit-backdrop-filter:blur(6px) saturate(1.2);
-  transition:none;
-}
-.sw.glass .sw-thumb::before{
-  content:'';position:absolute;inset:0;border-radius:999px;
-  background:radial-gradient(circle at 62% 88%,rgba(255,255,255,0) 55%,rgba(214,236,255,.55) 100%);
-}
-@media (prefers-reduced-motion:reduce){.sw .sw-thumb,.sw .sw-fill{transition:none}}
+.sw.grab .sw-knob{transition:transform .24s cubic-bezier(.32,.72,0,1), background-color .12s ease-out}
+@media (prefers-reduced-motion:reduce){.sw .sw-knob,.sw .sw-track{transition:none}}
 /* ─────────────── Toast ─────────────── */
 #toast{
   position:absolute;left:50%;bottom:calc(var(--safe-b) + 118px);
@@ -4631,68 +4609,126 @@ const Editor = (() => {
       <div class="sw-row">
         <span class="sw-label">${label}</span>
         <button class="sw" type="button" role="switch" aria-checked="${on ? 'true' : 'false'}" aria-label="${label}" data-tg="${k}">
-          <span class="sw-track"><span class="sw-fill"></span></span>
-          <span class="sw-thumb"></span>
+          <span class="sw-track"></span>
+          <span class="sw-knob"></span>
         </button>
       </div>`).join('') +
       `<div class="sw-row"><span class="sw-label">ملف صوتي</span><button class="t-btn" id="pick-audio" type="button" style="display:block">اختيار…</button></div>
        <div class="sw-row"><span class="sw-label">غلاف</span><button class="t-btn" id="pick-art" type="button" style="display:block">اختيار…</button></div>`;
     row.querySelectorAll('.sw').forEach(b => {
       const k = b.dataset.tg;
-      const thumb = b.querySelector('.sw-thumb');
-      let downX = 0, downY = 0, dragging = false, travel = 1, startOn = false;
-      const track = () => b.querySelector('.sw-track').getBoundingClientRect();
-      const place = (f, glassy) => {
-        const vw = b.clientWidth, tw = thumb.offsetWidth;
-        thumb.style.left = (3 + (vw - 6 - tw) * Math.max(0, Math.min(1, f))) + 'px';
-        b.querySelector('.sw-fill').style.transform = `scaleX(${Math.max(0, Math.min(1, f))})`;
-        b.classList.toggle('glass', !!glassy);
+      const knob = b.querySelector('.sw-knob');
+      let downX = 0, downY = 0, dragging = false, startX = 0, travel = 1, startOn = false;
+      let held = false, grabTimer = null, animTimer = null;
+      const TRAVEL = 22, TAP_SCALE = 1.35, HOLD_SCALE = 1.42, TAP_MS = 480;
+      const restX = () => (state[k] ? TRAVEL : 0);
+      const setKnob = (x, scale, transition) => {
+        if (transition) knob.style.transition = transition;
+        knob.style.transform = `translateX(${x}px) scale(${scale})`;
       };
-      const reset = () => {
-        b.classList.remove('glass');
-        thumb.style.left = '';
-        b.querySelector('.sw-fill').style.transform = '';
-        b.querySelector('.sw-fill').style.transformOrigin = '';
+      const setGlass = (on) => knob.classList.toggle('is-glass', on);
+      const settle = (x) => {
+        b.classList.remove('grab');
+        if (animTimer) clearTimeout(animTimer);
+        setGlass(false);
+        setKnob(x, 1, 'transform .28s cubic-bezier(.32,.72,0,1), background-color .22s ease');
       };
-      const press = () => {};
-      const release = () => { if (!dragging) reset(); };
-      b.addEventListener('pointerdown', (e) => {
-        startOn = !!state[k];
-        downX = e.clientX; downY = e.clientY; dragging = false;
-        travel = Math.max(1, b.clientWidth - 6 - thumb.offsetWidth);
-        press();
-        try { b.setPointerCapture(e.pointerId); } catch (_) {}
-      });
-      b.addEventListener('pointermove', (e) => {
-        const dx = e.clientX - downX;
-        if (Math.abs(e.clientY - downY) > Math.abs(dx) && Math.abs(e.clientY - downY) > 8) { dragging = false; reset(); return; }
-        if (Math.abs(dx) > 4) dragging = true;
-        if (dragging) {
-          const f = Math.max(0, Math.min(1, (startOn ? 1 : 0) + dx / travel));
-          b.dataset.pull = String(f);
-          place(f, f > 0.06 && f < 0.94);
-        }
-      });
-      b.addEventListener('pointerup', () => {
-        const hadDrag = dragging;
-        // A dragged thumb settles to the side it was released on; a tap flips the state.
-        const pulled = hadDrag ? parseFloat(b.dataset.pull || '0') >= .5 : !state[k];
-        reset();
-        delete b.dataset.pull;
-        if (hadDrag && pulled === !!state[k]) { toggles(); return; }
-        state[k] = pulled;
-        save(); toggles(); applyToggles(); vib(8, 'pop');
-        if (k === 'npOn') setTimeout(() => Clock.guard(), 40);
-        if (k === 'dndOn') Island.pulse(state.dndOn ? 'عدم الإزعاج مفعّل' : 'إيقاف عدم الإزعاج', state.dndOn ? '#a78bfa' : '#8e8e93', 1800);
-        if (k === 'depth') {
+      const fire = (key) => {
+        save(); applyToggles(); vib(8, 'pop');
+        if (key === 'npOn') setTimeout(() => Clock.guard(), 40);
+        if (key === 'dndOn') Island.pulse(state.dndOn ? 'عدم الإزعاج مفعّل' : 'إيقاف عدم الإزعاج', state.dndOn ? '#a78bfa' : '#8e8e93', 1800);
+        if (key === 'depth') {
           if (state.depth && (!state.subject || state.subjectWallKey !== AIDepth.currentWallKey())) {
             AIDepth.extractForCurrentWall();
           } else {
             applyDepth();
           }
         }
+      };
+      const quickTap = () => {
+        const next = !state[k];
+        const sx = startOn ? TRAVEL : 0, ex = next ? TRAVEL : 0;
+        const x1 = sx + (ex - sx) * 0.15, x2 = sx + (ex - sx) * 0.85;
+        state[k] = next;
+        b.setAttribute('aria-checked', String(next));
+        setGlass(true);
+        knob.style.animation = 'none';
+        knob.style.transition = 'background-color .08s ease-out';
+        knob.style.setProperty('--sx', sx + 'px');
+        knob.style.setProperty('--x1', x1 + 'px');
+        knob.style.setProperty('--x2', x2 + 'px');
+        knob.style.setProperty('--ex', ex + 'px');
+        knob.style.setProperty('--pk', TAP_SCALE);
+        void knob.offsetHeight;
+        knob.style.animation = `lg-knob-tap ${TAP_MS}ms cubic-bezier(.32,.72,0,1) forwards`;
+        animTimer = setTimeout(() => {
+          knob.style.animation = '';
+          setKnob(ex, 1, '');
+          settle(ex);
+          fire(k);
+          toggles();
+        }, TAP_MS + 20);
+      };
+      b.addEventListener('pointerdown', (e) => {
+        startOn = !!state[k];
+        downX = e.clientX; downY = e.clientY;
+        dragging = false; held = false;
+        travel = Math.max(1, b.clientWidth - 4 - 30);
+        try { b.setPointerCapture(e.pointerId); } catch (_) {}
+        if (grabTimer) clearTimeout(grabTimer);
+        grabTimer = setTimeout(() => {
+          held = true;
+          if (animTimer) clearTimeout(animTimer);
+          knob.style.animation = '';
+          b.classList.add('grab');
+          setGlass(true);
+          setKnob(restX(), HOLD_SCALE, 'transform .24s cubic-bezier(.32,.72,0,1), background-color .12s ease-out');
+          vib(6, 'tick');
+        }, 200);
       });
-      b.addEventListener('pointercancel', () => { reset(); toggles(); });
+      b.addEventListener('pointermove', (e) => {
+        const dx = e.clientX - downX;
+        if (!held) {
+          if (Math.abs(e.clientY - downY) > Math.abs(dx) && Math.abs(e.clientY - downY) > 8) {
+            if (grabTimer) clearTimeout(grabTimer);
+            return;
+          }
+          if (Math.abs(dx) > 4) dragging = true;
+          if (!dragging) return;
+          held = true; // drag shares the held path once it starts
+          if (animTimer) clearTimeout(animTimer);
+          knob.style.animation = '';
+          knob.style.transition = 'background-color .18s ease';
+          setGlass(true);
+        }
+        const tx = Math.max(0, Math.min(travel, (startOn ? travel : 0) + dx));
+        setKnob(tx, HOLD_SCALE, 'background-color .18s ease');
+        const on = tx > travel / 2;
+        if (on !== state[k]) {
+          state[k] = on;
+          b.setAttribute('aria-checked', String(on));
+        }
+      });
+      b.addEventListener('pointerup', () => {
+        if (grabTimer) clearTimeout(grabTimer);
+        const wasHeld = held;
+        held = false;
+        if (wasHeld) {
+          settle(state[k] ? travel : 0);
+          fire(k);
+          toggles();
+          dragging = false;
+          return;
+        }
+        quickTap();
+        dragging = false;
+      });
+      b.addEventListener('pointercancel', () => {
+        if (grabTimer) clearTimeout(grabTimer);
+        held = false;
+        settle(restX());
+        toggles();
+      });
     });
     $('pick-audio').addEventListener('click', () => $('f-audio').click());
     $('pick-art').addEventListener('click', () => $('f-art').click());

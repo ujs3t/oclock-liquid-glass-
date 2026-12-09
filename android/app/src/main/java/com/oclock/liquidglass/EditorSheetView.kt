@@ -1608,6 +1608,13 @@ class EditorSheetView(
         }
     }
 
+    private val trackGlass = LiquidGlassCardHelper(
+        backdrop, perf, 14f, 9f, 7f, 1.38f, 0.10f, innerShadow = 0.10f, useBlurredBackdrop = true
+    )
+    private val knobGlass = LiquidGlassCardHelper(
+        backdrop, perf, 14f, 6f, 5f, 1.5f, 0.08f, innerShadow = 0.08f, useBlurredBackdrop = true
+    )
+
     // ─────────────── iOS Settings Icon Badge + Toggle Row ───────────────
     private fun makeIconBadge(iconId: String, badgeTint: Int): View {
         return object : View(context) {
@@ -1644,7 +1651,21 @@ class EditorSheetView(
         switchColor: Int = 0xFF30D158.toInt(),
         private val onToggle: () -> Unit
     ) : LinearLayout(context) {
-        private val switchView = LiquidGlassSwitchView(context, switchColor)
+        private val switchView = LiquidGlassSwitchView(context, switchColor).apply {
+            // Real Liquid Glass: reuse the sheet's refractive card renderer for the capsule and
+            // the travelling knob, so the switch refracts the wallpaper like the reference demo.
+            glassPainter = LiquidGlassSwitchView.GlassCapsulePainter { view, canvas, left, top, w, h, radius, tint ->
+                val (ox, oy) = computeShellOrigin(view)
+                val isKnob = h > LiquidGlassSwitchView.TRACK_H_DP * dens * 1.02f
+                val helper = if (isKnob) knobGlass else trackGlass
+                helper.drawRect(
+                    view, canvas, tint, left, top, w, h, radius, ox + left, oy + top,
+                    shadowOverride = if (isKnob) 0.10f else 0.16f,
+                    innerOverride = 0.10f,
+                    thickPxOverride = (if (isKnob) 5f else 7f) * dens
+                )
+            }
+        }
         private var initDone = false
         private val pressBg = GradientDrawable().apply {
             setColor(Color.TRANSPARENT)
@@ -1671,7 +1692,7 @@ class EditorSheetView(
             addView(switchView)
             // The switch view is taller than the track so the travelling glass bubble can spill
             // past the capsule; keep the row height on the old track height for a stable list.
-            val gap = ((LiquidGlassSwitchView.VIEW_H_DP - 27f) * dens).roundToInt().coerceAtLeast(0)
+            val gap = ((LiquidGlassSwitchView.VIEW_H_DP - LiquidGlassSwitchView.TRACK_H_DP) * dens).roundToInt().coerceAtLeast(0)
             setPadding(paddingLeft, (7f * dens).roundToInt() - gap / 2, paddingRight, (7f * dens).roundToInt() - gap / 2)
 
             setOnTouchListener { _, ev ->
