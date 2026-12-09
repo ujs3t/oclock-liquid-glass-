@@ -196,52 +196,59 @@ class WallpaperDestinationTest {
         assertEquals(3, requests)
     }
 
-    @Test fun knobFollowsTheReferenceBubbleTimeline() {
-        // A tap inflates the knob, holds, then shrinks at the far end.
-        assertEquals(1f, LiquidGlassSwitchView.scaleAt(0f), 0.001f)
-        assertTrue(LiquidGlassSwitchView.scaleAt(0.05f) > 1f)
-        assertEquals(LiquidGlassSwitchView.TAP_SCALE, LiquidGlassSwitchView.scaleAt(0.15f), 0.02f)
-        assertEquals(LiquidGlassSwitchView.TAP_SCALE, LiquidGlassSwitchView.scaleAt(0.5f), 0.001f)
-        assertEquals(LiquidGlassSwitchView.TAP_SCALE, LiquidGlassSwitchView.scaleAt(0.85f), 0.02f)
-        assertEquals(1f, LiquidGlassSwitchView.scaleAt(1f), 0.001f)
-        // iPhone geometry: circular knob inside a 31dp track, and at 1.45× it overflows it.
-        assertEquals(LiquidGlassSwitchView.TRACK_H_DP, LiquidGlassSwitchView.KNOB_DP + 6f, 0.01f)
-        assertTrue(LiquidGlassSwitchView.knobDiameterDp(LiquidGlassSwitchView.TAP_SCALE) >
+    @Test fun switchIsTheKubeReferencePortedVerbatim() {
+        // Geometry: the reference 160×67 track / 146×92 thumb, scaled to 54dp, exactly.
+        assertEquals(54f, LiquidGlassSwitchView.TRACK_W_DP, 0.001f)
+        assertEquals(67f / 160f * 54f, LiquidGlassSwitchView.TRACK_H_DP, 0.001f)
+        assertEquals(146f / 160f * 54f, LiquidGlassSwitchView.THUMB_W_DP, 0.001f)
+        assertEquals(92f / 160f * 54f, LiquidGlassSwitchView.THUMB_H_DP, 0.001f)
+        assertEquals(57.9f / 160f * 54f, LiquidGlassSwitchView.TRAVEL_DP, 0.001f)
+        // Rest and pressed constants are untouched from kube.io.
+        assertEquals(0.65f, LiquidGlassSwitchView.BASE_SCALE, 0.0001f)
+        assertEquals(0.90f, LiquidGlassSwitchView.ACTIVE_SCALE, 0.0001f)
+        assertEquals(0.1f, LiquidGlassSwitchView.ALPHA_ACTIVE, 0.0001f)
+        assertEquals(55.651619f, LiquidGlassSwitchView.MAX_DISPLACEMENT, 0.00001f)
+        assertEquals(1000f, LiquidGlassSwitchView.POS_STIFFNESS, 0.001f)
+        assertEquals(2000f, LiquidGlassSwitchView.SCALE_STIFFNESS, 0.001f)
+        assertEquals(80f, LiquidGlassSwitchView.SPRING_DAMPING, 0.001f)
+        // The thumb is a wide capsule that breaks the track on every axis when pressed.
+        assertTrue(LiquidGlassSwitchView.thumbWidthDp(1f) >
+            LiquidGlassSwitchView.thumbHeightDp(1f) * 1.5f)
+        assertTrue(LiquidGlassSwitchView.thumbHeightDp(LiquidGlassSwitchView.ACTIVE_SCALE) >
             LiquidGlassSwitchView.TRACK_H_DP)
-        assertEquals(1f, LiquidGlassSwitchView.scaleFromEdge(0f), 0.01f)
-        assertEquals(1f, LiquidGlassSwitchView.scaleFromEdge(1f), 0.01f)
-        assertEquals(LiquidGlassSwitchView.TAP_SCALE, LiquidGlassSwitchView.scaleFromEdge(0.5f), 0.02f)
-        // The view leaves room for the overflow.
-        assertTrue(LiquidGlassSwitchView.VIEW_H_DP >=
-            LiquidGlassSwitchView.knobDiameterDp(LiquidGlassSwitchView.TAP_SCALE))
+        assertTrue(LiquidGlassSwitchView.thumbWidthDp(1f) > LiquidGlassSwitchView.TRACK_W_DP * 0.9f)
+        assertTrue(LiquidGlassSwitchView.thumbHeightDp(1f) > LiquidGlassSwitchView.VIEW_H_DP)
+        // Rubber band matches the reference ÷22, colour matches #94949F77 → #3BBF4EEE.
+        assertEquals(-0.1f / 22f, LiquidGlassSwitchView.rubberBand(-0.1f), 0.0001f)
+        assertEquals(1f + 0.22f / 22f, LiquidGlassSwitchView.rubberBand(1.22f), 0.0001f)
+        assertEquals(0.5f, LiquidGlassSwitchView.rubberBand(0.5f), 0.0001f)
+        assertEquals(0, Color.alpha(LiquidGlassSwitchView.trackColorAt(0f)) - 119)
+        assertEquals(148, Color.red(LiquidGlassSwitchView.trackColorAt(0f)))
+        assertEquals(238, Color.alpha(LiquidGlassSwitchView.trackColorAt(1f)))
+        assertEquals(59, Color.red(LiquidGlassSwitchView.trackColorAt(1f)))
+        assertEquals(191, Color.green(LiquidGlassSwitchView.trackColorAt(1f)))
+        assertEquals(78, Color.blue(LiquidGlassSwitchView.trackColorAt(1f)))
+        // Refraction spring range maps onto a real lens magnification.
+        assertTrue(LiquidGlassSwitchView.lensScaleAt(LiquidGlassSwitchView.RATIO_ACTIVE) >
+            LiquidGlassSwitchView.lensScaleAt(LiquidGlassSwitchView.RATIO_REST))
     }
 
-    @Test fun inflatedKnobIsAGlassCapsuleThatBreaksOutOfTheTrack() {
-        // At rest the knob is the classic 25dp pill; while moving it becomes a wider capsule.
-        val rest = LiquidGlassSwitchView.knobSizeDp(1f)
-        val bubble = LiquidGlassSwitchView.knobSizeDp(LiquidGlassSwitchView.TAP_SCALE)
-        assertEquals(LiquidGlassSwitchView.KNOB_DP, rest.first, 0.01f)
-        assertEquals(LiquidGlassSwitchView.KNOB_DP, rest.second, 0.01f)
-        // Capsule, not a circle: wider than tall.
-        assertTrue(bubble.first > bubble.second * 1.15f)
-        // And it breaks the 31dp track vertically, plus it must fit the 44dp view.
-        assertTrue(bubble.second > LiquidGlassSwitchView.TRACK_H_DP)
-        assertTrue(bubble.second <= LiquidGlassSwitchView.VIEW_H_DP)
-        // It can also break the track horizontally while it sits mid-travel.
-        assertTrue(bubble.first > LiquidGlassSwitchView.TRACK_H_DP)
-
-        // Rendering both states with glass mask edges must not throw.
+    @Test fun switchDrawsBothStatesAndSpringsWithoutBlurLayers() {
         val context = RuntimeEnvironment.getApplication()
         val sw = LiquidGlassSwitchView(context)
         val dens = context.resources.displayMetrics.density
-        sw.measure(View.MeasureSpec.makeMeasureSpec((LiquidGlassSwitchView.VIEW_W_DP * dens).toInt(), View.MeasureSpec.EXACTLY),
-            View.MeasureSpec.makeMeasureSpec((LiquidGlassSwitchView.VIEW_H_DP * dens).toInt(), View.MeasureSpec.EXACTLY))
+        sw.measure(
+            View.MeasureSpec.makeMeasureSpec((LiquidGlassSwitchView.VIEW_W_DP * dens).toInt(), View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec((LiquidGlassSwitchView.VIEW_H_DP * dens).toInt(), View.MeasureSpec.EXACTLY)
+        )
         sw.layout(0, 0, sw.measuredWidth, sw.measuredHeight)
         val bmp = Bitmap.createBitmap(sw.width, sw.height, Bitmap.Config.ARGB_8888)
         sw.setChecked(false, animated = false)
         sw.draw(Canvas(bmp))
         sw.setChecked(true, animated = false)
         sw.draw(Canvas(bmp))
+        // The reference switch is pure Canvas: no blur layer is ever installed.
+        assertEquals(View.LAYER_TYPE_NONE, sw.layerType)
     }
 
     @Test fun everyToggleRowUsesTheLiquidGlassSwitch() {

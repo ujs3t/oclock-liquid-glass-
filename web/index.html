@@ -804,7 +804,7 @@ body.editing #edit{will-change:transform}
   85%{transform:translateX(var(--x2,0)) scale(var(--pk,1.45))}
   100%{transform:translateX(var(--ex,0)) scale(1)}
 }
-/* toggles — iPhone switch with a glass capsule knob that breaks out of the track */
+/* toggles — the kube.io liquid-glass switch, ported 1:1 */
 .t-row{display:flex;flex-direction:column;gap:2px;padding:2px 0}
 .t-row .t-btn{display:none}
 .sw-row{
@@ -814,44 +814,41 @@ body.editing #edit{will-change:transform}
   color:rgba(255,255,255,.86);font-size:12.5px;font-weight:600;
 }
 .sw-row .sw-label{flex:1;text-align:right}
+/* reference: 160×67 track → 54×22.6, thumb 146×92 → 49.28×31.05, travel 57.9 → 19.54 */
 .sw{
-  position:relative;flex:none;width:60px;height:44px;padding:0;background:transparent;
-  overflow:visible;border-radius:999px;
+  position:relative;flex:none;width:66px;height:38px;padding:0;background:transparent;
+  border:0;overflow:visible;cursor:pointer;touch-action:pan-y;
 }
 .sw .sw-track{
-  position:absolute;left:50%;top:50%;width:51px;height:31px;margin:-15.5px 0 0 -25.5px;border-radius:999px;
-  background:linear-gradient(180deg,#eef0f4,#dbdee5);
-  box-shadow:inset 0 0 0 1px rgba(8,14,22,.16);
-  transition:background-color .3s ease;
+  position:absolute;left:50%;top:50%;width:54px;height:22.6px;margin:-11.3px 0 0 -27px;
+  border-radius:999px;background:rgba(148,148,159,.46667);
+  box-shadow:inset 0 0 0 .8px rgba(10,18,14,.16);
 }
-.sw[aria-checked="true"] .sw-track{background-color:#34c759;background-image:none;box-shadow:inset 0 0 0 1px rgba(8,14,22,.10)}
-.sw .sw-knob{
-  position:absolute;left:50%;top:50%;width:25px;height:25px;margin:-12.5px 0 0 -21.5px;border-radius:999px;
-  background:#fff;z-index:3;pointer-events:none;
-  box-shadow:0 1.5px 3px rgba(8,14,22,.24), inset 0 0 0 1px rgba(255,255,255,.9);
-  transition:transform .3s cubic-bezier(.32,.72,0,1), background-color .2s ease, box-shadow .2s ease;
-  will-change:transform;
+.sw .sw-thumb{
+  position:absolute;left:50%;top:50%;width:49.28px;height:31.05px;margin:-15.525px 0 0 -24.64px;
+  border-radius:999px;background:rgba(255,255,255,1);z-index:3;pointer-events:none;
+  box-shadow:0 4px 22px rgba(0,0,0,.1);
+  will-change:transform,background-color;
 }
-.sw .sw-knob::after{
-  content:'';position:absolute;left:10%;right:10%;top:3%;height:44%;border-radius:999px;
-  background:linear-gradient(180deg,rgba(255,255,255,.95),rgba(255,255,255,0));
+/* the mask edge: always visible, brightens while the capsule is inflated */
+.sw .sw-thumb::before{
+  content:'';position:absolute;inset:0;border-radius:inherit;pointer-events:none;
+  box-shadow:inset 0 0 0 1.1px rgba(255,255,255,.59), 0 0 0 .8px rgba(12,20,16,.22);
 }
-.sw .sw-knob.is-glass{
-  background:rgba(255,255,255,.26);
-  backdrop-filter:blur(6px) saturate(1.5);
-  -webkit-backdrop-filter:blur(6px) saturate(1.5);
-  box-shadow:
-    0 0 0 1.2px rgba(255,255,255,.98),
-    0 0 0 2.4px rgba(30,48,36,.16),
-    inset 0 2px 6px rgba(255,255,255,.55),
-    inset 0 -6px 10px rgba(190,216,236,.42),
-    0 3px 10px rgba(8,14,22,.24);
+/* specular sheen + inset shadows from the reference box-shadow list */
+.sw .sw-thumb::after{
+  content:'';position:absolute;inset:0;border-radius:inherit;pointer-events:none;
+  background:linear-gradient(180deg,rgba(255,255,255,.84),rgba(255,255,255,.18) 42%,rgba(255,255,255,0) 100%);
+  opacity:.70;
 }
-/* capsule mask: wider than the track, clearly breaking its bounds */
-.sw .sw-knob.is-glass{width:40px;height:32px;margin-left:-29px;margin-top:-16px}
-.sw[aria-checked="true"] .sw-knob.is-glass{margin-left:-11px}
-.sw.grab .sw-knob{transition:transform .2s cubic-bezier(.32,.72,0,1), background-color .12s ease, box-shadow .12s ease}
-@media (prefers-reduced-motion:reduce){.sw .sw-knob,.sw .sw-track{transition:none}}
+.sw .sw-thumb.is-glass::after{
+  opacity:1;
+  background:
+    linear-gradient(180deg,rgba(255,255,255,.80),rgba(255,255,255,.16) 45%,rgba(255,255,255,0) 100%),
+    radial-gradient(120% 90% at 50% 0%,rgba(6,12,20,.21),rgba(6,12,20,0) 55%),
+    radial-gradient(120% 90% at 50% 100%,rgba(255,255,255,.24),rgba(255,255,255,0) 55%);
+}
+@media (prefers-reduced-motion:reduce){.sw .sw-thumb{will-change:auto}}
 /* ─────────────── Toast ─────────────── */
 #toast{
   position:absolute;left:50%;bottom:calc(var(--safe-b) + 118px);
@@ -4619,29 +4616,89 @@ const Editor = (() => {
         <span class="sw-label">${label}</span>
         <button class="sw" type="button" role="switch" aria-checked="${on ? 'true' : 'false'}" aria-label="${label}" data-tg="${k}">
           <span class="sw-track"></span>
-          <span class="sw-knob"></span>
+          <span class="sw-thumb"></span>
         </button>
       </div>`).join('') +
       `<div class="sw-row"><span class="sw-label">ملف صوتي</span><button class="t-btn" id="pick-audio" type="button" style="display:block">اختيار…</button></div>
        <div class="sw-row"><span class="sw-label">غلاف</span><button class="t-btn" id="pick-art" type="button" style="display:block">اختيار…</button></div>`;
     row.querySelectorAll('.sw').forEach(b => {
       const k = b.dataset.tg;
-      const knob = b.querySelector('.sw-knob');
-      let downX = 0, downY = 0, dragging = false, startX = 0, travel = 1, startOn = false;
-      let held = false, grabTimer = null, animTimer = null;
-      const TRAVEL = 23, TAP_SCALE = 1.45, HOLD_SCALE = 1.55, TAP_MS = 340;
-      const restX = () => (state[k] ? TRAVEL : 0);
-      const setKnob = (x, scale, transition) => {
-        if (transition) knob.style.transition = transition;
-        knob.style.transform = `translateX(${x}px) scale(${scale})`;
+      const thumb = b.querySelector('.sw-thumb');
+      const track = b.querySelector('.sw-track');
+      /* ---------- exact constants from kube.io (scaled to the 54dp track) ---------- */
+      const TRACK_W = 54, TRACK_H = 22.6, THUMB_W = 49.28, THUMB_H = 31.05;
+      const BASE_SCALE = 0.65, ACTIVE_SCALE = 0.90;
+      const ALPHA_REST = 1.0, ALPHA_ACTIVE = 0.1;
+      const RATIO_REST = 0.4, RATIO_ACTIVE = 0.9;
+      const TRAVEL = 19.54;
+      const POS_STIFFNESS = 1000, ALPHA_STIFFNESS = 2000, SCALE_STIFFNESS = 2000;
+      const RATIO_STIFFNESS = 100, COLOR_STIFFNESS = 1000;
+      const SPRING_DAMPING = 80, RATIO_DAMPING = 10;
+      const RUBBER = 22;
+      function Spring(initial, stiffness, damping){
+        this.x = initial; this.v = 0; this.target = initial;
+        this.stiffness = stiffness; this.damping = damping;
+      }
+      Spring.prototype.update = function(dt){
+        const steps = 4, h = dt / steps;
+        for (let i = 0; i < steps; i++){
+          const a = -this.stiffness * (this.x - this.target) - this.damping * this.v;
+          this.v += a * h; this.x += this.v * h;
+        }
+        if (Math.abs(this.x - this.target) < 0.0005 && Math.abs(this.v) < 0.0005){
+          this.x = this.target; this.v = 0;
+        }
       };
-      const setGlass = (on) => knob.classList.toggle('is-glass', on);
-      const settle = (x) => {
-        b.classList.remove('grab');
-        if (animTimer) clearTimeout(animTimer);
-        setGlass(false);
-        setKnob(x, 1, 'transform .28s cubic-bezier(.32,.72,0,1), background-color .22s ease');
+      const posSpring = new Spring(state[k] ? 1 : 0, POS_STIFFNESS, SPRING_DAMPING);
+      const alphaSpring = new Spring(ALPHA_REST, ALPHA_STIFFNESS, SPRING_DAMPING);
+      const scaleSpring = new Spring(BASE_SCALE, SCALE_STIFFNESS, SPRING_DAMPING);
+      const ratioSpring = new Spring(RATIO_REST, RATIO_STIFFNESS, RATIO_DAMPING);
+      const colorSpring = new Spring(state[k] ? 1 : 0, COLOR_STIFFNESS, SPRING_DAMPING);
+      let pressing = false, horizontal = false, downX = 0, downY = 0, dragPos = state[k] ? 1 : 0;
+      let last = 0, raf = 0;
+      const rubber = (n) => {
+        const clamped = Math.min(1, Math.max(0, n));
+        const over = n < 0 ? -n : (n > 1 ? n - 1 : 0);
+        const sign = n < 0 ? -1 : 1;
+        return clamped + sign * over / RUBBER;
       };
+      const paint = () => {
+        const expanded = pressing ? 1 : 0;
+        posSpring.target = pressing ? dragPos : (state[k] ? 1 : 0);
+        alphaSpring.target = ALPHA_REST + (ALPHA_ACTIVE - ALPHA_REST) * expanded;
+        scaleSpring.target = BASE_SCALE + (ACTIVE_SCALE - BASE_SCALE) * expanded;
+        ratioSpring.target = RATIO_REST + (RATIO_ACTIVE - RATIO_REST) * expanded;
+        colorSpring.target = pressing ? (dragPos > 0.5 ? 1 : 0) : (state[k] ? 1 : 0);
+        const now = performance.now();
+        const dt = last ? Math.min(0.05, (now - last) / 1000) : 0.016;
+        last = now;
+        posSpring.update(dt); alphaSpring.update(dt); scaleSpring.update(dt);
+        ratioSpring.update(dt); colorSpring.update(dt);
+        const sc = scaleSpring.x;
+        thumb.style.width = (THUMB_W * sc).toFixed(2) + 'px';
+        thumb.style.height = (THUMB_H * sc).toFixed(2) + 'px';
+        thumb.style.marginLeft = (-THUMB_W * sc / 2).toFixed(2) + 'px';
+        thumb.style.marginTop = (-THUMB_H * sc / 2).toFixed(2) + 'px';
+        thumb.style.transform = `translateX(${(posSpring.x * TRAVEL).toFixed(2)}px)`;
+        thumb.style.backgroundColor = `rgba(255,255,255,${alphaSpring.x.toFixed(3)})`;
+        thumb.classList.toggle('is-glass', alphaSpring.x < 0.97);
+        const ct = Math.min(1, Math.max(0, colorSpring.x));
+        const lerp = (a, b) => Math.round(a + (b - a) * ct);
+        track.style.backgroundColor =
+          `rgba(${lerp(148,59)},${lerp(148,191)},${lerp(159,78)},${(0.46667 + (0.93333 - 0.46667) * ct).toFixed(4)})`;
+        const still = Math.abs(posSpring.x - posSpring.target) + Math.abs(alphaSpring.x - alphaSpring.target) +
+          Math.abs(scaleSpring.x - scaleSpring.target) + Math.abs(ratioSpring.x - ratioSpring.target) +
+          Math.abs(colorSpring.x - colorSpring.target);
+        if (still < 0.0006){
+          posSpring.x = posSpring.target; alphaSpring.x = alphaSpring.target;
+          scaleSpring.x = scaleSpring.target; ratioSpring.x = ratioSpring.target;
+          colorSpring.x = colorSpring.target;
+          raf = 0; last = 0;
+          return;
+        }
+        raf = requestAnimationFrame(paint);
+      };
+      const kick = () => { if (!raf) { last = 0; raf = requestAnimationFrame(paint); } };
       const fire = (key) => {
         save(); applyToggles(); vib(8, 'pop');
         if (key === 'npOn') setTimeout(() => Clock.guard(), 40);
@@ -4654,91 +4711,57 @@ const Editor = (() => {
           }
         }
       };
-      const quickTap = () => {
-        const next = !state[k];
-        const sx = startOn ? TRAVEL : 0, ex = next ? TRAVEL : 0;
-        const x1 = sx + (ex - sx) * 0.15, x2 = sx + (ex - sx) * 0.85;
+      const commit = (next) => {
+        if (next === !!state[k]) return;
         state[k] = next;
         b.setAttribute('aria-checked', String(next));
-        setGlass(true);
-        knob.style.animation = 'none';
-        knob.style.transition = 'background-color .08s ease-out';
-        knob.style.setProperty('--sx', sx + 'px');
-        knob.style.setProperty('--x1', x1 + 'px');
-        knob.style.setProperty('--x2', x2 + 'px');
-        knob.style.setProperty('--ex', ex + 'px');
-        knob.style.setProperty('--pk', TAP_SCALE);
-        void knob.offsetHeight;
-        knob.style.animation = `lg-knob-tap ${TAP_MS}ms cubic-bezier(.32,.72,0,1) forwards`;
-        animTimer = setTimeout(() => {
-          knob.style.animation = '';
-          setKnob(ex, 1, '');
-          settle(ex);
-          fire(k);
-          toggles();
-        }, TAP_MS + 20);
+        fire(k);
+        toggles();
+      };
+      const onDown = (x, y) => {
+        pressing = true; horizontal = false;
+        downX = x; downY = y;
+        dragPos = state[k] ? 1 : 0;
+        kick();
+      };
+      const onMove = (x, y) => {
+        if (!pressing) return false;
+        const dx = x - downX, dy = y - downY;
+        if (!horizontal && Math.abs(dy) > 6 && Math.abs(dy) > Math.abs(dx)){
+          pressing = false; dragPos = state[k] ? 1 : 0; kick();
+          return false;                    // vertical intent → let the sheet scroll
+        }
+        if (!horizontal && Math.abs(dx) > 6 && Math.abs(dx) > Math.abs(dy)) horizontal = true;
+        if (horizontal){
+          dragPos = rubber((state[k] ? 1 : 0) + dx / TRAVEL);
+          kick();
+        }
+        return true;
+      };
+      const onUp = (x) => {
+        const was = pressing;
+        pressing = false;
+        if (!was) { kick(); return; }
+        const dragged = horizontal && Math.abs(x - downX) > 4;
+        if (dragged) commit(dragPos > 0.5);
+        else commit(!state[k]);
+        kick();
       };
       b.addEventListener('pointerdown', (e) => {
-        startOn = !!state[k];
-        downX = e.clientX; downY = e.clientY;
-        dragging = false; held = false;
-        travel = 23;
-        try { b.setPointerCapture(e.pointerId); } catch (_) {}
-        if (grabTimer) clearTimeout(grabTimer);
-        grabTimer = setTimeout(() => {
-          held = true;
-          if (animTimer) clearTimeout(animTimer);
-          knob.style.animation = '';
-          b.classList.add('grab');
-          setGlass(true);
-          setKnob(restX(), HOLD_SCALE, 'transform .24s cubic-bezier(.32,.72,0,1), background-color .12s ease-out');
-          vib(6, 'tick');
-        }, 200);
+        b.setPointerCapture(e.pointerId);
+        onDown(e.clientX, e.clientY);
       });
       b.addEventListener('pointermove', (e) => {
-        const dx = e.clientX - downX;
-        if (!held) {
-          if (Math.abs(e.clientY - downY) > Math.abs(dx) && Math.abs(e.clientY - downY) > 8) {
-            if (grabTimer) clearTimeout(grabTimer);
-            return;
-          }
-          if (Math.abs(dx) > 4) dragging = true;
-          if (!dragging) return;
-          held = true; // drag shares the held path once it starts
-          if (animTimer) clearTimeout(animTimer);
-          knob.style.animation = '';
-          knob.style.transition = 'background-color .18s ease';
-          setGlass(true);
-        }
-        const tx = Math.max(0, Math.min(travel, (startOn ? travel : 0) + dx));
-        setKnob(tx, HOLD_SCALE, 'background-color .18s ease');
-        const on = tx > travel / 2;
-        if (on !== state[k]) {
-          state[k] = on;
-          b.setAttribute('aria-checked', String(on));
-        }
+        if (!onMove(e.clientX, e.clientY)) b.releasePointerCapture(e.pointerId);
       });
-      b.addEventListener('pointerup', () => {
-        if (grabTimer) clearTimeout(grabTimer);
-        const wasHeld = held;
-        held = false;
-        if (wasHeld) {
-          settle(state[k] ? travel : 0);
-          fire(k);
-          toggles();
-          dragging = false;
-          return;
-        }
-        quickTap();
-        dragging = false;
+      b.addEventListener('pointerup', (e) => onUp(e.clientX));
+      b.addEventListener('pointercancel', () => { pressing = false; dragPos = state[k] ? 1 : 0; kick(); });
+      b.addEventListener('keydown', (e) => {
+        if (e.key === ' ' || e.key === 'Enter'){ e.preventDefault(); commit(!state[k]); kick(); }
       });
-      b.addEventListener('pointercancel', () => {
-        if (grabTimer) clearTimeout(grabTimer);
-        held = false;
-        settle(restX());
-        toggles();
-      });
+      paint();
     });
+
     $('pick-audio').addEventListener('click', () => $('f-audio').click());
     $('pick-art').addEventListener('click', () => $('f-art').click());
   }

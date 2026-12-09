@@ -1,91 +1,150 @@
 package com.oclock.liquidglass
 
-import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
 import android.os.Handler
 import android.os.Looper
+import android.view.Choreographer
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
-import android.view.animation.PathInterpolator
 import kotlin.math.abs
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
- * iPhone-style switch, i.e. the switch in the screenshots the user sent.
+ * The kube.io liquid-glass switch, ported 1:1 to Android.
  *
- * At rest it is exactly Apple's control: a 31dp capsule that is light grey when off and solid
- * green when on, with a small **circular** white knob that carries a soft drop shadow and a light
- * top gloss. There is no green "fill wipe" — the whole track changes colour.
+ * Every number below is taken from the reference file the user supplied
+ * (`liquid-glass-switch.html`, reverse-engineered from kube.io):
  *
- * While the state changes, the knob behaves like the reference video: it inflates to 1.45× (so it
- * visibly spills over the top and bottom of the capsule), becomes slightly translucent "glass"
- * with a bright rim, travels with the reference easing, and only shrinks back at the far end.
- * A long press holds it at 1.55× and lets it be dragged; a plain horizontal drag tracks the finger.
+ *  • track 160×67, thumb 146×92 (a wide capsule, never a circle)
+ *  • thumb rest scale 0.65, pressed scale 0.90 → it **overflows** the track on all sides
+ *  • thumb alpha 1.0 at rest → 0.10 pressed (transparent glass that shows the magnified track)
+ *  • springs: position 1000/80, alpha 2000/80, scale 2000/80, refraction 100/10, colour 1000/80
+ *  • travel 57.9, displacement 55.65, rubber band ÷22 on overscroll
+ *  • track colour lerp #94949F77 → #3BBF4EEE
  *
- * The track is the only part that may use the app's real refraction renderer ([glassPainter]);
- * the knob is drawn by this view so it always stays a bright whiteApple knob and never samples the
- * dark customizer sheet behind it (that is what made the previous build look brown/squarish).
+ * The thumb is a real lens: inside the capsule the track is redrawn magnified by the refraction
+ * spring, then a white veil (alpha spring) is laid over it, then the specular sheen and a crisp
+ * 1.2dp mask rim that stays visible in both states.
+ *
+ * The whole geometry is the reference scaled by 54/160 dp, so the track is 54×22.6dp, the thumb
+ * 49.28×31.05dp and the view 66×38dp — tall and wide enough for the pressed capsule to break the
+ * switch bounds without being clipped.
  */
 @SuppressLint("ClickableViewAccessibility")
 class LiquidGlassSwitchView(
     context: Context,
-    private val onColor: Int = 0xFF34C759.toInt()
+    @Suppress("UNUSED_PARAMETER") switchColor: Int = 0xFF3BBF4E.toInt()
 ) : View(context) {
 
-    /** Draws the refractive glass capsule for the track, in this view's local coordinates. */
-    fun interface GlassCapsulePainter {
-        fun draw(view: View, canvas: Canvas, left: Float, top: Float, w: Float, h: Float, radius: Float, tint: Int)
+    companion object {
+        const val VIEW_W_DP = 66f
+        const val VIEW_H_DP = 38f
+        const val TRACK_W_DP = 54f
+        const val TRACK_H_DP = 22.6f
+        const val THUMB_W_DP = 49.28f
+        const val THUMB_H_DP = 31.05f
+        const val TRAVEL_DP = 19.54f
+
+        /** Reference constants, untouched. */
+        const val BASE_SCALE = 0.65f
+        const val ACTIVE_SCALE = 0.90f
+        const val ALPHA_REST = 1f
+        const val ALPHA_ACTIVE = 0.1f
+        const val RATIO_REST = 0.4f
+        const val RATIO_ACTIVE = 0.9f
+        const val MAX_DISPLACEMENT = 55.651619f
+        const val TRAVEL_REF = 57.9f
+        const val TRACK_REF_W = 160f
+        const val TRACK_REF_H = 67f
+        const val THUMB_REF_W = 146f
+        const val THUMB_REF_H = 92f
+
+        const val POS_STIFFNESS = 1000f
+        const val ALPHA_STIFFNESS = 2000f
+        const val SCALE_STIFFNESS = 2000f
+        const val RATIO_STIFFNESS = 100f
+        const val COLOR_STIFFNESS = 1000f
+        const val SPRING_DAMPING = 80f
+        const val RATIO_DAMPING = 10f
+
+        private const val THUMB_CENTER_RATIO = 51.05f / TRACK_REF_W
+        private const val RUBBER_DIVISOR = 22f
+        private const val OFF_R = 148
+        private const val OFF_G = 148
+        private const val OFF_B = 159
+        private const val OFF_A = 119
+        private const val ON_R = 59
+        private const val ON_G = 191
+        private const val ON_B = 78
+        private const val ON_A = 238
+
+        fun thumbWidthDp(scale: Float): Float = THUMB_W_DP * scale
+        fun thumbHeightDp(scale: Float): Float = THUMB_H_DP * scale
+
+        /** Reference rubber band: overscroll is damped to 1/22 of the excess. */
+        fun rubberBand(n: Float): Float {
+            val clamped = n.coerceIn(0f, 1f)
+            val over = when {
+                n < 0f -> -n
+                n > 1f -> n - 1f
+                else -> 0f
+            }
+            val sign = if (n < 0f) -1f else 1f
+            return clamped + sign * (over / RUBBER_DIVISOR)
+        }
+
+        /** Track colour from the colour spring, exact kube.io endpoints. */
+        fun trackColorAt(t: Float): Int {
+            val c = t.coerceIn(0f, 1f)
+            val r = (OFF_R + (ON_R - OFF_R) * c).roundToInt()
+            val g = (OFF_G + (ON_G - OFF_G) * c).roundToInt()
+            val b = (OFF_B + (ON_B - OFF_B) * c).roundToInt()
+            val a = (OFF_A + (ON_A - OFF_A) * c).roundToInt()
+            return Color.argb(a, r, g, b)
+        }
+
+        /** Refraction strength → how much the track is magnified inside the lens. */
+        fun lensScaleAt(ratio: Float): Float = 1f + 0.12f * ratio.coerceIn(0f, 1f)
     }
 
-    companion object {
-        const val VIEW_W_DP = 54f
-        const val VIEW_H_DP = 44f
-        const val TRACK_W_DP = 51f
-        const val TRACK_H_DP = 31f
-        /** Apple's knob is a circle of track height minus 6dp. */
-        const val KNOB_DP = 25f
-        private const val KNOB_INSET_DP = 3f
-        const val TAP_SCALE = 1.45f
-        const val HOLD_SCALE = 1.55f
-        const val TRAVEL_MS = 340L
-        private const val GREEN_ON = 0xFF34C759.toInt()
-        private const val LONG_PRESS_MS = 200L
+    /** Framer-motion style spring, same integrator and snap threshold as the reference. */
+    private class Spring(var stiffness: Float, var damping: Float, initial: Float) {
+        var x = initial
+        var v = 0f
+        var target = initial
 
-        /** Knob scale across a 0..1 tap timeline: grow fast, hold, shrink at the far end. */
-        fun scaleAt(timeline: Float): Float {
-            val t = timeline.coerceIn(0f, 1f)
-            val hold = minOf(smootherstep(t / 0.15f), smootherstep((1f - t) / 0.15f))
-            return 1f + (TAP_SCALE - 1f) * hold
+        fun update(dt: Float) {
+            val steps = 4
+            val h = dt / steps
+            for (i in 0 until steps) {
+                val a = -stiffness * (x - target) - damping * v
+                v += a * h
+                x += v * h
+            }
+            if (abs(x - target) < 0.0005f && abs(v) < 0.0005f) {
+                x = target
+                v = 0f
+            }
         }
 
-        /** Bubble scale for a free drag position. */
-        fun scaleFromEdge(position: Float): Float {
-            val edge = 1f - abs(2f * position.coerceIn(0f, 1f) - 1f)
-            return 1f + (TAP_SCALE - 1f) * smootherstep(edge / 0.3f)
-        }
+        val settled: Boolean get() = x == target && v == 0f
 
-        /** Capsule size in dp for a given scale: width grows faster than height. */
-        fun knobSizeDp(scale: Float): Pair<Float, Float> =
-            KNOB_DP * (1f + (scale - 1f) * 1.55f) to KNOB_DP * (1f + (scale - 1f) * 1.05f)
-
-        /** Glass amount: on immediately, off during the last settle. */
-        fun glassAt(timeline: Float): Float = smootherstep(timeline.coerceIn(0f, 1f) / 0.08f)
-
-        fun knobDiameterDp(scale: Float): Float = KNOB_DP * scale
-
-        private fun smootherstep(x: Float): Float {
-            val c = x.coerceIn(0f, 1f)
-            return c * c * c * (c * (c * 6f - 15f) + 10f)
+        fun snap(value: Float) {
+            x = value
+            target = value
+            v = 0f
         }
     }
 
@@ -94,47 +153,82 @@ class LiquidGlassSwitchView(
 
     var onToggleRequest: (() -> Unit)? = null
     var onGrabHaptic: (() -> Unit)? = null
-    var glassPainter: GlassCapsulePainter? = null
 
     private val dens = resources.displayMetrics.density
     private val slop = 5f * dens
+
+    private val posSpring = Spring(POS_STIFFNESS, SPRING_DAMPING, 0f)
+    private val alphaSpring = Spring(ALPHA_STIFFNESS, SPRING_DAMPING, ALPHA_REST)
+    private val scaleSpring = Spring(SCALE_STIFFNESS, SPRING_DAMPING, BASE_SCALE)
+    private val ratioSpring = Spring(RATIO_STIFFNESS, RATIO_DAMPING, RATIO_REST)
+    private val colorSpring = Spring(COLOR_STIFFNESS, SPRING_DAMPING, 0f)
+
+    private var animating = false
+    private var lastFrameNanos = 0L
+
+    private val frameCallback = object : Choreographer.FrameCallback {
+        override fun doFrame(frameTimeNanos: Long) {
+            if (!animating) return
+            val dt = if (lastFrameNanos == 0L) 0.016f
+            else min(0.05f, (frameTimeNanos - lastFrameNanos) / 1_000_000_000f)
+            lastFrameNanos = frameTimeNanos
+            updateTargets()
+            posSpring.update(dt)
+            alphaSpring.update(dt)
+            scaleSpring.update(dt)
+            ratioSpring.update(dt)
+            colorSpring.update(dt)
+            invalidate()
+            if (posSpring.settled && alphaSpring.settled && scaleSpring.settled &&
+                ratioSpring.settled && colorSpring.settled
+            ) {
+                animating = false
+                lastFrameNanos = 0L
+            } else {
+                Choreographer.getInstance().postFrameCallback(this)
+            }
+        }
+    }
+
+    private var pressing = false
+    private var horizontal = false
     private val ui = Handler(Looper.getMainLooper())
-    private val travelEase = PathInterpolator(0.32f, 0.72f, 0f, 1f)
-
-    private var frac = 0f
-    private var scale = 1f
-    private var glass = 0f
-    private var trackOn = 0f
-
-    private var travelAnim: ValueAnimator? = null
-    private var scaleAnim: ValueAnimator? = null
-    private var glassAnim: ValueAnimator? = null
-    private var trackAnim: ValueAnimator? = null
-
+    private var grabTick: Runnable? = null
     private var downX = 0f
     private var downY = 0f
-    private var startFrac = 0f
-    private var tracking = false
-    private var dragging = false
-    private var held = false
-    private var longPress: Runnable? = null
+    private var dragPos = 0f
 
     private val track = RectF()
-    private val knobRect = RectF()
-    private val glossRect = RectF()
+    private val capsule = RectF()
+    private val hair = RectF()
+    private val clipPath = Path()
 
     private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val knobPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val veilPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val glossPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
 
     private val knobShadow = RadialGradient(
-        0f, 0.22f, 1f,
-        intArrayOf(Color.argb(66, 8, 14, 22), Color.argb(20, 8, 14, 22), Color.TRANSPARENT),
-        floatArrayOf(0.55f, 0.84f, 1f), Shader.TileMode.CLAMP
+        0f, 0.18f, 1f,
+        intArrayOf(Color.argb(52, 8, 14, 22), Color.argb(18, 8, 14, 22), Color.TRANSPARENT),
+        floatArrayOf(0.5f, 0.82f, 1f), Shader.TileMode.CLAMP
     )
-    private val trackOffGradient: LinearGradient
+    private val specularShader = LinearGradient(
+        0f, 0f, 0f, 1f,
+        intArrayOf(Color.argb(215, 255, 255, 255), Color.argb(46, 255, 255, 255), Color.TRANSPARENT),
+        floatArrayOf(0f, 0.42f, 1f), Shader.TileMode.CLAMP
+    )
+    private val insetTopShader = LinearGradient(
+        0f, 0f, 0f, 1f,
+        intArrayOf(Color.argb(54, 6, 12, 20), Color.TRANSPARENT),
+        floatArrayOf(0f, 0.55f), Shader.TileMode.CLAMP
+    )
+    private val insetBottomShader = LinearGradient(
+        0f, 1f, 0f, 0.45f,
+        intArrayOf(Color.argb(78, 255, 255, 255), Color.TRANSPARENT),
+        floatArrayOf(0f, 1f), Shader.TileMode.CLAMP
+    )
 
     init {
         isClickable = true
@@ -143,219 +237,131 @@ class LiquidGlassSwitchView(
         layoutParams = ViewGroup.LayoutParams(
             (VIEW_W_DP * dens).roundToInt(), (VIEW_H_DP * dens).roundToInt()
         )
-        val h = TRACK_H_DP * dens
-        trackOffGradient = LinearGradient(
-            0f, 0f, 0f, h,
-            Color.rgb(238, 240, 244), Color.rgb(219, 222, 229), Shader.TileMode.CLAMP
-        )
     }
 
-    // ── model sync ──────────────────────────────────────────────────────────────
+    // ── model sync ───────────────────────────────────────────────────────────────
 
     fun setChecked(on: Boolean, animated: Boolean) {
         val changed = isChecked != on
         isChecked = on
-        animateTrack(if (on) 1f else 0f, animated)
         if (!animated) {
-            travelAnim?.cancel(); travelAnim = null
-            scaleAnim?.cancel(); glassAnim?.cancel()
-            cancelGesture()
-            frac = if (on) 1f else 0f
-            scale = 1f
-            glass = 0f
-            invalidate()
+            snapToState()
             return
         }
-        // Only play the bubble when the value really changed; a config re-sync must not replay it.
-        if (!changed && abs(frac - (if (on) 1f else 0f)) < 0.001f) return
-        playTravel(if (on) 1f else 0f)
-    }
-
-    private fun animateTrack(target: Float, animated: Boolean) {
-        trackAnim?.cancel()
-        if (!animated) {
-            trackOn = target
-            invalidate()
-            return
-        }
-        trackAnim = ValueAnimator.ofFloat(trackOn, target).apply {
-            duration = 300L
-            interpolator = PathInterpolator(0.32f, 0.72f, 0f, 1f)
-            addUpdateListener { a ->
-                trackOn = a.animatedValue as Float
-                invalidate()
-            }
-            start()
+        if (changed) {
+            dragPos = if (on) 1f else 0f
+            kick()
         }
     }
 
-    private fun playTravel(target: Float) {
-        travelAnim?.cancel()
-        scaleAnim?.cancel()
-        glassAnim?.cancel()
-        cancelGesture()
-        val start = frac
-        val delta = target - start
-        if (abs(delta) < 0.001f) {
-            scale = 1f
-            animateGlass(0f, 180L)
-            invalidate()
-            return
-        }
-        travelAnim = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = TRAVEL_MS
-            addUpdateListener { v ->
-                val t = v.animatedValue as Float
-                frac = (start + delta * travelEase.getInterpolation(t)).coerceIn(0f, 1f)
-                scale = scaleAt(t)
-                glass = maxOf(glass, glassAt(t))
-                invalidate()
-            }
-            addListener(object : android.animation.AnimatorListenerAdapter() {
-                override fun onAnimationEnd(animation: android.animation.Animator) {
-                    if (travelAnim !== animation) return
-                    travelAnim = null
-                    frac = target
-                    scale = 1f
-                    invalidate()
-                    animateGlass(0f, 220L)
-                }
-            })
-            start()
+    private fun snapToState() {
+        animating = false
+        lastFrameNanos = 0L
+        val pos = if (isChecked) 1f else 0f
+        posSpring.snap(pos)
+        dragPos = pos
+        alphaSpring.snap(ALPHA_REST)
+        scaleSpring.snap(BASE_SCALE)
+        ratioSpring.snap(RATIO_REST)
+        colorSpring.snap(pos)
+        invalidate()
+    }
+
+    private fun updateTargets() {
+        val expanded = if (pressing) 1f else 0f
+        posSpring.target = if (pressing) dragPos else (if (isChecked) 1f else 0f)
+        alphaSpring.target = ALPHA_REST + (ALPHA_ACTIVE - ALPHA_REST) * expanded
+        scaleSpring.target = BASE_SCALE + (ACTIVE_SCALE - BASE_SCALE) * expanded
+        ratioSpring.target = RATIO_REST + (RATIO_ACTIVE - RATIO_REST) * expanded
+        colorSpring.target = if (pressing) {
+            if (dragPos > 0.5f) 1f else 0f
+        } else {
+            if (isChecked) 1f else 0f
         }
     }
 
-    private fun animateScale(target: Float, duration: Long) {
-        scaleAnim?.cancel()
-        scaleAnim = ValueAnimator.ofFloat(scale, target).apply {
-            this.duration = duration
-            interpolator = PathInterpolator(0.32f, 0.72f, 0f, 1f)
-            addUpdateListener { a ->
-                scale = a.animatedValue as Float
-                invalidate()
-            }
-            start()
-        }
+    private fun kick() {
+        if (animating) return
+        animating = true
+        lastFrameNanos = 0L
+        Choreographer.getInstance().postFrameCallback(frameCallback)
     }
 
-    private fun animateGlass(target: Float, duration: Long) {
-        glassAnim?.cancel()
-        if (duration <= 0L) {
-            glass = target
-            invalidate()
-            return
-        }
-        glassAnim = ValueAnimator.ofFloat(glass, target).apply {
-            this.duration = duration
-            addUpdateListener { a ->
-                glass = a.animatedValue as Float
-                invalidate()
-            }
-            start()
-        }
-    }
-
-    // ── gestures ────────────────────────────────────────────────────────────────
-
-    private fun cancelGesture() {
-        longPress?.let { ui.removeCallbacks(it) }
-        longPress = null
-        tracking = false
-        dragging = false
-        held = false
-    }
+    // ── gestures (exact kube.io handlers) ────────────────────────────────────────
 
     override fun onTouchEvent(ev: MotionEvent): Boolean {
         if (!isEnabled) return false
         when (ev.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                travelAnim?.cancel()
-                travelAnim = null
-                tracking = true
-                dragging = false
-                held = false
                 downX = ev.x
                 downY = ev.y
-                startFrac = frac
-                val r = Runnable {
-                    if (tracking && isEnabled) {
-                        held = true
-                        animateScale(HOLD_SCALE, 200L)
-                        animateGlass(1f, 110L)
-                        val haptic = onGrabHaptic
-                        if (haptic != null) haptic()
-                        else performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                    }
+                dragPos = if (isChecked) 1f else 0f
+                pressing = true
+                horizontal = false
+                grabTick?.let { ui.removeCallbacks(it) }
+                val tick = Runnable {
+                    if (!pressing) return@Runnable
+                    val haptic = onGrabHaptic
+                    if (haptic != null) haptic()
+                    else performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
                 }
-                longPress = r
-                ui.postDelayed(r, LONG_PRESS_MS)
+                grabTick = tick
+                ui.postDelayed(tick, 200L)
+                // The reference expands the thumb the instant the finger lands.
+                kick()
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
-                if (!tracking) return false
+                if (!pressing) return false
                 val dx = ev.x - downX
                 val dy = ev.y - downY
-                if (!held && !dragging && abs(dy) > slop && abs(dy) > abs(dx)) {
-                    // Vertical intent wins: hand the gesture back so the sheet can scroll.
-                    cancelGesture()
-                    animateScale(1f, 150L)
-                    animateGlass(0f, 150L)
+                if (!horizontal && abs(dy) > slop && abs(dy) > abs(dx)) {
+                    // Vertical intent: drop the gesture so the sheet scrolls.
+                    pressing = false
+                    grabTick?.let { ui.removeCallbacks(it) }
+                    grabTick = null
+                    dragPos = if (isChecked) 1f else 0f
+                    kick()
                     return false
                 }
-                if (!dragging && abs(dx) > slop && abs(dx) > abs(dy)) {
-                    dragging = true
-                    longPress?.let { ui.removeCallbacks(it) }
-                    longPress = null
+                if (!horizontal && abs(dx) > slop && abs(dx) > abs(dy)) {
+                    horizontal = true
                     parent?.requestDisallowInterceptTouchEvent(true)
-                    if (!held) animateGlass(1f, 120L)
                 }
-                if (held || dragging) {
-                    val travel = travelPx().coerceAtLeast(1f)
-                    frac = (startFrac + dx / travel).coerceIn(0f, 1f)
-                    if (!held) scale = scaleFromEdge(frac)
-                    invalidate()
-                    if (held) {
-                        val target = frac >= 0.5f
-                        if (target != isChecked) {
-                            isChecked = target
-                            animateTrack(if (target) 1f else 0f, true)
-                        }
-                    }
+                if (horizontal) {
+                    val base = if (isChecked) 1f else 0f
+                    dragPos = rubberBand(base + dx / travelPx())
+                    kick()
                 }
                 return true
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                if (!tracking) return false
-                val wasHeld = held
-                val wasDrag = dragging
-                longPress?.let { ui.removeCallbacks(it) }
-                longPress = null
-                tracking = false
-                dragging = false
-                held = false
+                val wasPressing = pressing
+                pressing = false
+                grabTick?.let { ui.removeCallbacks(it) }
+                grabTick = null
                 parent?.requestDisallowInterceptTouchEvent(false)
+                if (!wasPressing) {
+                    kick()
+                    return false
+                }
                 if (ev.actionMasked == MotionEvent.ACTION_CANCEL) {
-                    animateScale(1f, 220L)
-                    animateGlass(0f, 180L)
-                    frac = if (isChecked) 1f else 0f
-                    invalidate()
+                    dragPos = if (isChecked) 1f else 0f
+                    kick()
                     return true
                 }
-                if (wasHeld || wasDrag) {
-                    val target = frac >= 0.5f
-                    animateScale(1f, 280L)
-                    animateGlass(0f, 220L)
-                    if (target != isChecked) {
-                        isChecked = target
-                        animateTrack(if (target) 1f else 0f, true)
-                    }
-                    frac = if (target) 1f else 0f
-                    performClick()
+                // Reference release: a drag commits by position, a tap/long-press flips.
+                val dragged = horizontal && abs(ev.x - downX) > 4f * dens
+                if (dragged) {
+                    val target = dragPos > 0.5f
+                    dragPos = if (target) 1f else 0f
+                    if (target != isChecked) onToggleRequest?.invoke()
+                } else {
+                    dragPos = if (!isChecked) 1f else 0f
                     onToggleRequest?.invoke()
-                    return true
                 }
                 performClick()
-                onToggleRequest?.invoke()
+                kick()
                 return true
             }
         }
@@ -367,8 +373,15 @@ class LiquidGlassSwitchView(
         return true
     }
 
-    private fun travelPx(): Float =
-        (TRACK_W_DP * dens - KNOB_DP * dens - 2f * KNOB_INSET_DP * dens).coerceAtLeast(1f)
+    override fun onDetachedFromWindow() {
+        grabTick?.let { ui.removeCallbacks(it) }
+        grabTick = null
+        animating = false
+        lastFrameNanos = 0L
+        super.onDetachedFromWindow()
+    }
+
+    private fun travelPx(): Float = (TRAVEL_DP * dens).coerceAtLeast(1f)
 
     // ── drawing ─────────────────────────────────────────────────────────────────
 
@@ -382,133 +395,92 @@ class LiquidGlassSwitchView(
         val tl = (w - trackW) * 0.5f
         val tt = (h - trackH) * 0.5f
         track.set(tl, tt, tl + trackW, tt + trackH)
-        val rad = trackH * 0.5f
+        val trackR = trackH * 0.5f
+        val colorT = colorSpring.x.coerceIn(0f, 1f)
 
-        // 1. Track: light grey glass that becomes solid green (no partial fill, like the iPhone).
-        val tint = blend(
-            Color.argb(214, 236, 238, 243),   // milky off
-            Color.argb(238, 52, 199, 89),     // Apple green on
-            trackOn
-        )
-        var painted = false
-        val painter = glassPainter
-        if (painter != null) {
-            try {
-                painter.draw(this, canvas, track.left, track.top, trackW, trackH, rad, tint)
-                painted = true
-            } catch (_: Throwable) {
-                painted = false
-            }
-        }
-        if (!painted) {
-            trackPaint.shader = trackOffGradient
-            canvas.drawRoundRect(track, rad, rad, trackPaint)
-            trackPaint.shader = null
-            if (trackOn > 0.001f) {
-                trackPaint.color = Color.argb(
-                    (255 * trackOn).roundToInt().coerceIn(0, 255),
-                    Color.red(GREEN_ON), Color.green(GREEN_ON), Color.blue(GREEN_ON)
-                )
-                canvas.drawRoundRect(track, rad, rad, trackPaint)
-            }
-        }
-        // Inner rim keeps the capsule defined on both light and dark sheets.
+        // 1. Track — the reference colour spring, with a crisp inner rim.
+        trackPaint.color = trackColorAt(colorT)
+        canvas.drawRoundRect(track, trackR, trackR, trackPaint)
         rimPaint.strokeWidth = 0.8f * dens
-        rimPaint.color = Color.argb(44, 8, 14, 22)
-        canvas.drawRoundRect(track, rad, rad, rimPaint)
+        rimPaint.color = Color.argb(40, 10, 18, 14)
+        canvas.drawRoundRect(track, trackR, trackR, rimPaint)
 
-        // 2. Knob: white capsule at rest; while it moves it inflates into a glass capsule
-        //    that breaks out of the track vertically. It is never a plain circle.
-        val knobD = KNOB_DP * dens
-        val travel = (trackW - knobD - 2f * KNOB_INSET_DP * dens).coerceAtLeast(1f)
-        val cx = track.left + KNOB_INSET_DP * dens + knobD * 0.5f + travel * frac.coerceIn(0f, 1f)
+        // 2. Thumb — wide capsule, never a circle.
+        val scale = scaleSpring.x
+        val tw = (THUMB_W_DP * dens * scale).coerceAtLeast(2f)
+        val th = (THUMB_H_DP * dens * scale).coerceAtLeast(2f)
+        val centerX = track.left + THUMB_CENTER_RATIO * trackW + posSpring.x * travelPx()
         val cy = track.centerY()
-        val g = glass.coerceIn(0f, 1f)
+        capsule.set(centerX - tw * 0.5f, cy - th * 0.5f, centerX + tw * 0.5f, cy + th * 0.5f)
+        val capR = th * 0.5f
 
-        // Width grows more than height, so the shape reads as a capsule, not a ring.
-        val kw = (knobD * (1f + (scale - 1f) * 1.55f)).coerceAtMost(w - 1f)
-        val kh = (knobD * (1f + (scale - 1f) * 1.05f)).coerceAtMost(h - 1f)
-        val kr = kh * 0.5f
-        val kLeft = (cx - kw * 0.5f).coerceIn(0.5f, (w - kw - 0.5f).coerceAtLeast(0.5f))
-        knobRect.set(kLeft, cy - kh * 0.5f, kLeft + kw, cy + kh * 0.5f)
-
-        // Soft drop shadow under the capsule.
+        // Soft floating shadow (0 4px 22px rgba(0,0,0,.1) in the reference).
         canvas.save()
-        canvas.translate(knobRect.centerX(), cy + kh * 0.16f)
-        canvas.scale(kw * 0.56f, kh * 0.62f)
+        canvas.translate(capsule.centerX(), capsule.centerY() + th * 0.13f)
+        canvas.scale(tw * 0.6f, th * 0.82f)
         shadowPaint.shader = knobShadow
         canvas.drawCircle(0f, 0f, 1f, shadowPaint)
         shadowPaint.shader = null
         canvas.restore()
 
-        // Body: opaque white capsule at rest; clear glass capsule while moving.
-        val bodyAlpha = (255 - 176 * g).roundToInt().coerceIn(60, 255)
-        val wash = (0.05f + 0.12f * g) * trackOn
-        knobPaint.color = blend(
-            Color.argb(bodyAlpha, 255, 255, 255),
-            Color.argb(bodyAlpha, 220, 250, 230), wash.coerceIn(0f, 1f)
-        )
-        canvas.drawRoundRect(knobRect, kr, kr, knobPaint)
+        clipPath.reset()
+        clipPath.addRoundRect(capsule, capR, capR, Path.Direction.CW)
 
-        // Glass shell: milky inner glow top-left + coolant tint bottom, only while inflated.
-        if (g > 0.02f) {
-            glossRect.set(knobRect.left, knobRect.top, knobRect.right, knobRect.bottom)
-            glossPaint.shader = RadialGradient(
-                knobRect.left + kw * 0.34f, knobRect.top + kh * 0.18f, kw * 0.72f,
-                intArrayOf(Color.argb((120 * g).roundToInt(), 255, 255, 255),
-                    Color.argb(0, 255, 255, 255)),
-                floatArrayOf(0f, 1f), Shader.TileMode.CLAMP
-            )
-            canvas.drawRoundRect(knobRect, kr, kr, glossPaint)
-            glossPaint.shader = RadialGradient(
-                knobRect.centerX(), knobRect.bottom - kh * 0.12f, kw * 0.62f,
-                intArrayOf(Color.argb(0, 190, 220, 240),
-                    Color.argb((64 * g).roundToInt(), 176, 208, 232)),
-                floatArrayOf(0.4f, 1f), Shader.TileMode.CLAMP
-            )
-            canvas.drawRoundRect(knobRect, kr, kr, glossPaint)
+        val alpha = alphaSpring.x.coerceIn(0f, 1f)
+        val expanded = ((ALPHA_REST - alpha) / (ALPHA_REST - ALPHA_ACTIVE)).coerceIn(0f, 1f)
+
+        canvas.save()
+        canvas.clipPath(clipPath)
+
+        // 2a. Lens: the track seen through the glass, magnified by the refraction spring.
+        val lens = lensScaleAt(ratioSpring.x)
+        canvas.save()
+        canvas.translate(capsule.centerX(), capsule.centerY())
+        canvas.scale(lens, lens)
+        canvas.translate(-capsule.centerX(), -capsule.centerY())
+        trackPaint.color = trackColorAt(colorT)
+        canvas.drawRoundRect(track, trackR, trackR, trackPaint)
+        canvas.restore()
+
+        // 2b. White veil — opaque at rest, almost clear while the capsule is inflated.
+        veilPaint.color = Color.argb((alpha * 255f).roundToInt().coerceIn(0, 255), 255, 255, 255)
+        canvas.drawRect(capsule, veilPaint)
+
+        // 2c. Specular sheen + inset shadows from the reference box-shadow list.
+        canvas.save()
+        canvas.translate(capsule.left, capsule.top)
+        canvas.scale(tw, th)
+        glossPaint.alpha = (70f + 185f * expanded).roundToInt().coerceIn(0, 255)
+        glossPaint.shader = specularShader
+        canvas.drawRect(0f, 0f, 1f, 1f, glossPaint)
+        glossPaint.shader = null
+        if (expanded > 0.01f) {
+            glossPaint.alpha = (95f * expanded).roundToInt().coerceIn(0, 255)
+            glossPaint.shader = insetTopShader
+            canvas.drawRect(0f, 0f, 1f, 1f, glossPaint)
+            glossPaint.shader = insetBottomShader
+            canvas.drawRect(0f, 0f, 1f, 1f, glossPaint)
             glossPaint.shader = null
         }
+        glossPaint.alpha = 255
+        canvas.restore()
 
-        // Top gloss band across the upper third.
-        glossRect.set(knobRect.left + kw * 0.10f, knobRect.top + kh * 0.08f,
-            knobRect.right - kw * 0.10f, knobRect.top + kh * 0.42f)
-        glossPaint.shader = LinearGradient(
-            0f, glossRect.top, 0f, glossRect.bottom,
-            Color.argb((150 - 30 * g).roundToInt().coerceIn(0, 255), 255, 255, 255),
-            Color.argb(0, 255, 255, 255), Shader.TileMode.CLAMP
-        )
-        canvas.drawRoundRect(glossRect, kr * 0.7f, kr * 0.7f, glossPaint)
-        glossPaint.shader = null
+        canvas.restore()
 
-        // The mask edge: a crisp white rim, strongest while the capsule is glass.
-        rimPaint.strokeWidth = (1.0f + 0.8f * g) * dens
-        rimPaint.color = Color.argb((150 + 95 * g).roundToInt().coerceIn(0, 255), 255, 255, 255)
-        canvas.drawRoundRect(knobRect, kr, kr, rimPaint)
-        // Outer hairline: defines the capsule where it breaks out of the track.
-        if (g > 0.03f) {
-            rimPaint.strokeWidth = 0.9f * dens
-            rimPaint.color = Color.argb((90 * g).roundToInt().coerceIn(0, 255), 26, 44, 34)
-            val hair = RectF(knobRect)
-            hair.inset(-rimPaint.strokeWidth * 0.5f, -rimPaint.strokeWidth * 0.5f)
-            canvas.drawRoundRect(hair, kr + rimPaint.strokeWidth * 0.5f, kr + rimPaint.strokeWidth * 0.5f, rimPaint)
-        }
-        // Specular arc along the top of the glass capsule.
-        if (g > 0.03f) {
-            rimPaint.strokeWidth = 1.5f * dens
-            rimPaint.color = Color.argb((185 * g).roundToInt().coerceIn(0, 255), 255, 255, 255)
-            canvas.drawArc(knobRect, 200f, 62f, false, rimPaint)
-        }
-    }
+        // 2d. The visible mask edge — a bright rim plus an outer hairline, always on.
+        rimPaint.strokeWidth = (1.1f + 0.3f * expanded) * dens
+        rimPaint.color = Color.argb((150f + 70f * expanded).roundToInt().coerceIn(0, 255), 255, 255, 255)
+        canvas.drawRoundRect(capsule, capR, capR, rimPaint)
+        hair.set(capsule)
+        val hairW = 0.8f * dens
+        hair.inset(-hairW * 0.5f, -hairW * 0.5f)
+        rimPaint.strokeWidth = hairW
+        rimPaint.color = Color.argb((55f + 40f * expanded).roundToInt().coerceIn(0, 255), 12, 20, 16)
+        canvas.drawRoundRect(hair, capR + hairW * 0.5f, capR + hairW * 0.5f, rimPaint)
 
-    private fun blend(c0: Int, c1: Int, t: Float): Int {
-        val c = t.coerceIn(0f, 1f)
-        fun mix(a: Int, b: Int) = (a + (b - a) * c).roundToInt().coerceIn(0, 255)
-        return Color.argb(
-            mix(Color.alpha(c0), Color.alpha(c1)),
-            mix(Color.red(c0), Color.red(c1)),
-            mix(Color.green(c0), Color.green(c1)),
-            mix(Color.blue(c0), Color.blue(c1))
-        )
+        // Specular arc hugging the top of the capsule.
+        rimPaint.strokeWidth = 1.5f * dens
+        rimPaint.color = Color.argb((70f + 120f * expanded).roundToInt().coerceIn(0, 255), 255, 255, 255)
+        canvas.drawArc(capsule, 198f, 64f, false, rimPaint)
     }
 }

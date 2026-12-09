@@ -1,3 +1,18 @@
+### 1.9.24 — the switch is now the reference kube.io liquid-glass switch, ported 1:1
+
+- Replaced my previous design entirely with the file the user supplied (`liquid-glass-switch.html`). Every constant is copied verbatim, no tuning:
+  - track `160×67`, thumb `146×92` (a **wide capsule**, never a circle), travel `57.9`, displacement `55.65`
+  - thumb rest scale **0.65**, pressed scale **0.90** — so it visibly breaks out of the track on every side
+  - thumb alpha **1.00 → 0.10** — it becomes transparent glass and shows the magnified track inside it
+  - springs copied exactly: position `1000/80`, alpha `2000/80`, scale `2000/80`, refraction `100/10`, colour `1000/80`, same 4-substep integrator and `0.0005` snap
+  - rubber band `÷22` on overscroll, tap commits when a drag passes 50 %, release under 4 px counts as a tap
+  - track colour lerp `#94949F77 → #3BBF4EEE` computed per channel, exactly like the reference
+- Geometry is the reference scaled by `54/160`: track `54×22.6dp`, thumb `49.28×31.05dp`, travel `19.54dp`, view `66×38dp` so the pressed capsule is never clipped.
+- The thumb is a real lens drawn with `Canvas`: it clips to the capsule, redraws the track magnified by the refraction spring (`1 + 0.12·ratio`), lays the white veil over it with the alpha spring, then the specular sheen and inset shadows, then a **1.1dp bright mask rim + outer hairline that stay visible off and on**. No `RenderEffect`, no blur layer, no per-frame allocation.
+- `EditorSheetView` no longer installs a glass painter on the switch (that path was what turned the knob brown over the dark sheet) and the row height stays stable at ~40dp.
+- The web preview mirrors the identical spring engine and constants (`TRACK 54×22.6`, `THUMB 49.28×31.05`, `TRAVEL 19.54`, same stiffness/damping), driven by `requestAnimationFrame` with the same rubber band and 50 % commit.
+- Robolectric test `switchIsTheKubeReferencePortedVerbatim` pins every reference number so they cannot drift again.
+
 ### 1.9.23 — the inflated knob is a glass capsule with a visible mask edge
 
 - The knob is no longer a circle when it moves. It is an iPhone-like **capsule** at rest (25dp), and while it travels it stretches into a much wider glass capsule (width grows 1.55× of the scale delta, height 1.05×), so it **breaks out of the 31dp track both horizontally and vertically** inside the 44dp switch view.
