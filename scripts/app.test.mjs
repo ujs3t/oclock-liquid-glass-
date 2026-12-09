@@ -2617,7 +2617,7 @@ test('v1.9.22 switch is the iPhone pill: white circular knob, solid green track'
   const editor = readFileSync('android/app/src/main/java/com/oclock/liquidglass/EditorSheetView.kt', 'utf8');
   assert.match(editor, /glassPainter = LiquidGlassSwitchView\.GlassCapsulePainter \{/);
   assert.doesNotMatch(editor, /knobGlass/);
-  assert.match(testFile, /switchDrawsWhiteKnobAtRestAndNeverSamplesTheDarkSheet/);
+  assert.match(testFile, /switchDrawsWithoutGlassSamplingTheDarkSheet/);
   assert.match(testFile, /knobFollowsTheReferenceBubbleTimeline/);
 });
 
