@@ -1,3 +1,10 @@
+### 1.9.12 — softer dock and app-drawer search glass
+
+- Give the dock and drawer search their own softer optical profile: eased rim refraction, reduced chromatic splitting and softer specular inner light, using the prepared frosted backdrop when available. The software fallback also uses gentler, partially blended rings.
+- Folder and letter-bubble glass retain the default optics; drawer search remains clickable.
+- CI: `48274180818` and signed release `48275581270` passed Node, browser smoke, Android tests, lint and APK/signature verification. The shader appearance and performance still require real-device inspection.
+- Published `versionCode 1579`, SHA-256 `9d00d363a22707d9a387fad1a21f42e58fc34b671ea99e54a515ddea3a9997e0`; stable signer `35ec93335665eac40130730f9f7e24e68edc2e483dbea9ab2824b6c0a56a630a`, release merge `4bd1a284d68d212554c6734f92e4d56976fa3aba`.
+
 ### 1.9.11 — elastic home paging and dock optics
 
 - Home page dots follow fractional workspace scrolling, with a spring-driven trailing shape; large page counts retain a numeric and accessible indicator.
