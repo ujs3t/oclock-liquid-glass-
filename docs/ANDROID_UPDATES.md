@@ -2,6 +2,7 @@
 
 - Remove the Denji action and the gradient-preset gallery; the wallpaper customizer now presents one row of device photo, AI depth, manual foreground and the bundled Yuta sky wallpaper. On Home, the lock-only depth actions remain hidden.
 - The AI-generated cinematic Yuta image is a complete wallpaper, not a pre-cut character. Selecting it uses the existing lock/Home/both chooser and saves it as an independent photo; depth extraction is only started on explicit user action. Existing wallpaper and foreground files are retained during upgrade.
+- Signed update: versionCode `1621`, APK SHA-256 `57e70ed0eaf22d71f1538cb32b7275219fc1b5c6f73ed6a8a5e83b4252d905ef`, stable signer `35ec93335665eac40130730f9f7e24e68edc2e483dbea9ab2824b6c0a56a630a`. CI `48307318430` passed Node, browser smoke, Android unit tests, lint, APK build, signature verification and release publication (release merge `5c55862`).
 
 ### 1.9.17 — one-row wallpaper actions and bundled Denji
 
