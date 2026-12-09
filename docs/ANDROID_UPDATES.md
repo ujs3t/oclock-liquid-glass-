@@ -3,6 +3,8 @@
 - One wallpaper gallery opens an animated Liquid Glass destination panel for lock screen, Home or both; choosing lock alone preserves the previous Home wallpaper, including custom photos.
 - The character-depth actions are shown only when the customizer was opened from the lock screen. Applying a new lock wallpaper clears the old cutout without automatically extracting a new one; Home-only changes preserve the lock and its depth settings.
 - Wallpaper image encoding is staged off-thread before committing; cancelled choices do not modify wallpaper files. Pending picker choices and the editor origin survive activity recreation.
+- Signed release CI `48298219170` passed Node (71 tests), browser smoke, Android unit tests, lint, APK and signature verification, using a temporary Maven mirror. Device appearance and animation still need physical-device testing.
+- Published `versionCode 1607`, SHA-256 `53140956c1e807fc8841589cad70b036c99fb736401d2a1bd113a61b6bbbf905`; stable signer `35ec93335665eac40130730f9f7e24e68edc2e483dbea9ab2824b6c0a56a630a`, release merge `ee43fa3b4234d6b27853a1ac9ca4396a8f74dd1e`.
 
 ### 1.9.15 — independent Home wallpaper
 
