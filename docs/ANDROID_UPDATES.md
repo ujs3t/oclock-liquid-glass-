@@ -8,6 +8,7 @@
 - The painter returns whether it actually painted. If no backdrop is ready the view frosts itself, so the capsule can never become a transparent hole again.
 - Mask edge reworked: **one continuous 1.3dp stroke** around the whole capsule, a soft outer glow instead of a second dark outline, and a specular arc. The extra inner hairline that read as a "cut" is removed, and the capsule is given 4dp of row padding plus a 3dp end margin so nothing is clipped.
 - Web preview matches: `backdrop-filter: blur + saturate + brightness`, one 1.3px stroke, white inner shadow.
+- Signed update: versionCode `1690`, APK SHA-256 `ea4f72c079b4628d1b8003be0aea9f6dae45babce5df2a4713d0ef0a424750c7`, stable signer `35ec93335665eac40130730f9f7e24e68edc2e483dbea9ab2824b6c0a56a630a`. CI `48390335546` passed Node (73 tests), browser smoke, Android unit tests, lint, APK build, signature verification and publication (release merge `d14c067`).
 
 ### 1.9.24 — the switch is now the reference kube.io liquid-glass switch, ported 1:1
 
