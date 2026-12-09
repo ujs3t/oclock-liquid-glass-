@@ -52,10 +52,10 @@ class LiquidGlassSwitchView(
         const val VIEW_W_DP = 66f
         const val VIEW_H_DP = 38f
         const val TRACK_W_DP = 54f
-        const val TRACK_H_DP = 22.6f
-        const val THUMB_W_DP = 49.28f
+        const val TRACK_H_DP = 22.6125f
+        const val THUMB_W_DP = 49.275f
         const val THUMB_H_DP = 31.05f
-        const val TRAVEL_DP = 19.54f
+        const val TRAVEL_DP = 19.54125f
 
         /** Reference constants, untouched. */
         const val BASE_SCALE = 0.65f
