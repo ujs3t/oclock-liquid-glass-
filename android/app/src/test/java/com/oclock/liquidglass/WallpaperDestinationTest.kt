@@ -226,11 +226,31 @@ class WallpaperDestinationTest {
         sw.setChecked(false, animated = false)
         val bmp = Bitmap.createBitmap(sw.width, sw.height, Bitmap.Config.ARGB_8888)
         sw.draw(Canvas(bmp))
-        // The knob sits on the left; its centre must be a bright, opaque white.
-        val left = (sw.width * 0.5f - LiquidGlassSwitchView.TRACK_W_DP * dens * 0.5f +
-            (LiquidGlassSwitchView.KNOB_DP * 0.5f + 3f) * dens).roundToInt()
-        val px = Color.alpha(bmp.getPixel(left, sw.height / 2))
-        assertEquals(255, px)
+        // The knob rests on the left: some pixel inside it must be opaque and bright white,
+        // and no pixel there may be dark (the v1.9.21 brown-knob regression).
+        val trackLeft = sw.width * 0.5f - LiquidGlassSwitchView.TRACK_W_DP * dens * 0.5f
+        val cx = trackLeft + (3f + LiquidGlassSwitchView.KNOB_DP * 0.5f) * dens
+        val cy = sw.height * 0.5f
+        val half = LiquidGlassSwitchView.KNOB_DP * dens * 0.5f
+        var brightest = 0
+        var darkest = 255
+        var y = (cy - half * 0.5f).roundToInt()
+        while (y <= (cy + half * 0.5f).roundToInt()) {
+            var x = (cx - half * 0.5f).roundToInt()
+            while (x <= (cx + half * 0.5f).roundToInt()) {
+                val p = bmp.getPixel(x, y)
+                val lum = (Color.red(p) + Color.green(p) + Color.blue(p)) / 3
+                if (Color.alpha(p) == 255) {
+                    brightest = maxOf(brightest, lum)
+                    darkest = minOf(darkest, lum)
+                }
+                x++
+            }
+            y++
+        }
+        assertTrue("knob centre should be white, brightest=$brightest", brightest >= 240)
+        assertTrue("knob must not be dark, darkest=$darkest", darkest >= 180)
+        // On: the track behind the knob is Apple green.
         sw.setChecked(true, animated = false)
         sw.draw(Canvas(bmp))
         val onPx = bmp.getPixel((sw.width * 0.5f).roundToInt(), sw.height / 2)
