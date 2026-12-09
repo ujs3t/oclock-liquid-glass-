@@ -1,3 +1,11 @@
+### 1.9.11 — elastic home paging and dock optics
+
+- Home page dots follow fractional workspace scrolling, with a spring-driven trailing shape; large page counts retain a numeric and accessible indicator.
+- Horizontal swipes above and below the grid, including near the dots and dock, page the workspace after direction is established. Taps, vertical search/drawer gestures and slow edit drags keep their existing owners.
+- Dock glass dispersion now follows its actual rounded edge, with the refraction band bounded to the measured lens dimensions.
+- CI: `48262001681` and signed release `48263238094` passed Node, browser smoke, Android tests, lint, APK/signature verification. No real-device visual or performance testing was performed.
+- Published `versionCode 1571`, SHA-256 `d32c228824739ed421a37311079d5bfd443f576e0d2f964d6318ebc842d52b83`; stable signer `35ec93335665eac40130730f9f7e24e68edc2e483dbea9ab2824b6c0a56a630a`, release merge `537255042ef18183873772bd4c4b3a07c4afe0cf`.
+
 # Android update channel
 
 The installable 1.4 channel is `v1.4.0-debug`. Its `update.json` is uploaded
