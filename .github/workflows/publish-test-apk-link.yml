@@ -1,0 +1,35 @@
+name: Publish test APK link
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  link:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Download APK artifact
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/apk
+          gh run download 48429779883 -n "OClock-PR-Test-APK-not-an-update" -D /tmp/apk
+          ls -lh /tmp/apk/
+          APK=$(find /tmp/apk -name '*.apk' | head -n 1)
+          test -n "$APK"
+          cp "$APK" OClock-v1.9.29-switch-fix.apk
+          sha256sum OClock-v1.9.29-switch-fix.apk | tee apk.sha256
+      - name: Upload to test release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="test-v1.9.29-switch-fix"
+          NOTES="Test APK for v1.9.29 switch fix (PR #64). Built with a disposable PR signer, so it is NOT an in-place update over the published OClock release channel. Install it manually (uninstall old build first if signatures differ)."
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" OClock-v1.9.29-switch-fix.apk apk.sha256 --clobber
+            gh release edit "$TAG" --prerelease --title "OClock v1.9.29 switch fix (test APK)" --notes "$NOTES"
+          else
+            gh release create "$TAG" OClock-v1.9.29-switch-fix.apk apk.sha256 --prerelease --title "OClock v1.9.29 switch fix (test APK)" --notes "$NOTES" --target "${GITHUB_SHA}"
+          fi
