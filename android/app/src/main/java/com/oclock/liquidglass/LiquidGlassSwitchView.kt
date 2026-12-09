@@ -467,20 +467,30 @@ class LiquidGlassSwitchView(
 
         canvas.restore()
 
-        // 2d. The visible mask edge — a bright rim plus an outer hairline, always on.
-        rimPaint.strokeWidth = (1.1f + 0.3f * expanded) * dens
-        rimPaint.color = Color.argb((150f + 70f * expanded).roundToInt().coerceIn(0, 255), 255, 255, 255)
-        canvas.drawRoundRect(capsule, capR, capR, rimPaint)
+        // 2d. The mask edge — three passes so the capsule outline is unmistakable off and on:
+        //     an outer hairline that separates it from the track, a bright inner rim, and a
+        //     specular arc along the top.
         hair.set(capsule)
-        val hairW = 0.8f * dens
+        val hairW = (0.9f + 0.3f * expanded) * dens
         hair.inset(-hairW * 0.5f, -hairW * 0.5f)
         rimPaint.strokeWidth = hairW
-        rimPaint.color = Color.argb((55f + 40f * expanded).roundToInt().coerceIn(0, 255), 12, 20, 16)
+        rimPaint.color = Color.argb((70f + 45f * expanded).roundToInt().coerceIn(0, 255), 12, 20, 16)
         canvas.drawRoundRect(hair, capR + hairW * 0.5f, capR + hairW * 0.5f, rimPaint)
+
+        rimPaint.strokeWidth = (1.2f + 0.4f * expanded) * dens
+        rimPaint.color = Color.argb((190f + 60f * expanded).roundToInt().coerceIn(0, 255), 255, 255, 255)
+        canvas.drawRoundRect(capsule, capR, capR, rimPaint)
+
+        rimPaint.strokeWidth = 0.7f * dens
+        rimPaint.color = Color.argb((36f + 28f * expanded).roundToInt().coerceIn(0, 255), 18, 28, 22)
+        val inner = capR - rimPaint.strokeWidth
+        hair.set(capsule)
+        hair.inset(rimPaint.strokeWidth, rimPaint.strokeWidth)
+        canvas.drawRoundRect(hair, inner, inner, rimPaint)
 
         // Specular arc hugging the top of the capsule.
         rimPaint.strokeWidth = 1.5f * dens
-        rimPaint.color = Color.argb((70f + 120f * expanded).roundToInt().coerceIn(0, 255), 255, 255, 255)
+        rimPaint.color = Color.argb((80f + 130f * expanded).roundToInt().coerceIn(0, 255), 255, 255, 255)
         canvas.drawArc(capsule, 198f, 64f, false, rimPaint)
     }
 }
