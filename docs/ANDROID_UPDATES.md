@@ -1,3 +1,10 @@
+### 1.9.13 — prevent stray context-menu animation artifacts
+
+- Confine the liquid tether to valid nearby icon/menu geometry and clip it to that local region; account for the panel's actual layout/transform and give it a physical left origin.
+- Stop and remove interrupted closing menus before re-opening, including the bridge, spring, snapshot and anchor callback, while preserving the normal elastic menu reveal.
+- CI: signed release `48281056427` passed Node, browser, Android unit tests (including native bridge-pixel and interrupted-close regressions), lint, APK and signature verification. Prior disposable PR runs encountered Maven Central 429; the release run temporarily used Google's Maven Central mirror. No physical-device or GPU visual verification was performed.
+- Published `versionCode 1587`, SHA-256 `e9d763abef64084bce09c53836cbaaa1cbaf14575e2455891928f6b0f5b0374a`; stable signer `35ec93335665eac40130730f9f7e24e68edc2e483dbea9ab2824b6c0a56a630a`, release merge `060bbc6f424b21d7adc61d74dfead62899775938`.
+
 ### 1.9.12 — softer dock and app-drawer search glass
 
 - Give the dock and drawer search their own softer optical profile: eased rim refraction, reduced chromatic splitting and softer specular inner light, using the prepared frosted backdrop when available. The software fallback also uses gentler, partially blended rings.
