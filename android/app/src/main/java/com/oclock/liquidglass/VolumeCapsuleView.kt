@@ -34,7 +34,7 @@ import kotlin.math.roundToInt
  * - Tapping expands elastically to 68dp x 220dp via Choreographer springs (zero requestLayout).
  * - Dragging vertically scrubs 0%..100% 1:1 with rubber-band stretch at min/max.
  * - Swiping right dismisses interactively with elastic momentum & snap-back if released early.
- * - Uses clear refraction + light Liquid Glass blur (0.34) + fading white inner highlight (zero stroke).
+ * - Uses soft refraction + light Liquid Glass blur + fading white inner highlight (zero stroke).
  */
 @SuppressLint("ClickableViewAccessibility")
 class VolumeCapsuleView(
@@ -57,19 +57,19 @@ class VolumeCapsuleView(
         backdrop = backdrop,
         perf = perf,
         radiusDp = 34f,
-        bezelDp = 13.5f,
-        thickDp = 17.5f,
-        ior = 1.52f,
+        bezelDp = 22f,
+        thickDp = 14f,
+        ior = 1.34f,
         shadowInt = 0f,
         innerShadow = 0f,
         useBlurredBackdrop = false,
         crystalGlassMode = true,
-        clockInnerOp = 0.94f,
-        clockInnerThick = 0.24f,
+        clockInnerOp = 0.74f,
+        clockInnerThick = 0.30f,
         clockInnerAngleDeg = 62f,
         clockInnerFade = 1.0f,
         clockInnerColor = Color.WHITE,
-        crystalBlur = 0.34f
+        crystalBlur = 0.46f
     )
 
     private var isLightWall = false
@@ -701,10 +701,10 @@ class VolumeCapsuleView(
         curPillRight = pillRight
         curPillBot = pillBot
 
-        // Liquid Glass lens: sharp edge refraction + light frosted blur (0.34) + fading white inner highlight (zero stroke)
+        // Liquid Glass lens: soft wide refraction + frosted blur + fading white inner highlight (zero stroke)
         val glassTint = if (isLightWall) Color.argb(26, 212, 224, 242) else Color.argb(20, 255, 255, 255)
-        val bezelPx = min(14f * dens, curW * 0.40f)
-        val thickPx = min(18f * dens, curW * 0.45f)
+        val bezelPx = min(22f * dens, curW * 0.48f)
+        val thickPx = min(14f * dens, curW * 0.38f)
         glassHelper.drawRect(
             view = this,
             canvas = canvas,
@@ -718,7 +718,7 @@ class VolumeCapsuleView(
             originY = y + pillTop,
             bezelPxOverride = bezelPx,
             thickPxOverride = thickPx,
-            crystalBlurOverride = 0.34f
+            crystalBlurOverride = 0.46f
         )
 
         // Liquid fill clipped directly to capsule outline (zero inner border gap / zero stroke)

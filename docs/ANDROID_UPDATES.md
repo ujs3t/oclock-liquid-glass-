@@ -1,3 +1,8 @@
+### 1.9.30 — softer volume capsule refraction edge
+
+- **Softer glass edge on the volume capsule.** The volume slider capsule (`VolumeCapsuleView`) now uses a wider refraction bezel (22dp), lower displacement (thickness 14dp, IOR 1.34), slightly higher crystal blur (0.46), and a softer inner rim highlight (opacity 0.74, thickness 0.30) so the refraction edge reads smooth instead of sharp/clearly cut.
+- Pending signed CI publish from this branch.
+
 ### 1.9.29 — switch shape follows the kube.io reference (displacement + specular)
 
 The switch animation was already the kube.io spring/geometry port, but the visual shape was not: the internal capsule curvature, stroke, and inner white shadow did not match the reference the user supplied (`liquid-glass-switch.html`).
