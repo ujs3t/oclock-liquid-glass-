@@ -22,16 +22,34 @@ jobs:
           test -n "$APK"
           cp "$APK" OClock-v1.9.29-switch-fix.apk
           sha256sum OClock-v1.9.29-switch-fix.apk | tee apk.sha256
+          SHA=$(cut -d' ' -f1 apk.sha256)
+          SIZE=$(stat -c%s OClock-v1.9.29-switch-fix.apk)
+          python3 - <<PY
+          import json
+          manifest = {
+            "versionCode": 1723,
+            "versionName": "1.9.29",
+            "apkUrl": "https://github.com/ujs3t/oclock-liquid-glass-/releases/download/test-v1.9.29-switch-fix/OClock-v1.9.29-switch-fix.apk",
+            "sha256": "$SHA",
+            "size": $SIZE,
+            "note": "Test build from PR #64. Disposable PR signer (not the official in-place update channel)."
+          }
+          open("update-test.json","w").write(json.dumps(manifest, indent=2))
+          print(json.dumps(manifest, indent=2))
+          PY
       - name: Upload to test release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           TAG="test-v1.9.29-switch-fix"
-          NOTES="Test APK for v1.9.29 switch fix (PR #64). Built with a disposable PR signer, so it is NOT an in-place update over the published OClock release channel. Install it manually (uninstall old build first if signatures differ)."
+          NOTES="Test APK for v1.9.29 switch fix (PR #64). Built with a disposable PR signer, so it is NOT an in-place update over the published OClock release channel. Install it manually (uninstall old build first if signatures differ).
+
+Direct APK: https://github.com/ujs3t/oclock-liquid-glass-/releases/download/test-v1.9.29-switch-fix/OClock-v1.9.29-switch-fix.apk
+Update file (test): https://github.com/ujs3t/oclock-liquid-glass-/releases/download/test-v1.9.29-switch-fix/update-test.json"
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" OClock-v1.9.29-switch-fix.apk apk.sha256 --clobber
+            gh release upload "$TAG" OClock-v1.9.29-switch-fix.apk apk.sha256 update-test.json --clobber
             gh release edit "$TAG" --prerelease --title "OClock v1.9.29 switch fix (test APK)" --notes "$NOTES"
           else
-            gh release create "$TAG" OClock-v1.9.29-switch-fix.apk apk.sha256 --prerelease --title "OClock v1.9.29 switch fix (test APK)" --notes "$NOTES" --target "${GITHUB_SHA}"
+            gh release create "$TAG" OClock-v1.9.29-switch-fix.apk apk.sha256 update-test.json --prerelease --title "OClock v1.9.29 switch fix (test APK)" --notes "$NOTES" --target "${GITHUB_SHA}"
           fi
