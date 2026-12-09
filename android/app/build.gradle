@@ -47,8 +47,8 @@ android {
         unitTests.all {
             // Keep test progress visible through GitHub checks even if a runtime download stalls.
             beforeTest { descriptor -> println "::notice::Android test ${descriptor.className}.${descriptor.name}" }
-            // Use Maven Central's canonical endpoint for Robolectric's runtime SDK download.
-            systemProperty 'robolectric.dependency.repo.url', 'https://repo.maven.apache.org/maven2'
+            // Use Google's Maven Central mirror for Robolectric's runtime SDK download.
+            systemProperty 'robolectric.dependency.repo.url', 'https://maven-central.storage-download.googleapis.com/maven2'
         }
     }
 
