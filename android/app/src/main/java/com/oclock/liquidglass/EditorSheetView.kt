@@ -1669,6 +1669,10 @@ class EditorSheetView(
             }
             addView(tv)
             addView(switchView)
+            // The switch view is taller than the track so the travelling glass bubble can spill
+            // past the capsule; keep the row height on the old track height for a stable list.
+            val gap = ((LiquidGlassSwitchView.VIEW_H_DP - 27f) * dens).roundToInt().coerceAtLeast(0)
+            setPadding(paddingLeft, (7f * dens).roundToInt() - gap / 2, paddingRight, (7f * dens).roundToInt() - gap / 2)
 
             setOnTouchListener { _, ev ->
                 when (ev.actionMasked) {

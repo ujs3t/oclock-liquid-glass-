@@ -164,8 +164,8 @@ class WallpaperDestinationTest {
     @Test fun switchTapLongPressAndSlowDragOnlyRequestToggles() {
         val context = RuntimeEnvironment.getApplication()
         val sw = LiquidGlassSwitchView(context)
-        sw.measure(View.MeasureSpec.makeMeasureSpec((52 * context.resources.displayMetrics.density).toInt(), View.MeasureSpec.EXACTLY),
-            View.MeasureSpec.makeMeasureSpec((31 * context.resources.displayMetrics.density).toInt(), View.MeasureSpec.EXACTLY))
+        sw.measure(View.MeasureSpec.makeMeasureSpec((LiquidGlassSwitchView.VIEW_W_DP * context.resources.displayMetrics.density).toInt(), View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec((LiquidGlassSwitchView.VIEW_H_DP * context.resources.displayMetrics.density).toInt(), View.MeasureSpec.EXACTLY))
         sw.layout(0, 0, sw.measuredWidth, sw.measuredHeight)
         var requests = 0
         var grabs = 0
@@ -192,6 +192,28 @@ class WallpaperDestinationTest {
         sw.dispatchTouchEvent(MotionEvent.obtain(0, 240, MotionEvent.ACTION_MOVE, sw.width * 0.20f, y, 0))
         sw.dispatchTouchEvent(MotionEvent.obtain(0, 300, MotionEvent.ACTION_UP, sw.width * 0.20f, y, 0))
         assertEquals(3, requests)
+    }
+
+    @Test fun thumbInflatesIntoGlassMidTravelAndShrinksAtBothEnds() {
+        val context = RuntimeEnvironment.getApplication()
+        val sw = LiquidGlassSwitchView(context)
+        val rest = sw.bubbleShape(0f, 0f).first
+        val mid = sw.bubbleShape(0.5f, 0f)
+        val end = sw.bubbleShape(1f, 0f).first
+        // Small and opaque when resting on either side, exactly the same radius.
+        assertEquals(rest, end, 0.001f)
+        assertEquals(0f, sw.bubbleShape(0f, 0f).second, 0.001f)
+        assertEquals(0f, sw.bubbleShape(1f, 0f).second, 0.001f)
+        // Mid-travel the thumb swells past the 27dp track (13.5dp) and turns to glass.
+        assertTrue(mid.first > 1.3f * rest)
+        assertTrue(mid.first > 27f / 2f)
+        assertEquals(1f, mid.second, 0.001f)
+        // A grabbed thumb is glass too, but stays inside the view and never overshoots the cap.
+        val grabbed = sw.bubbleShape(0f, 1f).first
+        assertTrue(grabbed > rest)
+        assertTrue(grabbed <= 18f + 0.7f)
+        val peak = sw.bubbleShape(0.5f, 1f).first
+        assertTrue(peak <= 18f + 0.7f)
     }
 
     @Test fun everyToggleRowUsesTheLiquidGlassSwitch() {

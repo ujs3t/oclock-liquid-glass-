@@ -1,3 +1,10 @@
+### 1.9.20 — traveling glass bubble in every switch
+
+- The switch thumb now follows the reference sequence exactly: small and opaque on either side, it inflates into a large transparent glass bubble while it travels (spilling past the 27dp capsule), the green fill wipes in behind it, then it shrinks back into the small white thumb on the destination side. A grabbed thumb on long press is glass as well, and the bubble carries a milky core, bright wall, cool rim, an upper specular arc and a soft drop shadow.
+- The switch view is now 56×40dp with the track centred at 27dp so the bubble has room to overflow; the row trims its padding by the same gap so the settings list keeps its old height. Geometry lives in `bubbleShape()` and is covered by a Robolectric assertion (equal radius at both resting ends, radius past the capsule mid-travel, capped when grabbed).
+- The web preview mirrors the same sequence with a DOM thumb that becomes a 36px glass bubble and a fill that scales from the left.
+- Gestures are unchanged: tap flips, long press grabs with a light haptic, a slow horizontal drag tracks the finger and settles to the released side, vertical swipes still scroll the sheet.
+
 ### 1.9.19 — liquid-glass switches and three wallpaper choices
 
 - The bundled Yuta sky wallpaper (and its two assets) is removed; the wallpaper row is back to device photo, AI cutout and in-front-of-clock foreground, one row, with the depth tools still lock-only.
