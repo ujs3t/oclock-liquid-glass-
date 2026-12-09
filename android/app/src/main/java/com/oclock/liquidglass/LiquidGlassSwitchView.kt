@@ -137,7 +137,11 @@ class LiquidGlassSwitchView(
     }
 
     /** Framer-motion style spring, same integrator and snap threshold as the reference. */
-    private class Spring(stiffness: Float, damping: Float, initial: Float) {
+    private class Spring(
+        private val stiffness: Float,
+        private val damping: Float,
+        initial: Float
+    ) {
         var x = initial
         var v = 0f
         var target = initial
