@@ -3322,6 +3322,70 @@ class HomePolishContractTest {
         } finally { pager.stop(); ac.pause().stop().destroy() }
     }
 
+    @Test fun v1914_recycledDrawerLabelsKeepTheirColumnGeometry() {
+        val names = (0 until 37).map { "Alpha %02d".format(it) } +
+            listOf("RAR", "RP Grand", "SHAREit", "خرائط Google", "ملاحظات طويلة جدا للاختبار") +
+            (0 until 30).map { "Zulu %02d".format(it) }
+        fixtureWithApps(names) { home, _, _, traverse ->
+            home.setActive(true)
+            val drawer = method("openAppDrawer").invoke(home) as HomeAppDrawerView
+            drawer.setDragProgress(1f); traverse()
+            val grid = drawer.findViewWithTag<android.widget.GridView>("appDrawerGrid")
+            fun layoutDrawer() {
+                drawer.measure(View.MeasureSpec.makeMeasureSpec(400, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(860, View.MeasureSpec.EXACTLY))
+                drawer.layout(0, 0, 400, 860)
+            }
+            for (direction in listOf(View.LAYOUT_DIRECTION_LTR, View.LAYOUT_DIRECTION_RTL)) {
+                drawer.layoutDirection = direction; layoutDrawer()
+                drawer.findViewWithTag<View>("appDrawerLetter:R").performLongClick(); layoutDrawer()
+                for (i in 0 until grid.childCount) {
+                    val cell = grid.getChildAt(i) as ViewGroup
+                    val tile = cell.getChildAt(0); val label = cell.getChildAt(1) as TextView
+                    assertEquals("label always fills its own column", cell.width, label.width)
+                    assertEquals("label never shifts left after a jump", 0, label.left)
+                    assertEquals("icon and label share the same centre", cell.width / 2f, (tile.left + tile.right) / 2f, 1f)
+                    assertEquals("label text stays bound to the recycled item", (grid.adapter.getItem(grid.firstVisiblePosition + i) as LaunchableApp).label, label.text.toString())
+                }
+                val rar = (0 until grid.adapter.count).first { (grid.adapter.getItem(it) as LaunchableApp).label == "RAR" }
+                var reused: View? = null
+                for (index in listOf(rar, 0, rar + 1, rar)) {
+                    reused = grid.adapter.getView(index, reused, grid)
+                    val cell = reused as ViewGroup
+                    cell.measure(View.MeasureSpec.makeMeasureSpec(82, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(106, View.MeasureSpec.EXACTLY))
+                    cell.layout(0, 0, 82, 106)
+                    val tile = cell.getChildAt(0); val label = cell.getChildAt(1) as TextView
+                    assertEquals(82, label.width); assertEquals(0, label.left)
+                    assertEquals(41f, (tile.left + tile.right) / 2f, .5f)
+                    assertTrue("short names must not wrap into fragments", index != rar || label.lineCount == 1)
+                }
+                HomeAppDrawerView::class.java.getDeclaredMethod("finishLetterPreview").apply { isAccessible = true }.invoke(drawer)
+            }
+        }
+    }
+
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    @Test fun v1914_softwareLensStaysRoundedAndSmooth() {
+        val activity = Robolectric.buildActivity(Activity::class.java).setup()
+        val perf = PerfMonitor(activity.get())
+        val wall = android.graphics.Bitmap.createBitmap(160, 160, android.graphics.Bitmap.Config.ARGB_8888)
+        val output = android.graphics.Bitmap.createBitmap(80, 80, android.graphics.Bitmap.Config.ARGB_8888)
+        try {
+            wall.eraseColor(Color.rgb(90, 90, 90))
+            val backdrop = LiquidGlassShaders.BackdropState()
+            backdrop.updateWallAndSubject(wall, null, false, 160, 160, 1f)
+            val root = FrameLayout(activity.get())
+            root.layout(0, 0, 160, 160)
+            val glass = HomeGlassFrame(activity.get(), backdrop, perf, root, 18f, 1.32f)
+            root.addView(glass, FrameLayout.LayoutParams(80, 80))
+            glass.measure(View.MeasureSpec.makeMeasureSpec(80, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(80, View.MeasureSpec.EXACTLY))
+            glass.layout(0, 0, 80, 80)
+            glass.draw(android.graphics.Canvas(output))
+            assertEquals("software lens keeps transparent rounded corners", 0, Color.alpha(output.getPixel(0, 0)))
+            assertEquals("software lens has no hard inner square on a uniform background", output.getPixel(36, 36), output.getPixel(44, 44))
+            assertTrue("glass body is still visible", Color.alpha(output.getPixel(40, 40)) > 0)
+        } finally { output.recycle(); wall.recycle(); perf.shutdown(); activity.pause().stop().destroy() }
+    }
+
     @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
     @Test fun v1913_menuBridgeNeverDrawsRemoteStreaks() {
         val activity = Robolectric.buildActivity(Activity::class.java).setup().get()

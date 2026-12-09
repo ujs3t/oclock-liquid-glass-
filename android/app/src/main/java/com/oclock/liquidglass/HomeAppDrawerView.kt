@@ -114,7 +114,32 @@ internal class HomeAppDrawerView(
     private var categoryGeneration = 0
     private fun letterOf(app: LaunchableApp) = lettersByKey[app.key] ?: letter(app.label)
 
-    private class TileHolder(val root: LinearLayout, val icon: ImageView,
+    /** Fixed column-local geometry, independent of RTL and GridView recycling. */
+    private class DrawerAppCell(context: Context) : ViewGroup(context) {
+        private val density = resources.displayMetrics.density
+        private fun dp(v: Int) = (v * density).roundToInt()
+        init { layoutDirection = LAYOUT_DIRECTION_LTR; clipChildren = true; clipToPadding = true }
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            val w = MeasureSpec.getSize(widthMeasureSpec).coerceAtLeast(0)
+            val h = resolveSize(dp(106), heightMeasureSpec)
+            setMeasuredDimension(w, h)
+            if (childCount >= 2) {
+                val iconSize = minOf(dp(60), w)
+                getChildAt(0).measure(MeasureSpec.makeMeasureSpec(iconSize, MeasureSpec.EXACTLY),
+                    MeasureSpec.makeMeasureSpec(iconSize, MeasureSpec.EXACTLY))
+                getChildAt(1).measure(MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY),
+                    MeasureSpec.makeMeasureSpec(dp(42), MeasureSpec.EXACTLY))
+            }
+        }
+        override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+            if (childCount < 2) return
+            val icon = getChildAt(0); val label = getChildAt(1)
+            val x = (width - icon.measuredWidth) / 2
+            icon.layout(x, 0, x + icon.measuredWidth, icon.measuredHeight)
+            label.layout(0, dp(60), width, dp(60) + label.measuredHeight)
+        }
+    }
+    private class TileHolder(val root: DrawerAppCell, val icon: ImageView,
                              val tile: HomeSurfaceFrame, val label: TextView)
     private val adapter = object : BaseAdapter() {
         override fun getCount() = shownApps.size
@@ -122,12 +147,7 @@ internal class HomeAppDrawerView(
         override fun getItemId(position: Int) = position.toLong()
         override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
             val holder = (convertView?.tag as? TileHolder) ?: run {
-                val root = LinearLayout(context).apply {
-                    orientation = LinearLayout.VERTICAL; gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-                    // Give each recycled tile its own bounded LTR layout. Text direction is
-                    // resolved independently below, so mixed Arabic/Latin labels still shape correctly.
-                    layoutDirection = LAYOUT_DIRECTION_LTR
-                    clipChildren = true; clipToPadding = true
+                val root = DrawerAppCell(context).apply {
                     layoutParams = AbsListView.LayoutParams(-1, dp(106))
                 }
                 val tile = HomeSurfaceFrame(context, 17f, matte = false)
@@ -136,7 +156,7 @@ internal class HomeAppDrawerView(
                     importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
                 }
                 tile.addView(icon, FrameLayout.LayoutParams(-1, -1))
-                root.addView(tile, LinearLayout.LayoutParams(dp(60), dp(60)))
+                root.addView(tile, ViewGroup.LayoutParams(dp(60), dp(60)))
                 val label = TextView(context).apply {
                     setTextColor(Color.WHITE); textSize = 12f; maxLines = 2
                     ellipsize = TextUtils.TruncateAt.END; gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
@@ -149,11 +169,15 @@ internal class HomeAppDrawerView(
                     hyphenationFrequency = android.text.Layout.HYPHENATION_FREQUENCY_NONE
                     setPadding(dp(2), dp(6), dp(2), 0)
                 }
-                root.addView(label, LinearLayout.LayoutParams(-1, dp(42)))
+                root.addView(label, ViewGroup.LayoutParams(-1, dp(42)))
                 TileHolder(root, icon, tile, label).also { root.tag = it }
             }
             val app = shownApps[position]
-            holder.label.text = app.label
+            if (holder.label.text.toString() != app.label) {
+                holder.label.text = app.label
+                // A recycled label must be remeasured before GridView repositions it.
+                holder.root.requestLayout()
+            }
             bindHomeIcon(app, holder.icon, holder.tile)
             holder.root.contentDescription = app.label
             holder.root.alpha = if (previewLetter == null || letterOf(app) == previewLetter) 1f else .27f
@@ -376,7 +400,7 @@ internal class HomeAppDrawerView(
         previewLetter = key
         moveRailMarker(key, true)
         val index = categoryApps.indexOfFirst { letterOf(it) == key }
-        if (index >= 0) grid.setSelection(index)
+        if (index >= 0) grid.setSelection(index - index % 4)
         bubbleLabel.text = key
         val tab = rail.findViewWithTag<View>("appDrawerLetter:$key")
         if (tab != null) {
@@ -534,7 +558,7 @@ internal class HomeAppDrawerView(
             addLetter(key, {
                 if (selected != null) { selected = null; render() }
                 val index = categoryApps.indexOfFirst { letterOf(it) == key }
-                if (index >= 0) grid.setSelection(index)
+                if (index >= 0) grid.setSelection(index - index % 4)
                 moveRailMarker(key, true)
             }, { beginLetterPreview(key) })
         }

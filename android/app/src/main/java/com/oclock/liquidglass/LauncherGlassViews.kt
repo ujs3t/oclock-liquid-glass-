@@ -359,7 +359,9 @@ internal open class HomeGlassFrame(context: Context, private val backdrop: Liqui
                     float eta=0.685;
                     float fac=eta*snz-sqrt(max(0.0,1.0-eta*eta*(1.0-snz*snz)));
                     disp=(-band*pow(base,0.25)/(-eta+fac*snz))*(-fac*slope*snz)*max(0.65,power);
-                    edge=1.0-smoothstep(band*0.78,band,depth);
+                    // Fade across the entire bevel. A long plateau ending exactly
+                    // at radius=band makes an inset square in small folder lenses.
+                    edge=1.0-smoothstep(0.0,band,depth);
                 }
                 // Ease refraction in from the outer boundary and out at the
                 // inner boundary; do not abruptly pull sharp wallpaper across it.
@@ -1063,7 +1065,9 @@ private class HomeLensFallback(private val backdrop: LiquidGlassShaders.Backdrop
             refracted.set(base)
             val mag=1f+(6-i)*.028f*opticalPower*(if (softRim) .3f else 1f)
             refracted.postScale(mag,mag,w/2,h/2); material.setLocalMatrix(refracted)
-            paint.alpha = if (softRim) (26 + i * 6) else 255
+            // Fallback rings are blended over the base image rather than drawn
+            // as opaque steps; even small rounded lenses keep a soft interior.
+            paint.alpha = if (softRim) (26 + i * 6) else (100 - i * 12).coerceAtLeast(28)
             canvas.drawPath(rings[i],paint)
         }
         paint.shader=null; paint.color=0x10ffffff; canvas.drawRoundRect(rect,radius,radius,paint)
