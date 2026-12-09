@@ -650,7 +650,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
     // Thicker capsule optics: the dock bends and chromatically splits the
     // wallpaper behind it instead of reading as a plain translucent strip.
     private val dock = HomeGlassFrame(context, backdrop, perf, shell, 34f, 1.55f)
-    private val dots = TextView(context)
+    private val dots = HomePageDotsView(context)
     private val tools = LinearLayout(context)
     private val searchButton: SettingsGlassPill
     private val searchButtonIcon: MenuIconTile
@@ -734,7 +734,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         isClickable = true; isFocusable = true; clipChildren = false; clipToPadding = false; layoutDirection = LAYOUT_DIRECTION_LTR
         setWillNotDraw(false)
         addView(pager)
-        dots.gravity = Gravity.CENTER; dots.textSize = 12f; dots.contentDescription = "صفحات الشاشة الرئيسية"
+        dots.contentDescription = "صفحات الشاشة الرئيسية"
         addView(dots)
         tools.gravity = Gravity.CENTER_VERTICAL or Gravity.END
         tools.orientation = LinearLayout.HORIZONTAL
@@ -822,6 +822,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             val timing = perf.isSamplingActive
             val t0 = if (timing) android.os.SystemClock.elapsedRealtimeNanos() else 0L
             refreshLiveGlass()
+            dots.setScrollPosition(pager.scrollX.toFloat() / pager.width.coerceAtLeast(1))
             updateDotsOverscroll(pager.overscrollFraction)
             onBannerBackdropDirty?.invoke(false)
             if (timing) {
@@ -874,7 +875,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
     }
     fun applyInk(color: Int) {
         if (ink == color) return
-        ink = color; dots.setTextColor(color)
+        ink = color; dots.setInk(color)
         searchButton.tv.setTextColor(color)
         searchButtonIcon.setGlyphTint(color)
         searchButton.tv.setShadowLayer(2.4f * d, 0f, 0.8f * d, if (color == Color.BLACK) 0x55FFFFFF else 0x80000000.toInt())
@@ -1154,6 +1155,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             HomeEditItemView.interactiveBakeLimit = HomeEditItemView.MAX_SPRITE_BAKES_PER_FRAME
             rebuild(); post(tick); syncJiggleState(animateStop = false); syncPerfHomeContext(); updatePerfUi(perf.snapshot()); scheduleSpritePrewarm(); scheduleDrawerWarmup()
         } else {
+            resetOutsidePagerTouch()
             removeCallbacks(warmDrawerTask); warmAppDrawer = null
             controller.setVisible(false)
             HomeEditItemView.interactiveBakeLimit = HomeEditItemView.MAX_SPRITE_BAKES_PER_FRAME; stopJiggleLoop(animateReset = false); releaseBannerBlurBuffers(); cancelPendingDrawerSearch(); closeAppDrawer(false); closeGlassSheet(); cancelMenuSprings(); cancelSearchSprings(); cancelPendingSearchWork(); cancelPullSearch(); restoreWorkspaceVisibilityAfterSearch(); cachedSpotlight = null; finishDrag(false); finishWidgetResize(false); cancelDropSprings(); pendingAbsorbSlot=null; resizeSpring?.cancel(); resizeSpring=null; reflowMotion.finish(); dragGhostMotion.finish(); cancelReveal(); closeSearch(); setSearchPullDepth(0f,false); removeCallbacks(edgeScroll); edgeDirection = 0; dragId = null; dragMovedFromOrigin = false; dragStartedOutsideEdit = false; dragOriginSlot = null; dragGrabOffset = null; setFolderDropTarget(null); pager.stop(); perfRecChip.visibility = GONE; syncPerfHomeContext()
@@ -2354,8 +2356,8 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         }
     }
     private fun updateDots() {
-        dots.text = if (pager.childCount > 9) "${pager.currentPage + 1} / ${pager.childCount}" else (0 until pager.childCount).joinToString(" ") { if (it == pager.currentPage) "●" else "·" }
-        dots.contentDescription = "صفحة ${pager.currentPage + 1} من ${pager.childCount}"
+        dots.setPages(pager.childCount, pager.currentPage,
+            pager.scrollX.toFloat() / pager.width.coerceAtLeast(1))
     }
     private fun makeItem(item: HomeItem): View {
         val wrapper = HomeEditItemView(context, { editing }, item.kind != "app" && item.kind != "folder",
@@ -10825,6 +10827,69 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         // a widget host) cannot opt out via requestDisallowInterceptTouchEvent.
         return super.onInterceptTouchEvent(event)
     }
+    private var outsidePagerDown: MotionEvent? = null
+    private var outsidePagerOwnsTouch = false
+    private var outsidePagerEditTile = false
+    private fun resetOutsidePagerTouch() {
+        outsidePagerDown?.recycle(); outsidePagerDown = null
+        outsidePagerOwnsTouch = false; outsidePagerEditTile = false
+    }
+    private fun beginOutsidePagerTouch(event: MotionEvent) {
+        resetOutsidePagerTouch()
+        if (!active || appDrawer != null || searchOverlay != null || glassOverlay != null ||
+            folderWindow != null || dragId != null || resizeSession != null || pager.childCount < 2) return
+        val inPager = event.x >= pager.left && event.x < pager.right && event.y >= pager.top && event.y < pager.bottom
+        if (inPager) return
+        outsidePagerDown = MotionEvent.obtain(event)
+        if (editing && event.x >= dock.left && event.x < dock.right && event.y >= dock.top && event.y < dock.bottom) {
+            val x = event.x - dock.left; val y = event.y - dock.top
+            outsidePagerEditTile = (0 until dock.childCount).any { i ->
+                val v = dock.getChildAt(i)
+                x >= v.left && x < v.right && y >= v.top && y < v.bottom
+            }
+        }
+    }
+    private fun forwardOutsidePagerEvent(event: MotionEvent) {
+        val local = MotionEvent.obtain(event)
+        local.offsetLocation(-pager.left.toFloat(), -pager.top.toFloat())
+        pager.onTouchEvent(local)
+        local.recycle()
+    }
+    private fun claimOutsidePagerSwipe(event: MotionEvent): Boolean {
+        val down = outsidePagerDown ?: return false
+        if (event.actionMasked == MotionEvent.ACTION_POINTER_DOWN || dragId != null || resizeSession != null ||
+            appDrawer != null || searchOverlay != null || glassOverlay != null) {
+            resetOutsidePagerTouch(); return false
+        }
+        if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+            resetOutsidePagerTouch(); return false
+        }
+        if (event.actionMasked != MotionEvent.ACTION_MOVE) return false
+        val dx = event.x - down.x; val dy = event.y - down.y
+        val slop = ViewConfiguration.get(context).scaledTouchSlop
+        if (kotlin.math.abs(dy) > slop && kotlin.math.abs(dy) > kotlin.math.abs(dx)) {
+            resetOutsidePagerTouch(); return false
+        }
+        if (kotlin.math.abs(dx) <= slop || kotlin.math.abs(dx) <= kotlin.math.abs(dy) * 1.2f) return false
+        if (outsidePagerEditTile) {
+            val elapsed = (event.eventTime - down.eventTime).coerceAtLeast(1L)
+            val speed = kotlin.math.abs(dx) * 1000f / elapsed
+            if (!pager.isFastEditPageSwipe(dx, dy, speed)) return false
+        }
+        // Cancel the original dock/button target, preserving taps and vertical
+        // search/drawer gestures until horizontal paging is unambiguous.
+        val cancel = MotionEvent.obtain(event).apply { action = MotionEvent.ACTION_CANCEL }
+        super.dispatchTouchEvent(cancel); cancel.recycle()
+        drawerGesture.cancel(); drawerTouchId = MotionEvent.INVALID_POINTER_ID
+        drawerVelocity?.recycle(); drawerVelocity = null
+        cancelPullSearch()
+        forwardOutsidePagerEvent(down)
+        forwardOutsidePagerEvent(event)
+        outsidePagerDown?.recycle(); outsidePagerDown = null
+        outsidePagerOwnsTouch = true
+        parent?.requestDisallowInterceptTouchEvent(true)
+        return true
+    }
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
         // The fading home cannot launch an app after the screen has re-locked.
         if(!active) return false
@@ -10848,8 +10913,17 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             }
         }
         if (activeFolderItemDrag != null) {
+            resetOutsidePagerTouch()
             return handleFolderItemDragEvent(event)
         }
+        if (outsidePagerOwnsTouch) {
+            forwardOutsidePagerEvent(event)
+            if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+                resetOutsidePagerTouch(); parent?.requestDisallowInterceptTouchEvent(false)
+            }
+            return true
+        }
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) beginOutsidePagerTouch(event)
         if (drawerOwnsTouch) {
             handleDrawerGesture(event)
             if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL ||
@@ -10857,6 +10931,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             return true
         }
         if (appDrawer == null && handleDrawerGesture(event) && drawerGesture.state == HomeAppDrawerGesture.State.DRAGGING) {
+            resetOutsidePagerTouch()
             drawerOwnsTouch = true
             cancelPullSearch()
             val cancel = MotionEvent.obtain(event)
@@ -10877,6 +10952,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         }
         val claimed=handlePullSearch(event)
         if(claimed && pullGesture.state==HomePullSearchGesture.State.PULLING) {
+            resetOutsidePagerTouch()
             // Cancel the child stream exactly once, then own the rest of the
             // pull at this level. This path works over icons, widgets and pages.
             pullOwnsTouch=true
@@ -10887,11 +10963,12 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             parent?.requestDisallowInterceptTouchEvent(true)
             return true
         }
+        if (claimOutsidePagerSwipe(event)) return true
         return super.dispatchTouchEvent(event)
     }
-    fun close() { removeCallbacks(warmDrawerTask); warmAppDrawer = null; controller.onWidgetAdded = {}; cancelPendingDrawerSearch(); closeAppDrawer(false); clearFolderDissolveGhosts(); cancelFolderItemDrag(); closeGlassSheet(); cancelPullSearch(); finishWidgetResize(false); resizeSpring?.cancel(); resizeSpring=null; finishDrag(false); reflowMotion.finish(); setActive(false); removeCallbacks(settled); removeCallbacks(tick); removeCallbacks(edgeScroll); pager.stop() }
+    fun close() { resetOutsidePagerTouch(); removeCallbacks(warmDrawerTask); warmAppDrawer = null; controller.onWidgetAdded = {}; cancelPendingDrawerSearch(); closeAppDrawer(false); clearFolderDissolveGhosts(); cancelFolderItemDrag(); closeGlassSheet(); cancelPullSearch(); finishWidgetResize(false); resizeSpring?.cancel(); resizeSpring=null; finishDrag(false); reflowMotion.finish(); setActive(false); removeCallbacks(settled); removeCallbacks(tick); removeCallbacks(edgeScroll); pager.stop() }
     init { rebuild() }
-    override fun onDetachedFromWindow() { removeCallbacks(warmDrawerTask); warmAppDrawer = null; cancelPendingDrawerSearch(); closeAppDrawer(false); stopJiggleLoop(animateReset = false); clearFolderDissolveGhosts(); removeCallbacks(deferredWidgetListen); idlePrewarmPosted = false; releaseBannerBlurBuffers(); resetMenuAnchorTransform(); cancelFolderItemDrag(); closeGlassSheet(); cancelPullSearch(); finishDrag(false); finishWidgetResize(false); resizeSpring?.cancel(); resizeSpring=null; reflowMotion.finish(); removeCallbacks(settled); cancelReveal(); removeCallbacks(tick); removeCallbacks(edgeScroll); pager.stop(); super.onDetachedFromWindow() }
+    override fun onDetachedFromWindow() { resetOutsidePagerTouch(); removeCallbacks(warmDrawerTask); warmAppDrawer = null; cancelPendingDrawerSearch(); closeAppDrawer(false); stopJiggleLoop(animateReset = false); clearFolderDissolveGhosts(); removeCallbacks(deferredWidgetListen); idlePrewarmPosted = false; releaseBannerBlurBuffers(); resetMenuAnchorTransform(); cancelFolderItemDrag(); closeGlassSheet(); cancelPullSearch(); finishDrag(false); finishWidgetResize(false); resizeSpring?.cancel(); resizeSpring=null; reflowMotion.finish(); removeCallbacks(settled); cancelReveal(); removeCallbacks(tick); removeCallbacks(edgeScroll); pager.stop(); super.onDetachedFromWindow() }
 }
 
 /**

@@ -3322,6 +3322,48 @@ class HomePolishContractTest {
         } finally { pager.stop(); ac.pause().stop().destroy() }
     }
 
+    @Test fun v1911_pageOutsideGridAndLiquidDots() {
+        fixture { home, controller, apps, traverse ->
+            home.setActive(true)
+            controller.layout.items.add(HomeItem("other-page", "app", apps[0].key, page = 1, cell = 0))
+            controller.persist(); traverse()
+            home.measure(View.MeasureSpec.makeMeasureSpec(400, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(860, View.MeasureSpec.EXACTLY))
+            home.layout(0, 0, 400, 860)
+            val pager = field("pager").get(home) as HomeWorkspacePager
+            val dots = field("dots").get(home) as HomePageDotsView
+            val dock = field("dock").get(home) as HomeGlassFrame
+            assertTrue("test requires two actual pages", pager.childCount >= 2)
+            assertTrue("dots are placed below the app grid", dots.top >= pager.bottom)
+            assertEquals("dock lens is measured to the actual dock width", dock.width.toFloat(),
+                (HomeGlassFrame::class.java.getDeclaredField("rect").apply { isAccessible = true }.get(dock) as android.graphics.RectF).width(), .01f)
+            assertTrue(dots.contentDescription.toString().contains("1"))
+            fun swipe(y: Float, down: Long, start: Float, end: Float) {
+                fun send(action: Int, dt: Long, x: Float) {
+                    val e = android.view.MotionEvent.obtain(down, down + dt, action, x, y, 0)
+                    home.dispatchTouchEvent(e); e.recycle()
+                }
+                send(android.view.MotionEvent.ACTION_DOWN, 0, start)
+                send(android.view.MotionEvent.ACTION_MOVE, 35, (start + end) / 2)
+                send(android.view.MotionEvent.ACTION_MOVE, 65, end)
+                send(android.view.MotionEvent.ACTION_UP, 80, end)
+            }
+            swipe((dots.top + dots.bottom) / 2f, 5000, 310f, 100f)
+            assertEquals("horizontal swipe alongside dots changes page", 1, pager.currentPage)
+            assertTrue(dots.contentDescription.toString().contains("2"))
+            pager.showPage(0, false)
+            swipe((pager.top / 2).toFloat(), 6000, 310f, 100f)
+            assertEquals("horizontal swipe above the grid changes page", 1, pager.currentPage)
+            pager.showPage(0, false)
+            swipe((dock.top + dock.bottom) / 2f, 7000, 310f, 100f)
+            assertEquals("horizontal swipe in the lower dock also changes page", 1, pager.currentPage)
+            dots.setPages(2, 1, 0f)
+            dots.setScrollPosition(.55f)
+            val position = HomePageDotsView::class.java.getDeclaredField("position").apply { isAccessible = true }.getFloat(dots)
+            assertEquals("indicator follows fractional finger progress", .55f, position, .001f)
+            assertNotNull("the trailing liquid shape has its own spring", HomePageDotsView::class.java.getDeclaredField("spring").apply { isAccessible = true }.get(dots))
+        }
+    }
+
     private fun method(name:String,vararg args:Class<*>)=LauncherHomeView::class.java.getDeclaredMethod(name,*args).apply { isAccessible=true }
     private fun fixture(test:(LauncherHomeView,LauncherController,List<LaunchableApp>,()->Unit)->Unit) = fixtureWithApps(listOf("A","B"),test)
     private fun fixtureWithApps(appNames:List<String>, test:(LauncherHomeView,LauncherController,List<LaunchableApp>,()->Unit)->Unit) {

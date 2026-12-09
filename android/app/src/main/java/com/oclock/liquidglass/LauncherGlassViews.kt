@@ -335,7 +335,8 @@ internal open class HomeGlassFrame(context: Context, private val backdrop: Liqui
                 if(aa<0.001) return half4(0.0);
                 float2 signP=sign(p-h);
                 float2 n=(q.x>0.0 && q.y>0.0) ? signP*normalize(max(q,0.001)) : (q.x>q.y ? float2(signP.x,0.0) : float2(0.0,signP.y));
-                float band=18.0*density;
+                // Keep the optical band inside even a small, resized capsule.
+                float band=min(18.0*density, min(h.x,h.y)*0.9);
                 float depth=-dd;
                 float disp=0.0;
                 float edge=0.0;
@@ -367,7 +368,9 @@ internal open class HomeGlassFrame(context: Context, private val backdrop: Liqui
                 if(power>1.01) {
                     // The dock is a thicker lens: split the rim into RGB, bend the
                     // wallpaper along the capsule and add a restrained specular lift.
-                    float dockBand=smoothstep(0.0,band,-dd);
+                    // Dispersion belongs to the rounded rim, not the entire
+                    // middle of a wide dock; edge already follows the exact SDF.
+                    float dockBand=edge;
                     float split=(0.7+0.05*abs(disp))*density*dockBand;
                     float wave=sin((p.x-p.y)*0.055/density)*density*0.8*dockBand;
                     float2 dir=normalize(n+float2(0.0001,0.0));
