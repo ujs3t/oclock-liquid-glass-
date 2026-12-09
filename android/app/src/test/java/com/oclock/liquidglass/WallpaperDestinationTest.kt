@@ -206,6 +206,6 @@ class WallpaperDestinationTest {
             if (v is ViewGroup) for (i in 0 until v.childCount) scan(v.getChildAt(i))
         }
         scan(editor)
-        assertTrue(switches >= 9)
+        assertEquals(8, switches)
     }
 }

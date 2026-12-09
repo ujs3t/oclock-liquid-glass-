@@ -8,6 +8,8 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
+import android.os.Handler
+import android.os.Looper
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
@@ -59,6 +61,7 @@ class LiquidGlassSwitchView(
     private var tracking = false
     private var dragging = false
     private var longPress: Runnable? = null
+    private val ui = Handler(Looper.getMainLooper())
 
     private val shell = Paint(Paint.ANTI_ALIAS_FLAG)
     private val shellRim = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -141,7 +144,7 @@ class LiquidGlassSwitchView(
                     }
                 }
                 longPress = r
-                postDelayed(r, 340L)
+                ui.postDelayed(r, 340L)
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
@@ -151,14 +154,14 @@ class LiquidGlassSwitchView(
                 if (!dragging && abs(dy) > slop && abs(dy) > abs(dx)) {
                     // Vertical intent wins: hand the gesture back so the sheet can scroll.
                     tracking = false
-                    longPress?.let { removeCallbacks(it) }
+                    longPress?.let { ui.removeCallbacks(it) }
                     longPress = null
                     animateLift(0f, 160L)
                     return false
                 }
                 if (!dragging && abs(dx) > slop && abs(dx) > abs(dy) * 1.1f) {
                     dragging = true
-                    longPress?.let { removeCallbacks(it) }
+                    longPress?.let { ui.removeCallbacks(it) }
                     parent?.requestDisallowInterceptTouchEvent(true)
                     animateLift(1f, 160L)
                 }
@@ -172,7 +175,7 @@ class LiquidGlassSwitchView(
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 if (!tracking) return false
                 tracking = false
-                longPress?.let { removeCallbacks(it) }
+                longPress?.let { ui.removeCallbacks(it) }
                 longPress = null
                 parent?.requestDisallowInterceptTouchEvent(false)
                 animateLift(0f, 260L)
