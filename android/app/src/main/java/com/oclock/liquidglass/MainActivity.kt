@@ -4619,6 +4619,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         v.systemGestureExclusionRects = listOf(android.graphics.Rect(0, 0, w, h))
     }
 
+    @SuppressLint("MissingPermission")
     @Suppress("DEPRECATION", "WrongConstant")
     private fun collapseSystemPanels() {
         // Best-effort: ask system to close notification shade / QS / recents so our own
