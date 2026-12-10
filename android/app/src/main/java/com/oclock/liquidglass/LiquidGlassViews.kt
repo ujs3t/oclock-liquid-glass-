@@ -261,6 +261,14 @@ class DynamicIslandView(context: Context) : FrameLayout(context) {
     private var batCharging = false
     private var accentColor = 0xFF30D158.toInt()
 
+    // Dismissed-by-swipe state (keeps the black capsule until next meaningful event)
+    private var musicDismissed = false
+    private var flashDismissed = false
+    private var dndDismissed = false
+    private var chargingDismissed = false
+    private var pulseDismissed = false
+    private var dismissToken = 0
+
     // ── Pulse / generic compact row ─────────────────────────────────────────
     private val pulseRow: LinearLayout
     private val pulseDot: View
@@ -310,14 +318,16 @@ class DynamicIslandView(context: Context) : FrameLayout(context) {
     // ── Gesture state ───────────────────────────────────────────────────────
     private var touchDownX = 0f
     private var touchDownY = 0f
+    private var touchDownRawX = 0f
     private var touchDownRawY = 0f
     private var dragging = false
+    private var draggingAxis = 0 // 0=none, 1=vertical, 2=horizontal
     private var dragStartH = 0
     private var dragStartW = 0
     private var longPressFired = false
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
     private val longPressRunnable = Runnable {
-        if (!dragging) {
+        if (!dragging && draggingAxis == 0) {
             longPressFired = true
             onHaptic?.invoke("heavy")
             if (mode != Mode.EXPANDED_MUSIC && mode != Mode.EXPANDED_INFO) {
@@ -479,11 +489,12 @@ class DynamicIslandView(context: Context) : FrameLayout(context) {
             addView(compactArt)
         }
         compactTitle = TextView(context).apply {
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTextColor(Color.argb(220, 255, 255, 255))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
+            visibility = INVISIBLE // keeps spacing: art left, waveform right (iPhone style)
             layoutParams = LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
         }
         compactWave = MiniEqView(context).apply {
@@ -783,6 +794,12 @@ class DynamicIslandView(context: Context) : FrameLayout(context) {
         currentArt = art
         playingState = playing
 
+        // A meaningful new media event brings the island back after a swipe-dismiss.
+        if (songChanged || playStarted) musicDismissed = false
+        if (!playing) {
+            // when paused/stopped, keep dismissed state but also don't force-show
+        }
+
         val r = min(255, (Color.red(track.c2) * 1.20f + 60f).roundToInt())
         val g = min(255, (Color.green(track.c2) * 1.20f + 60f).roundToInt())
         val b = min(255, (Color.blue(track.c2) * 1.20f + 60f).roundToInt())
@@ -829,7 +846,10 @@ class DynamicIslandView(context: Context) : FrameLayout(context) {
 
     fun syncFlashlight(on: Boolean) {
         if (flashOn == on) return
+        val wasOn = flashOn
         flashOn = on
+        if (on && !wasOn) flashDismissed = false
+        if (!on) flashDismissed = false
         updateExpandedSubtitle()
         if (mode == Mode.EXPANDED_MUSIC) {
             jellyBounce(1.02f, 0.985f)
@@ -845,7 +865,10 @@ class DynamicIslandView(context: Context) : FrameLayout(context) {
 
     fun syncDnd(on: Boolean, silent: Boolean = false) {
         if (dndOn == on) return
+        val wasOn = dndOn
         dndOn = on
+        if (on && !wasOn) dndDismissed = false
+        if (!on) dndDismissed = false
         updateExpandedSubtitle()
         if (!silent) {
             if (mode == Mode.EXPANDED_MUSIC || mode == Mode.EXPANDED_INFO) {
@@ -861,11 +884,16 @@ class DynamicIslandView(context: Context) : FrameLayout(context) {
 
     fun updateBattery(pct: Int, charging: Boolean) {
         val pluggedIn = !batCharging && charging
+        val unplugged = batCharging && !charging
         batPct = pct
         batCharging = charging
         updateExpandedSubtitle()
         if (pluggedIn) {
+            chargingDismissed = false
             showChargingPulse(pct)
+        } else if (unplugged) {
+            chargingDismissed = false
+            if (mode == Mode.COMPACT_CHARGING) settleToRestingMode(animated = true)
         } else if (!charging && mode == Mode.COMPACT_CHARGING) {
             settleToRestingMode(animated = true)
         }
@@ -921,10 +949,32 @@ class DynamicIslandView(context: Context) : FrameLayout(context) {
     }
 
     fun expandInteractive() {
-        if (mode == Mode.EXPANDED_MUSIC) {
+        if (mode == Mode.EXPANDED_MUSIC || mode == Mode.EXPANDED_INFO) {
             resetExpandTimer()
             return
         }
+        when {
+            playingState || mode == Mode.COMPACT_MUSIC -> {
+                musicDismissed = false
+                showMusicExpanded()
+            }
+            flashOn || mode == Mode.COMPACT_FLASH -> {
+                flashDismissed = false
+                showFlashExpanded()
+            }
+            dndOn || mode == Mode.COMPACT_DND -> {
+                dndDismissed = false
+                showDndExpanded()
+            }
+            batCharging || mode == Mode.COMPACT_CHARGING -> {
+                chargingDismissed = false
+                showChargingExpanded()
+            }
+            else -> showMusicExpanded()
+        }
+    }
+
+    private fun showMusicExpanded() {
         uiHandler.removeCallbacks(settleRunnable)
         mode = Mode.EXPANDED_MUSIC
         updateExpandedSubtitle()
@@ -940,6 +990,67 @@ class DynamicIslandView(context: Context) : FrameLayout(context) {
         resetExpandTimer()
         post { updateProgressUi() }
         syncProgressAnim()
+    }
+
+    private fun showFlashExpanded() {
+        uiHandler.removeCallbacks(settleRunnable)
+        mode = Mode.EXPANDED_INFO
+        infoIcon.setImageBitmap(drawFlashGlyph((42f * dens).roundToInt(), 0xFFFFD60A.toInt()))
+        infoTitle.text = "المصباح"
+        infoSub.text = if (flashOn) "قيد التشغيل • اضغط الزر للإطفاء" else "مطفأ"
+        infoAction.visibility = VISIBLE
+        infoAction.text = if (flashOn) "إطفاء" else "تشغيل"
+        infoAction.setTextColor(if (flashOn) 0xFFFFD60A.toInt() else Color.WHITE)
+        infoAction.setOnClickListener {
+            onHaptic?.invoke("pop")
+            resetExpandTimer()
+            onToggleFlash?.invoke()
+        }
+        showOnly(expandedInfoBox)
+        val avail = (parent as? View)?.width?.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
+        val targetW = min((320f * dens).roundToInt(), avail - (24f * dens).roundToInt())
+        morphTo(targetW, (84f * dens).roundToInt(), 36f * dens, overshoot = 1.16f, duration = 480L)
+        jellyBounce(1.05f, 0.96f)
+        animateContentIn(expandedInfoBox)
+        resetExpandTimer()
+    }
+
+    private fun showDndExpanded() {
+        uiHandler.removeCallbacks(settleRunnable)
+        mode = Mode.EXPANDED_INFO
+        infoIcon.setImageBitmap(StatusBarView.renderMoonBitmap(0xFFA78BFA.toInt(), (42f * dens).roundToInt()))
+        infoTitle.text = "عدم الإزعاج"
+        infoSub.text = if (dndOn) "مفعّل • لن تصلك الإشعارات" else "غير مفعّل"
+        infoAction.visibility = VISIBLE
+        infoAction.text = if (dndOn) "On" else "Off"
+        infoAction.setTextColor(0xFFA78BFA.toInt())
+        infoAction.setOnClickListener { onHaptic?.invoke("pop"); resetExpandTimer() }
+        showOnly(expandedInfoBox)
+        val avail = (parent as? View)?.width?.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
+        val targetW = min((320f * dens).roundToInt(), avail - (24f * dens).roundToInt())
+        morphTo(targetW, (84f * dens).roundToInt(), 36f * dens, overshoot = 1.16f, duration = 480L)
+        jellyBounce(1.05f, 0.96f)
+        animateContentIn(expandedInfoBox)
+        resetExpandTimer()
+    }
+
+    private fun showChargingExpanded() {
+        uiHandler.removeCallbacks(settleRunnable)
+        mode = Mode.EXPANDED_INFO
+        infoIcon.setImageBitmap(drawChargingBoltBitmap((44f * dens).roundToInt(), 0xFF34C759.toInt()))
+        infoTitle.text = "الشحن"
+        infoSub.text = if (batCharging) "يتم الشحن الآن" else "البطارية"
+        infoAction.visibility = VISIBLE
+        infoAction.text = "$batPct%"
+        infoAction.setTextColor(0xFF34C759.toInt())
+        infoAction.setOnClickListener { onHaptic?.invoke("pop"); resetExpandTimer() }
+        showOnly(expandedInfoBox)
+        val avail = (parent as? View)?.width?.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
+        val targetW = min((300f * dens).roundToInt(), avail - (24f * dens).roundToInt())
+        morphTo(targetW, (84f * dens).roundToInt(), 36f * dens, overshoot = 1.16f, duration = 480L)
+        jellyBounce(1.05f, 0.96f)
+        animateContentIn(expandedInfoBox)
+        resetExpandTimer()
     }
 
     val isExpanded: Boolean
@@ -975,6 +1086,43 @@ class DynamicIslandView(context: Context) : FrameLayout(context) {
         showChargingPulse(pct)
     }
 
+    fun showTimer(label: String = "Timer", timeText: String = "0:00") {
+        uiHandler.removeCallbacks(settleRunnable)
+        mode = Mode.EXPANDED_INFO
+        infoIcon.setImageBitmap(drawTimerGlyph((44f * dens).roundToInt(), 0xFFFF9F0A.toInt()))
+        infoTitle.text = label
+        infoSub.text = "مؤقت"
+        infoAction.visibility = VISIBLE
+        infoAction.text = timeText
+        infoAction.setTextColor(0xFFFF9F0A.toInt())
+        infoAction.setOnClickListener { onHaptic?.invoke("pop"); resetExpandTimer() }
+        showOnly(expandedInfoBox)
+        val avail = (parent as? View)?.width?.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
+        val targetW = min((320f * dens).roundToInt(), avail - (24f * dens).roundToInt())
+        morphTo(targetW, (84f * dens).roundToInt(), 36f * dens, overshoot = 1.16f, duration = 480L)
+        jellyBounce(1.05f, 0.96f)
+        animateContentIn(expandedInfoBox)
+        resetExpandTimer()
+    }
+
+    fun showRecording(label: String = "Recording", timeText: String = "0:00") {
+        uiHandler.removeCallbacks(settleRunnable)
+        pulseDismissed = false
+        mode = Mode.PULSE
+        pulseDot.visibility = VISIBLE
+        pulseIcon.visibility = GONE
+        pulseTrailing.visibility = VISIBLE
+        pulseTrailing.text = timeText
+        pulseTrailing.setTextColor(0xFFFF453A.toInt())
+        (pulseDot.background as? GradientDrawable)?.setColor(0xFFFF453A.toInt())
+        pulseLabel.text = label
+        showOnly(pulseRow)
+        morphTo((200f * dens).roundToInt(), (38f * dens).roundToInt(), 19f * dens, overshoot = 1.18f, duration = 440L)
+        jellyBounce(1.06f, 0.95f)
+        animateContentIn(pulseRow)
+        uiHandler.postDelayed(settleRunnable, 2600L)
+    }
+
     // ─────────────────────────────────────────────────────────────────────────
     // Touch / gesture (bouncy drag)
     // ─────────────────────────────────────────────────────────────────────────
@@ -984,21 +1132,23 @@ class DynamicIslandView(context: Context) : FrameLayout(context) {
             MotionEvent.ACTION_DOWN -> {
                 touchDownX = ev.rawX
                 touchDownY = ev.rawY
+                touchDownRawX = ev.rawX
                 touchDownRawY = ev.rawY
                 dragging = false
+                draggingAxis = 0
                 longPressFired = false
                 dragStartH = layoutParams.height
                 dragStartW = layoutParams.width
                 uiHandler.postDelayed(longPressRunnable, ViewConfiguration.getLongPressTimeout().toLong())
             }
             MotionEvent.ACTION_MOVE -> {
+                val dx = ev.rawX - touchDownRawX
                 val dy = ev.rawY - touchDownRawY
-                val dx = ev.rawX - touchDownX
-                if (!dragging && abs(dy) > touchSlop && abs(dy) > abs(dx) * 1.1f) {
+                if (!dragging && (abs(dx) > touchSlop || abs(dy) > touchSlop)) {
                     dragging = true
-                    longPressFired = false
                     uiHandler.removeCallbacks(longPressRunnable)
                     parent?.requestDisallowInterceptTouchEvent(true)
+                    draggingAxis = if (abs(dx) > abs(dy) * 1.1f) 2 else 1
                 }
                 if (dragging) return true
             }
@@ -1014,8 +1164,10 @@ class DynamicIslandView(context: Context) : FrameLayout(context) {
             MotionEvent.ACTION_DOWN -> {
                 touchDownX = event.rawX
                 touchDownY = event.rawY
+                touchDownRawX = event.rawX
                 touchDownRawY = event.rawY
                 dragging = false
+                draggingAxis = 0
                 longPressFired = false
                 dragStartH = layoutParams.height
                 dragStartW = layoutParams.width
@@ -1024,16 +1176,16 @@ class DynamicIslandView(context: Context) : FrameLayout(context) {
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
+                val dx = event.rawX - touchDownRawX
                 val dy = event.rawY - touchDownRawY
-                val dx = event.rawX - touchDownX
-                if (!dragging && abs(dy) > touchSlop && abs(dy) > abs(dx) * 1.1f) {
+                if (!dragging && (abs(dx) > touchSlop || abs(dy) > touchSlop)) {
                     dragging = true
-                    longPressFired = false
                     uiHandler.removeCallbacks(longPressRunnable)
                     parent?.requestDisallowInterceptTouchEvent(true)
+                    draggingAxis = if (abs(dx) > abs(dy) * 1.1f) 2 else 1
                 }
                 if (dragging) {
-                    applyDragStretch(dy)
+                    if (draggingAxis == 2) applyHorizontalDrag(dx) else applyDragStretch(dy)
                     return true
                 }
             }
@@ -1041,23 +1193,26 @@ class DynamicIslandView(context: Context) : FrameLayout(context) {
                 uiHandler.removeCallbacks(longPressRunnable)
                 if (longPressFired) {
                     dragging = false
+                    draggingAxis = 0
                     return true
                 }
                 if (dragging) {
+                    val dx = event.rawX - touchDownRawX
                     val dy = event.rawY - touchDownRawY
-                    finishDrag(dy)
+                    if (draggingAxis == 2) finishHorizontalDrag(dx) else finishDrag(dy)
                     dragging = false
+                    draggingAxis = 0
                     return true
                 }
-                // tap
                 performClick()
                 return true
             }
             MotionEvent.ACTION_CANCEL -> {
                 uiHandler.removeCallbacks(longPressRunnable)
                 if (dragging) {
-                    snapBackFromDrag()
+                    if (draggingAxis == 2) snapBackHorizontal() else snapBackFromDrag()
                     dragging = false
+                    draggingAxis = 0
                 }
                 return true
             }
@@ -1071,6 +1226,8 @@ class DynamicIslandView(context: Context) : FrameLayout(context) {
         if (isExpanded) {
             collapseWithSpring()
         } else {
+            // Explicit user intent to open the island brings back dismissed live activities.
+            if (playingState) musicDismissed = false
             expandInteractive()
         }
         return true
@@ -1080,7 +1237,6 @@ class DynamicIslandView(context: Context) : FrameLayout(context) {
         val baseH = dragStartH.toFloat()
         val baseW = dragStartW.toFloat()
         if (isExpanded) {
-            // Drag up to collapse (dy negative) or down to rubber-band.
             val clamped = dy.coerceIn(-220f * dens, 90f * dens)
             val resisted = if (clamped < 0f) {
                 -rubberBand(-clamped, 140f * dens)
@@ -1092,7 +1248,6 @@ class DynamicIslandView(context: Context) : FrameLayout(context) {
             val newW = (baseW * shrink).coerceIn((140f * dens), ((parent as? View)?.width?.toFloat() ?: (360f * dens)))
             applySizeImmediate(newW.roundToInt(), newH.roundToInt(), lerp(curCornerPx, 28f * dens, 0.08f))
         } else {
-            // Drag down to preview expand.
             val clamped = dy.coerceIn(-40f * dens, 180f * dens)
             val resisted = if (clamped > 0f) rubberBand(clamped, 160f * dens) else -rubberBand(-clamped, 60f * dens) * 0.3f
             val newH = (baseH + resisted * 0.55f).coerceIn((30f * dens), (120f * dens))
@@ -1102,6 +1257,23 @@ class DynamicIslandView(context: Context) : FrameLayout(context) {
             val newR = lerp(18f * dens, 30f * dens, ((newH - baseH) / (80f * dens)).coerceIn(0f, 1f))
             applySizeImmediate(newW.roundToInt(), newH.roundToInt(), newR)
         }
+    }
+
+    private fun applyHorizontalDrag(dx: Float) {
+        if (mode == Mode.IDLE) {
+            // Small rubber-band nudge on idle (no dismiss target)
+            translationX = rubberBand(dx, 42f * dens) * 0.35f
+            val s = 1f - (abs(translationX) / (420f * dens)).coerceIn(0f, 0.06f)
+            scaleX = s; scaleY = s
+            return
+        }
+        val limit = 120f * dens
+        translationX = rubberBand(dx, limit)
+        val t = (abs(translationX) / (180f * dens)).coerceIn(0f, 1f)
+        val s = 1f - t * 0.10f
+        scaleX = s
+        scaleY = s
+        alpha = 1f - t * 0.35f
     }
 
     private fun finishDrag(dy: Float) {
@@ -1122,6 +1294,76 @@ class DynamicIslandView(context: Context) : FrameLayout(context) {
         }
     }
 
+    private fun finishHorizontalDrag(dx: Float) {
+        val threshold = 72f * dens
+        if (mode != Mode.IDLE && abs(dx) > threshold) {
+            val dir = if (dx < 0f) -1f else 1f
+            dismissCurrentActivity(dir)
+        } else {
+            snapBackHorizontal()
+        }
+    }
+
+    private fun dismissCurrentActivity(direction: Float) {
+        onHaptic?.invoke("pop")
+        uiHandler.removeCallbacks(settleRunnable)
+        when (mode) {
+            Mode.COMPACT_MUSIC, Mode.EXPANDED_MUSIC -> musicDismissed = true
+            Mode.COMPACT_FLASH -> flashDismissed = true
+            Mode.COMPACT_DND -> dndDismissed = true
+            Mode.COMPACT_CHARGING -> chargingDismissed = true
+            Mode.PULSE -> pulseDismissed = true
+            Mode.EXPANDED_INFO -> { /* generic expanded info */ }
+            Mode.IDLE -> {}
+        }
+        val token = ++dismissToken
+        val targetX = direction * (resources.displayMetrics.widthPixels * 0.65f)
+        animate().cancel()
+        animate()
+            .translationX(targetX)
+            .alpha(0f)
+            .scaleX(0.72f)
+            .scaleY(0.72f)
+            .setDuration(260L)
+            .setInterpolator(DecelerateInterpolator(1.6f))
+            .withEndAction {
+                if (token != dismissToken) return@withEndAction
+                translationX = 0f
+                alpha = 1f
+                scaleX = 1f
+                scaleY = 1f
+                showIdleAfterDismiss()
+            }
+            .start()
+    }
+
+    private fun showIdleAfterDismiss() {
+        mode = Mode.IDLE
+        showOnly(null)
+        val w = (126f * dens).roundToInt()
+        val h = (36f * dens).roundToInt()
+        layoutParams.width = (96f * dens).roundToInt()
+        layoutParams.height = (30f * dens).roundToInt()
+        curCornerPx = 15f * dens
+        pillBg.cornerRadius = curCornerPx
+        requestLayout()
+        morphTo(w, h, 18f * dens, overshoot = 1.12f, duration = 420L)
+        jellyBounce(0.96f, 1.05f)
+    }
+
+    private fun snapBackHorizontal() {
+        dismissToken++
+        animate().cancel()
+        animate()
+            .translationX(0f)
+            .alpha(1f)
+            .scaleX(1f)
+            .scaleY(1f)
+            .setDuration(380L)
+            .setInterpolator(OvershootInterpolator(1.6f))
+            .start()
+    }
+
     private fun snapBackExpanded() {
         val avail = (parent as? View)?.width?.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
         if (mode == Mode.EXPANDED_INFO) {
@@ -1136,13 +1378,8 @@ class DynamicIslandView(context: Context) : FrameLayout(context) {
     }
 
     private fun snapBackFromDrag() {
-        if (isExpanded) expandInteractive() else settleToRestingMode(animated = true)
-    }
-
-    private fun rubberBand(offset: Float, limit: Float): Float {
-        val absOffset = abs(offset)
-        val result = limit * absOffset / (limit + absOffset)
-        return if (offset < 0f) -result else result
+        if (draggingAxis == 2) { snapBackHorizontal(); return }
+        if (isExpanded) snapBackExpanded() else settleToRestingMode(animated = true)
     }
 
     private fun lerp(a: Float, b: Float, t: Float): Float = a + (b - a) * t
@@ -1214,11 +1451,16 @@ class DynamicIslandView(context: Context) : FrameLayout(context) {
 
     private fun jellyBounce(scaleXPeak: Float, scaleYPeak: Float) {
         jellyAnim?.cancel()
+        dismissToken++ // invalidate any pending dismiss end-action
         animate().cancel()
+        translationX = 0f
+        alpha = 1f
         // quick squash/stretch then spring back
         scaleX = scaleXPeak
         scaleY = scaleYPeak
         animate()
+            .translationX(0f)
+            .alpha(1f)
             .scaleX(1f)
             .scaleY(1f)
             .setDuration(520L)
@@ -1332,10 +1574,10 @@ class DynamicIslandView(context: Context) : FrameLayout(context) {
     private fun settleToRestingMode(animated: Boolean = true) {
         uiHandler.removeCallbacks(settleRunnable)
         when {
-            playingState -> showCompactMusic(animated)
-            flashOn -> showCompactFlash(animated)
-            batCharging -> showCompactCharging(animated)
-            dndOn -> showCompactDnd(animated)
+            playingState && !musicDismissed -> showCompactMusic(animated)
+            flashOn && !flashDismissed -> showCompactFlash(animated)
+            dndOn && !dndDismissed -> showCompactDnd(animated)
+            batCharging && !chargingDismissed -> showCompactCharging(animated)
             else -> showIdle(animated)
         }
         syncProgressAnim()
@@ -1347,7 +1589,11 @@ class DynamicIslandView(context: Context) : FrameLayout(context) {
         val w = (126f * dens).roundToInt()
         val h = (36f * dens).roundToInt()
         morphTo(w, h, 18f * dens, overshoot = 0.85f, duration = 420L)
-        if (animated) jellyBounce(0.985f, 1.015f)
+        if (animated) jellyBounce(0.985f, 1.015f) else {
+            dismissToken++
+            animate().cancel()
+            translationX = 0f; alpha = 1f; scaleX = 1f; scaleY = 1f
+        }
     }
 
     private fun showCompactMusic(animated: Boolean) {
@@ -1592,6 +1838,22 @@ class DynamicIslandView(context: Context) : FrameLayout(context) {
             close()
         }
         c.drawPath(tri, p)
+        return bmp
+    }
+
+    private fun drawTimerGlyph(sz: Int, col: Int): Bitmap {
+        val bmp = Bitmap.createBitmap(sz, sz, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = col; style = Paint.Style.STROKE; strokeWidth = sz * 0.09f; strokeCap = Paint.Cap.ROUND }
+        val cx = sz * 0.5f; val cy = sz * 0.54f; val r = sz * 0.34f
+        c.drawCircle(cx, cy, r, p)
+        c.drawLine(cx, cy, cx, cy - r * 0.55f, p)
+        c.drawLine(cx, cy, cx + r * 0.42f, cy, p)
+        p.style = Paint.Style.FILL
+        c.drawCircle(cx, cy, sz * 0.045f, p)
+        p.style = Paint.Style.STROKE
+        c.drawLine(cx - sz * 0.12f, sz * 0.10f, cx + sz * 0.12f, sz * 0.10f, p)
+        c.drawLine(cx, sz * 0.10f, cx, sz * 0.18f, p)
         return bmp
     }
 

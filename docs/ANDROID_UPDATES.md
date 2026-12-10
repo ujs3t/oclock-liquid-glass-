@@ -1,3 +1,9 @@
+### 1.9.35 — Dynamic Island: swipe-to-dismiss + all-state interactions
+
+- **Horizontal swipe dismiss.** Swipe the Dynamic Island left/right to dismiss the current live activity (music/charging/flash/DND/pulse) back to the idle black capsule, with a bouncy throw-away animation.
+- **Dismissed-state memory.** Dismissed live activities stay hidden until a meaningful new event (new track/play resume, flash/DND/charging toggled back on, or explicit tap to reopen music).
+- **All states covered.** Expanded iPhone-style cards for music, flashlight, DND, and charging; plus call/timer/recording API shapes. Tap/long-press/drag interactions apply consistently across states.
+
 ### 1.9.34 — Dynamic Island redesigned (iPhone-style interactions)
 
 - **Rebuilt Dynamic Island as an iPhone-style live activity surface.** New bouncy spring morph engine (separate width/height/radius overshoot + jelly squash/stretch), drag-to-expand/collapse gesture, and staggered content reveal.
