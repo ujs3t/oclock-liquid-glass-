@@ -1,3 +1,10 @@
+### 1.9.31 — full-screen system UI takeover
+
+- **System bars hidden (immersive).** The launcher now hides Android status/navigation bars with `WindowInsetsController` (`BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE`) and reapplies immersive mode on resume/focus so the system top bar does not stay visible.
+- **System gestures excluded for launcher UI.** The root view registers full-screen `systemGestureExclusionRects` (HOME-activity exemption) so top-edge swipes go to OClock's own status bar / notification shade / control center instead of the system bar reveal gesture.
+- **System shade/panel collapse backstop.** On focus loss OClock sends `ACTION_CLOSE_SYSTEM_DIALOGS` and a best-effort reflection collapse; a new opt-in `SystemUiGuardService` accessibility guard (user-enabled) dismisses SystemUI shade/quick-settings panels when OClock is foreground.
+- Pending signed CI publish from this branch.
+
 ### 1.9.30 — softer volume capsule refraction edge
 
 - **Softer glass edge on the volume capsule.** The volume slider capsule (`VolumeCapsuleView`) now uses a wider refraction bezel (22dp), lower displacement (thickness 14dp, IOR 1.34), slightly higher crystal blur (0.46), and a softer inner rim highlight (opacity 0.74, thickness 0.30) so the refraction edge reads smooth instead of sharp/clearly cut.

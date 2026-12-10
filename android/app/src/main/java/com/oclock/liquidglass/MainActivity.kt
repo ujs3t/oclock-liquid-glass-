@@ -437,10 +437,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
                 layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
             }
         }
-        WindowInsetsControllerCompat(window, window.decorView).apply {
-            isAppearanceLightStatusBars = false
-            isAppearanceLightNavigationBars = false
-        }
+        applyImmersiveMode()
 
         wallpaperEditorFromLock = savedInstanceState?.getBoolean("wallpaper_editor_from_lock", true) ?: true
         pendingWallpaperUri = savedInstanceState?.getString("pending_wallpaper_uri")
@@ -1416,6 +1413,9 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
 
     private fun attachInsetsListener() {
         val dens = resources.displayMetrics.density
+        rootFrame.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            applySystemGestureExclusion()
+        }
         ViewCompat.setOnApplyWindowInsetsListener(rootFrame) { _, insets ->
             val sys = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
             val imeBottom = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
@@ -4527,6 +4527,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
 
     override fun onResume() {
         super.onResume()
+        applyImmersiveMode()
         OClockNotificationListenerService.isAppForeground = true
         IosNotificationBannerOverlay.hideAll(animated = false)
         if (::homeView.isInitialized) homeView.setActive(isUnlocked)
@@ -4576,6 +4577,11 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            applyImmersiveMode()
+        } else {
+            collapseSystemPanels()
+        }
         if (hasFocus && !isDestroyed && ::clockView.isInitialized && ::cfg.isInitialized && !isUnlocked) {
             if (!clockView.isArtifactHealthy(cfg) || backdrop.wallShader == null) {
                 ensureLockClockHealthy(forceRender = false)
@@ -4584,6 +4590,53 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
                 clockView.invalidate()
             }
         }
+    }
+
+    private fun applyImmersiveMode() {
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        val controller = WindowInsetsControllerCompat(window, window.decorView)
+        controller.hide(WindowInsetsCompat.Type.systemBars())
+        controller.systemBarsBehavior =
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        controller.isAppearanceLightStatusBars = false
+        controller.isAppearanceLightNavigationBars = false
+        if (Build.VERSION.SDK_INT >= 29) {
+            window.isNavigationBarContrastEnforced = false
+            window.isStatusBarContrastEnforced = false
+        }
+        applySystemGestureExclusion()
+    }
+
+    private fun applySystemGestureExclusion() {
+        if (Build.VERSION.SDK_INT < 29) return
+        val v = if (::rootFrame.isInitialized) rootFrame else return
+        val w = v.width
+        val h = v.height
+        if (w <= 0 || h <= 0) return
+        // As a HOME activity the 200dp vertical exclusion limit does not apply, so we can
+        // reserve the full screen for the launcher's own gestures (our status bar / shade /
+        // control center) instead of the system bar reveal gesture.
+        v.systemGestureExclusionRects = listOf(android.graphics.Rect(0, 0, w, h))
+    }
+
+    @Suppress("DEPRECATION", "WrongConstant")
+    private fun collapseSystemPanels() {
+        // Best-effort: ask system to close notification shade / QS / recents so our own
+        // launcher overlays remain the only panels. Requires no special permission.
+        try {
+            sendBroadcast(Intent(Intent.ACTION_CLOSE_SYSTEM_DIALOGS))
+        } catch (_: Throwable) {}
+        // Legacy reflection fallback (may throw SecurityException on modern Android; ignored).
+        try {
+            val sbm = getSystemService("statusbar") ?: return
+            val clazz = Class.forName("android.app.StatusBarManager")
+            val method = if (Build.VERSION.SDK_INT >= 17) {
+                clazz.getMethod("collapsePanels")
+            } else {
+                clazz.getMethod("collapse")
+            }
+            method.invoke(sbm)
+        } catch (_: Throwable) {}
     }
 
     /**
