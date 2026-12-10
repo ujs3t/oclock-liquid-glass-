@@ -198,20 +198,52 @@ class LiquidGlassCardHelper(
 }
 
 class DynamicIslandView(context: Context) : FrameLayout(context) {
-    private enum class Mode { IDLE, PULSE, COMPACT_MUSIC, COMPACT_FLASH, COMPACT_DND, EXPANDED }
+    private enum class Mode {
+        IDLE,
+        PULSE,
+        COMPACT_MUSIC,
+        COMPACT_FLASH,
+        COMPACT_DND,
+        COMPACT_CHARGING,
+        EXPANDED_MUSIC,
+        EXPANDED_INFO
+    }
 
     private val dens = resources.displayMetrics.density
-    private val handler = Handler(Looper.getMainLooper())
+    private val uiHandler = Handler(Looper.getMainLooper())
     private var mode = Mode.IDLE
 
+    // ── Shape / chrome ──────────────────────────────────────────────────────
     private val pillBg = GradientDrawable().apply {
         setColor(Color.BLACK)
         cornerRadius = 18f * dens
-        setStroke((0.8f * dens).roundToInt(), Color.argb(28, 255, 255, 255))
+        setStroke((1f * dens).roundToInt().coerceAtLeast(1), Color.argb(38, 255, 255, 255))
     }
-    private var curCornerPx = 18f * dens
-    private var morphAnim: ValueAnimator? = null
+    private val innerHighlight = object : View(context) {
+        private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+        override fun onDraw(canvas: Canvas) {
+            if (width <= 2 || height <= 2) return
+            val inset = dens * 0.9f
+            val r = (curCornerPx - inset).coerceAtLeast(8f * dens)
+            p.strokeWidth = dens * 0.9f
+            p.color = Color.argb(26, 255, 255, 255)
+            val rect = RectF(inset, inset, width - inset, height - inset)
+            // top arc highlight only
+            canvas.drawArc(rect, 200f, 140f, false, p)
+        }
+    }.apply {
+        layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
+        isClickable = false
+        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+    }
 
+    private var curCornerPx = 18f * dens
+    private var morphWAnim: ValueAnimator? = null
+    private var morphHAnim: ValueAnimator? = null
+    private var morphRAnim: ValueAnimator? = null
+    private var jellyAnim: ValueAnimator? = null
+
+    // ── Public callbacks / API surface (kept compatible) ────────────────────
     var onPrev: (() -> Unit)? = null
     var onPlayToggle: (() -> Unit)? = null
     var onNext: (() -> Unit)? = null
@@ -229,39 +261,80 @@ class DynamicIslandView(context: Context) : FrameLayout(context) {
     private var batCharging = false
     private var accentColor = 0xFF30D158.toInt()
 
-    // 1) Pulse / compact status row
+    // ── Pulse / generic compact row ─────────────────────────────────────────
     private val pulseRow: LinearLayout
     private val pulseDot: View
     private val pulseIcon: ImageView
     private val pulseLabel: TextView
+    private val pulseTrailing: TextView
 
-    // 2) Compact live music pill row
+    // ── Compact music row (iPhone: art left, waveform right) ────────────────
     private val compactRow: LinearLayout
     private val compactArt: ImageView
+    private val compactArtWrap: FrameLayout
     private val compactTitle: TextView
-    private val compactFlashBadge: ImageView
-    private val compactEq: MiniEqView
+    private val compactWave: MiniEqView
 
-    // 3) Expanded interactive island card
+    // ── Compact charging row ─────────────────────────────────────────────────
+    private val chargingCompactRow: LinearLayout
+    private val chargingCompactIcon: ImageView
+    private val chargingCompactLabel: TextView
+    private val chargingCompactPct: TextView
+
+    // ── Expanded music card ──────────────────────────────────────────────────
     private val expandedBox: LinearLayout
     private val expArt: ImageView
     private val expTitle: TextView
     private val expSub: TextView
-    private val expStatusBadge: TextView
-    private val expEq: MiniEqView
+    private val expWave: MiniEqView
+    private val expProgressTrack: FrameLayout
+    private val expProgressFill: View
+    private val expTimeStart: TextView
+    private val expTimeEnd: TextView
     private val expPrevBtn: ImageView
     private val expPlayBtn: ImageView
     private val expNextBtn: ImageView
-    private val expLibBtn: ImageView
-    private val expFlashBtn: ImageView
+    private val expAirplayBtn: ImageView
 
-    private val settleRunnable = Runnable { settleToRestingMode() }
+    // ── Expanded info card (charging / generic rich) ─────────────────────────
+    private val expandedInfoBox: LinearLayout
+    private val infoIcon: ImageView
+    private val infoTitle: TextView
+    private val infoSub: TextView
+    private val infoAction: TextView
+
+    private val settleRunnable = Runnable { settleToRestingMode(animated = true) }
+    private var progressAnim: ValueAnimator? = null
+    private var progressFrac = 0.08f
+
+    // ── Gesture state ───────────────────────────────────────────────────────
+    private var touchDownX = 0f
+    private var touchDownY = 0f
+    private var touchDownRawY = 0f
+    private var dragging = false
+    private var dragStartH = 0
+    private var dragStartW = 0
+    private var longPressFired = false
+    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+    private val longPressRunnable = Runnable {
+        if (!dragging) {
+            longPressFired = true
+            onHaptic?.invoke("heavy")
+            if (mode != Mode.EXPANDED_MUSIC && mode != Mode.EXPANDED_INFO) {
+                expandInteractive()
+            } else {
+                collapseWithSpring()
+            }
+        }
+    }
 
     private class MiniEqView(context: Context) : View(context) {
         private val dens = resources.displayMetrics.density
         private val p = Paint(Paint.ANTI_ALIAS_FLAG)
-        var barColor = 0xFF30D158.toInt()
+        var barColor = 0xFF34C759.toInt()
         private var phase = 0f
+        private val levels = floatArrayOf(0.32f, 0.52f, 0.28f, 0.44f, 0.36f)
+        private val targets = floatArrayOf(0.32f, 0.52f, 0.28f, 0.44f, 0.36f)
         var active = false
             set(value) {
                 if (field == value) return
@@ -270,45 +343,57 @@ class DynamicIslandView(context: Context) : FrameLayout(context) {
                 invalidate()
             }
         private val anim = ValueAnimator.ofFloat(0f, (Math.PI * 2).toFloat()).apply {
-            duration = 880L
+            duration = 900L
             repeatCount = ValueAnimator.INFINITE
+            interpolator = android.view.animation.LinearInterpolator()
             addUpdateListener { a ->
                 phase = a.animatedValue as Float
+                // ease levels toward targets
+                for (i in levels.indices) {
+                    val t = if (active) (0.20f + 0.80f * abs(sin(phase + i * 0.85f))) else 0.16f
+                    targets[i] = t
+                    levels[i] += (targets[i] - levels[i]) * 0.28f
+                }
                 invalidate()
             }
         }
-        private fun startAnim() { if (!anim.isStarted) anim.start() }
-        private fun stopAnim() { anim.cancel() }
+        private fun startAnim() { if (!anim.isStarted) anim.start() else if (anim.isPaused) anim.resume() }
+        private fun stopAnim() {
+            if (anim.isStarted) anim.pause()
+            for (i in levels.indices) { levels[i] = 0.16f; targets[i] = 0.16f }
+            invalidate()
+        }
         override fun onAttachedToWindow() { super.onAttachedToWindow(); if (active && visibility == VISIBLE) startAnim() }
-        override fun onDetachedFromWindow() { stopAnim(); super.onDetachedFromWindow() }
+        override fun onDetachedFromWindow() { if (anim.isStarted) anim.cancel(); super.onDetachedFromWindow() }
         override fun onVisibilityChanged(changedView: View, visibility: Int) {
             super.onVisibilityChanged(changedView, visibility)
             if (active && visibility == VISIBLE && isAttachedToWindow) startAnim() else stopAnim()
         }
         override fun onDraw(canvas: Canvas) {
-            val bw = 2.4f * dens
-            val gap = 2f * dens
-            val totalW = bw * 4f + gap * 3f
+            val count = 5
+            val bw = 2.6f * dens
+            val gap = 1.8f * dens
+            val totalW = bw * count + gap * (count - 1)
             val sx = (width - totalW) * 0.5f
             val h = height.toFloat()
-            val phases = floatArrayOf(0f, 1.5f, 3.0f, 4.3f)
             p.color = barColor
-            for (i in 0 until 4) {
-                val frac = if (active) (0.28f + 0.72f * abs(sin(phase + phases[i]))) else 0.25f
+            for (i in 0 until count) {
+                val frac = levels[i]
                 val bh = max(bw, h * frac)
                 val x = sx + i * (bw + gap)
-                canvas.drawRoundRect(x, (h - bh) * 0.5f, x + bw, (h + bh) * 0.5f, bw * 0.5f, bw * 0.5f, p)
+                val y = (h - bh) * 0.5f
+                canvas.drawRoundRect(x, y, x + bw, y + bh, bw * 0.5f, bw * 0.5f, p)
             }
         }
     }
 
     init {
         layoutDirection = LAYOUT_DIRECTION_LTR
-        val wCollapsed = (122f * dens).roundToInt()
-        val hCollapsed = (34f * dens).roundToInt()
+        val wCollapsed = (126f * dens).roundToInt()
+        val hCollapsed = (36f * dens).roundToInt()
         layoutParams = LayoutParams(wCollapsed, hCollapsed, Gravity.TOP or Gravity.CENTER_HORIZONTAL)
         background = pillBg
-        elevation = 12f * dens
+        elevation = 14f * dens
         clipToOutline = true
         outlineProvider = object : android.view.ViewOutlineProvider() {
             override fun getOutline(v: View, outline: android.graphics.Outline) {
@@ -316,9 +401,10 @@ class DynamicIslandView(context: Context) : FrameLayout(context) {
             }
         }
         isClickable = true
-        isFocusable = true
+        isFocusable = false
+        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
 
-        // 1) Pulse Row
+        // ── Pulse row ────────────────────────────────────────────────────
         pulseRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -337,99 +423,141 @@ class DynamicIslandView(context: Context) : FrameLayout(context) {
             }
         }
         pulseIcon = ImageView(context).apply {
-            val s = (16f * dens).roundToInt()
-            layoutParams = LinearLayout.LayoutParams(s, s).apply { marginEnd = (7f * dens).roundToInt() }
+            val s = (18f * dens).roundToInt()
+            layoutParams = LinearLayout.LayoutParams(s, s).apply { marginEnd = (8f * dens).roundToInt() }
+            scaleType = ImageView.ScaleType.CENTER_CROP
             visibility = GONE
         }
         pulseLabel = TextView(context).apply {
             setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
-            layoutParams = LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT)
+            layoutParams = LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
+        }
+        pulseTrailing = TextView(context).apply {
+            setTextColor(Color.argb(210, 255, 255, 255))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            maxLines = 1
+            visibility = GONE
+            layoutParams = LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+                marginStart = (8f * dens).roundToInt()
+            }
         }
         pulseRow.addView(pulseDot)
         pulseRow.addView(pulseIcon)
         pulseRow.addView(pulseLabel)
+        pulseRow.addView(pulseTrailing)
         addView(pulseRow)
 
-        // 2) Compact Live Music Row
+        // ── Compact music row ────────────────────────────────────────────
         compactRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             layoutDirection = LAYOUT_DIRECTION_LTR
             alpha = 0f
             visibility = GONE
-            setPadding((8f * dens).roundToInt(), 0, (10f * dens).roundToInt(), 0)
+            setPadding((10f * dens).roundToInt(), 0, (12f * dens).roundToInt(), 0)
             layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
         }
         compactArt = ImageView(context).apply {
-            val s = (22f * dens).roundToInt()
-            layoutParams = LinearLayout.LayoutParams(s, s).apply { marginEnd = (8f * dens).roundToInt() }
+            val s = (24f * dens).roundToInt()
+            layoutParams = FrameLayout.LayoutParams(s, s)
             scaleType = ImageView.ScaleType.CENTER_CROP
+        }
+        compactArtWrap = FrameLayout(context).apply {
+            val s = (24f * dens).roundToInt()
+            layoutParams = LinearLayout.LayoutParams(s, s).apply { marginEnd = (10f * dens).roundToInt() }
             clipToOutline = true
             outlineProvider = object : android.view.ViewOutlineProvider() {
                 override fun getOutline(v: View, outline: android.graphics.Outline) {
-                    outline.setRoundRect(0, 0, v.width, v.height, 6f * dens)
+                    outline.setRoundRect(0, 0, v.width, v.height, 7f * dens)
                 }
             }
+            addView(compactArt)
         }
         compactTitle = TextView(context).apply {
             setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
-            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
             layoutParams = LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
         }
-        compactFlashBadge = ImageView(context).apply {
-            val s = (15f * dens).roundToInt()
-            layoutParams = LinearLayout.LayoutParams(s, s).apply {
-                marginStart = (5f * dens).roundToInt()
-                marginEnd = (4f * dens).roundToInt()
-            }
-            visibility = GONE
-            setImageBitmap(drawMiniFlashBitmap(s, Color.WHITE))
-        }
-        compactEq = MiniEqView(context).apply {
-            layoutParams = LinearLayout.LayoutParams((18f * dens).roundToInt(), (14f * dens).roundToInt()).apply {
-                marginStart = (6f * dens).roundToInt()
+        compactWave = MiniEqView(context).apply {
+            layoutParams = LinearLayout.LayoutParams((22f * dens).roundToInt(), (16f * dens).roundToInt()).apply {
+                marginStart = (8f * dens).roundToInt()
             }
         }
-        compactRow.addView(compactArt)
+        compactRow.addView(compactArtWrap)
         compactRow.addView(compactTitle)
-        compactRow.addView(compactFlashBadge)
-        compactRow.addView(compactEq)
+        compactRow.addView(compactWave)
         addView(compactRow)
 
-        // 3) Expanded Interactive Box
+        // ── Compact charging row ─────────────────────────────────────────
+        chargingCompactRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutDirection = LAYOUT_DIRECTION_LTR
+            alpha = 0f
+            visibility = GONE
+            setPadding((14f * dens).roundToInt(), 0, (14f * dens).roundToInt(), 0)
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
+        }
+        chargingCompactIcon = ImageView(context).apply {
+            val s = (18f * dens).roundToInt()
+            layoutParams = LinearLayout.LayoutParams(s, s)
+        }
+        chargingCompactLabel = TextView(context).apply {
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            text = "Charging"
+            layoutParams = LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = (8f * dens).roundToInt()
+            }
+        }
+        chargingCompactPct = TextView(context).apply {
+            setTextColor(0xFF34C759.toInt())
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            layoutParams = LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT)
+        }
+        chargingCompactRow.addView(chargingCompactIcon)
+        chargingCompactRow.addView(chargingCompactLabel)
+        chargingCompactRow.addView(chargingCompactPct)
+        addView(chargingCompactRow)
+
+        // ── Expanded music card ──────────────────────────────────────────
         expandedBox = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             layoutDirection = LAYOUT_DIRECTION_LTR
             alpha = 0f
             visibility = GONE
-            setPadding((14f * dens).roundToInt(), (11f * dens).roundToInt(), (14f * dens).roundToInt(), (10f * dens).roundToInt())
+            setPadding((18f * dens).roundToInt(), (16f * dens).roundToInt(), (18f * dens).roundToInt(), (14f * dens).roundToInt())
             layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
         }
+
         val expTop = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
         }
         expArt = ImageView(context).apply {
-            val s = (40f * dens).roundToInt()
-            layoutParams = LinearLayout.LayoutParams(s, s).apply { marginEnd = (11f * dens).roundToInt() }
+            val s = (56f * dens).roundToInt()
+            layoutParams = LinearLayout.LayoutParams(s, s).apply { marginEnd = (14f * dens).roundToInt() }
             scaleType = ImageView.ScaleType.CENTER_CROP
             clipToOutline = true
             outlineProvider = object : android.view.ViewOutlineProvider() {
                 override fun getOutline(v: View, outline: android.graphics.Outline) {
-                    outline.setRoundRect(0, 0, v.width, v.height, 10f * dens)
+                    outline.setRoundRect(0, 0, v.width, v.height, 14f * dens)
                 }
             }
             setOnClickListener {
                 onHaptic?.invoke("pop")
-                collapseNow()
+                collapseWithSpring()
                 onOpenLibrary?.invoke()
             }
         }
@@ -438,119 +566,209 @@ class DynamicIslandView(context: Context) : FrameLayout(context) {
             layoutParams = LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
             setOnClickListener {
                 onHaptic?.invoke("pop")
-                collapseNow()
+                collapseWithSpring()
                 onOpenLibrary?.invoke()
             }
         }
         expTitle = TextView(context).apply {
             setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
-            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f)
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             isSingleLine = true
             ellipsize = TextUtils.TruncateAt.MARQUEE
             marqueeRepeatLimit = -1
             isSelected = true
         }
         expSub = TextView(context).apply {
-            setTextColor(Color.argb(175, 255, 255, 255))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            setTextColor(Color.argb(170, 255, 255, 255))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            typeface = Typeface.create("sans-serif", Typeface.NORMAL)
             isSingleLine = true
             ellipsize = TextUtils.TruncateAt.END
+            setPadding(0, (2f * dens).roundToInt(), 0, 0)
         }
         expMeta.addView(expTitle)
         expMeta.addView(expSub)
 
-        expStatusBadge = TextView(context).apply {
-            setTextColor(Color.argb(215, 255, 255, 255))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
-            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-            setPadding((7f * dens).roundToInt(), (2f * dens).roundToInt(), (7f * dens).roundToInt(), (2f * dens).roundToInt())
-            background = GradientDrawable().apply {
-                setColor(Color.argb(34, 255, 255, 255))
-                cornerRadius = 999f
+        expWave = MiniEqView(context).apply {
+            layoutParams = LinearLayout.LayoutParams((28f * dens).roundToInt(), (22f * dens).roundToInt()).apply {
+                marginStart = (8f * dens).roundToInt()
+                gravity = Gravity.TOP
             }
-            layoutParams = LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
-                marginEnd = (6f * dens).roundToInt()
-            }
-        }
-        expEq = MiniEqView(context).apply {
-            layoutParams = LinearLayout.LayoutParams((18f * dens).roundToInt(), (16f * dens).roundToInt())
         }
         expTop.addView(expArt)
         expTop.addView(expMeta)
-        expTop.addView(expStatusBadge)
-        expTop.addView(expEq)
+        expTop.addView(expWave)
 
+        // Progress
+        val progressWrap = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                topMargin = (14f * dens).roundToInt()
+            }
+        }
+        expProgressTrack = FrameLayout(context).apply {
+            layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, (5f * dens).roundToInt().coerceAtLeast(4))
+            background = GradientDrawable().apply {
+                setColor(Color.argb(55, 255, 255, 255))
+                cornerRadius = 99f
+            }
+        }
+        expProgressFill = View(context).apply {
+            layoutParams = FrameLayout.LayoutParams((0f * dens).roundToInt(), FrameLayout.LayoutParams.MATCH_PARENT)
+            background = GradientDrawable().apply {
+                setColor(Color.argb(235, 255, 255, 255))
+                cornerRadius = 99f
+            }
+        }
+        expProgressTrack.addView(expProgressFill)
+        val timeRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                topMargin = (6f * dens).roundToInt()
+            }
+        }
+        expTimeStart = TextView(context).apply {
+            setTextColor(Color.argb(150, 255, 255, 255))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            text = "0:00"
+            layoutParams = LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
+        }
+        expTimeEnd = TextView(context).apply {
+            setTextColor(Color.argb(150, 255, 255, 255))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            gravity = Gravity.END
+            text = "-0:00"
+            layoutParams = LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
+        }
+        timeRow.addView(expTimeStart)
+        timeRow.addView(expTimeEnd)
+        progressWrap.addView(expProgressTrack)
+        progressWrap.addView(timeRow)
+
+        // Controls
         val expCtrlRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
             layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                topMargin = (9f * dens).roundToInt()
+                topMargin = (10f * dens).roundToInt()
             }
         }
-        fun makeIslandBtn(wDp: Float, hDp: Float, bgAlpha: Int = 26, onTap: (View) -> Unit): ImageView {
+        fun makeIslandBtn(sizeDp: Float, bgAlpha: Int = 0, onTap: (View) -> Unit): ImageView {
             return ImageView(context).apply {
-                layoutParams = LinearLayout.LayoutParams((wDp * dens).roundToInt(), (hDp * dens).roundToInt()).apply {
-                    marginStart = (4f * dens).roundToInt()
-                    marginEnd = (4f * dens).roundToInt()
+                val s = (sizeDp * dens).roundToInt()
+                layoutParams = LinearLayout.LayoutParams(s, s).apply {
+                    marginStart = (8f * dens).roundToInt()
+                    marginEnd = (8f * dens).roundToInt()
                 }
                 scaleType = ImageView.ScaleType.CENTER
                 background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
                     setColor(Color.argb(bgAlpha, 255, 255, 255))
-                    cornerRadius = 999f
                 }
+                isClickable = true
+                isFocusable = false
                 setOnClickListener { v ->
                     onHaptic?.invoke("pop")
                     v.animate().cancel()
-                    v.scaleX = 0.80f; v.scaleY = 0.80f
-                    v.animate().scaleX(1f).scaleY(1f).setDuration(360L).setInterpolator(OvershootInterpolator(1.9f)).start()
+                    v.scaleX = 0.82f; v.scaleY = 0.82f
+                    v.animate().scaleX(1f).scaleY(1f).setDuration(420L).setInterpolator(OvershootInterpolator(2.2f)).start()
                     resetExpandTimer()
                     onTap(v)
                 }
             }
         }
 
-        expPrevBtn = makeIslandBtn(44f, 32f) { onPrev?.invoke() }
-        expPlayBtn = makeIslandBtn(54f, 34f, bgAlpha = 46) { onPlayToggle?.invoke() }
-        expNextBtn = makeIslandBtn(44f, 32f) { onNext?.invoke() }
-        expLibBtn = makeIslandBtn(40f, 32f) {
-            collapseNow()
+        expPrevBtn = makeIslandBtn(44f) { onPrev?.invoke() }
+        expPlayBtn = makeIslandBtn(54f) { onPlayToggle?.invoke() }
+        expNextBtn = makeIslandBtn(44f) { onNext?.invoke() }
+        expAirplayBtn = makeIslandBtn(38f) {
+            collapseWithSpring()
             onOpenLibrary?.invoke()
         }
-        expFlashBtn = makeIslandBtn(40f, 32f) {
-            onToggleFlash?.invoke()
-        }
 
-        val ic = (17f * dens).roundToInt()
+        val ic = (22f * dens).roundToInt()
         expPrevBtn.setImageBitmap(drawMiniSkipBitmap(ic, Color.WHITE, false))
         expNextBtn.setImageBitmap(drawMiniSkipBitmap(ic, Color.WHITE, true))
-        expLibBtn.setImageBitmap(drawMiniLibraryBitmap(ic, Color.WHITE))
+        expAirplayBtn.setImageBitmap(drawAirPlayBitmap((18f * dens).roundToInt(), Color.argb(210, 255, 255, 255)))
         refreshExpandedControls()
 
+        expCtrlRow.addView(expAirplayBtn)
         expCtrlRow.addView(expPrevBtn)
         expCtrlRow.addView(expPlayBtn)
         expCtrlRow.addView(expNextBtn)
-        expCtrlRow.addView(expLibBtn)
-        expCtrlRow.addView(expFlashBtn)
+        // spacer for symmetry
+        val rightSpacer = View(context).apply {
+            layoutParams = LinearLayout.LayoutParams((38f * dens).roundToInt(), (38f * dens).roundToInt()).apply {
+                marginStart = (8f * dens).roundToInt(); marginEnd = (8f * dens).roundToInt()
+            }
+        }
+        expCtrlRow.addView(rightSpacer)
 
         expandedBox.addView(expTop)
+        expandedBox.addView(progressWrap)
         expandedBox.addView(expCtrlRow)
         addView(expandedBox)
 
-        setOnClickListener {
-            onHaptic?.invoke("pop")
-            if (mode == Mode.EXPANDED) {
-                settleToRestingMode()
-            } else {
-                expandInteractive()
+        // ── Expanded info card ───────────────────────────────────────────
+        expandedInfoBox = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutDirection = LAYOUT_DIRECTION_LTR
+            alpha = 0f
+            visibility = GONE
+            setPadding((20f * dens).roundToInt(), (16f * dens).roundToInt(), (20f * dens).roundToInt(), (16f * dens).roundToInt())
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
+        }
+        infoIcon = ImageView(context).apply {
+            val s = (44f * dens).roundToInt()
+            layoutParams = LinearLayout.LayoutParams(s, s).apply { marginEnd = (14f * dens).roundToInt() }
+            scaleType = ImageView.ScaleType.FIT_CENTER
+        }
+        val infoMeta = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
+        }
+        infoTitle = TextView(context).apply {
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        infoSub = TextView(context).apply {
+            setTextColor(Color.argb(175, 255, 255, 255))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        infoMeta.addView(infoTitle)
+        infoMeta.addView(infoSub)
+        infoAction = TextView(context).apply {
+            setTextColor(0xFF34C759.toInt())
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            visibility = GONE
+            layoutParams = LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+                marginStart = (10f * dens).roundToInt()
             }
         }
-        setOnLongClickListener {
-            onHaptic?.invoke("heavy")
-            expandInteractive()
-            true
-        }
+        expandedInfoBox.addView(infoIcon)
+        expandedInfoBox.addView(infoMeta)
+        expandedInfoBox.addView(infoAction)
+        addView(expandedInfoBox)
+
+        addView(innerHighlight)
+
+        // Touch/click/long-press handled in onTouchEvent for drag support.
+        setOnLongClickListener { true } // consume; we do our own long-press timing
     }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // Public API (compatible with MainActivity)
+    // ─────────────────────────────────────────────────────────────────────────
 
     fun syncMedia(track: TrackInfo, art: Bitmap?, playing: Boolean) {
         val songId = "${track.contentUri}|${track.title}|${track.artist}"
@@ -565,17 +783,16 @@ class DynamicIslandView(context: Context) : FrameLayout(context) {
         currentArt = art
         playingState = playing
 
-        // Brighten track color so equalizer bars glow cleanly on black island
-        val r = min(255, (Color.red(track.c2) * 1.25f + 55f).roundToInt())
-        val g = min(255, (Color.green(track.c2) * 1.25f + 55f).roundToInt())
-        val b = min(255, (Color.blue(track.c2) * 1.25f + 55f).roundToInt())
+        val r = min(255, (Color.red(track.c2) * 1.20f + 60f).roundToInt())
+        val g = min(255, (Color.green(track.c2) * 1.20f + 60f).roundToInt())
+        val b = min(255, (Color.blue(track.c2) * 1.20f + 60f).roundToInt())
         accentColor = Color.rgb(r, g, b)
-        compactEq.barColor = accentColor
-        expEq.barColor = accentColor
-        compactEq.active = playing
-        expEq.active = playing
+        compactWave.barColor = accentColor
+        expWave.barColor = accentColor
+        compactWave.active = playing
+        expWave.active = playing
 
-        val artBmp = art ?: makeTrackSwatch(track, (40f * dens).roundToInt())
+        val artBmp = art ?: makeTrackSwatch(track, (56f * dens).roundToInt())
         compactArt.setImageBitmap(artBmp)
         expArt.setImageBitmap(artBmp)
         compactTitle.text = track.title
@@ -583,37 +800,46 @@ class DynamicIslandView(context: Context) : FrameLayout(context) {
         updateExpandedSubtitle()
         refreshExpandedControls()
 
-        if (mode == Mode.EXPANDED) {
-            if (songChanged) {
-                expArt.animate().cancel()
-                expArt.scaleX = 0.74f; expArt.scaleY = 0.74f
-                expArt.animate().scaleX(1f).scaleY(1f).setDuration(420L).setInterpolator(OvershootInterpolator(1.8f)).start()
-                springBounce(1.03f)
-            }
-            resetExpandTimer()
-        } else if (songChanged) {
-            pulse("♪ ${track.title}", accentColor, 1650L, artBmp = artBmp)
-        } else if (playStarted || playStopped) {
-            settleToRestingMode()
-            springBounce(1.045f)
+        if (songChanged) {
+            progressFrac = 0.04f
+            updateProgressUi()
         }
+
+        when {
+            mode == Mode.EXPANDED_MUSIC -> {
+                if (songChanged) {
+                    animateTrackSwap()
+                    jellyBounce(1.03f, 0.975f)
+                } else {
+                    jellyBounce(1.015f, 0.992f)
+                }
+                resetExpandTimer()
+            }
+            songChanged -> {
+                pulse("♪  ${track.title}", accentColor, 1700L, artBmp = artBmp)
+            }
+            playStarted || playStopped -> {
+                settleToRestingMode(animated = true)
+                jellyBounce(1.05f, 0.97f)
+            }
+            else -> settleToRestingMode(animated = true)
+        }
+        syncProgressAnim()
     }
 
     fun syncFlashlight(on: Boolean) {
         if (flashOn == on) return
         flashOn = on
-        compactFlashBadge.visibility = if (on) VISIBLE else GONE
         updateExpandedSubtitle()
-        refreshExpandedControls()
-        if (mode == Mode.EXPANDED) {
-            springBounce(1.03f)
+        if (mode == Mode.EXPANDED_MUSIC) {
+            jellyBounce(1.02f, 0.985f)
             resetExpandTimer()
         } else if (on) {
-            val icon = drawMiniFlashBitmap((16f * dens).roundToInt(), Color.WHITE)
-            pulse("المصباح قيد التشغيل", Color.WHITE, 1400L, iconBmp = icon)
+            val icon = drawFlashGlyph((20f * dens).roundToInt(), Color.WHITE)
+            pulse("المصباح قيد التشغيل", Color.WHITE, 1500L, iconBmp = icon)
         } else {
-            val icon = drawMiniFlashBitmap((16f * dens).roundToInt(), Color.argb(165, 255, 255, 255))
-            pulse("تم إطفاء المصباح", Color.argb(165, 255, 255, 255), 1100L, iconBmp = icon)
+            val icon = drawFlashGlyph((20f * dens).roundToInt(), Color.argb(165, 255, 255, 255))
+            pulse("تم إطفاء المصباح", Color.argb(165, 255, 255, 255), 1200L, iconBmp = icon)
         }
     }
 
@@ -622,14 +848,14 @@ class DynamicIslandView(context: Context) : FrameLayout(context) {
         dndOn = on
         updateExpandedSubtitle()
         if (!silent) {
-            if (mode == Mode.EXPANDED) {
+            if (mode == Mode.EXPANDED_MUSIC || mode == Mode.EXPANDED_INFO) {
                 resetExpandTimer()
             } else {
-                val icon = StatusBarView.renderMoonBitmap(0xFFA78BFA.toInt(), (15f * dens).roundToInt())
-                pulse(if (on) "عدم الإزعاج مفعّل" else "تم إيقاف عدم الإزعاج", 0xFFA78BFA.toInt(), 1500L, iconBmp = icon)
+                val icon = StatusBarView.renderMoonBitmap(0xFFA78BFA.toInt(), (16f * dens).roundToInt())
+                pulse(if (on) "عدم الإزعاج مفعّل" else "تم إيقاف عدم الإزعاج", 0xFFA78BFA.toInt(), 1600L, iconBmp = icon)
             }
-        } else if (mode != Mode.EXPANDED && mode != Mode.PULSE) {
-            settleToRestingMode()
+        } else if (mode != Mode.EXPANDED_MUSIC && mode != Mode.EXPANDED_INFO && mode != Mode.PULSE) {
+            settleToRestingMode(animated = true)
         }
     }
 
@@ -639,7 +865,9 @@ class DynamicIslandView(context: Context) : FrameLayout(context) {
         batCharging = charging
         updateExpandedSubtitle()
         if (pluggedIn) {
-            pulse("جاري الشحن • $pct%", 0xFF30D158.toInt(), 2000L)
+            showChargingPulse(pct)
+        } else if (!charging && mode == Mode.COMPACT_CHARGING) {
+            settleToRestingMode(animated = true)
         }
     }
 
@@ -650,165 +878,652 @@ class DynamicIslandView(context: Context) : FrameLayout(context) {
         iconBmp: Bitmap? = null,
         artBmp: Bitmap? = null
     ) {
-        if (mode == Mode.EXPANDED) {
+        if (mode == Mode.EXPANDED_MUSIC || mode == Mode.EXPANDED_INFO) {
             resetExpandTimer()
             return
         }
-        handler.removeCallbacks(settleRunnable)
+        uiHandler.removeCallbacks(settleRunnable)
         mode = Mode.PULSE
         pulseLabel.text = text
-        if (artBmp != null) {
-            pulseDot.visibility = GONE
-            pulseIcon.visibility = VISIBLE
-            pulseIcon.setImageBitmap(artBmp)
-        } else if (iconBmp != null) {
-            pulseDot.visibility = GONE
-            pulseIcon.visibility = VISIBLE
-            pulseIcon.setImageBitmap(iconBmp)
-        } else {
-            pulseIcon.visibility = GONE
-            pulseDot.visibility = VISIBLE
-            (pulseDot.background as? GradientDrawable)?.setColor(dotColor)
+        pulseTrailing.visibility = GONE
+        when {
+            artBmp != null -> {
+                pulseDot.visibility = GONE
+                pulseIcon.visibility = VISIBLE
+                pulseIcon.setImageBitmap(artBmp)
+                pulseIcon.clipToOutline = true
+                pulseIcon.outlineProvider = object : android.view.ViewOutlineProvider() {
+                    override fun getOutline(v: View, outline: android.graphics.Outline) {
+                        outline.setOval(0, 0, v.width, v.height)
+                    }
+                }
+            }
+            iconBmp != null -> {
+                pulseDot.visibility = GONE
+                pulseIcon.visibility = VISIBLE
+                pulseIcon.setImageBitmap(iconBmp)
+                pulseIcon.clipToOutline = false
+                pulseIcon.outlineProvider = null
+            }
+            else -> {
+                pulseIcon.visibility = GONE
+                pulseDot.visibility = VISIBLE
+                (pulseDot.background as? GradientDrawable)?.setColor(dotColor)
+            }
         }
         showOnly(pulseRow)
-        val targetW = (max(204f, min(326f, 58f + text.length * 7.6f)) * dens).roundToInt()
-        val targetH = (36f * dens).roundToInt()
-        morphTo(targetW, targetH, 18f * dens, expandCurve = true)
-        springBounce(1.045f)
-        handler.postDelayed(settleRunnable, ms)
+        val targetW = (min(340f, max(190f, 78f + text.length * 6.8f)) * dens).roundToInt()
+        val targetH = (40f * dens).roundToInt()
+        morphTo(targetW, targetH, 20f * dens, overshoot = 1.28f, duration = 460L)
+        jellyBounce(1.07f, 0.94f)
+        animateContentIn(pulseRow)
+        uiHandler.postDelayed(settleRunnable, ms)
     }
 
     fun expandInteractive() {
-        handler.removeCallbacks(settleRunnable)
-        mode = Mode.EXPANDED
+        if (mode == Mode.EXPANDED_MUSIC) {
+            resetExpandTimer()
+            return
+        }
+        uiHandler.removeCallbacks(settleRunnable)
+        mode = Mode.EXPANDED_MUSIC
         updateExpandedSubtitle()
         refreshExpandedControls()
+        updateProgressUi()
         showOnly(expandedBox)
         val avail = (parent as? View)?.width?.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
-        val targetW = min((326f * dens).roundToInt(), avail - (28f * dens).roundToInt())
-        val targetH = (106f * dens).roundToInt()
-        morphTo(targetW, targetH, 30f * dens, expandCurve = true)
-        springBounce(1.035f)
+        val targetW = min((360f * dens).roundToInt(), avail - (20f * dens).roundToInt())
+        val targetH = (176f * dens).roundToInt()
+        morphTo(targetW, targetH, 42f * dens, overshoot = 1.14f, duration = 520L)
+        jellyBounce(1.04f, 0.96f)
+        staggerExpandedIn()
         resetExpandTimer()
+        post { updateProgressUi() }
+        syncProgressAnim()
     }
 
     val isExpanded: Boolean
-        get() = mode == Mode.EXPANDED
+        get() = mode == Mode.EXPANDED_MUSIC || mode == Mode.EXPANDED_INFO
 
     fun collapseIfExpanded() {
-        if (mode == Mode.EXPANDED) settleToRestingMode()
+        if (isExpanded) collapseWithSpring()
     }
 
-    private fun collapseNow() {
-        settleToRestingMode()
+    // ─────────────────────────────────────────────────────────────────────────
+    // Extra interactions
+    // ─────────────────────────────────────────────────────────────────────────
+
+    fun showCall(name: String, subtitle: String = "iPhone", active: Boolean = false) {
+        uiHandler.removeCallbacks(settleRunnable)
+        mode = Mode.EXPANDED_INFO
+        infoIcon.setImageBitmap(drawCallGlyph((44f * dens).roundToInt(), if (active) 0xFF34C759.toInt() else 0xFF34C759.toInt()))
+        infoTitle.text = name
+        infoSub.text = subtitle
+        infoAction.visibility = VISIBLE
+        infoAction.text = if (active) "End" else "Answer"
+        infoAction.setTextColor(if (active) 0xFFFF453A.toInt() else 0xFF34C759.toInt())
+        showOnly(expandedInfoBox)
+        val avail = (parent as? View)?.width?.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
+        val targetW = min((340f * dens).roundToInt(), avail - (24f * dens).roundToInt())
+        morphTo(targetW, (84f * dens).roundToInt(), 36f * dens, overshoot = 1.18f, duration = 500L)
+        jellyBounce(1.06f, 0.95f)
+        animateContentIn(expandedInfoBox)
+        resetExpandTimer()
     }
 
-    private fun resetExpandTimer() {
-        handler.removeCallbacks(settleRunnable)
-        handler.postDelayed(settleRunnable, 4800L)
+    fun showCharging(pct: Int) {
+        showChargingPulse(pct)
     }
 
-    private fun settleToRestingMode() {
-        handler.removeCallbacks(settleRunnable)
-        when {
-            playingState -> {
-                mode = Mode.COMPACT_MUSIC
-                showOnly(compactRow)
-                val avail = (parent as? View)?.width?.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
-                val w = min((232f * dens).roundToInt(), avail - (90f * dens).roundToInt())
-                morphTo(w, (36f * dens).roundToInt(), 18f * dens, expandCurve = false)
+    // ─────────────────────────────────────────────────────────────────────────
+    // Touch / gesture (bouncy drag)
+    // ─────────────────────────────────────────────────────────────────────────
+
+    override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                touchDownX = ev.rawX
+                touchDownY = ev.rawY
+                touchDownRawY = ev.rawY
+                dragging = false
+                longPressFired = false
+                dragStartH = layoutParams.height
+                dragStartW = layoutParams.width
+                uiHandler.postDelayed(longPressRunnable, ViewConfiguration.getLongPressTimeout().toLong())
             }
-            flashOn -> {
-                mode = Mode.COMPACT_FLASH
-                pulseDot.visibility = GONE
-                pulseIcon.visibility = VISIBLE
-                pulseIcon.setImageBitmap(drawMiniFlashBitmap((15f * dens).roundToInt(), Color.WHITE))
-                pulseLabel.text = "المصباح"
-                showOnly(pulseRow)
-                morphTo((152f * dens).roundToInt(), (35f * dens).roundToInt(), 17.5f * dens, expandCurve = false)
+            MotionEvent.ACTION_MOVE -> {
+                val dy = ev.rawY - touchDownRawY
+                val dx = ev.rawX - touchDownX
+                if (!dragging && abs(dy) > touchSlop && abs(dy) > abs(dx) * 1.1f) {
+                    dragging = true
+                    longPressFired = false
+                    uiHandler.removeCallbacks(longPressRunnable)
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                }
+                if (dragging) return true
             }
-            dndOn -> {
-                mode = Mode.COMPACT_DND
-                pulseDot.visibility = GONE
-                pulseIcon.visibility = VISIBLE
-                pulseIcon.setImageBitmap(StatusBarView.renderMoonBitmap(0xFFA78BFA.toInt(), (14f * dens).roundToInt()))
-                pulseLabel.text = "عدم الإزعاج"
-                showOnly(pulseRow)
-                morphTo((164f * dens).roundToInt(), (35f * dens).roundToInt(), 17.5f * dens, expandCurve = false)
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                uiHandler.removeCallbacks(longPressRunnable)
             }
-            else -> {
-                mode = Mode.IDLE
-                showOnly(null)
-                morphTo((122f * dens).roundToInt(), (34f * dens).roundToInt(), 17f * dens, expandCurve = false)
+        }
+        return super.onInterceptTouchEvent(ev)
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                touchDownX = event.rawX
+                touchDownY = event.rawY
+                touchDownRawY = event.rawY
+                dragging = false
+                longPressFired = false
+                dragStartH = layoutParams.height
+                dragStartW = layoutParams.width
+                uiHandler.removeCallbacks(longPressRunnable)
+                uiHandler.postDelayed(longPressRunnable, ViewConfiguration.getLongPressTimeout().toLong())
+                return true
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val dy = event.rawY - touchDownRawY
+                val dx = event.rawX - touchDownX
+                if (!dragging && abs(dy) > touchSlop && abs(dy) > abs(dx) * 1.1f) {
+                    dragging = true
+                    longPressFired = false
+                    uiHandler.removeCallbacks(longPressRunnable)
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                }
+                if (dragging) {
+                    applyDragStretch(dy)
+                    return true
+                }
+            }
+            MotionEvent.ACTION_UP -> {
+                uiHandler.removeCallbacks(longPressRunnable)
+                if (longPressFired) {
+                    dragging = false
+                    return true
+                }
+                if (dragging) {
+                    val dy = event.rawY - touchDownRawY
+                    finishDrag(dy)
+                    dragging = false
+                    return true
+                }
+                // tap
+                performClick()
+                return true
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                uiHandler.removeCallbacks(longPressRunnable)
+                if (dragging) {
+                    snapBackFromDrag()
+                    dragging = false
+                }
+                return true
+            }
+        }
+        return super.onTouchEvent(event)
+    }
+
+    override fun performClick(): Boolean {
+        super.performClick()
+        onHaptic?.invoke("pop")
+        if (isExpanded) {
+            collapseWithSpring()
+        } else {
+            expandInteractive()
+        }
+        return true
+    }
+
+    private fun applyDragStretch(dy: Float) {
+        val baseH = dragStartH.toFloat()
+        val baseW = dragStartW.toFloat()
+        if (isExpanded) {
+            // Drag up to collapse (dy negative) or down to rubber-band.
+            val clamped = dy.coerceIn(-220f * dens, 90f * dens)
+            val resisted = if (clamped < 0f) {
+                -rubberBand(-clamped, 140f * dens)
+            } else {
+                rubberBand(clamped, 120f * dens) * 0.45f
+            }
+            val newH = (baseH + resisted).coerceIn((54f * dens), (220f * dens))
+            val shrink = (1f - (-resisted / (420f * dens)).coerceIn(-0.08f, 0.18f))
+            val newW = (baseW * shrink).coerceIn((140f * dens), ((parent as? View)?.width?.toFloat() ?: (360f * dens)))
+            applySizeImmediate(newW.roundToInt(), newH.roundToInt(), lerp(curCornerPx, 28f * dens, 0.08f))
+        } else {
+            // Drag down to preview expand.
+            val clamped = dy.coerceIn(-40f * dens, 180f * dens)
+            val resisted = if (clamped > 0f) rubberBand(clamped, 160f * dens) else -rubberBand(-clamped, 60f * dens) * 0.3f
+            val newH = (baseH + resisted * 0.55f).coerceIn((30f * dens), (120f * dens))
+            val widen = (1f + (resisted / (520f * dens)).coerceIn(-0.04f, 0.22f))
+            val maxW = ((parent as? View)?.width?.toFloat() ?: (360f * dens)) - 20f * dens
+            val newW = (baseW * widen).coerceIn((110f * dens), maxW)
+            val newR = lerp(18f * dens, 30f * dens, ((newH - baseH) / (80f * dens)).coerceIn(0f, 1f))
+            applySizeImmediate(newW.roundToInt(), newH.roundToInt(), newR)
+        }
+    }
+
+    private fun finishDrag(dy: Float) {
+        if (isExpanded) {
+            if (dy < -(52f * dens)) {
+                onHaptic?.invoke("pop")
+                collapseWithSpring()
+            } else {
+                snapBackExpanded()
+            }
+        } else {
+            if (dy > 46f * dens) {
+                onHaptic?.invoke("pop")
+                expandInteractive()
+            } else {
+                settleToRestingMode(animated = true)
             }
         }
     }
 
-    private fun showOnly(target: View?) {
-        for (v in arrayOf(pulseRow, compactRow, expandedBox)) {
-            if (v === target) {
-                v.visibility = VISIBLE
-                v.animate().cancel()
-                v.animate().withEndAction(null).alpha(1f).setDuration(220L).start()
-            } else if (v.visibility == VISIBLE) {
-                v.animate().cancel()
-                v.animate().alpha(0f).setDuration(140L).withEndAction {
-                    if ((mode == Mode.IDLE) || (v !== target)) v.visibility = GONE
-                }.start()
-            }
+    private fun snapBackExpanded() {
+        val avail = (parent as? View)?.width?.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
+        if (mode == Mode.EXPANDED_INFO) {
+            val targetW = min((340f * dens).roundToInt(), avail - (24f * dens).roundToInt())
+            morphTo(targetW, (84f * dens).roundToInt(), 36f * dens, overshoot = 1.10f, duration = 420L)
+        } else {
+            val targetW = min((360f * dens).roundToInt(), avail - (20f * dens).roundToInt())
+            morphTo(targetW, (176f * dens).roundToInt(), 42f * dens, overshoot = 1.10f, duration = 420L)
         }
+        jellyBounce(1.02f, 0.985f)
+        resetExpandTimer()
     }
 
-    private fun morphTo(wTarget: Int, hTarget: Int, rTarget: Float, expandCurve: Boolean) {
-        morphAnim?.cancel()
+    private fun snapBackFromDrag() {
+        if (isExpanded) expandInteractive() else settleToRestingMode(animated = true)
+    }
+
+    private fun rubberBand(offset: Float, limit: Float): Float {
+        val absOffset = abs(offset)
+        val result = limit * absOffset / (limit + absOffset)
+        return if (offset < 0f) -result else result
+    }
+
+    private fun lerp(a: Float, b: Float, t: Float): Float = a + (b - a) * t
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // Morph / animation engine
+    // ─────────────────────────────────────────────────────────────────────────
+
+    private fun applySizeImmediate(w: Int, h: Int, radius: Float) {
+        val lp = layoutParams ?: return
+        lp.width = max((96f * dens).roundToInt(), w)
+        lp.height = max((30f * dens).roundToInt(), h)
+        curCornerPx = max(12f * dens, radius)
+        pillBg.cornerRadius = curCornerPx
+        invalidateOutline()
+        requestLayout()
+    }
+
+    private fun morphTo(
+        wTarget: Int,
+        hTarget: Int,
+        rTarget: Float,
+        overshoot: Float = 1.16f,
+        duration: Long = 460L
+    ) {
+        morphWAnim?.cancel(); morphHAnim?.cancel(); morphRAnim?.cancel()
         val wStart = layoutParams.width
         val hStart = layoutParams.height
         val rStart = curCornerPx
-        if (wStart == wTarget && hStart == hTarget && abs(rStart - rTarget) < 0.5f) return
-        morphAnim = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = if (expandCurve) 440L else 360L
-            interpolator = if (expandCurve) OvershootInterpolator(1.18f) else OvershootInterpolator(0.70f)
+        if (wStart == wTarget && hStart == hTarget && abs(rStart - rTarget) < 0.5f) {
+            curCornerPx = rTarget
+            pillBg.cornerRadius = curCornerPx
+            invalidateOutline()
+            return
+        }
+
+        fun animateInt(from: Int, to: Int, dur: Long, overs: Float, onVal: (Int) -> Unit): ValueAnimator {
+            return ValueAnimator.ofFloat(0f, 1f).apply {
+                this.duration = dur
+                interpolator = OvershootInterpolator(overs)
+                addUpdateListener { a ->
+                    val f = a.animatedValue as Float
+                    onVal((from + (to - from) * f).roundToInt())
+                }
+                start()
+            }
+        }
+
+        morphWAnim = animateInt(wStart, wTarget, duration, overshoot) { v ->
+            layoutParams.width = max((96f * dens).roundToInt(), v)
+            requestLayout()
+        }
+        morphHAnim = animateInt(hStart, hTarget, (duration * 1.05f).toLong(), overshoot + 0.06f) { v ->
+            layoutParams.height = max((30f * dens).roundToInt(), v)
+            requestLayout()
+        }
+        morphRAnim = ValueAnimator.ofFloat(0f, 1f).apply {
+            this.duration = (duration * 0.92f).toLong()
+            interpolator = OvershootInterpolator(0.9f)
             addUpdateListener { a ->
                 val f = a.animatedValue as Float
-                layoutParams.width = max((96f * dens).roundToInt(), (wStart + (wTarget - wStart) * f).roundToInt())
-                layoutParams.height = max((30f * dens).roundToInt(), (hStart + (hTarget - hStart) * f).roundToInt())
                 curCornerPx = max(12f * dens, rStart + (rTarget - rStart) * f)
                 pillBg.cornerRadius = curCornerPx
                 invalidateOutline()
-                requestLayout()
             }
             start()
         }
     }
 
-    private fun springBounce(peak: Float) {
+    private fun jellyBounce(scaleXPeak: Float, scaleYPeak: Float) {
+        jellyAnim?.cancel()
         animate().cancel()
-        scaleX = peak
-        scaleY = peak * 0.985f
-        animate().scaleX(1f).scaleY(1f).setDuration(380L).setInterpolator(OvershootInterpolator(1.85f)).start()
+        // quick squash/stretch then spring back
+        scaleX = scaleXPeak
+        scaleY = scaleYPeak
+        animate()
+            .scaleX(1f)
+            .scaleY(1f)
+            .setDuration(520L)
+            .setInterpolator(OvershootInterpolator(2.0f))
+            .start()
+    }
+
+    private fun animateContentIn(v: View) {
+        v.animate().cancel()
+        v.alpha = 0f
+        v.translationY = 8f * dens
+        v.scaleX = 0.96f
+        v.scaleY = 0.96f
+        v.animate()
+            .alpha(1f)
+            .translationY(0f)
+            .scaleX(1f)
+            .scaleY(1f)
+            .setDuration(340L)
+            .setStartDelay(60L)
+            .setInterpolator(DecelerateInterpolator(1.4f))
+            .start()
+    }
+
+    private fun staggerExpandedIn() {
+        // Art
+        expArt.animate().cancel()
+        expArt.alpha = 0f
+        expArt.scaleX = 0.72f
+        expArt.scaleY = 0.72f
+        expArt.translationX = -6f * dens
+        expArt.animate().alpha(1f).scaleX(1f).scaleY(1f).translationX(0f)
+            .setDuration(460L).setStartDelay(40L)
+            .setInterpolator(OvershootInterpolator(1.7f)).start()
+
+        // Title/sub
+        expTitle.animate().cancel()
+        expTitle.alpha = 0f; expTitle.translationY = 10f * dens
+        expTitle.animate().alpha(1f).translationY(0f)
+            .setDuration(340L).setStartDelay(90L)
+            .setInterpolator(DecelerateInterpolator(1.5f)).start()
+        expSub.animate().cancel()
+        expSub.alpha = 0f; expSub.translationY = 10f * dens
+        expSub.animate().alpha(1f).translationY(0f)
+            .setDuration(340L).setStartDelay(130L)
+            .setInterpolator(DecelerateInterpolator(1.5f)).start()
+
+        // Wave
+        expWave.animate().cancel()
+        expWave.alpha = 0f; expWave.scaleX = 0.7f; expWave.scaleY = 0.7f
+        expWave.animate().alpha(1f).scaleX(1f).scaleY(1f)
+            .setDuration(360L).setStartDelay(120L)
+            .setInterpolator(OvershootInterpolator(1.8f)).start()
+
+        // Progress
+        expProgressTrack.animate().cancel()
+        expProgressTrack.alpha = 0f; expProgressTrack.translationY = 8f * dens
+        expProgressTrack.animate().alpha(1f).translationY(0f)
+            .setDuration(320L).setStartDelay(150L)
+            .setInterpolator(DecelerateInterpolator(1.4f)).start()
+        expTimeStart.animate().cancel(); expTimeEnd.animate().cancel()
+        expTimeStart.alpha = 0f; expTimeEnd.alpha = 0f
+        expTimeStart.animate().alpha(1f).setDuration(260L).setStartDelay(180L).start()
+        expTimeEnd.animate().alpha(1f).setDuration(260L).setStartDelay(180L).start()
+
+        // Controls
+        val ctrls = listOf(expAirplayBtn, expPrevBtn, expPlayBtn, expNextBtn)
+        ctrls.forEachIndexed { i, v ->
+            v.animate().cancel()
+            v.alpha = 0f
+            v.translationY = 16f * dens
+            v.scaleX = 0.85f; v.scaleY = 0.85f
+            v.animate().alpha(1f).translationY(0f).scaleX(1f).scaleY(1f)
+                .setDuration(420L)
+                .setStartDelay(170L + i * 35L)
+                .setInterpolator(OvershootInterpolator(1.8f))
+                .start()
+        }
+    }
+
+    private fun animateTrackSwap() {
+        expArt.animate().cancel()
+        expArt.scaleX = 0.82f; expArt.scaleY = 0.82f; expArt.alpha = 0.65f
+        expArt.animate().scaleX(1f).scaleY(1f).alpha(1f)
+            .setDuration(520L).setInterpolator(OvershootInterpolator(1.9f)).start()
+        expTitle.animate().cancel()
+        expTitle.alpha = 0f; expTitle.translationX = 10f * dens
+        expTitle.animate().alpha(1f).translationX(0f)
+            .setDuration(320L).setInterpolator(DecelerateInterpolator(1.4f)).start()
+        expSub.animate().cancel()
+        expSub.alpha = 0f; expSub.translationX = 10f * dens
+        expSub.animate().alpha(1f).translationX(0f)
+            .setDuration(320L).setStartDelay(40L).setInterpolator(DecelerateInterpolator(1.4f)).start()
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // State settling / content switching
+    // ─────────────────────────────────────────────────────────────────────────
+
+    private fun collapseWithSpring() {
+        uiHandler.removeCallbacks(settleRunnable)
+        settleToRestingMode(animated = true)
+        jellyBounce(0.96f, 1.04f)
+    }
+
+    private fun resetExpandTimer() {
+        uiHandler.removeCallbacks(settleRunnable)
+        uiHandler.postDelayed(settleRunnable, 5200L)
+    }
+
+    private fun settleToRestingMode(animated: Boolean = true) {
+        uiHandler.removeCallbacks(settleRunnable)
+        when {
+            playingState -> showCompactMusic(animated)
+            flashOn -> showCompactFlash(animated)
+            batCharging -> showCompactCharging(animated)
+            dndOn -> showCompactDnd(animated)
+            else -> showIdle(animated)
+        }
+        syncProgressAnim()
+    }
+
+    private fun showIdle(animated: Boolean) {
+        mode = Mode.IDLE
+        showOnly(null)
+        val w = (126f * dens).roundToInt()
+        val h = (36f * dens).roundToInt()
+        morphTo(w, h, 18f * dens, overshoot = 0.85f, duration = 420L)
+        if (animated) jellyBounce(0.985f, 1.015f)
+    }
+
+    private fun showCompactMusic(animated: Boolean) {
+        mode = Mode.COMPACT_MUSIC
+        compactTitle.text = currentTrack.title
+        compactWave.active = playingState
+        showOnly(compactRow)
+        val avail = (parent as? View)?.width?.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
+        val w = min((248f * dens).roundToInt(), avail - (64f * dens).roundToInt())
+        morphTo(w, (38f * dens).roundToInt(), 19f * dens, overshoot = 1.10f, duration = 440L)
+        if (animated) {
+            jellyBounce(1.04f, 0.97f)
+            animateContentIn(compactRow)
+        }
+    }
+
+    private fun showCompactFlash(animated: Boolean) {
+        mode = Mode.COMPACT_FLASH
+        pulseIcon.visibility = VISIBLE
+        pulseDot.visibility = GONE
+        pulseTrailing.visibility = GONE
+        pulseIcon.clipToOutline = false
+        pulseIcon.outlineProvider = null
+        pulseIcon.setImageBitmap(drawFlashGlyph((18f * dens).roundToInt(), Color.WHITE))
+        pulseLabel.text = "المصباح"
+        showOnly(pulseRow)
+        morphTo((160f * dens).roundToInt(), (38f * dens).roundToInt(), 19f * dens, overshoot = 1.10f, duration = 420L)
+        if (animated) { jellyBounce(1.04f, 0.97f); animateContentIn(pulseRow) }
+    }
+
+    private fun showCompactDnd(animated: Boolean) {
+        mode = Mode.COMPACT_DND
+        pulseIcon.visibility = VISIBLE
+        pulseDot.visibility = GONE
+        pulseTrailing.visibility = GONE
+        pulseIcon.clipToOutline = false
+        pulseIcon.outlineProvider = null
+        pulseIcon.setImageBitmap(StatusBarView.renderMoonBitmap(0xFFA78BFA.toInt(), (16f * dens).roundToInt()))
+        pulseLabel.text = "عدم الإزعاج"
+        showOnly(pulseRow)
+        morphTo((172f * dens).roundToInt(), (38f * dens).roundToInt(), 19f * dens, overshoot = 1.10f, duration = 420L)
+        if (animated) { jellyBounce(1.04f, 0.97f); animateContentIn(pulseRow) }
+    }
+
+    private fun showCompactCharging(animated: Boolean) {
+        mode = Mode.COMPACT_CHARGING
+        chargingCompactIcon.setImageBitmap(drawChargingBoltBitmap((18f * dens).roundToInt(), 0xFF34C759.toInt()))
+        chargingCompactPct.text = "$batPct%"
+        showOnly(chargingCompactRow)
+        morphTo((168f * dens).roundToInt(), (38f * dens).roundToInt(), 19f * dens, overshoot = 1.10f, duration = 420L)
+        if (animated) { jellyBounce(1.05f, 0.96f); animateContentIn(chargingCompactRow) }
+    }
+
+    private fun showChargingPulse(pct: Int) {
+        uiHandler.removeCallbacks(settleRunnable)
+        mode = Mode.COMPACT_CHARGING
+        chargingCompactIcon.setImageBitmap(drawChargingBoltBitmap((18f * dens).roundToInt(), 0xFF34C759.toInt()))
+        chargingCompactPct.text = "$pct%"
+        showOnly(chargingCompactRow)
+        morphTo((176f * dens).roundToInt(), (40f * dens).roundToInt(), 20f * dens, overshoot = 1.24f, duration = 480L)
+        jellyBounce(1.08f, 0.93f)
+        animateContentIn(chargingCompactRow)
+        uiHandler.postDelayed(settleRunnable, 2200L)
+    }
+
+    private fun showOnly(target: View?) {
+        val all = arrayOf(pulseRow, compactRow, chargingCompactRow, expandedBox, expandedInfoBox)
+        for (v in all) {
+            if (v === target) {
+                if (v.visibility != VISIBLE) {
+                    v.alpha = 0f
+                    v.visibility = VISIBLE
+                }
+                v.animate().cancel()
+                v.translationY = 0f
+                v.scaleX = 1f
+                v.scaleY = 1f
+                v.animate().alpha(1f).setDuration(260L).setStartDelay(40L).setInterpolator(DecelerateInterpolator(1.2f)).start()
+            } else if (v.visibility == VISIBLE) {
+                v.animate().cancel()
+                v.animate().alpha(0f).setDuration(160L).withEndAction {
+                    if (v !== currentVisibleTarget()) {
+                        v.visibility = GONE
+                        v.translationY = 0f
+                        v.scaleX = 1f
+                        v.scaleY = 1f
+                    }
+                }.start()
+            } else {
+                v.alpha = 0f
+                v.translationY = 0f
+                v.scaleX = 1f
+                v.scaleY = 1f
+            }
+        }
+    }
+
+    private fun currentVisibleTarget(): View? = when (mode) {
+        Mode.PULSE, Mode.COMPACT_FLASH, Mode.COMPACT_DND -> pulseRow
+        Mode.COMPACT_MUSIC -> compactRow
+        Mode.COMPACT_CHARGING -> chargingCompactRow
+        Mode.EXPANDED_MUSIC -> expandedBox
+        Mode.EXPANDED_INFO -> expandedInfoBox
+        Mode.IDLE -> null
     }
 
     private fun updateExpandedSubtitle() {
-        val parts = ArrayList<String>(3)
+        val parts = ArrayList<String>(4)
         parts.add(currentTrack.artist)
-        if (flashOn) parts.add("المصباح يعمل")
+        if (flashOn) parts.add("المصباح")
         if (dndOn) parts.add("عدم الإزعاج")
+        if (batCharging) parts.add("شحن $batPct%")
         expSub.text = parts.joinToString(" • ")
-        expStatusBadge.text = if (batCharging) "⚡ $batPct%" else "$batPct%"
-        (expStatusBadge.background as? GradientDrawable)?.setColor(
-            if (batCharging) Color.argb(65, 48, 209, 88) else Color.argb(34, 255, 255, 255)
-        )
     }
 
     private fun refreshExpandedControls() {
-        val playSz = (19f * dens).roundToInt()
+        val playSz = (26f * dens).roundToInt()
         expPlayBtn.setImageBitmap(drawMiniPlayPauseBitmap(playSz, Color.WHITE, playingState))
-        val flashCol = if (flashOn) Color.WHITE else Color.argb(150, 255, 255, 255)
-        expFlashBtn.setImageBitmap(drawMiniFlashBitmap((17f * dens).roundToInt(), flashCol))
-        (expFlashBtn.background as? GradientDrawable)?.setColor(
-            if (flashOn) Color.argb(90, 255, 255, 255) else Color.argb(26, 255, 255, 255)
-        )
+        expPrevBtn.setImageBitmap(drawMiniSkipBitmap((22f * dens).roundToInt(), Color.WHITE, false))
+        expNextBtn.setImageBitmap(drawMiniSkipBitmap((22f * dens).roundToInt(), Color.WHITE, true))
     }
+
+    private fun updateProgressUi() {
+        val track = expProgressTrack
+        val w = (track.width.takeIf { it > 0 } ?: ((layoutParams.width.takeIf { it > 0 } ?: (340f * dens).roundToInt()) - (36f * dens).roundToInt()))
+        val fillW = (w * progressFrac.coerceIn(0f, 1f)).roundToInt().coerceAtLeast((6f * dens).roundToInt())
+        val lp = expProgressFill.layoutParams
+        if (lp.width != fillW) {
+            lp.width = fillW
+            expProgressFill.layoutParams = lp
+        }
+        val totalSec = 210
+        val elapsed = (totalSec * progressFrac).roundToInt().coerceIn(0, totalSec)
+        val remain = (totalSec - elapsed).coerceAtLeast(0)
+        expTimeStart.text = formatTime(elapsed)
+        expTimeEnd.text = "-${formatTime(remain)}"
+    }
+
+    private fun formatTime(sec: Int): String {
+        val m = sec / 60
+        val s = sec % 60
+        return "%d:%02d".format(m, s)
+    }
+
+    private fun syncProgressAnim() {
+        progressAnim?.cancel()
+        progressAnim = null
+        if (playingState && mode == Mode.EXPANDED_MUSIC) {
+            progressAnim = ValueAnimator.ofFloat(progressFrac, 1f).apply {
+                duration = ((1f - progressFrac.coerceIn(0f, 0.99f)) * 180000L).toLong().coerceAtLeast(4000L)
+                interpolator = android.view.animation.LinearInterpolator()
+                addUpdateListener { a ->
+                    progressFrac = a.animatedValue as Float
+                    updateProgressUi()
+                }
+                start()
+            }
+        }
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        if (mode == Mode.EXPANDED_MUSIC) updateProgressUi()
+    }
+
+    override fun onDetachedFromWindow() {
+        uiHandler.removeCallbacks(settleRunnable)
+        uiHandler.removeCallbacks(longPressRunnable)
+        morphWAnim?.cancel(); morphHAnim?.cancel(); morphRAnim?.cancel(); jellyAnim?.cancel()
+        progressAnim?.cancel()
+        super.onDetachedFromWindow()
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // Drawing helpers
+    // ─────────────────────────────────────────────────────────────────────────
 
     private fun makeTrackSwatch(track: TrackInfo, sz: Int): Bitmap {
         val bmp = Bitmap.createBitmap(sz, sz, Bitmap.Config.ARGB_8888)
@@ -821,36 +1536,87 @@ class DynamicIslandView(context: Context) : FrameLayout(context) {
                 Shader.TileMode.CLAMP
             )
         }
-        c.drawRect(0f, 0f, sz.toFloat(), sz.toFloat(), p)
+        c.drawRoundRect(0f, 0f, sz.toFloat(), sz.toFloat(), sz * 0.18f, sz * 0.18f, p)
+        val note = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(220, 255, 255, 255) }
+        c.drawCircle(sz * 0.38f, sz * 0.66f, sz * 0.12f, note)
+        c.drawCircle(sz * 0.68f, sz * 0.60f, sz * 0.12f, note)
+        note.strokeWidth = sz * 0.07f; note.style = Paint.Style.STROKE; note.strokeCap = Paint.Cap.ROUND
+        c.drawLine(sz * 0.50f, sz * 0.66f, sz * 0.50f, sz * 0.28f, note)
+        c.drawLine(sz * 0.80f, sz * 0.60f, sz * 0.80f, sz * 0.22f, note)
+        c.drawLine(sz * 0.50f, sz * 0.28f, sz * 0.80f, sz * 0.22f, note)
         return bmp
     }
 
-    private fun drawMiniFlashBitmap(sz: Int, col: Int): Bitmap {
+    private fun drawFlashGlyph(sz: Int, col: Int): Bitmap {
         val bmp = Bitmap.createBitmap(sz, sz, Bitmap.Config.ARGB_8888)
         val c = Canvas(bmp)
         val cx = sz * 0.5f
         val cy = sz * 0.5f
-        val s = sz / 20f
+        val s = sz / 22f
         val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = col
-            style = Paint.Style.STROKE
-            strokeWidth = 1.7f * s
-            strokeCap = Paint.Cap.ROUND
-            strokeJoin = Paint.Join.ROUND
+            style = Paint.Style.FILL
         }
         val path = Path().apply {
-            moveTo(cx - 3.6f * s, cy - 6.8f * s)
-            lineTo(cx + 3.6f * s, cy - 6.8f * s)
-            lineTo(cx + 3.6f * s, cy - 4.0f * s)
-            lineTo(cx + 1.9f * s, cy - 1.9f * s)
-            lineTo(cx + 1.9f * s, cy + 6.4f * s)
-            lineTo(cx - 1.9f * s, cy + 6.4f * s)
-            lineTo(cx - 1.9f * s, cy - 1.9f * s)
-            lineTo(cx - 3.6f * s, cy - 4.0f * s)
+            moveTo(cx + 1.2f * s, cy - 8.5f * s)
+            lineTo(cx - 4.8f * s, cy + 0.8f * s)
+            lineTo(cx - 0.6f * s, cy + 0.8f * s)
+            lineTo(cx - 2.2f * s, cy + 8.5f * s)
+            lineTo(cx + 4.8f * s, cy - 1.8f * s)
+            lineTo(cx + 0.4f * s, cy - 1.8f * s)
             close()
         }
         c.drawPath(path, p)
-        c.drawLine(cx - 3.6f * s, cy - 4.0f * s, cx + 3.6f * s, cy - 4.0f * s, p)
+        return bmp
+    }
+
+    private fun drawChargingBoltBitmap(sz: Int, col: Int): Bitmap = drawFlashGlyph(sz, col)
+
+    private fun drawAirPlayBitmap(sz: Int, col: Int): Bitmap {
+        val bmp = Bitmap.createBitmap(sz, sz, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = col
+            style = Paint.Style.STROKE
+            strokeWidth = sz * 0.09f
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+        }
+        val rect = RectF(sz * 0.14f, sz * 0.18f, sz * 0.86f, sz * 0.68f)
+        c.drawRoundRect(rect, sz * 0.12f, sz * 0.12f, p)
+        p.style = Paint.Style.FILL
+        val tri = Path().apply {
+            moveTo(sz * 0.50f, sz * 0.54f)
+            lineTo(sz * 0.78f, sz * 0.88f)
+            lineTo(sz * 0.22f, sz * 0.88f)
+            close()
+        }
+        c.drawPath(tri, p)
+        return bmp
+    }
+
+    private fun drawCallGlyph(sz: Int, col: Int): Bitmap {
+        val bmp = Bitmap.createBitmap(sz, sz, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = col; style = Paint.Style.FILL }
+        val cx = sz * 0.5f; val cy = sz * 0.5f; val r = sz * 0.48f
+        c.drawCircle(cx, cy, r, p)
+        p.color = Color.WHITE
+        // simple phone handset
+        val path = Path().apply {
+            moveTo(cx - r * 0.42f, cy - r * 0.18f)
+            cubicTo(cx - r * 0.55f, cy - r * 0.05f, cx - r * 0.55f, cy + r * 0.20f, cx - r * 0.32f, cy + r * 0.34f)
+            lineTo(cx - r * 0.18f, cy + r * 0.22f)
+            cubicTo(cx - r * 0.05f, cy + r * 0.34f, cx + r * 0.10f, cy + r * 0.42f, cx + r * 0.24f, cy + r * 0.30f)
+            lineTo(cx + r * 0.36f, cy + r * 0.40f)
+            cubicTo(cx + r * 0.52f, cy + r * 0.30f, cx + r * 0.58f, cy + r * 0.10f, cx + r * 0.46f, cy - r * 0.08f)
+            lineTo(cx + r * 0.30f, cy + r * 0.02f)
+            cubicTo(cx + r * 0.20f, cy - r * 0.10f, cx + r * 0.10f, cy - r * 0.22f, cx + r * 0.16f, cy - r * 0.34f)
+            lineTo(cx + r * 0.02f, cy - r * 0.44f)
+            cubicTo(cx - r * 0.10f, cy - r * 0.56f, cx - r * 0.30f, cy - r * 0.42f, cx - r * 0.42f, cy - r * 0.18f)
+            close()
+        }
+        c.drawPath(path, p)
         return bmp
     }
 
@@ -859,13 +1625,19 @@ class DynamicIslandView(context: Context) : FrameLayout(context) {
         val c = Canvas(bmp)
         val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = col }
         if (playing) {
-            c.drawRoundRect(sz * 0.24f, sz * 0.18f, sz * 0.42f, sz * 0.82f, sz * 0.06f, sz * 0.06f, p)
-            c.drawRoundRect(sz * 0.58f, sz * 0.18f, sz * 0.76f, sz * 0.82f, sz * 0.06f, sz * 0.06f, p)
+            val barW = sz * 0.16f
+            val gap = sz * 0.14f
+            val left = sz * 0.5f - gap * 0.5f - barW
+            val top = sz * 0.16f
+            val bot = sz * 0.84f
+            val r = sz * 0.05f
+            c.drawRoundRect(left, top, left + barW, bot, r, r, p)
+            c.drawRoundRect(left + barW + gap, top, left + barW + gap + barW, bot, r, r, p)
         } else {
             val path = Path().apply {
-                moveTo(sz * 0.28f, sz * 0.16f)
-                lineTo(sz * 0.82f, sz * 0.50f)
-                lineTo(sz * 0.28f, sz * 0.84f)
+                moveTo(sz * 0.30f, sz * 0.18f)
+                lineTo(sz * 0.80f, sz * 0.50f)
+                lineTo(sz * 0.30f, sz * 0.82f)
                 close()
             }
             c.drawPath(path, p)
@@ -880,34 +1652,17 @@ class DynamicIslandView(context: Context) : FrameLayout(context) {
         val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = col }
         fun tri(x0: Float, x1: Float) {
             val path = Path().apply {
-                moveTo(sz * x0, sz * 0.24f)
+                moveTo(sz * x0, sz * 0.22f)
                 lineTo(sz * x1, sz * 0.50f)
-                lineTo(sz * x0, sz * 0.76f)
+                lineTo(sz * x0, sz * 0.78f)
                 close()
             }
             c.drawPath(path, p)
         }
-        tri(0.14f, 0.50f)
-        tri(0.48f, 0.84f)
-        return bmp
-    }
-
-    private fun drawMiniLibraryBitmap(sz: Int, col: Int): Bitmap {
-        val bmp = Bitmap.createBitmap(sz, sz, Bitmap.Config.ARGB_8888)
-        val c = Canvas(bmp)
-        val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = col
-            style = Paint.Style.STROKE
-            strokeWidth = sz * 0.11f
-            strokeCap = Paint.Cap.ROUND
-            strokeJoin = Paint.Join.ROUND
-        }
-        c.drawLine(sz * 0.42f, sz * 0.24f, sz * 0.42f, sz * 0.70f, p)
-        c.drawLine(sz * 0.76f, sz * 0.18f, sz * 0.76f, sz * 0.62f, p)
-        c.drawLine(sz * 0.42f, sz * 0.24f, sz * 0.76f, sz * 0.18f, p)
-        p.style = Paint.Style.FILL
-        c.drawCircle(sz * 0.32f, sz * 0.72f, sz * 0.13f, p)
-        c.drawCircle(sz * 0.66f, sz * 0.64f, sz * 0.13f, p)
+        tri(0.12f, 0.46f)
+        tri(0.44f, 0.78f)
+        val barW = sz * 0.10f
+        c.drawRoundRect(sz * 0.80f, sz * 0.22f, sz * 0.80f + barW, sz * 0.78f, sz * 0.03f, sz * 0.03f, p)
         return bmp
     }
 }

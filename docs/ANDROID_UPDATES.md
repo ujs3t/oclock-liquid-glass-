@@ -1,3 +1,9 @@
+### 1.9.34 — Dynamic Island redesigned (iPhone-style interactions)
+
+- **Rebuilt Dynamic Island as an iPhone-style live activity surface.** New bouncy spring morph engine (separate width/height/radius overshoot + jelly squash/stretch), drag-to-expand/collapse gesture, and staggered content reveal.
+- **Richer states/interactions.** Compact music (art + live waveform), expanded music card (art/title/artist/waveform/progress/timeline/controls), charging pulse/compact, flashlight and DND compact states, notification pulses — all with bouncy transitions.
+- **Gesture model.** Tap toggles expand/collapse, long-press expands, vertical drag stretches the pill with rubber-band resistance and snaps to expand/collapse.
+
 ### 1.9.33 — restore side/bottom system gestures
 
 - **System gesture exclusion narrowed to top strip.** The full-screen `systemGestureExclusionRects` (added in 1.9.31) was changed to a top-only band (`safeTopPx + 72dp`) so OClock keeps ownership of the top status-bar pull-down while Android back (left/right edge) and bottom navigation gestures work again.
