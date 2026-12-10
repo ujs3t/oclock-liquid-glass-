@@ -1,8 +1,6 @@
 name: Publish test APK link
 on:
   workflow_dispatch:
-  push:
-    branches: ['arena/d9045192-oclock-liquid-glass']
 permissions:
   contents: write
 jobs:
