@@ -1,3 +1,9 @@
+### 1.9.32 — bigger switch, date/weather colors, and blur-capture perf
+
+- **Bigger Liquid Glass switch.** The shared switch capsule/track/thumb geometry was scaled up (74x40dp -> 89x48dp view, proportional track/thumb/travel) for better readability/touch target while keeping the same kube.io-style refraction look.
+- **Date/weather color controls.** Added `dateColor` / `weatherColor` (`auto` + palette) to config/save/load and a new "ألوان التاريخ والطقس" editor section so the lock date and weather can be recolored independently.
+- **Menu/folder blur capture perf.** `captureFolderBlurBackdrop()` now uses a smaller 144px snapshot and 2 blur passes (instead of 192px / 3 passes) and records `home.blurBackdrop` work. This reduces main-thread cost of menu/folder glass backdrop capture on low-end devices without changing the dark smoked glass look.
+
 ### 1.9.31 — full-screen system UI takeover
 
 - **System bars hidden (immersive).** The launcher now hides Android status/navigation bars with `WindowInsetsController` (`BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE`) and reapplies immersive mode on resume/focus so the system top bar does not stay visible.

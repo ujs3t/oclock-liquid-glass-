@@ -5247,9 +5247,10 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         return result
     }
     private fun captureFolderBlurBackdrop(hiddenAnchor: View? = null): Bitmap? {
+        val t0 = android.os.SystemClock.elapsedRealtimeNanos()
         val w=width; val h=height
         if(w<=0 || h<=0) return null
-        val maxDim=192f
+        val maxDim=144f
         val scale=minOf(1f,maxDim/maxOf(w,h))
         val bw=maxOf(24,(w*scale).roundToInt())
         val bh=maxOf(24,(h*scale).roundToInt())
@@ -5323,11 +5324,12 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                 val pixels=IntArray(bw*bh)
                 val scratch=IntArray(bw*bh)
                 bmp.getPixels(pixels,0,bw,0,0,bw,bh)
-                // 3-pass separable box blur at compact 192px snapshot size (~2x fewer pixels than 272px).
+                // 2-pass separable box blur at compact 144px snapshot size.
                 val rad=minOf(3,maxOf(2,(minOf(bw,bh)*0.018f).roundToInt()))
-                repeat(3) { boxBlurPass(pixels,scratch,bw,bh,rad) }
+                repeat(2) { boxBlurPass(pixels,scratch,bw,bh,rad) }
                 boostSaturationInPlace(pixels,1.18f)
                 bmp.setPixels(pixels,0,bw,0,0,bw,bh)
+                perf.recordWork("home.blurBackdrop", (android.os.SystemClock.elapsedRealtimeNanos() - t0) / 1_000_000.0)
                 bmp
             }.getOrNull()
         } finally {

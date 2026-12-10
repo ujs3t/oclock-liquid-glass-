@@ -110,6 +110,8 @@ data class LockConfig(
     var innerAngle: Float = 76f,
     var innerFade: Int = 100,
     var innerColor: String = "#e2e8f0",
+    var dateColor: String = "auto",
+    var weatherColor: String = "auto",
     var smartWallTheme: Boolean = false,
     var clockGlassPreset: Boolean = false,
     var clockGlass: Int = 0,
@@ -141,6 +143,9 @@ data class LockConfig(
         clockGlass = clockGlass.coerceIn(0, 100)
         clockRefraction = clockRefraction.coerceIn(0, 150)
         clockBevel = clockBevel.coerceIn(0, 220)
+        val colorChoices = AppConstants.CLOCK_COLORS.toSet()
+        if (dateColor !in colorChoices && !dateColor.matches(Regex("#[0-9a-fA-F]{6}"))) dateColor = "auto"
+        if (weatherColor !in colorChoices && !weatherColor.matches(Regex("#[0-9a-fA-F]{6}"))) weatherColor = "auto"
         if ((passcodePin.length != 4 && passcodePin.length != 6) || !passcodePin.all { it in '0'..'9' }) {
             passcodePin = "000000"
         }
@@ -271,6 +276,8 @@ class StateStore(private val context: Context) {
             cfg.innerAngle = j.optDouble("innerAngle", cfg.innerAngle.toDouble()).toFloat()
             cfg.innerFade = j.optInt("innerFade", cfg.innerFade)
             cfg.innerColor = j.optString("innerColor", cfg.innerColor)
+            cfg.dateColor = j.optString("dateColor", cfg.dateColor)
+            cfg.weatherColor = j.optString("weatherColor", cfg.weatherColor)
             cfg.smartWallTheme = j.optBoolean("smartWallTheme", cfg.smartWallTheme)
             cfg.clockGlassPreset = j.optBoolean("clockGlassPreset", cfg.clockGlassPreset)
             cfg.clockGlass = j.optInt("clockGlass", cfg.clockGlass)
@@ -328,6 +335,8 @@ class StateStore(private val context: Context) {
             put("innerAngle", cfg.innerAngle.toDouble())
             put("innerFade", cfg.innerFade)
             put("innerColor", cfg.innerColor)
+            put("dateColor", cfg.dateColor)
+            put("weatherColor", cfg.weatherColor)
             put("smartWallTheme", cfg.smartWallTheme)
             put("clockGlassPreset", cfg.clockGlassPreset)
             put("clockGlass", cfg.clockGlass)

@@ -76,15 +76,15 @@ class LiquidGlassSwitchView(
     var glassPainter: GlassPainter? = null
 
     companion object {
-        const val VIEW_W_DP = 74f
-        const val VIEW_H_DP = 40f
-        const val TRACK_W_DP = 54f
-        const val TRACK_H_DP = 22.6125f
-        const val THUMB_W_DP = 49.275f
-        const val THUMB_H_DP = 31.05f
-        const val TRAVEL_DP = 19.54125f
+        const val VIEW_W_DP = 89f
+        const val VIEW_H_DP = 48f
+        const val TRACK_W_DP = 65f
+        const val TRACK_H_DP = 27.2f
+        const val THUMB_W_DP = 59.2f
+        const val THUMB_H_DP = 37.3f
+        const val TRAVEL_DP = 23.5f
         /** The track sits a little right of centre: the capsule needs room on the left. */
-        const val TRACK_SHIFT_DP = 2f
+        const val TRACK_SHIFT_DP = 2.4f
 
         /** Reference constants, untouched. */
         const val BASE_SCALE = 0.65f
@@ -113,7 +113,7 @@ class LiquidGlassSwitchView(
          * distance and the bright fold fades out exponentially (2.4 → 1.72 like the flash/camera
          * inner light), so there is never a hard line.
          */
-        const val REFRACTION_EDGE_DP = 9.5f
+        const val REFRACTION_EDGE_DP = 11.4f
         private const val THUMB_CENTER_RATIO = 51.05f / TRACK_REF_W
         private const val RUBBER_DIVISOR = 22f
         private const val OFF_R = 148

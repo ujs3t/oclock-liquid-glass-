@@ -2438,6 +2438,29 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         }
     }
 
+    private fun resolveToplineColor(configValue: String, fallback: Int): Int {
+        if (configValue == "auto") return fallback
+        return try { AppConstants.parseHexColor(configValue) } catch (_: Throwable) { fallback }
+    }
+
+    private fun applyToplineColors(uiInk: Int) {
+        val dateCol = resolveToplineColor(cfg.dateColor, uiInk)
+        val wxCol = resolveToplineColor(cfg.weatherColor, uiInk)
+        dateText.setTextColor(dateCol)
+        wxText.setTextColor(wxCol)
+        val radius = 2.5f * resources.displayMetrics.density
+        if (cfg.dateColor == "auto") {
+            WallpaperInk.applyTextTree(dateText)
+        } else {
+            dateText.setShadowLayer(radius, 0f, 0f, WallpaperInk.shadowColor)
+        }
+        if (cfg.weatherColor == "auto") {
+            WallpaperInk.applyTextTree(wxText)
+        } else {
+            wxText.setShadowLayer(radius, 0f, 0f, WallpaperInk.shadowColor)
+        }
+    }
+
     private fun applyThemeColors(cols: AdaptiveColors) {
         currentColors = cols
         WallpaperInk.setTheme(cols)
@@ -2448,8 +2471,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         if (::homeView.isInitialized) homeView.applyInk(cols.uiInk)
         clockView.colors = cols
         clockView.config = cfg
-        dateText.setTextColor(cols.uiInk)
-        wxText.setTextColor(cols.uiInk)
+        applyToplineColors(cols.uiInk)
         (homeBar.background as? GradientDrawable)?.setColor(cols.uiInk)
         statusBar.applyTheme(cols.uiInk, cfg.dnd)
         npCard.applyTheme(cols.uiInk, cols.uiDim, cols.glassBg)
@@ -2462,7 +2484,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         shLeft.uiInk = cols.uiInk; shLeft.glassBg = cols.glassBg; shLeft.invalidate()
         shRight.uiInk = cols.uiInk; shRight.glassBg = cols.glassBg; shRight.invalidate()
         // Style fixed wallpaper-wide ink only when applying the theme, never on draw/scroll.
-        listOf<View>(dateText, wxText, statusBar, npCard, dndPill).forEach { WallpaperInk.applyTextTree(it) }
+        listOf<View>(statusBar, npCard, dndPill).forEach { WallpaperInk.applyTextTree(it) }
         if (::notificationCenter.isInitialized) WallpaperInk.applyTextTree(notificationCenter)
         if (::notifShadeOverlay.isInitialized) WallpaperInk.applyTextTree(notifShadeOverlay)
     }
@@ -2556,8 +2578,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
                         clockView.liveGlassModeOverride = fromGlassMode + (toGlassMode - fromGlassMode) * t
                         clockView.colors = curCols
                         clockView.config = interpCfg
-                        dateText.setTextColor(curCols.uiInk)
-                        wxText.setTextColor(curCols.uiInk)
+                        applyToplineColors(curCols.uiInk)
                         applyDepthAndLayerTransforms()
                         clockView.invalidate()
                     }
@@ -3976,6 +3997,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         currentColors = adaptive.sample(wallKey, bmp, cfg)
         clockView.colors = currentColors
         clockView.config = cfg
+        applyToplineColors(currentColors?.uiInk ?: Color.WHITE)
         clockView.invalidate()
         store.save(cfg)
     }

@@ -128,6 +128,8 @@ class EditorSheetView(
     private lateinit var togClockGlass: IosToggleRow
 
     private val colorSwatches = HashMap<String, View>()
+    private val dateColorSwatches = HashMap<String, View>()
+    private val weatherColorSwatches = HashMap<String, View>()
     private lateinit var proSwatch: View
     private lateinit var proHex: TextView
     private lateinit var hueSeek: SeekBar
@@ -221,6 +223,8 @@ class EditorSheetView(
     private lateinit var opacityTrackGrad: GradientDrawable
     private lateinit var proSwatchGrad: GradientDrawable
     private val colorSwatchGrads = HashMap<String, GradientDrawable>()
+    private val dateColorSwatchGrads = HashMap<String, GradientDrawable>()
+    private val weatherColorSwatchGrads = HashMap<String, GradientDrawable>()
     private val innerSwatchGrads = HashMap<String, GradientDrawable>()
 
     private val sheetSpringCallback = object : Choreographer.FrameCallback {
@@ -2555,6 +2559,65 @@ class EditorSheetView(
         togglesCard.addView(makeHairlineDivider())
         body.addView(togglesCard)
 
+        // Topline (date/weather) colors
+        body.addView(secHeader("ألوان التاريخ والطقس"))
+        val toplineColorCard = GlassSectionCard(context, padHdp = 12f, padVdp = 10f)
+
+        fun buildToplineColorRow(
+            label: String,
+            swatches: HashMap<String, View>,
+            grads: HashMap<String, GradientDrawable>,
+            onPick: (String) -> Unit
+        ) {
+            val rowLabel = TextView(context).apply {
+                text = label
+                setTextColor(Color.WHITE)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                    bottomMargin = (8f * dens).roundToInt()
+                }
+            }
+            toplineColorCard.addView(rowLabel)
+            val row = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutDirection = LAYOUT_DIRECTION_LTR
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            val scroll = RubberHorizontalScrollView(context).apply {
+                layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                    bottomMargin = (10f * dens).roundToInt()
+                }
+            }
+            for (cId in AppConstants.CLOCK_COLORS) {
+                val dotGrad = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(if (cId == "auto") 0xFF475569.toInt() else AppConstants.parseHexColor(cId))
+                    setStroke((1f * dens).roundToInt(), Color.argb(80, 255, 255, 255))
+                }
+                grads[cId] = dotGrad
+                val dot = View(context).apply {
+                    val s = (30f * dens).roundToInt()
+                    layoutParams = LinearLayout.LayoutParams(s, s).apply { marginEnd = (8f * dens).roundToInt() }
+                    background = dotGrad
+                    setOnClickListener {
+                        onPick(cId)
+                        refreshToplineColorSwatches()
+                        callbacks.onColorOrOpacityChanged()
+                    }
+                }
+                swatches[cId] = dot
+                row.addView(dot)
+            }
+            scroll.addView(row)
+            toplineColorCard.addView(scroll)
+        }
+
+        buildToplineColorRow("التاريخ", dateColorSwatches, dateColorSwatchGrads) { cfg.dateColor = it }
+        buildToplineColorRow("الطقس", weatherColorSwatches, weatherColorSwatchGrads) { cfg.weatherColor = it }
+        body.addView(toplineColorCard)
+        refreshToplineColorSwatches()
+
         // 3. Grouped iOS Action Rows
         body.addView(secHeader("أدوات سريعة"))
         val toolsCard = GlassSectionCard(context, padHdp = 12f, padVdp = 6f)
@@ -2846,6 +2909,21 @@ class EditorSheetView(
         }
     }
 
+    private fun refreshToplineColorSwatches() {
+        fun refresh(map: HashMap<String, View>, grads: HashMap<String, GradientDrawable>, selected: String) {
+            for ((id, dotGrad) in grads) {
+                val isSel = id == selected
+                dotGrad.setStroke(((if (isSel) 2.5f else 1f) * dens).roundToInt().coerceAtLeast(1), if (isSel) Color.WHITE else Color.argb(80, 255, 255, 255))
+                val dot = map[id] ?: continue
+                dot.scaleX = if (isSel) 1.16f else 1f
+                dot.scaleY = if (isSel) 1.16f else 1f
+                dot.alpha = if (isSel) 1f else 0.82f
+            }
+        }
+        refresh(dateColorSwatches, dateColorSwatchGrads, cfg.dateColor)
+        refresh(weatherColorSwatches, weatherColorSwatchGrads, cfg.weatherColor)
+    }
+
     fun syncFromConfig() {
         if (!bodiesBuilt) return
         suppressSeek = true
@@ -2886,6 +2964,7 @@ class EditorSheetView(
             lastActiveSwatchId = curColorNorm
         }
         syncProUi()
+        refreshToplineColorSwatches()
 
         inOpSeek.progress = cfg.innerOpacity
         inOpVal.text = "${cfg.innerOpacity}%"
