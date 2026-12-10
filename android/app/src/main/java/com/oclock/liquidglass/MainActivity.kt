@@ -4635,10 +4635,11 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         val w = v.width
         val h = v.height
         if (w <= 0 || h <= 0) return
-        // As a HOME activity the 200dp vertical exclusion limit does not apply, so we can
-        // reserve the full screen for the launcher's own gestures (our status bar / shade /
-        // control center) instead of the system bar reveal gesture.
-        v.systemGestureExclusionRects = listOf(android.graphics.Rect(0, 0, w, h))
+        // Reserve only the top strip for OClock's own status/shade/control-center gestures so
+        // the system status-bar pull-down does not steal them. Side (back) and bottom (home)
+        // system gestures remain available outside this strip.
+        val topBand = (safeTopPx + (72f * resources.displayMetrics.density).roundToInt()).coerceIn(0, h)
+        v.systemGestureExclusionRects = listOf(android.graphics.Rect(0, 0, w, topBand))
     }
 
     @SuppressLint("MissingPermission")

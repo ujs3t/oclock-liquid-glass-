@@ -1,3 +1,7 @@
+### 1.9.33 — restore side/bottom system gestures
+
+- **System gesture exclusion narrowed to top strip.** The full-screen `systemGestureExclusionRects` (added in 1.9.31) was changed to a top-only band (`safeTopPx + 72dp`) so OClock keeps ownership of the top status-bar pull-down while Android back (left/right edge) and bottom navigation gestures work again.
+
 ### 1.9.32 — bigger switch, date/weather colors, and blur-capture perf
 
 - **Bigger Liquid Glass switch.** The shared switch capsule/track/thumb geometry was scaled up (74x40dp -> 89x48dp view, proportional track/thumb/travel) for better readability/touch target while keeping the same kube.io-style refraction look.
