@@ -2595,7 +2595,7 @@ test('v1.9.32 switch glass follows the kube.io reference: no rings, no stripes, 
   const testFile = readFileSync('android/app/src/test/java/com/oclock/liquidglass/WallpaperDestinationTest.kt', 'utf8');
   // Still the kube.io geometry/physics (scaled up for readability).
   assert.match(lg, /const val TRACK_W_DP = 65f/);
-  assert.match(lg, /const val THUMB_W_DP = 59\.2f/);
+  assert.match(lg, /const val THUMB_W_DP = 59\.3125f/);
   assert.match(lg, /const val BASE_SCALE = 0\.65f/);
   assert.match(lg, /const val ACTIVE_SCALE = 0\.90f/);
   // White disc at rest, glass only while moving.

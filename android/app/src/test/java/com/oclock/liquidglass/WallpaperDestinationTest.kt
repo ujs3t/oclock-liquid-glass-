@@ -197,12 +197,12 @@ class WallpaperDestinationTest {
     }
 
     @Test fun switchIsTheKubeReferencePortedVerbatim() {
-        // Geometry: the reference 160×67 track / 146×92 thumb, scaled to 54dp, exactly.
-        assertEquals(54f, LiquidGlassSwitchView.TRACK_W_DP, 0.001f)
-        assertEquals(67f / 160f * 54f, LiquidGlassSwitchView.TRACK_H_DP, 0.001f)
-        assertEquals(146f / 160f * 54f, LiquidGlassSwitchView.THUMB_W_DP, 0.001f)
-        assertEquals(92f / 160f * 54f, LiquidGlassSwitchView.THUMB_H_DP, 0.001f)
-        assertEquals(57.9f / 160f * 54f, LiquidGlassSwitchView.TRAVEL_DP, 0.001f)
+        // Geometry: the reference 160×67 track / 146×92 thumb, scaled to 65dp for readability, exactly.
+        assertEquals(65f, LiquidGlassSwitchView.TRACK_W_DP, 0.001f)
+        assertEquals(67f / 160f * 65f, LiquidGlassSwitchView.TRACK_H_DP, 0.001f)
+        assertEquals(146f / 160f * 65f, LiquidGlassSwitchView.THUMB_W_DP, 0.001f)
+        assertEquals(92f / 160f * 65f, LiquidGlassSwitchView.THUMB_H_DP, 0.001f)
+        assertEquals(57.9f / 160f * 65f, LiquidGlassSwitchView.TRAVEL_DP, 0.001f)
         // Rest and pressed constants are untouched from kube.io.
         assertEquals(0.65f, LiquidGlassSwitchView.BASE_SCALE, 0.0001f)
         assertEquals(0.90f, LiquidGlassSwitchView.ACTIVE_SCALE, 0.0001f)
@@ -249,7 +249,7 @@ class WallpaperDestinationTest {
 
     @Test fun refractionEdgeIsWideAndSoftAndTheBorderStrokeIsGone() {
         // The edge band is wide (it used to be a 1px stroke).
-        assertEquals(9.5f, LiquidGlassSwitchView.REFRACTION_EDGE_DP, 0.001f)
+        assertEquals(11.4f, LiquidGlassSwitchView.REFRACTION_EDGE_DP, 0.001f)
         // The bend falls off monotonically from the rim inward and reaches zero at the centre.
         val edge = LiquidGlassSwitchView.refractionFoldAlpha(0f, 1f)
         val mid = LiquidGlassSwitchView.refractionFoldAlpha(0.5f, 1f)

@@ -79,10 +79,10 @@ class LiquidGlassSwitchView(
         const val VIEW_W_DP = 89f
         const val VIEW_H_DP = 48f
         const val TRACK_W_DP = 65f
-        const val TRACK_H_DP = 27.2f
-        const val THUMB_W_DP = 59.2f
-        const val THUMB_H_DP = 37.3f
-        const val TRAVEL_DP = 23.5f
+        const val TRACK_H_DP = 27.21875f
+        const val THUMB_W_DP = 59.3125f
+        const val THUMB_H_DP = 37.375f
+        const val TRAVEL_DP = 23.521875f
         /** The track sits a little right of centre: the capsule needs room on the left. */
         const val TRACK_SHIFT_DP = 2.4f
 
