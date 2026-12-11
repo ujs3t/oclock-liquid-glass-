@@ -606,7 +606,7 @@ class NotificationCenterView(
     }
 
     fun nudgeFromMusic() {
-        if (visibility != VISIBLE || currentItems.isEmpty() || expandFrac > 0.35f) return
+        if (visibility != VISIBLE || currentItems.isEmpty() || hidingOnEmpty || clearCascadeActive || expandFrac > 0.35f) return
         containerCol.animate().cancel()
         val baseTy = restingOffsetPx * (1f - expandFrac)
         containerCol.translationY = baseTy + 4.5f * dens
@@ -1074,7 +1074,11 @@ class NotificationCenterView(
         cardViews.clear()
 
         for ((index, item) in displayItems.withIndex()) {
-            val row = existingById[item.id]?.also { it.bind(item, hub) }
+            val row = existingById[item.id]?.also {
+                it.resetForReuse()
+                it.bind(item, hub)
+                it.applyTheme(uiInk, uiDim, glassBg)
+            }
                 ?: NotificationCardRow(
                     context = context,
                     hub = hub,
@@ -1525,6 +1529,15 @@ class NotificationCenterView(
             onClearAll()
             return
         }
+        val dismissibleRows = ArrayList<NotificationCardRow>(count)
+        for (i in 0 until count) {
+            val row = listCol.getChildAt(i) as? NotificationCardRow ?: continue
+            if (row.item?.isDismissible != false) dismissibleRows.add(row)
+        }
+        if (dismissibleRows.isEmpty()) {
+            onClearAll()
+            return
+        }
         clearCascadeActive = true
         val myGen = ++clearCascadeGen
         deckPromoteAnim?.cancel()
@@ -1545,10 +1558,7 @@ class NotificationCenterView(
             .setUpdateListener { clearBtn.invalidate() }
             .start()
 
-        val rows = ArrayList<NotificationCardRow>(count)
-        for (i in 0 until count) {
-            (listCol.getChildAt(i) as? NotificationCardRow)?.let { rows.add(it) }
-        }
+        val rows = dismissibleRows
 
         val visH = max(1f, scrollView.height.toFloat())
         val scrollY = scrollView.scrollY.toFloat()
@@ -2230,7 +2240,7 @@ class NotificationCenterView(
         private val bodyText: TextView
         private val timeText: TextView
 
-        private var item: LockNotification? = null
+        internal var item: LockNotification? = null
         private var uiInk = Color.WHITE
         private var uiDim = Color.argb(212, 255, 255, 255)
         private var glassBg = Color.argb(26, 18, 22, 30)
@@ -2409,6 +2419,31 @@ class NotificationCenterView(
         }
 
         fun cardHeightEstimate(): Float = if (height > 0) height.toFloat() else (68f * dens)
+
+        fun resetForReuse() {
+            animate().cancel()
+            enterAnim?.cancel()
+            enterAnim = null
+            enterFrac = 1f
+            isDismissing = false
+            isDragging = false
+            lpFired = false
+            cardPtrId = MotionEvent.INVALID_POINTER_ID
+            removeCallbacks(lpRunnable)
+            vt?.recycle(); vt = null
+            clearGapSpring()
+            translationX = 0f
+            translationY = 0f
+            translationZ = 0f
+            rotation = 0f
+            rotationX = 0f
+            rotationY = 0f
+            scaleX = 1f
+            scaleY = 1f
+            alpha = 1f
+            pivotX = width * 0.5f
+            pivotY = height * 0.5f
+        }
 
         fun playEntrance3D(delayMs: Long) {
             enterAnim?.cancel()

@@ -1,3 +1,10 @@
+### 1.9.41 — real-notification stack cleanup and music layout release
+
+- **No duplicate real-notification banner.** Real system notifications no longer trigger the in-app iOS banner on top of the system heads-up (avoids launcher/system notification overlap); local/preview banner still works.
+- **Fixed stuck music-player position after clearing notifications.** Reused notification rows are fully reset (animation/transform/dismiss state) so non-dismissible/returning rows don't leave ghost invisible cards that keep the music card pinned up.
+- **Clear-all respects non-dismissible notifications.** Cascade clear animates only dismissible rows; non-dismissible system notifications remain visible instead of becoming invisible ghosts.
+- **Stronger fullscreen fallback.** Applies `FLAG_FULLSCREEN` with immersive hide for devices that still expose the system status bar.
+
 ### 1.9.40 — stronger system bar/shade suppression
 
 - **Always re-hide system bars.** Insets listener now always re-applies immersive hide (not only when bars report visible) and re-applies transient-swipe behavior for MIUI/Xiaomi devices.
