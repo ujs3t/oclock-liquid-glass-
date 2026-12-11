@@ -473,6 +473,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
             },
             onOpenLockCustomizer = { openWallpaperCustomizer() },
             onLockDeviceScreen = { setUnlocked(false) },
+            onPulseIsland = { _, _ -> },
             onShowToast = { msg -> showToast(msg) }
         )
 

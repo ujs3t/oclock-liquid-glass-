@@ -1,3 +1,7 @@
+### 1.9.38 — compile fix for Dynamic Island removal
+
+- **Fix compile error.** Restored the required `onPulseIsland` no-op callback after removing the Dynamic Island view.
+
 ### 1.9.37 — remove Dynamic Island + fix passcode/status bar
 
 - **Dynamic Island removed completely.** Removed the `DynamicIslandView` and all launcher wiring/callbacks.
