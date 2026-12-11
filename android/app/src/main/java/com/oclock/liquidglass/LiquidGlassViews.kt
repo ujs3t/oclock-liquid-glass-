@@ -1382,6 +1382,12 @@ class DynamicIslandView(context: Context) : FrameLayout(context) {
         if (isExpanded) snapBackExpanded() else settleToRestingMode(animated = true)
     }
 
+    private fun rubberBand(offset: Float, limit: Float): Float {
+        val absOffset = abs(offset)
+        val result = limit * absOffset / (limit + absOffset)
+        return if (offset < 0f) -result else result
+    }
+
     private fun lerp(a: Float, b: Float, t: Float): Float = a + (b - a) * t
 
     // ─────────────────────────────────────────────────────────────────────────

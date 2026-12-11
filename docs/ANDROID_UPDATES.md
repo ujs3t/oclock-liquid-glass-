@@ -1,3 +1,8 @@
+### 1.9.36 — Dynamic Island compile fix + publish
+
+- **Fix compile error.** Restored missing `rubberBand()` helper used by the new horizontal/vertical drag gestures.
+- **Publish.** Ships the Dynamic Island redesign (bouncy morph, swipe-dismiss to black capsule, all-state expanded cards/interactions) as an installable update.
+
 ### 1.9.35 — Dynamic Island: swipe-to-dismiss + all-state interactions
 
 - **Horizontal swipe dismiss.** Swipe the Dynamic Island left/right to dismiss the current live activity (music/charging/flash/DND/pulse) back to the idle black capsule, with a bouncy throw-away animation.
