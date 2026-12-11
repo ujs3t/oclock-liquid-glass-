@@ -1,3 +1,9 @@
+### 1.9.37 — remove Dynamic Island + fix passcode/status bar
+
+- **Dynamic Island removed completely.** Removed the `DynamicIslandView` and all launcher wiring/callbacks.
+- **Fix stuck passcode keypad button.** Keypad buttons now reset their pressed/spring visual state on detach/window-hidden/overlay close/open, preventing a key from staying visually pressed after screen-off or launcher pause.
+- **Fix status bar disappearing on home.** The in-app status bar is now kept visible on both lock and home screens (real Android system bars remain hidden by immersive mode), so it no longer vanishes after unlock.
+
 ### 1.9.36 — Dynamic Island compile fix + publish
 
 - **Fix compile error.** Restored missing `rubberBand()` helper used by the new horizontal/vertical drag gestures.

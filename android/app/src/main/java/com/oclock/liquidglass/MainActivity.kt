@@ -134,7 +134,6 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
     private lateinit var passcodeOverlay: PasscodeOverlayView
     private lateinit var statusBar: StatusBarView
     private lateinit var homeBar: View
-    private lateinit var island: DynamicIslandView
     private lateinit var flashOverlay: FrameLayout
     private lateinit var musicLibraryOverlay: MusicLibraryOverlayView
     private lateinit var editorSheet: EditorSheetView
@@ -319,7 +318,6 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
                 val pct = ((level * 100f) / scale).roundToInt().coerceIn(1, 100)
                 val chg = status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL
                 if (::statusBar.isInitialized) statusBar.updateBattery(pct, chg)
-                if (::island.isInitialized) island.updateBattery(pct, chg)
                 if (::controlCenterOverlay.isInitialized && controlCenterOverlay.isOpen) {
                     controlCenterOverlay.refreshTileStates()
                 }
@@ -374,7 +372,6 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
                 if (resizeOverlay.isOpen) resizeOverlay.close()
                 if (editorSheet.isOpen) editorSheet.close()
                 if (passcodeOverlay.isOpen) passcodeOverlay.closeAnimated()
-                island.collapseIfExpanded()
                 homeView.resetHome(); applyDepthAndLayerTransforms()
             }
         }
@@ -466,7 +463,6 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
                 cfg.dnd = on
                 store.save(cfg)
                 applyToggles()
-                island.syncDnd(on)
             },
             onApplyNightShift = { on, strength ->
                 updateEyeComfortOverlay(on, strength)
@@ -477,7 +473,6 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
             },
             onOpenLockCustomizer = { openWallpaperCustomizer() },
             onLockDeviceScreen = { setUnlocked(false) },
-            onPulseIsland = { msg, col -> island.pulse(msg, col, 1600L) },
             onShowToast = { msg -> showToast(msg) }
         )
 
@@ -486,9 +481,6 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
                 npCard.setTrack(track, art)
                 npCard.setPlaying(playing)
                 npCard.updateTime(pos, dur)
-            }
-            if (::island.isInitialized) {
-                island.syncMedia(track, art, playing)
             }
             if (::musicLibraryOverlay.isInitialized && musicLibraryOverlay.isOpen) {
                 musicLibraryOverlay.syncPlaybackState()
@@ -527,7 +519,6 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
                 }
                 if (added != null) {
                     val icon = notifHub.getAppIcon(added.packageName, (18f * resources.displayMetrics.density).roundToInt())
-                    island.pulse("${added.appName}: ${added.text}", added.accentColor, 1850L, iconBmp = icon)
                     if (::iosNotifBanner.isInitialized && isUnlocked &&
                         (!::notifShadeOverlay.isInitialized || !notifShadeOverlay.isOpen) &&
                         IosNotificationBannerPolicy.isEnabled(this@MainActivity)) {
@@ -858,12 +849,10 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
             onScrub = { ratio -> media.seekRatio(ratio) },
             onFavorite = {
                 haptic("pop")
-                island.pulse("تمت الإضافة للمفضلة", 0xFFFFD60A.toInt(), 1500L)
                 showToast("مفضلة ✓")
             },
             onAirPlay = {
                 haptic("pop")
-                island.pulse("AirPlay نشط", 0xFF38BDF8.toInt(), 1600L)
                 showToast("مكبر الصوت: الهاتف")
             }
         ).apply {
@@ -893,11 +882,9 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
             },
             onClearAll = {
                 notifHub.clearAll()
-                island.pulse("تم مسح الإشعارات", 0xFF38BDF8.toInt(), 1300L)
             },
             onCardTapped = { item ->
                 if (!notifHub.openNotification(item)) {
-                    island.pulse("${item.appName}: ${item.text}", item.accentColor, 1800L)
                 }
             },
             onRequestAccess = {
@@ -993,7 +980,6 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
                 cfg.dnd = false
                 store.save(cfg)
                 applyToggles()
-                island.syncDnd(false)
                 haptic("tick")
             }
         }
@@ -1038,7 +1024,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         }
         phoneShell.addView(homeView)
 
-        // 7c. iOS 26 Liquid Glass Passcode Overlay (below status bar & dynamic island)
+        // 7c. iOS 26 Liquid Glass Passcode Overlay (below status bar)
         passcodeOverlay = PasscodeOverlayView(
             context = this,
             backdrop = backdrop,
@@ -1053,14 +1039,12 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
                 passcodeProgress = 1f
                 homeView.prepareUnlockReveal()
                 setUnlocked(true)
-                island.pulse("تم فتح القفل ✓", 0xFF30D158.toInt(), 1800L)
             },
             onNewPinSaved = { newPin ->
                 cfg.passcodePin = newPin
                 cfg.passcodeEnabled = true
                 store.save(cfg)
                 if (editorSheet.isOpen) editorSheet.syncFromConfig()
-                island.pulse("تم حفظ رمز الدخول ✓", 0xFF30D158.toInt(), 1800L)
                 showToast("تم تحديث رمز PIN ✓")
             },
             onProgressChanged = { p ->
@@ -1082,7 +1066,6 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         }
         phoneShell.addView(passcodeOverlay)
 
-        // 8. Status Bar & Home Indicator & Dynamic Island (z = 6..7)
         statusBar = StatusBarView(this).apply {
             layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, (30f * dens).roundToInt(), Gravity.TOP)
             setOnControlCenterTrigger { openControlCenter() }
@@ -1100,20 +1083,6 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         }
         phoneShell.addView(homeBar)
 
-        island = DynamicIslandView(this).apply {
-            onPrev = { media.prev() }
-            onPlayToggle = { media.togglePlay() }
-            onNext = { media.next() }
-            onToggleFlash = { setFlashlight(!flashOn) }
-            onOpenLibrary = {
-                if (!editorSheet.isOpen) {
-                    musicLibraryOverlay.open()
-                }
-            }
-            onHaptic = { k -> haptic(k) }
-            syncDnd(cfg.dnd, silent = true)
-        }
-        phoneShell.addView(island)
 
         // 9. Fullscreen Flashlight Overlay (z = 8)
         flashOverlay = object : FrameLayout(this) {
@@ -1189,7 +1158,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
             },
             onPickManualAudio = { launchPhotoPicker(REQ_AUDIO) },
             onHaptic = { k -> haptic(k) },
-            onNotify = { msg, col -> island.pulse(msg, col, 1600L) },
+            onNotify = { _, _ -> },
             onClosed = {}
         ).apply {
             layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
@@ -1256,11 +1225,9 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
             onClearAll = { notifHub.clearAll() }
             onMuteApp = { item ->
                 notifHub.muteApp(item.packageName)
-                island.pulse("تم كتم إشعارات ${item.appName}", item.accentColor, 1800L)
             }
             onUnmuteAllApps = {
                 notifHub.unmuteAllApps()
-                island.pulse("تم إلغاء كتم التطبيقات", 0xFF38BDF8.toInt(), 1500L)
             }
             onCardTapped = { item ->
                 if (notifHub.openNotification(item)) {
@@ -1481,8 +1448,6 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
             iosNotifBanner.applyTopInset(safeTopPx)
         }
         (statusBar.layoutParams as FrameLayout.LayoutParams).topMargin = safeTopPx + (6f * dens).roundToInt()
-        (island.layoutParams as FrameLayout.LayoutParams).topMargin = safeTopPx + (7f * dens).roundToInt()
-        island.visibility = if (isShortLandscape) View.GONE else View.VISIBLE
 
         (toplineRow.layoutParams as FrameLayout.LayoutParams).topMargin = safeTopPx + (if (isShortLandscape) 26f else 48f).let { (it * dens).roundToInt() }
         (clockContainer.layoutParams as FrameLayout.LayoutParams).topMargin =
@@ -1865,7 +1830,6 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
                 holdFired = true
                 undoSnap = cfg.snapshotForUndo()
                 resizeOverlay.open()
-                island.pulse("تخصيص حجم الساعة", 0xFF38BDF8.toInt(), 1500L)
             }
         }
         clockHoldPendingRunnable = holdRunnable
@@ -2016,7 +1980,6 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
             }
             when (ev.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    if (island.isExpanded) island.collapseIfExpanded()
                     pullAnimator?.cancel()
                     activePtrId = ev.getPointerId(0)
                     startX = ev.rawX
@@ -2260,13 +2223,11 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
             homeView.setSceneDim(frame.dim)
             homeView.setUnlockReveal(frame.iconCascade, frame.dockCascade, unlockOriginX, unlockOriginY)
         }
-        // Use the REAL system bars on home; avoid a second fake status row and gesture handle.
-        statusBar.alpha = ((1f - ccFadeT)*(1f-unlockedFrac)).coerceIn(0f, 1f)
-        val nextStatusVis = if(isUnlocked && unlockedFrac>.99f) View.INVISIBLE else View.VISIBLE
+        // Keep the in-app status bar visible on lock and home screens (real system bars are hidden by immersive mode).
+        statusBar.alpha = (1f - ccFadeT).coerceIn(0f, 1f)
+        val nextStatusVis = if (ccFadeT > 0.995f) View.INVISIBLE else View.VISIBLE
         if (statusBar.visibility != nextStatusVis) statusBar.visibility = nextStatusVis
         homeBar.alpha=1f-unlockedFrac
-        val nextIslandVis = if(isUnlocked && !media.isPlaying() && !flashOn) View.INVISIBLE else View.VISIBLE
-        if (island.visibility != nextIslandVis) island.visibility = nextIslandVis
 
         backdrop.updateZoomOnly(phoneShell.width, phoneShell.height, wallZoom)
         homeBackdrop.updateZoomOnly(phoneShell.width, phoneShell.height, if (cfg.homeWallpaperShared) wallZoom else 1f)
@@ -2821,7 +2782,6 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         flashOn = on
         shLeft.isActive = on
         flashOverlay.visibility = View.GONE
-        island.syncFlashlight(on)
         try {
             val cm = getSystemService(Context.CAMERA_SERVICE) as? CameraManager ?: return
             for (id in cm.cameraIdList) {
@@ -2842,7 +2802,6 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         if (editorSheet.isOpen || musicLibraryOverlay.isOpen || passcodeOverlay.isOpen) return
         if (::notifShadeOverlay.isInitialized && notifShadeOverlay.isOpen) notifShadeOverlay.closeImmediate()
         cancelActivePullForPasscode()
-        if (island.isExpanded) island.collapseIfExpanded()
         if (resizeOverlay.isOpen) resizeOverlay.close()
         if (::volumeCapsule.isInitialized && volumeCapsule.isExpanded) volumeCapsule.collapseToCompact()
         haptic("pop")
@@ -2854,7 +2813,6 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         if (editorSheet.isOpen || musicLibraryOverlay.isOpen || passcodeOverlay.isOpen) return
         if (::controlCenterOverlay.isInitialized && controlCenterOverlay.isOpen) controlCenterOverlay.closeImmediate()
         cancelActivePullForPasscode()
-        if (island.isExpanded) island.collapseIfExpanded()
         if (resizeOverlay.isOpen) resizeOverlay.close()
         if (::volumeCapsule.isInitialized && volumeCapsule.isExpanded) volumeCapsule.collapseToCompact()
         haptic("pop")
@@ -3077,7 +3035,6 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
             passcodeProgress = 0f
             if (!silent) {
                 haptic("tick")
-                island.pulse("تم قفل الشاشة", 0xFF38BDF8.toInt(), 1400L)
             }
         }
         // Re-apply the current scene immediately so the freshly armed cascade never
@@ -3147,7 +3104,6 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
             notificationCenter.displayedCount() > 0
         if (hasVisibleNotifs && notifExpandFrac > 0.04f) return false
         if (::notificationCenter.isInitialized && notificationCenter.isActivelyInteracting()) return false
-        if (isPointInView(island, rawX, rawY, 6f * dens)) return false
         if (isPointInView(shLeft, rawX, rawY, 4f * dens)) return false
         if (isPointInView(shRight, rawX, rawY, 4f * dens)) return false
         if (::volumeCapsule.isInitialized && volumeCapsule.containsScreenTouch(rawX, rawY)) return false
@@ -3165,7 +3121,6 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         if (!::notifShadeOverlay.isInitialized || notifShadeOverlay.isOpen) return false
         if (editorSheet.isOpen || musicLibraryOverlay.isOpen || passcodeOverlay.isOpen) return false
         val dens = resources.displayMetrics.density
-        if (isPointInView(island, rawX, rawY, 6f * dens)) return false
         val shellLoc = IntArray(2)
         phoneShell.getLocationOnScreen(shellLoc)
         val localX = rawX - shellLoc[0]
@@ -3441,7 +3396,6 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
                         ccStartPullY = downY + slop * 0.35f
                         eligible = false
                         cancelActivePullForPasscode()
-                        if (island.isExpanded) island.collapseIfExpanded()
                         if (resizeOverlay.isOpen) resizeOverlay.close()
                         val travel = max(200f * dens, height * 0.34f)
                         val p = ((curRawY - ccStartPullY) / travel).coerceIn(0.01f, 1.04f)
@@ -3454,7 +3408,6 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
                         ccStartPullY = downY + slop * 0.35f
                         eligible = false
                         cancelActivePullForPasscode()
-                        if (island.isExpanded) island.collapseIfExpanded()
                         if (resizeOverlay.isOpen) resizeOverlay.close()
                         val travel = max(200f * dens, height * 0.34f)
                         val p = ((curRawY - ccStartPullY) / travel).coerceIn(0.01f, 1.04f)
@@ -3471,7 +3424,6 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
                         swipingUp = true
                         startSwipeY = downY + slop * 0.35f
                         cancelActivePullForPasscode()
-                        if (island.isExpanded) island.collapseIfExpanded()
                         if (resizeOverlay.isOpen) resizeOverlay.close()
                         val travel = max(220f * dens, height * 0.42f)
                         val p = ((startSwipeY - curRawY) / travel).coerceIn(0.01f, 1f)
@@ -3556,7 +3508,6 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
                         ccStartPullY = downY + slop * 0.35f
                         eligible = false
                         cancelActivePullForPasscode()
-                        if (island.isExpanded) island.collapseIfExpanded()
                         if (resizeOverlay.isOpen) resizeOverlay.close()
                     }
                     if (pullingControlCenter) {
@@ -3571,7 +3522,6 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
                         ccStartPullY = downY + slop * 0.35f
                         eligible = false
                         cancelActivePullForPasscode()
-                        if (island.isExpanded) island.collapseIfExpanded()
                         if (resizeOverlay.isOpen) resizeOverlay.close()
                     }
                     if (pullingNotifShade) {
@@ -3593,7 +3543,6 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
                         swipingUp = true
                         startSwipeY = downY + slop * 0.35f
                         cancelActivePullForPasscode()
-                        if (island.isExpanded) island.collapseIfExpanded()
                         if (resizeOverlay.isOpen) resizeOverlay.close()
                     }
                     if (swipingUp) {
@@ -3705,7 +3654,6 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
             editorSheet.isOpen && editorSheet.dismissWallpaperDestination() -> {}
             editorSheet.isOpen -> editorSheet.close()
             ::passcodeOverlay.isInitialized && passcodeOverlay.isOpen -> passcodeOverlay.closeAnimated()
-            island.isExpanded -> island.collapseIfExpanded()
             ::notificationCenter.isInitialized && notificationCenter.expandFrac > 0.08f -> {
                 notificationCenter.collapseScrollIfExpanded()
             }
@@ -3844,7 +3792,6 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         when (requestCode) {
             REQ_AUDIO -> {
                 media.loadLocalAudio(uri)
-                island.pulse("تم اختيار مقطع صوتي", 0xFF30D158.toInt(), 1600L)
             }
             REQ_WALL -> {
                 pendingWallpaperUri = uri.toString()
@@ -4166,7 +4113,6 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
                 applyWallpaperAndTheme(reRenderClock = false)
                 editorSheet.syncFromConfig()
                 playDepthSeparationReveal(existingSubject)
-                island.pulse("تم تفعيل تأثير العمق ✓", 0xFF38BDF8.toInt(), 1600L)
             }, 680L)
             return
         }
@@ -4195,7 +4141,6 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
                     editorSheet.syncFromConfig()
                     editorSheet.setAiStatus("تم عزل العنصر بنجاح ✓", false)
                     playDepthSeparationReveal(cutout)
-                    island.pulse("تم عزل العمق بنجاح ✓", 0xFF38BDF8.toInt(), 1800L)
                 }, remain)
             },
             onError = { err ->
@@ -4438,7 +4383,6 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         cfg.dnd = !cfg.dnd
         store.save(cfg)
         applyToggles()
-        island.syncDnd(cfg.dnd)
         haptic("tick")
     }
 
