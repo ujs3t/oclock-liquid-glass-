@@ -1,3 +1,9 @@
+### 1.9.39 — fix status bar overlap, layout insets, icon warmup
+
+- **Fix double status bar / wrong layout offset.** The launcher now ignores `systemBars()` top inset and uses display-cutout + minimum top padding for its own status bar, preventing the real Android status bar space from pushing launcher UI down.
+- **Stronger immersive hiding.** Re-applies immersive system-bar hiding (including legacy SYSTEM_UI flags fallback) and re-hides bars if they transiently appear, so only the launcher's status bar is shown.
+- **Faster first icon appearance.** App discovery emits early/smaller batches so icons appear sooner on first uncached launch.
+
 ### 1.9.38 — compile fix for Dynamic Island removal
 
 - **Fix compile error.** Restored the required `onPulseIsland` no-op callback after removing the Dynamic Island view.

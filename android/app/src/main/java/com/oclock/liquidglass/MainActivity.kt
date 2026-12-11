@@ -1385,10 +1385,13 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
             applySystemGestureExclusion()
         }
         ViewCompat.setOnApplyWindowInsetsListener(rootFrame) { _, insets ->
-            val sys = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+            val cutout = insets.getInsets(WindowInsetsCompat.Type.displayCutout())
+            val nav = insets.getInsets(WindowInsetsCompat.Type.navigationBars())
             val imeBottom = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
-            val newTop = max(sys.top, (14f * dens).roundToInt())
-            val newBottom = max(sys.bottom, (14f * dens).roundToInt())
+            // Ignore statusBars() top inset: immersive launcher draws its own status bar at the top.
+            // Use displayCutout only so content clears punch-hole/notch; keep nav-bar bottom inset.
+            val newTop = max(cutout.top, (14f * dens).roundToInt())
+            val newBottom = max(nav.bottom, (14f * dens).roundToInt())
             val sysChanged = !hasInitialLayout || newTop != safeTopPx || newBottom != safeBottomPx
             safeTopPx = newTop
             safeBottomPx = newBottom
@@ -1397,6 +1400,9 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
             }
             if (::musicLibraryOverlay.isInitialized) {
                 musicLibraryOverlay.setImeBottomPx(imeBottom)
+            }
+            if (insets.isVisible(WindowInsetsCompat.Type.statusBars()) || insets.isVisible(WindowInsetsCompat.Type.navigationBars())) {
+                WindowInsetsControllerCompat(window, window.decorView).hide(WindowInsetsCompat.Type.systemBars())
             }
             insets
         }
@@ -4562,15 +4568,25 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
     private fun applyImmersiveMode() {
         WindowCompat.setDecorFitsSystemWindows(window, false)
         val controller = WindowInsetsControllerCompat(window, window.decorView)
-        controller.hide(WindowInsetsCompat.Type.systemBars())
         controller.systemBarsBehavior =
             WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        controller.hide(WindowInsetsCompat.Type.systemBars())
         controller.isAppearanceLightStatusBars = false
         controller.isAppearanceLightNavigationBars = false
         if (Build.VERSION.SDK_INT >= 29) {
             window.isNavigationBarContrastEnforced = false
             window.isStatusBarContrastEnforced = false
         }
+        // Fallback for devices where WindowInsetsControllerCompat alone doesn't stick.
+        @Suppress("DEPRECATION")
+        window.decorView.systemUiVisibility = (
+            View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                or View.SYSTEM_UI_FLAG_FULLSCREEN
+                or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+            )
         applySystemGestureExclusion()
     }
 

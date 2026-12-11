@@ -84,7 +84,7 @@ internal class LauncherRepository(private val context: Context) {
             val label=info.loadLabel(context.packageManager).toString()
             found.add(LaunchableApp(component,label,icon,colorIcon))
             records.put(JSONObject().apply { put("key",key); put("label",label); put("file",file.name); put("colorFile",colorFile.name) })
-            if(found.size%12==0) onBatch?.invoke(found.toList())
+            if(found.size == 1 || found.size % 4 == 0) onBatch?.invoke(found.toList())
         }
         val sorted=found.sortedBy { it.label.lowercase() }
         var stream: java.io.FileOutputStream?=null
