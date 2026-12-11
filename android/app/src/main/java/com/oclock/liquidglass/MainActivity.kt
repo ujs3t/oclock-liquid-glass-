@@ -1401,9 +1401,12 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
             if (::musicLibraryOverlay.isInitialized) {
                 musicLibraryOverlay.setImeBottomPx(imeBottom)
             }
-            if (insets.isVisible(WindowInsetsCompat.Type.statusBars()) || insets.isVisible(WindowInsetsCompat.Type.navigationBars())) {
-                WindowInsetsControllerCompat(window, window.decorView).hide(WindowInsetsCompat.Type.systemBars())
+            // Always re-hide: MIUI/Xiaomi may keep system bars visible even in immersive mode.
+            WindowInsetsControllerCompat(window, window.decorView).apply {
+                systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                hide(WindowInsetsCompat.Type.systemBars())
             }
+            collapseSystemPanels()
             insets
         }
         ViewCompat.setWindowInsetsAnimationCallback(
@@ -4552,6 +4555,8 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) {
             applyImmersiveMode()
+            window.decorView.post { if (!isDestroyed) applyImmersiveMode() }
+            window.decorView.postDelayed({ if (!isDestroyed) applyImmersiveMode() }, 350L)
         } else {
             collapseSystemPanels()
         }

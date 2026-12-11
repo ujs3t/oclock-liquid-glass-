@@ -1,3 +1,9 @@
+### 1.9.40 — stronger system bar/shade suppression
+
+- **Always re-hide system bars.** Insets listener now always re-applies immersive hide (not only when bars report visible) and re-applies transient-swipe behavior for MIUI/Xiaomi devices.
+- **Delayed focus re-hide.** Re-applies immersive mode again after focus gain (posted + delayed) to catch late system-bar restoration.
+- **Collapse system panels on inset changes.** Best-effort panel collapse runs on inset changes to reduce system shade/notification overlap over the launcher.
+
 ### 1.9.39 — fix status bar overlap, layout insets, icon warmup
 
 - **Fix double status bar / wrong layout offset.** The launcher now ignores `systemBars()` top inset and uses display-cutout + minimum top padding for its own status bar, preventing the real Android status bar space from pushing launcher UI down.
