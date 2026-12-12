@@ -2134,41 +2134,7 @@ internal class MenuGooBridgeView(context: Context) : View(context) {
             canvas.drawPath(neckPath, fillPaint)
             fillPaint.shader = null
 
-            // Glossy curved Liquid Glass highlights strictly along the two taut concave waist flanks.
-            leftEdgePath.reset()
-            leftEdgePath.moveTo(iconCx - iHalf, y0)
-            leftEdgePath.cubicTo(
-                iconCx - iHalf * 0.92f, y0 + ctrlOff,
-                midCx - wHalf, midY - ctrlOff * 0.55f,
-                midCx - wHalf, midY
-            )
-            leftEdgePath.cubicTo(
-                midCx - wHalf, midY + ctrlOff * 0.55f,
-                menuCx - mHalf * 0.92f, y1 - ctrlOff,
-                menuCx - mHalf, y1
-            )
-            rightEdgePath.reset()
-            rightEdgePath.moveTo(iconCx + iHalf, y0)
-            rightEdgePath.cubicTo(
-                iconCx + iHalf * 0.92f, y0 + ctrlOff,
-                midCx + wHalf, midY - ctrlOff * 0.55f,
-                midCx + wHalf, midY
-            )
-            rightEdgePath.cubicTo(
-                midCx + wHalf, midY + ctrlOff * 0.55f,
-                menuCx + mHalf * 0.92f, y1 - ctrlOff,
-                menuCx + mHalf, y1
-            )
-            val rimAlpha = (neck * 128f).roundToInt().coerceIn(0, 128)
-            rimPaint.shader = LinearGradient(
-                0f, y0, 0f, y1,
-                intArrayOf(0x00ffffff, Color.argb(rimAlpha, 255, 255, 255), 0x00ffffff),
-                floatArrayOf(0f, 0.5f, 1f),
-                Shader.TileMode.CLAMP
-            )
-            canvas.drawPath(leftEdgePath, rimPaint)
-            canvas.drawPath(rightEdgePath, rimPaint)
-            rimPaint.shader = null
+            // White flank highlight removed: it read as a stray white line on folder/app long-press menu.
             return
         }
 

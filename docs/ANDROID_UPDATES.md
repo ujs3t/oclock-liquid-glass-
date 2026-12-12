@@ -1,3 +1,8 @@
+### 1.9.50 — remove folder-menu white line and reduce notification jump
+
+- **No stray white menu line on folder/app long-press.** Removed the white rim highlight from the folder/app long-press menu bridge that could appear as a white line.
+- **Smoother notification stack updates.** Existing notification cards keep their transform/animation state during list rebuilds instead of being reset to identity, reducing the sudden jump/shift when notifications arrive or refresh.
+
 ### 1.9.49 — keep large notification banner top visible
 
 - **Banner top no longer clips after status-bar reposition.** The in-app notification banner now enforces a minimum top inset so its clock-tuck enter/exit animation (-16dp) does not push a tall notification banner above the screen edge.

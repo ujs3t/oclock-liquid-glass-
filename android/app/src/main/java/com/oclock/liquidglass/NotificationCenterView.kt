@@ -1106,7 +1106,7 @@ class NotificationCenterView(
 
         for ((index, item) in displayItems.withIndex()) {
             val row = existingById[item.id]?.also {
-                it.resetForReuse()
+                // Keep existing transforms/animation state to avoid a visible jump on list rebuild.
                 it.bind(item, hub)
                 it.applyTheme(uiInk, uiDim, glassBg)
             }
