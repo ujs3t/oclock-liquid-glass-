@@ -1397,7 +1397,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
             val imeBottom = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
             // Ignore statusBars() top inset: immersive launcher draws its own status bar at the top.
             // Use displayCutout only so content clears punch-hole/notch; keep nav-bar bottom inset.
-            val newTop = max(cutout.top, (14f * dens).roundToInt())
+            val newTop = max(cutout.top, (4f * dens).roundToInt())
             val newBottom = max(nav.bottom, (14f * dens).roundToInt())
             val sysChanged = !hasInitialLayout || newTop != safeTopPx || newBottom != safeBottomPx
             safeTopPx = newTop
@@ -1464,7 +1464,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         if (::iosNotifBanner.isInitialized) {
             iosNotifBanner.applyTopInset(safeTopPx)
         }
-        (statusBar.layoutParams as FrameLayout.LayoutParams).topMargin = safeTopPx + (6f * dens).roundToInt()
+        (statusBar.layoutParams as FrameLayout.LayoutParams).topMargin = safeTopPx + (2f * dens).roundToInt()
 
         (toplineRow.layoutParams as FrameLayout.LayoutParams).topMargin = safeTopPx + (if (isShortLandscape) 26f else 48f).let { (it * dens).roundToInt() }
         (clockContainer.layoutParams as FrameLayout.LayoutParams).topMargin =

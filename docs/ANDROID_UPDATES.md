@@ -1,3 +1,7 @@
+### 1.9.46 — raise launcher status bar position
+
+- **Higher status bar placement.** Reduced top safe-area minimum/margin so the launcher status bar sits higher (closer to the top edge) while still respecting display cutout.
+
 ### 1.9.45 — smoother app drawer pull-up animation
 
 - **Interactive drawer reveal.** Swiping up to open the app library now drives a lighter, interactive reveal: blur/content follow the pull and app icons rise in with staggered parallax/scale/alpha instead of a single slow block slide.
