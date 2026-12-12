@@ -356,6 +356,7 @@ class NotificationCenterView(
             animateClearCascade()
         }.apply {
             layoutParams = LinearLayout.LayoutParams(btnSz, btnSz)
+            visibility = GONE
         }
 
         headerRow.addView(accessPill)
@@ -591,6 +592,11 @@ class NotificationCenterView(
         accessPill.visibility = if (hub.hasNotificationAccess()) GONE else VISIBLE
     }
 
+    private fun refreshClearVisibility() {
+        val show = targetItems.any { it.isDismissible } || currentItems.any { it.isDismissible }
+        clearBtn.visibility = if (show) VISIBLE else GONE
+    }
+
     fun applyTheme(ink: Int, dim: Int, gBg: Int) {
         uiInk = ink
         uiDim = dim
@@ -657,6 +663,17 @@ class NotificationCenterView(
         containerCol.scaleX = 1f
         containerCol.scaleY = 1f
         containerCol.alpha = 1f
+        // If a dismissed row is still stuck in dismissLayer (cancelled animation / missed endAction),
+        // clear it so layout is not held forever.
+        if (dismissLayer.childCount > 0) {
+            for (i in 0 until dismissLayer.childCount) {
+                (dismissLayer.getChildAt(i) as? NotificationCardRow)?.let { row ->
+                    row.animate().cancel()
+                    row.resetForReuse()
+                }
+            }
+            dismissLayer.removeAllViews()
+        }
         onScrollExpandChanged(0f)
         checkHideWhenEmpty()
     }
@@ -803,10 +820,15 @@ class NotificationCenterView(
             .setDuration(dur)
             .setInterpolator(iosEase)
             .setUpdateListener { row.invalidate() }
-            .withEndAction {
-                dismissLayer.removeView(row)
-                checkHideWhenEmpty()
-            }
+            .setListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) {
+                    row.animate().setListener(null)
+                    if (row.parent === dismissLayer) {
+                        dismissLayer.removeView(row)
+                    }
+                    checkHideWhenEmpty()
+                }
+            })
             .start()
 
         onDismissNotification(cur)
@@ -816,6 +838,7 @@ class NotificationCenterView(
         refreshPermissionBadge()
         targetItems.clear()
         targetItems.addAll(items)
+        refreshClearVisibility()
 
         if (items.isEmpty()) {
             if (currentItems.isEmpty() && hidingOnEmpty) return
@@ -840,6 +863,13 @@ class NotificationCenterView(
             currentItems = emptyList()
             cardViews.clear()
             listCol.removeAllViews()
+            for (i in 0 until dismissLayer.childCount) {
+                (dismissLayer.getChildAt(i) as? NotificationCardRow)?.let { row ->
+                    row.animate().cancel()
+                    row.resetForReuse()
+                }
+            }
+            dismissLayer.removeAllViews()
             val wasClearCascade = clearCascadeActive
             clearCascadeActive = false
             if (visibility == VISIBLE) {
@@ -964,6 +994,7 @@ class NotificationCenterView(
         animateAddedId: String?,
         seedEntrance: Boolean
     ) {
+        refreshClearVisibility()
         if (animateAddedId == null && !seedEntrance && visibility == VISIBLE && !hidingOnEmpty &&
             displayItems.size == currentItems.size && displayItems.isNotEmpty() &&
             displayItems.indices.all { displayItems[it].id == currentItems[it].id && displayItems[it].count == currentItems[it].count }

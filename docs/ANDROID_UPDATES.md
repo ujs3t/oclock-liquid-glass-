@@ -1,3 +1,9 @@
+### 1.9.44 — notification clear reliability and ghost-card cleanup
+
+- **Fix stuck music/ghost card after dismiss.** Dismiss fly-away now finalizes on animation end/cancel (not only withEndAction), and empty-exit clears any stuck dismissLayer rows so layout is never held by a ghost card.
+- **X button reflects dismissible state.** Clear-all button is hidden when there are no dismissible notifications (prevents "X does nothing" on non-dismissible system notifications like DND).
+- **Safer clear-all.** Empty-state cleanup removes leftover dismiss rows and resets their state.
+
 ### 1.9.43 — notification glass alignment and stable music card
 
 - **Fix notification glass/background clipping.** Notification card (and clear button) glass now uses window-space coordinates relative to the root shell, so refraction stays aligned during scale/transform/stack animations (no cut/misaligned backdrop).
