@@ -1,3 +1,10 @@
+### 1.9.43 — notification glass alignment and stable music card
+
+- **Fix notification glass/background clipping.** Notification card (and clear button) glass now uses window-space coordinates relative to the root shell, so refraction stays aligned during scale/transform/stack animations (no cut/misaligned backdrop).
+- **No music-card bounce on notification arrival.** Incoming notifications no longer shrink/grow the Now Playing card; it stays stable.
+- **Reduce system-vs-launcher notification overlap.** On real foreground notifications the launcher now collapses system panels/heads-up (best-effort) and reapplies immersive mode so the launcher notification remains the primary visible one.
+- **Note (platform limit).** Normal third-party Android apps cannot draw above system status bar/heads-up windows (Android O+ restricts overlays to below critical system windows). This build uses the strongest app-side fullscreen/immersive fallback available.
+
 ### 1.9.42 — fix notifications not appearing after clear
 
 - **Do not block real notification delivery after clear.** Restored real-notification in-app banner path (no over-suppression) while keeping notification-center updates intact.

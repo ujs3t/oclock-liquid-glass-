@@ -2124,6 +2124,8 @@ class NotificationCenterView(
         }
         var uiInk = Color.WHITE
         var glassBg = Color.argb(20, 255, 255, 255)
+        private val locBuf = IntArray(2)
+        private val rootLocBuf = IntArray(2)
 
         init {
             setWillNotDraw(false)
@@ -2178,13 +2180,16 @@ class NotificationCenterView(
 
         override fun onDraw(canvas: Canvas) {
             val rootShell = getRootShell()
-            var ox = x
-            var oy = y
-            var p = parent as? View
-            while (p != null && p !== rootShell) {
-                ox += p.x - p.scrollX
-                oy += p.y - p.scrollY
-                p = p.parent as? View
+            getLocationInWindow(locBuf)
+            val ox: Float
+            val oy: Float
+            if (rootShell != null) {
+                rootShell.getLocationInWindow(rootLocBuf)
+                ox = (locBuf[0] - rootLocBuf[0]).toFloat()
+                oy = (locBuf[1] - rootLocBuf[1]).toFloat()
+            } else {
+                ox = locBuf[0].toFloat()
+                oy = locBuf[1].toFloat()
             }
             glassHelper.draw(this, canvas, glassBg, ox, oy)
             xPaint.color = uiInk
@@ -2648,6 +2653,9 @@ class NotificationCenterView(
             onDismiss(this, cur, dir, vx)
         }
 
+        private val locBuf = IntArray(2)
+        private val rootLocBuf = IntArray(2)
+
         override fun onDraw(canvas: Canvas) {
             val w = width.toFloat()
             val h = height.toFloat()
@@ -2655,13 +2663,16 @@ class NotificationCenterView(
 
             // Exact same crisp Liquid Glass refraction + sharp directional white Fresnel inner highlight as Flashlight/Camera buttons
             val rootShell = getRootShell()
-            var ox = x
-            var oy = y
-            var p = parent as? View
-            while (p != null && p !== rootShell) {
-                ox += p.x - p.scrollX
-                oy += p.y - p.scrollY
-                p = p.parent as? View
+            getLocationInWindow(locBuf)
+            val ox: Float
+            val oy: Float
+            if (rootShell != null) {
+                rootShell.getLocationInWindow(rootLocBuf)
+                ox = (locBuf[0] - rootLocBuf[0]).toFloat()
+                oy = (locBuf[1] - rootLocBuf[1]).toFloat()
+            } else {
+                ox = locBuf[0].toFloat()
+                oy = locBuf[1].toFloat()
             }
 
             glassHelper.draw(this, canvas, glassBg, ox, oy)

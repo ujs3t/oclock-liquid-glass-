@@ -519,6 +519,17 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
                     updateMusicAndNotificationsLayout(animated = true)
                 }
                 if (added != null) {
+                    if (added.isSystem && isUnlocked) {
+                        // Best-effort: collapse system heads-up so launcher notification stays on top.
+                        collapseSystemPanels()
+                        applyImmersiveMode()
+                        mainHandler.postDelayed({
+                            if (!isDestroyed && isUnlocked) {
+                                collapseSystemPanels()
+                                applyImmersiveMode()
+                            }
+                        }, 250L)
+                    }
                     val icon = notifHub.getAppIcon(added.packageName, (18f * resources.displayMetrics.density).roundToInt())
                     if (::iosNotifBanner.isInitialized && isUnlocked &&
                         (!::notifShadeOverlay.isInitialized || !notifShadeOverlay.isOpen) &&
@@ -541,11 +552,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
                             iosNotifBanner.show(added, bannerIcon)
                         }
                     }
-                    if (cfg.music && npCard.visibility == View.VISIBLE && notifExpandFrac < 0.25f) {
-                        npCard.animate().scaleX(0.974f).scaleY(0.974f).setDuration(110L).withEndAction {
-                            npCard.animate().scaleX(1f).scaleY(1f).setDuration(380L).setInterpolator(OvershootInterpolator(1.9f)).start()
-                        }.start()
-                    }
+                    // Keep music card stable when notifications arrive (no bounce/scale reaction).
                 }
                 if (removedId != null && ::iosNotifBanner.isInitialized) {
                     iosNotifBanner.dismissIfMatches(removedId, animated = true)
