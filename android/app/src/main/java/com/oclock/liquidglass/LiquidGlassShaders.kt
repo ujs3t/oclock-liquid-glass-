@@ -7,6 +7,7 @@ import android.graphics.Matrix
 import android.graphics.RuntimeShader
 import android.graphics.Shader
 import android.os.Build
+import android.os.Looper
 import androidx.annotation.RequiresApi
 import kotlin.math.cos
 import kotlin.math.max
@@ -49,6 +50,21 @@ object LiquidGlassShaders {
             float dd = sdRoundBox(p, halfSz, r);
             if (dd > 1.2) return half4(0.0);
 
+            float depthPx = max(0.0, -dd);
+            float dens = max(1.0, uDensity);
+            float fallLimit = uClockInnerThick > 0.01 ? max(0.75 * dens, (uClockInnerThick * 4.8 + 0.45) * dens) : 0.0;
+            float innerSpan = clamp(uBezel * 0.095, 4.2, 9.5);
+            // Bit-identical interior fast path for pre-blurred sheets/cards (>90% of pixels):
+            // skips 4x RGSS, analytical normal normalize(), Snell pow/sqrt, and all 3 rim blocks.
+            if (uCrystalMode <= 0.5 && uPreBlurred > 0.5 &&
+                depthPx >= max(2.5, max(uBezel, max(fallLimit, innerSpan) + 0.75))) {
+                float3 col = uBackdrop.eval(uCardOrigin + fragCoord).rgb;
+                float lum = dot(col, float3(0.2126, 0.7152, 0.0722));
+                col = clamp((lum + (col - lum) * 1.15 - 0.5) * 1.06 + 0.5, 0.0, 1.0);
+                col = mix(col, uGlassBg.rgb, uGlassBg.a);
+                return half4(half3(col), 1.0);
+            }
+
             float maskA = 1.0;
             float mSum = 4.0;
             float d0 = dd; float d1 = dd; float d2 = dd; float d3 = dd;
@@ -77,7 +93,6 @@ object LiquidGlassShaders {
                 ? sgn * normalize(qN)
                 : (qN.x > qN.y ? float2(sgn.x, 0.0) : float2(0.0, sgn.y));
 
-            float depthPx = max(0.0, -dd);
             float disp = 0.0;
             if (dd < 0.0 && -dd < uBezel) {
                 float u = clamp(-dd / max(1.0, uBezel), 0.0, 0.996);
@@ -102,7 +117,6 @@ object LiquidGlassShaders {
             float3 col;
             if (uCrystalMode > 0.5) {
                 // Crystal Liquid Glass: sharp Snell curved bezel refraction + gentle frosted bokeh + zero dark inner shadow
-                float dens = max(1.0, uDensity);
                 float2 dispVec = -n * (disp * 1.85) - n * (2.6 * dens * smoothstep(0.0, 8.0 * dens, depthPx));
                 float2 samplePos = uCardOrigin + fragCoord + dispVec;
                 float2 prism = dispVec * 0.055;
@@ -156,8 +170,6 @@ object LiquidGlassShaders {
             }
 
             // Clock-quality unified white inner shadow (identical thickness, softness & 4x RGSS precision to Clock)
-            float dens = max(1.0, uDensity);
-            float fallLimit = uClockInnerThick > 0.01 ? max(0.75 * dens, (uClockInnerThick * 4.8 + 0.45) * dens) : 0.0;
             if (uClockInnerOp > 0.001 && uClockInnerThick > 0.01 && depthPx < fallLimit + 0.75) {
                 float fillOp = clamp(uGlassBg.a, 0.0, 1.0);
                 float expDec = mix(2.40, 1.72, fillOp);
@@ -185,7 +197,6 @@ object LiquidGlassShaders {
             }
 
             // Silky white inner shadow ONLY (legacy card inner shadow for sheet/controls when uClockInnerOp == 0)
-            float innerSpan = clamp(uBezel * 0.095, 4.2, 9.5);
             if (uInnerShadow > 0.001 && -dd < innerSpan + 0.75) {
                 float fall;
                 if (nearEdge) {
@@ -567,6 +578,47 @@ object LiquidGlassShaders {
         }
     }
 
+    private val blurCacheLock = Any()
+    private var cachedBlurKey: String = ""
+    private var cachedBlurBmp: Bitmap? = null
+
+    private fun blurCacheKeyFor(
+        wall: Bitmap,
+        subject: Bitmap?,
+        depthEnabled: Boolean,
+        screenW: Int,
+        screenH: Int
+    ): String {
+        val safeW = max(1, screenW)
+        val safeH = max(1, screenH)
+        val targetW = 240
+        val targetH = ((targetW.toFloat() * safeH / safeW).toInt()).coerceIn(140, 560)
+        val subjGen = if (depthEnabled && subject != null && !subject.isRecycled) subject.generationId else -1
+        return "${wall.generationId}|$subjGen|$depthEnabled|$targetW|$targetH"
+    }
+
+    /** Drops cached blurred backdrop so cache-clear/upgrades regenerate cleanly. */
+    fun clearBlurredBackdropCache() {
+        synchronized(blurCacheLock) {
+            cachedBlurKey = ""
+            cachedBlurBmp = null
+        }
+    }
+
+    /** Instant RAM lookup so Activity reopen gets a live blurred shader on frame 0 without flashing. */
+    fun peekSoftBlurredBackdrop(
+        wall: Bitmap,
+        subject: Bitmap?,
+        depthEnabled: Boolean,
+        screenW: Int,
+        screenH: Int
+    ): Bitmap? {
+        val key = blurCacheKeyFor(wall, subject, depthEnabled, screenW, screenH)
+        return synchronized(blurCacheLock) {
+            if (cachedBlurKey == key) cachedBlurBmp?.takeIf { !it.isRecycled } else null
+        }
+    }
+
     fun createSoftBlurredBackdrop(
         wall: Bitmap,
         subject: Bitmap?,
@@ -574,6 +626,12 @@ object LiquidGlassShaders {
         screenW: Int,
         screenH: Int
     ): Bitmap {
+        val key = blurCacheKeyFor(wall, subject, depthEnabled, screenW, screenH)
+        synchronized(blurCacheLock) {
+            if (cachedBlurKey == key) {
+                cachedBlurBmp?.takeIf { !it.isRecycled }?.let { return it }
+            }
+        }
         val safeW = max(1, screenW)
         val safeH = max(1, screenH)
         val targetW = 240
@@ -646,11 +704,155 @@ object LiquidGlassShaders {
             }
         }
         bmp.setPixels(px, 0, targetW, 0, 0, targetW, targetH)
+        synchronized(blurCacheLock) {
+            cachedBlurKey = key
+            cachedBlurBmp = bmp
+        }
         return bmp
+    }
+
+    private val COS_55 = cos(Math.toRadians(55.0)).toFloat()
+    private val SIN_55 = sin(Math.toRadians(55.0)).toFloat()
+    private val COS_76 = cos(Math.toRadians(76.0)).toFloat()
+    private val SIN_76 = sin(Math.toRadians(76.0)).toFloat()
+    private var mainCardShader: RuntimeShader? = null
+
+    /**
+     * Capsule-sized liquid glass for the sheet switches: the same Snell/Fresnel optics as the
+     * cards, tuned for a small capsule the finger drags around. Unlike the card shader it does not
+     * square anything off — the radius passed in is the capsule radius, so the glass keeps the
+     * 146×92 capsule silhouette of the reference and never renders a rectangular lens.
+     */
+    private const val CAPSULE_AGSL = """
+        uniform shader uBackdrop;
+        uniform shader uBlurBackdrop;
+        uniform float2 uCardOrigin;
+        uniform float2 uCardSize;
+        uniform float uRadius;
+        uniform float uBezel;
+        uniform float uThick;
+        uniform float uIor;
+        uniform float4 uGlassBg;
+        uniform float uInnerShadow;
+        uniform float2 uLightDir;
+        uniform float uPreBlurred;
+        uniform float uDensity;
+
+        float sdRoundBox(float2 p, float2 b, float r) {
+            float2 q = abs(p) - b + r;
+            return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+        }
+
+        half4 main(float2 fragCoord) {
+            float2 halfSz = uCardSize * 0.5;
+            float r = min(uRadius, min(halfSz.x, halfSz.y));
+            float2 p = fragCoord - halfSz;
+            float dd = sdRoundBox(p, halfSz, r);
+            if (dd > 1.4) return half4(0.0);
+
+            float depth = max(0.0, -dd);
+            float dens = max(1.0, uDensity);
+            float bezel = max(1.5, uBezel);
+
+            // Snell-style normal on the rounded rim: the surface bends toward the centre.
+            float2 n = float2(0.0);
+            float edgeT = clamp(1.0 - depth / (bezel * 2.2), 0.0, 1.0);
+            if (depth < bezel * 2.2) {
+                float2 q = p;
+                float2 c = clamp(q, -halfSz + r, halfSz - r);
+                float2 dir = q - c;
+                float len = max(length(dir), 0.0001);
+                n = dir / len;
+            }
+            float bend = pow(edgeT, 1.6) * (uIor - 1.0) * uThick * 1.35;
+            float2 offs = n * bend * bezel * 0.55;
+
+            half4 base = uBackdrop.eval(uCardOrigin + fragCoord + offs);
+            half4 soft = uBlurBackdrop.eval(uCardOrigin + fragCoord + offs);
+            half3 col = mix(soft.rgb, base.rgb, mix(0.55, 0.92, uPreBlurred));
+
+            // Fresnel rim + inner white shadow (the two things that make it read as glass).
+            float light = dot(n, uLightDir) * 0.5 + 0.5;
+            float fres = pow(edgeT, 3.0) * mix(0.82, 1.18, light);
+            col += fres * 0.55;
+            float inner = smoothstep(0.0, bezel * 2.6, depth);
+            col = mix(col + uInnerShadow * 0.55, col, inner);
+
+            // Colour wash from the track (off grey → on green).
+            col = mix(col, uGlassBg.rgb, uGlassBg.a * 0.55);
+
+            float alpha = clamp(uGlassBg.a * 0.55 + fres * 0.45, 0.0, 1.0);
+            return half4(half3(col), alpha);
+        }
+    """
+
+    @RequiresApi(33)
+    fun createCapsuleShader(): RuntimeShader = RuntimeShader(CAPSULE_AGSL)
+
+    private var mainCapsuleShader: RuntimeShader? = null
+
+    @RequiresApi(33)
+    fun acquireCapsuleShader(): RuntimeShader {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            return mainCapsuleShader ?: RuntimeShader(CAPSULE_AGSL).also { mainCapsuleShader = it }
+        }
+        return createCapsuleShader()
+    }
+
+    @RequiresApi(33)
+    fun configureCapsuleShader(
+        shader: RuntimeShader,
+        backdrop: BitmapShader,
+        blurBackdrop: BitmapShader,
+        cardX: Float,
+        cardY: Float,
+        cardW: Float,
+        cardH: Float,
+        radiusPx: Float,
+        bezelPx: Float,
+        thickPx: Float,
+        ior: Float,
+        glassBg: Int,
+        innerShadow: Float,
+        preBlurred: Boolean,
+        density: Float
+    ) {
+        shader.setInputShader("uBackdrop", backdrop)
+        shader.setInputShader("uBlurBackdrop", blurBackdrop)
+        shader.setFloatUniform("uCardOrigin", cardX, cardY)
+        shader.setFloatUniform("uCardSize", cardW, cardH)
+        shader.setFloatUniform("uRadius", radiusPx)
+        shader.setFloatUniform("uBezel", bezelPx)
+        shader.setFloatUniform("uThick", thickPx)
+        shader.setFloatUniform("uIor", ior)
+        shader.setFloatUniform(
+            "uGlassBg",
+            Color.red(glassBg) / 255f,
+            Color.green(glassBg) / 255f,
+            Color.blue(glassBg) / 255f,
+            Color.alpha(glassBg) / 255f
+        )
+        shader.setFloatUniform("uInnerShadow", innerShadow)
+        shader.setFloatUniform("uLightDir", COS_55, SIN_55)
+        shader.setFloatUniform("uPreBlurred", if (preBlurred) 1f else 0f)
+        shader.setFloatUniform("uDensity", density)
     }
 
     @RequiresApi(33)
     fun createCardShader(): RuntimeShader = RuntimeShader(CARD_AGSL)
+
+    /**
+     * Reuses a single compiled SkRuntimeEffect-backed RuntimeShader on the UI thread.
+     * Each draw configures all uniforms before Canvas.drawRect, which snapshots the uniform
+     * buffer into the DisplayList immediately, avoiding redundant SkSL compilations per card.
+     */
+    @RequiresApi(33)
+    fun acquireCardShader(): RuntimeShader {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            return mainCardShader ?: RuntimeShader(CARD_AGSL).also { mainCardShader = it }
+        }
+        return createCardShader()
+    }
 
     @RequiresApi(33)
     fun createClockShader(): RuntimeShader = RuntimeShader(CLOCK_AGSL)
@@ -697,8 +899,7 @@ object LiquidGlassShaders {
             Color.alpha(glassBg) / 255f
         )
         shader.setFloatUniform("uShadowInt", shadowInt)
-        val rad = Math.toRadians(55.0)
-        shader.setFloatUniform("uLightDir", cos(rad).toFloat(), sin(rad).toFloat())
+        shader.setFloatUniform("uLightDir", COS_55, SIN_55)
         shader.setFloatUniform("uInnerShadow", innerShadow)
         shader.setFloatUniform("uPreBlurred", if (preBlurred) 1f else 0f)
         shader.setFloatUniform("uCrystalMode", if (crystalMode) 1f else 0f)
@@ -706,8 +907,12 @@ object LiquidGlassShaders {
         shader.setFloatUniform("uClockInnerOp", clockInnerOp)
         shader.setFloatUniform("uClockInnerThick", clockInnerThick)
         shader.setFloatUniform("uClockInnerFade", clockInnerFade)
-        val innerRad = Math.toRadians(clockInnerAngleDeg.toDouble())
-        shader.setFloatUniform("uClockInnerDir", cos(innerRad).toFloat(), sin(innerRad).toFloat())
+        if (clockInnerAngleDeg == 76f) {
+            shader.setFloatUniform("uClockInnerDir", COS_76, SIN_76)
+        } else {
+            val innerRad = Math.toRadians(clockInnerAngleDeg.toDouble())
+            shader.setFloatUniform("uClockInnerDir", cos(innerRad).toFloat(), sin(innerRad).toFloat())
+        }
         shader.setFloatUniform(
             "uClockInnerColor",
             Color.red(clockInnerColor) / 255f,
@@ -716,6 +921,210 @@ object LiquidGlassShaders {
             Color.alpha(clockInnerColor) / 255f
         )
         shader.setFloatUniform("uCrystalBlur", crystalBlur)
+    }
+
+    // Single-input GPU card Liquid Glass for live RenderNode scene refraction (API 33+ RenderEffect).
+    // Shares the exact lock-screen NotificationCardRow Snell convex squircle, 4x RGSS edge AA,
+    // 5-tap optical softening, and clock-quality 76° white inner glow while refracting every
+    // view behind the unlocked notification banner at full 1:1 native pixel resolution.
+    private const val LIVE_CARD_AGSL = """
+        uniform shader uBackdrop;
+        uniform float2 uCardSize;
+        uniform float2 uClampMin;
+        uniform float2 uClampMax;
+        uniform float uRadius;
+        uniform float uBezel;
+        uniform float uThick;
+        uniform float uIor;
+        uniform float4 uGlassBg;
+        uniform float uDensity;
+        uniform float uClockInnerOp;
+        uniform float uClockInnerThick;
+        uniform float uClockInnerFade;
+        uniform float2 uClockInnerDir;
+        uniform float4 uClockInnerColor;
+
+        float sdRoundBox(float2 p, float2 b, float r) {
+            float2 q = abs(p) - b + r;
+            return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+        }
+
+        half4 main(float2 fragCoord) {
+            float2 halfSz = uCardSize * 0.5;
+            float r = min(uRadius, min(halfSz.x, halfSz.y));
+            float2 p = fragCoord - halfSz;
+            float dd = sdRoundBox(p, halfSz, r);
+            if (dd > 1.2) return half4(0.0);
+
+            float depthPx = max(0.0, -dd);
+            float dens = max(1.0, uDensity);
+            float fallLimit = uClockInnerThick > 0.01 ? max(0.75 * dens, (uClockInnerThick * 4.8 + 0.45) * dens) : 0.0;
+            // Bit-identical interior fast path: skips 4x RGSS, analytical normal, Snell pow/sqrt, and inner glow.
+            if (depthPx >= max(2.5, max(uBezel, fallLimit + 0.75))) {
+                float2 sp = clamp(fragCoord, uClampMin, uClampMax);
+                float3 col = uBackdrop.eval(sp).rgb * 0.40
+                    + (uBackdrop.eval(clamp(sp + float2( 2.2,  2.2), uClampMin, uClampMax)).rgb
+                     + uBackdrop.eval(clamp(sp + float2(-2.2,  2.2), uClampMin, uClampMax)).rgb
+                     + uBackdrop.eval(clamp(sp + float2( 2.2, -2.2), uClampMin, uClampMax)).rgb
+                     + uBackdrop.eval(clamp(sp + float2(-2.2, -2.2), uClampMin, uClampMax)).rgb) * 0.15;
+                float lum = dot(col, float3(0.2126, 0.7152, 0.0722));
+                col = clamp((lum + (col - lum) * 1.15 - 0.5) * 1.06 + 0.5, 0.0, 1.0);
+                col = mix(col, uGlassBg.rgb, uGlassBg.a);
+                return half4(half3(col), 1.0);
+            }
+
+            float maskA = 1.0;
+            float mSum = 4.0;
+            float d0 = dd; float d1 = dd; float d2 = dd; float d3 = dd;
+            float m0 = 1.0; float m1 = 1.0; float m2 = 1.0; float m3 = 1.0;
+            bool nearEdge = dd > -2.5;
+            if (nearEdge) {
+                d0 = sdRoundBox(p + float2( 0.375,  0.125), halfSz, r);
+                d1 = sdRoundBox(p + float2(-0.375, -0.125), halfSz, r);
+                d2 = sdRoundBox(p + float2( 0.125, -0.375), halfSz, r);
+                d3 = sdRoundBox(p + float2(-0.125,  0.375), halfSz, r);
+                m0 = smoothstep(0.65, -0.65, d0);
+                m1 = smoothstep(0.65, -0.65, d1);
+                m2 = smoothstep(0.65, -0.65, d2);
+                m3 = smoothstep(0.65, -0.65, d3);
+                mSum = m0 + m1 + m2 + m3;
+                maskA = mSum * 0.25;
+                if (maskA <= 0.0005) return half4(0.0);
+            }
+
+            float2 bEff = max(float2(0.0), halfSz - r);
+            float2 qN = abs(p) - bEff;
+            float2 sgn = float2(p.x < 0.0 ? -1.0 : 1.0, p.y < 0.0 ? -1.0 : 1.0);
+            float2 n = (qN.x > 0.0 && qN.y > 0.0)
+                ? sgn * normalize(qN)
+                : (qN.x > qN.y ? float2(sgn.x, 0.0) : float2(0.0, sgn.y));
+
+            float disp = 0.0;
+            if (dd < 0.0 && -dd < uBezel) {
+                float u = clamp(-dd / max(1.0, uBezel), 0.0, 0.996);
+                float omU = 1.0 - u;
+                float omU3 = omU * omU * omU;
+                float base4 = max(0.0001, 1.0 - omU3 * omU);
+                float hVal = pow(base4, 0.25) * uThick;
+                float slope = (omU3 / pow(base4, 0.75)) * uThick / max(1.0, uBezel);
+                float sl = length(float2(-slope, 1.0));
+                float snx = -slope / sl;
+                float snz = 1.0 / sl;
+                float eta = 1.0 / max(1.01, uIor);
+                float sin2 = eta * eta * (1.0 - snz * snz);
+                if (sin2 <= 1.0) {
+                    float fac = eta * snz - sqrt(1.0 - sin2);
+                    float tx = fac * snx;
+                    float ty = -eta + fac * snz;
+                    if (abs(ty) > 0.0001) disp = (-hVal / ty) * tx;
+                }
+            }
+
+            float2 samplePos = clamp(fragCoord - n * disp, uClampMin, uClampMax);
+            float2 s1 = clamp(samplePos + float2( 2.2,  2.2), uClampMin, uClampMax);
+            float2 s2 = clamp(samplePos + float2(-2.2,  2.2), uClampMin, uClampMax);
+            float2 s3 = clamp(samplePos + float2( 2.2, -2.2), uClampMin, uClampMax);
+            float2 s4 = clamp(samplePos + float2(-2.2, -2.2), uClampMin, uClampMax);
+            float3 col = uBackdrop.eval(samplePos).rgb * 0.40
+                + (uBackdrop.eval(s1).rgb + uBackdrop.eval(s2).rgb
+                 + uBackdrop.eval(s3).rgb + uBackdrop.eval(s4).rgb) * 0.15;
+
+            // saturate(1.15) contrast(1.06) matching lock-screen NotificationCardRow
+            float lum = dot(col, float3(0.2126, 0.7152, 0.0722));
+            col = clamp((lum + (col - lum) * 1.15 - 0.5) * 1.06 + 0.5, 0.0, 1.0);
+            col = mix(col, uGlassBg.rgb, uGlassBg.a);
+
+            // Clock-quality 4x RGSS directional white inner glow
+            if (uClockInnerOp > 0.001 && uClockInnerThick > 0.01 && depthPx < fallLimit + 0.75) {
+                float fillOp = clamp(uGlassBg.a, 0.0, 1.0);
+                float expDec = mix(2.40, 1.72, fillOp);
+                float decay;
+                if (nearEdge) {
+                    float dec0 = pow(max(0.0001, 1.0 - clamp(max(0.0, -d0) / fallLimit, 0.0, 1.0)), expDec) * m0;
+                    float dec1 = pow(max(0.0001, 1.0 - clamp(max(0.0, -d1) / fallLimit, 0.0, 1.0)), expDec) * m1;
+                    float dec2 = pow(max(0.0001, 1.0 - clamp(max(0.0, -d2) / fallLimit, 0.0, 1.0)), expDec) * m2;
+                    float dec3 = pow(max(0.0001, 1.0 - clamp(max(0.0, -d3) / fallLimit, 0.0, 1.0)), expDec) * m3;
+                    decay = (dec0 + dec1 + dec2 + dec3) / max(0.001, mSum);
+                } else {
+                    decay = pow(max(0.0001, 1.0 - clamp(depthPx / fallLimit, 0.0, 1.0)), expDec);
+                }
+                float fadeAmt = clamp(uClockInnerFade, 0.0, 1.0);
+                float k = abs(dot(n, uClockInnerDir));
+                float lit = pow(max(0.0001, clamp((k - 0.24) / 0.76, 0.0, 1.0)), 1.75);
+                float dirTerm = mix(1.0, lit, fadeAmt);
+                float rimStrength = mix(0.76, 1.00, fillOp);
+                float rimA = clamp(dirTerm * decay * uClockInnerOp * rimStrength, 0.0, 0.94);
+                col = mix(col, uClockInnerColor.rgb, rimA);
+                if (fillOp > 0.12) {
+                    col = clamp(col + uClockInnerColor.rgb * (rimA * fillOp * 0.18), 0.0, 1.0);
+                }
+            }
+            return half4(half3(col * maskA), half(maskA));
+        }
+    """
+
+    private var mainLiveCardShader: RuntimeShader? = null
+
+    @RequiresApi(33)
+    fun acquireLiveCardShader(): RuntimeShader {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            return mainLiveCardShader ?: RuntimeShader(LIVE_CARD_AGSL).also { mainLiveCardShader = it }
+        }
+        return RuntimeShader(LIVE_CARD_AGSL)
+    }
+
+    @RequiresApi(33)
+    fun configureLiveCardShader(
+        shader: RuntimeShader,
+        cardW: Float,
+        cardH: Float,
+        clampMinX: Float,
+        clampMinY: Float,
+        clampMaxX: Float,
+        clampMaxY: Float,
+        radiusPx: Float,
+        bezelPx: Float,
+        thickPx: Float,
+        ior: Float,
+        glassBg: Int,
+        density: Float,
+        clockInnerOp: Float = 1f,
+        clockInnerThick: Float = 0.3f,
+        clockInnerAngleDeg: Float = 76f,
+        clockInnerFade: Float = 1f,
+        clockInnerColor: Int = Color.WHITE
+    ) {
+        shader.setFloatUniform("uCardSize", cardW, cardH)
+        shader.setFloatUniform("uClampMin", clampMinX, clampMinY)
+        shader.setFloatUniform("uClampMax", clampMaxX, clampMaxY)
+        shader.setFloatUniform("uRadius", radiusPx)
+        shader.setFloatUniform("uBezel", bezelPx)
+        shader.setFloatUniform("uThick", thickPx)
+        shader.setFloatUniform("uIor", ior)
+        shader.setFloatUniform(
+            "uGlassBg",
+            Color.red(glassBg) / 255f,
+            Color.green(glassBg) / 255f,
+            Color.blue(glassBg) / 255f,
+            Color.alpha(glassBg) / 255f
+        )
+        shader.setFloatUniform("uDensity", density)
+        shader.setFloatUniform("uClockInnerOp", clockInnerOp)
+        shader.setFloatUniform("uClockInnerThick", clockInnerThick)
+        shader.setFloatUniform("uClockInnerFade", clockInnerFade)
+        if (clockInnerAngleDeg == 76f) {
+            shader.setFloatUniform("uClockInnerDir", COS_76, SIN_76)
+        } else {
+            val innerRad = Math.toRadians(clockInnerAngleDeg.toDouble())
+            shader.setFloatUniform("uClockInnerDir", cos(innerRad).toFloat(), sin(innerRad).toFloat())
+        }
+        shader.setFloatUniform(
+            "uClockInnerColor",
+            Color.red(clockInnerColor) / 255f,
+            Color.green(clockInnerColor) / 255f,
+            Color.blue(clockInnerColor) / 255f,
+            Color.alpha(clockInnerColor) / 255f
+        )
     }
 
     fun isGpuAgslAvailable(): Boolean = Build.VERSION.SDK_INT >= 33

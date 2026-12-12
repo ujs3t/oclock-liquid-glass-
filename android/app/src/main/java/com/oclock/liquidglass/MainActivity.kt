@@ -16,6 +16,8 @@ import android.graphics.Color
 import android.graphics.ImageDecoder
 import android.graphics.Paint
 import android.graphics.RadialGradient
+import android.graphics.RectF
+import android.graphics.RenderNode
 import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -53,7 +55,9 @@ import android.view.animation.PathInterpolator
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
+import androidx.annotation.RequiresApi
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
@@ -99,6 +103,14 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
     private lateinit var adaptive: AdaptiveTheme
     private lateinit var aiDepth: AIDepthManager
     private val backdrop = LiquidGlassShaders.BackdropState()
+    private val homeBackdrop = LiquidGlassShaders.BackdropState()
+    private lateinit var homeWallView: ImageView
+    private var homeWallRenderToken = 0
+    private var wallpaperEditorFromLock = true
+    private var pendingWallpaperUri: String? = null
+    private var pendingWallpaperPreset: String? = null
+    private var wallpaperChoiceToken = 0
+    private var wallpaperChoiceSaving = false
 
     private lateinit var rootFrame: FrameLayout
     private lateinit var phoneShell: FrameLayout
@@ -122,7 +134,6 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
     private lateinit var passcodeOverlay: PasscodeOverlayView
     private lateinit var statusBar: StatusBarView
     private lateinit var homeBar: View
-    private lateinit var island: DynamicIslandView
     private lateinit var flashOverlay: FrameLayout
     private lateinit var musicLibraryOverlay: MusicLibraryOverlayView
     private lateinit var editorSheet: EditorSheetView
@@ -174,7 +185,23 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
     private var passcodeProgress = 0f
     private var isUnlocked = false
     private var unlockedFrac = 0f
-    private var unlockAnim: ValueAnimator? = null
+    /** Single source of truth for the lock -> home scene; 0 = locked, 1 = home at rest. */
+    private var unlockFrame = UnlockMotion.sample(0f)
+    private var unlockOriginX = -1f
+    private var unlockOriginY = -1f
+    /** True while the home cascade is owed; it is played once the spring lands. */
+    private var entranceArmed = false
+    /** Edge detector so the commit threshold buzzes exactly once per gesture. */
+    private var unlockCommitHaptic = false
+    private val systemReduceMotion: Boolean
+        get() = android.provider.Settings.Global.getFloat(
+            contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f
+        ) == 0f
+    private val unlockDriver = UnlockTransitionDriver(
+        onFrame = { frame -> applyUnlockFrame(frame) },
+        onSettled = { unlocked -> onUnlockSettled(unlocked) },
+        reduceMotion = { systemReduceMotion }
+    )
     private var blurRenderToken = 0
     private var springVelClock = 0f
     private var springVelClockFit = 0f
@@ -291,7 +318,6 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
                 val pct = ((level * 100f) / scale).roundToInt().coerceIn(1, 100)
                 val chg = status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL
                 if (::statusBar.isInitialized) statusBar.updateBattery(pct, chg)
-                if (::island.isInitialized) island.updateBattery(pct, chg)
                 if (::controlCenterOverlay.isInitialized && controlCenterOverlay.isOpen) {
                     controlCenterOverlay.refreshTileStates()
                 }
@@ -322,6 +348,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
     private var openUpdateFromNotification = false
     private var updatePermissionRequest: Runnable? = null
     private lateinit var updateBanner: UpdateGlassBanner
+    private lateinit var iosNotifBanner: IosNotificationBannerView
 
     override fun onUpdateNotificationSettings() {
         AppUpdateNotifications.requestPermissionIfNeeded(this, userRequested = true)
@@ -345,7 +372,6 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
                 if (resizeOverlay.isOpen) resizeOverlay.close()
                 if (editorSheet.isOpen) editorSheet.close()
                 if (passcodeOverlay.isOpen) passcodeOverlay.closeAnimated()
-                island.collapseIfExpanded()
                 homeView.resetHome(); applyDepthAndLayerTransforms()
             }
         }
@@ -361,9 +387,42 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         if (::appUpdates.isInitialized) appUpdates.check()
     }
 
+    override fun onClearAppCache() {
+        if (::appUpdates.isInitialized) appUpdates.clearCachedUpdate()
+        if (::updateBanner.isInitialized) updateBanner.resetDismissal()
+        haptic("tick")
+        val needWall = ::cfg.isInitialized && cfg.hasCustomWall
+        val needSubj = ::cfg.isInitialized && cfg.hasCustomSubject
+        val wallId = if (::cfg.isInitialized) cfg.wall else "angel"
+        bgExecutor.execute {
+            val freed = AppCacheManager.clearAll(
+                context = this,
+                includeUpdateApk = true,
+                includePerfReports = false,
+                includeCustomWallRam = true
+            )
+            val cw = if (needWall) store.loadCustomWall() else null
+            val cs = if (needSubj) store.loadCustomSubject() else null
+            WallpaperEngine.getWallpaper(wallId, cw)
+            mainHandler.post {
+                if (isDestroyed) return@post
+                if (cw != null) customWallBmp = cw
+                if (cs != null) customSubjectBmp = cs
+                if (::clockView.isInitialized) clockView.resetCommittedBootKey()
+                if (::cfg.isInitialized) applyWallpaperAndTheme(reRenderClock = true)
+                if (::homeView.isInitialized) homeView.clearHomeCachesAndRebuild()
+                val freedLabel = if (freed >= 1024L) " (${AppCacheManager.formatBytesArabic(freed)})" else ""
+                showToast("تم مسح الكاش$freedLabel وإعادة التحميل ✓")
+            }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         val bootStartNs = SystemClock.elapsedRealtimeNanos()
         super.onCreate(savedInstanceState)
+        // Automatically purge stale regenerable caches once after any version upgrade
+        // (preserves wallpaper, layout, widgets, clock settings, PIN, and perf reports).
+        AppCacheManager.purgeOnVersionUpgrade(this)
         volumeControlStream = AudioManager.STREAM_MUSIC
 
         WindowCompat.setDecorFitsSystemWindows(window, false)
@@ -375,11 +434,11 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
                 layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
             }
         }
-        WindowInsetsControllerCompat(window, window.decorView).apply {
-            isAppearanceLightStatusBars = false
-            isAppearanceLightNavigationBars = false
-        }
+        applyImmersiveMode()
 
+        wallpaperEditorFromLock = savedInstanceState?.getBoolean("wallpaper_editor_from_lock", true) ?: true
+        pendingWallpaperUri = savedInstanceState?.getString("pending_wallpaper_uri")
+        pendingWallpaperPreset = savedInstanceState?.getString("pending_wallpaper_preset")
         store = StateStore(this)
         cfg = store.load()
         controlCenterConfig = store.loadControlCenterConfig()
@@ -404,7 +463,6 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
                 cfg.dnd = on
                 store.save(cfg)
                 applyToggles()
-                island.syncDnd(on)
             },
             onApplyNightShift = { on, strength ->
                 updateEyeComfortOverlay(on, strength)
@@ -415,7 +473,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
             },
             onOpenLockCustomizer = { openWallpaperCustomizer() },
             onLockDeviceScreen = { setUnlocked(false) },
-            onPulseIsland = { msg, col -> island.pulse(msg, col, 1600L) },
+            onPulseIsland = { _, _ -> },
             onShowToast = { msg -> showToast(msg) }
         )
 
@@ -424,9 +482,6 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
                 npCard.setTrack(track, art)
                 npCard.setPlaying(playing)
                 npCard.updateTime(pos, dur)
-            }
-            if (::island.isInitialized) {
-                island.syncMedia(track, art, playing)
             }
             if (::musicLibraryOverlay.isInitialized && musicLibraryOverlay.isOpen) {
                 musicLibraryOverlay.syncPlaybackState()
@@ -464,13 +519,43 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
                     updateMusicAndNotificationsLayout(animated = true)
                 }
                 if (added != null) {
-                    val icon = notifHub.getAppIcon(added.packageName, (18f * resources.displayMetrics.density).roundToInt())
-                    island.pulse("${added.appName}: ${added.text}", added.accentColor, 1850L, iconBmp = icon)
-                    if (cfg.music && npCard.visibility == View.VISIBLE && notifExpandFrac < 0.25f) {
-                        npCard.animate().scaleX(0.974f).scaleY(0.974f).setDuration(110L).withEndAction {
-                            npCard.animate().scaleX(1f).scaleY(1f).setDuration(380L).setInterpolator(OvershootInterpolator(1.9f)).start()
-                        }.start()
+                    if (added.isSystem && isUnlocked) {
+                        // Best-effort: collapse system heads-up so launcher notification stays on top.
+                        collapseSystemPanels()
+                        applyImmersiveMode()
+                        mainHandler.postDelayed({
+                            if (!isDestroyed && isUnlocked) {
+                                collapseSystemPanels()
+                                applyImmersiveMode()
+                            }
+                        }, 250L)
                     }
+                    val icon = notifHub.getAppIcon(added.packageName, (18f * resources.displayMetrics.density).roundToInt())
+                    if (::iosNotifBanner.isInitialized && isUnlocked &&
+                        (!::notifShadeOverlay.isInitialized || !notifShadeOverlay.isOpen) &&
+                        IosNotificationBannerPolicy.isEnabled(this@MainActivity)) {
+                        val allowInApp = !added.isSystem || IosNotificationBannerPolicy.shouldPresent(
+                            enabled = true,
+                            item = added,
+                            selfPackage = packageName,
+                            muted = notifHub.isAppMuted(added.packageName),
+                            isOngoing = !added.isDismissible,
+                            importance = android.app.NotificationManager.IMPORTANCE_DEFAULT,
+                            nowMs = System.currentTimeMillis(),
+                            listenerConnectedAtMs = OClockNotificationListenerService.connectedAtMs
+                        )
+                        if (allowInApp) {
+                            val bannerIcon = notifHub.getAppIcon(
+                                added.packageName,
+                                (40f * resources.displayMetrics.density).roundToInt()
+                            )
+                            iosNotifBanner.show(added, bannerIcon)
+                        }
+                    }
+                    // Keep music card stable when notifications arrive (no bounce/scale reaction).
+                }
+                if (removedId != null && ::iosNotifBanner.isInitialized) {
+                    iosNotifBanner.dismissIfMatches(removedId, animated = true)
                 }
             }
         })
@@ -492,8 +577,21 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         registerReceivers()
         fetchWeatherAsync()
 
+        perf.setConfigProvider { cfg }
+        val dispHz = runCatching {
+            if (Build.VERSION.SDK_INT >= 30) display?.refreshRate
+            else @Suppress("DEPRECATION") windowManager.defaultDisplay?.refreshRate
+        }.getOrNull() ?: 60f
+        perf.updateRefreshRate(dispHz)
         perf.setListener { snap ->
-            mainHandler.post { editorSheet.updatePerfUi(snap) }
+            val needEditor = editorSheet.isOpen
+            val needHome = ::homeView.isInitialized && (perf.isRecordingSession || homeView.isPerfSheetOpen)
+            if (needEditor || needHome) {
+                mainHandler.post {
+                    if (editorSheet.isOpen) editorSheet.updatePerfUi(snap)
+                    if (::homeView.isInitialized) homeView.updatePerfUi(snap)
+                }
+            }
         }
         perf.start()
 
@@ -508,8 +606,14 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         scheduleClockRender(force = false)
 
         val cachedPreset = if (!cfg.hasCustomWall && cfg.wall != "custom") WallpaperEngine.peekPreset(cfg.wall) else null
+        val cachedCustomWall = if (cfg.hasCustomWall) store.peekCachedCustomWall() else null
+        val cachedCustomSubj = if (cfg.hasCustomSubject) store.peekCachedCustomSubject() else null
+        val hasSyncWall = if (cfg.hasCustomWall) cachedCustomWall != null else cachedPreset != null
+        val hasSyncSubj = !cfg.hasCustomSubject || cachedCustomSubj != null
         val isFirstLaunch = !store.hasSavedConfig()
-        if (cachedPreset != null && !cfg.hasCustomSubject) {
+        if (hasSyncWall && hasSyncSubj) {
+            if (cachedCustomWall != null) customWallBmp = cachedCustomWall
+            if (cachedCustomSubj != null) customSubjectBmp = cachedCustomSubj
             applyWallpaperAndTheme(reRenderClock = false)
             if (isFirstLaunch && (cfg.smartWallTheme || cfg.clockGlassPreset)) {
                 currentWallBmp?.let { bmp ->
@@ -517,12 +621,25 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
                 }
             }
         } else {
-            val needWall = cfg.hasCustomWall
-            val needSubj = cfg.hasCustomSubject
+            // Seed BackdropState with an instant tiny gradient placeholder so wallShader
+            // is never null on frame 0 while custom wallpaper/subject decodes off-thread.
+            if (cachedCustomWall != null) customWallBmp = cachedCustomWall
+            if (cachedCustomSubj != null) customSubjectBmp = cachedCustomSubj
+            val seedW = max(1, phoneShell.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels)
+            val seedH = max(1, phoneShell.height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels)
+            val seedWall = cachedCustomWall ?: cachedPreset ?: WallpaperEngine.makeInstantBackdropPlaceholder(cfg.wall)
+            backdrop.updateWallAndSubject(seedWall, cachedCustomSubj, cfg.depth && cachedCustomSubj != null, seedW, seedH, 1f)
+            backdrop.updateBlurredBackdrop(seedWall, seedW, seedH, 1f)
+            homeBackdrop.updateWallAndSubject(seedWall, null, false, seedW, seedH, 1f)
+            homeBackdrop.updateBlurredBackdrop(seedWall, seedW, seedH, 1f)
+            applyHomeWallpaper()
+
+            val needWall = cfg.hasCustomWall && cachedCustomWall == null
+            val needSubj = cfg.hasCustomSubject && cachedCustomSubj == null
             val wallId = cfg.wall
             bgExecutor.execute {
-                val cw = if (needWall) store.loadCustomWall() else null
-                val cs = if (needSubj) store.loadCustomSubject() else null
+                val cw = if (needWall) store.loadCustomWall() else cachedCustomWall
+                val cs = if (needSubj) store.loadCustomSubject() else cachedCustomSubj
                 WallpaperEngine.getWallpaper(wallId, cw)
                 mainHandler.post {
                     if (isDestroyed) return@post
@@ -538,6 +655,16 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
             }
         }
 
+        if (pendingWallpaperUri != null || pendingWallpaperPreset != null) {
+            phoneShell.post {
+                if (!isDestroyed) {
+                    editorSheet.setLockDepthControlsVisible(wallpaperEditorFromLock)
+                    media.setSheetOpen(true)
+                    editorSheet.open(EditorSheetView.Mode.WALLPAPER)
+                    showPendingWallpaperChoice()
+                }
+            }
+        }
         phoneShell.post {
             updateDateLabel()
             layoutScreenPositions()
@@ -546,6 +673,19 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         mainHandler.postDelayed({
             if (!isDestroyed) editorSheet.ensureBodiesBuilt()
         }, 280L)
+        mainHandler.postDelayed({
+            if (!isDestroyed && ::homeView.isInitialized) {
+                homeView.prepareUnlockReveal()
+                homeView.prewarmSpritesIdle()
+            }
+        }, 460L)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putBoolean("wallpaper_editor_from_lock", wallpaperEditorFromLock)
+        outState.putString("pending_wallpaper_uri", pendingWallpaperUri)
+        outState.putString("pending_wallpaper_preset", pendingWallpaperPreset)
+        super.onSaveInstanceState(outState)
     }
 
     private fun buildUi() {
@@ -612,6 +752,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
             if (resizeOverlay.isOpen) {
                 resizeOverlay.post { resizeOverlay.layoutAroundClock() }
             }
+            applyClockAlignment()
             if (clockEditorStageFrac > 0.01f && isFontSwitch && hasStageSmoothState) {
                 glideEditorStageToLatest()
             } else {
@@ -620,6 +761,11 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
             }
             updateMusicAndNotificationsLayout(animated = hasInitialLayout)
             refreshAllGlass()
+        }
+        clockView.setOnArtifactRecoveryNeeded {
+            if (!isDestroyed && ::cfg.isInitialized) {
+                ensureLockClockHealthy(forceRender = true)
+            }
         }
         attachClockLongPressAndPull(clockView)
         clockContainer.addView(clockGhostView)
@@ -711,12 +857,10 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
             onScrub = { ratio -> media.seekRatio(ratio) },
             onFavorite = {
                 haptic("pop")
-                island.pulse("تمت الإضافة للمفضلة", 0xFFFFD60A.toInt(), 1500L)
                 showToast("مفضلة ✓")
             },
             onAirPlay = {
                 haptic("pop")
-                island.pulse("AirPlay نشط", 0xFF38BDF8.toInt(), 1600L)
                 showToast("مكبر الصوت: الهاتف")
             }
         ).apply {
@@ -746,11 +890,9 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
             },
             onClearAll = {
                 notifHub.clearAll()
-                island.pulse("تم مسح الإشعارات", 0xFF38BDF8.toInt(), 1300L)
             },
             onCardTapped = { item ->
                 if (!notifHub.openNotification(item)) {
-                    island.pulse("${item.appName}: ${item.text}", item.accentColor, 1800L)
                 }
             },
             onRequestAccess = {
@@ -846,7 +988,6 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
                 cfg.dnd = false
                 store.save(cfg)
                 applyToggles()
-                island.syncDnd(false)
                 haptic("tick")
             }
         }
@@ -864,21 +1005,34 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         bottomRow.addView(shRight)
         phoneShell.addView(bottomRow)
 
+        // Crossfade only the independently selected wallpaper; the lock layer and depth
+        // remain untouched underneath. It stays below the launcher and system overlays.
+        homeWallView = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
+            visibility = View.INVISIBLE
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        phoneShell.addView(homeWallView)
+
         // Real Android home workspace, behind the PIN overlay and system-style chrome.
         homeController = LauncherController(this) { showToast(it) }
-        homeView = LauncherHomeView(this, homeController, backdrop, perf, phoneShell,
+        homeView = LauncherHomeView(this, homeController, homeBackdrop, perf, phoneShell,
             customize = { openWallpaperCustomizer() },
             lock = { setUnlocked(false) },
             music = { val track = media.currentTrack(); (if (track.contentUri != null) track.title else "اختر موسيقى من جهازك") to (track.contentUri != null && media.isPlaying()) },
             toggleMusic = {
                 if (media.currentTrack().contentUri == null) musicLibraryOverlay.open() else media.togglePlay()
                 homeView.refreshGlass()
-            }, notify = { showToast(it) }).apply {
+            }, notify = { showToast(it) },
+            previewBanner = { showSampleIosBanner() }).apply {
             layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
+            onClearAppCache = { this@MainActivity.onClearAppCache() }
+            onCheckForAppUpdate = { this@MainActivity.onCheckForAppUpdate() }
         }
         phoneShell.addView(homeView)
 
-        // 7c. iOS 26 Liquid Glass Passcode Overlay (below status bar & dynamic island)
+        // 7c. iOS 26 Liquid Glass Passcode Overlay (below status bar)
         passcodeOverlay = PasscodeOverlayView(
             context = this,
             backdrop = backdrop,
@@ -886,16 +1040,19 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
             getRootShell = { phoneShell },
             getExpectedPin = { cfg.passcodePin },
             onUnlocked = {
-                passcodeProgress = 0f
+                // Sequence the close with the reveal: home starts becoming visible
+                // immediately (via setUnlocked), while the PIN overlay keeps
+                // owning passcodeProgress until its 520ms exit finishes. Resetting
+                // progress here would pop the lock chrome back for one frame.
+                passcodeProgress = 1f
+                homeView.prepareUnlockReveal()
                 setUnlocked(true)
-                island.pulse("تم فتح القفل ✓", 0xFF30D158.toInt(), 1800L)
             },
             onNewPinSaved = { newPin ->
                 cfg.passcodePin = newPin
                 cfg.passcodeEnabled = true
                 store.save(cfg)
                 if (editorSheet.isOpen) editorSheet.syncFromConfig()
-                island.pulse("تم حفظ رمز الدخول ✓", 0xFF30D158.toInt(), 1800L)
                 showToast("تم تحديث رمز PIN ✓")
             },
             onProgressChanged = { p ->
@@ -903,6 +1060,8 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
                 applyDepthAndLayerTransforms()
             },
             onClosed = {
+                // The verified PIN exit has finished: hand the last bit of home
+                // alpha over without the lock chrome ever reappearing.
                 passcodeProgress = 0f
                 applyDepthAndLayerTransforms()
             },
@@ -915,7 +1074,6 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         }
         phoneShell.addView(passcodeOverlay)
 
-        // 8. Status Bar & Home Indicator & Dynamic Island (z = 6..7)
         statusBar = StatusBarView(this).apply {
             layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, (30f * dens).roundToInt(), Gravity.TOP)
             setOnControlCenterTrigger { openControlCenter() }
@@ -933,20 +1091,6 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         }
         phoneShell.addView(homeBar)
 
-        island = DynamicIslandView(this).apply {
-            onPrev = { media.prev() }
-            onPlayToggle = { media.togglePlay() }
-            onNext = { media.next() }
-            onToggleFlash = { setFlashlight(!flashOn) }
-            onOpenLibrary = {
-                if (!editorSheet.isOpen) {
-                    musicLibraryOverlay.open()
-                }
-            }
-            onHaptic = { k -> haptic(k) }
-            syncDnd(cfg.dnd, silent = true)
-        }
-        phoneShell.addView(island)
 
         // 9. Fullscreen Flashlight Overlay (z = 8)
         flashOverlay = object : FrameLayout(this) {
@@ -1022,7 +1166,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
             },
             onPickManualAudio = { launchPhotoPicker(REQ_AUDIO) },
             onHaptic = { k -> haptic(k) },
-            onNotify = { msg, col -> island.pulse(msg, col, 1600L) },
+            onNotify = { _, _ -> },
             onClosed = {}
         ).apply {
             layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
@@ -1089,11 +1233,9 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
             onClearAll = { notifHub.clearAll() }
             onMuteApp = { item ->
                 notifHub.muteApp(item.packageName)
-                island.pulse("تم كتم إشعارات ${item.appName}", item.accentColor, 1800L)
             }
             onUnmuteAllApps = {
                 notifHub.unmuteAllApps()
-                island.pulse("تم إلغاء كتم التطبيقات", 0xFF38BDF8.toInt(), 1500L)
             }
             onCardTapped = { item ->
                 if (notifHub.openNotification(item)) {
@@ -1123,7 +1265,18 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         }
         phoneShell.addView(volumeCapsule)
 
-        toastView = TextView(this).apply {
+        toastView = object : androidx.appcompat.widget.AppCompatTextView(this) {
+            private val glowRect = RectF()
+            override fun dispatchDraw(canvas: Canvas) {
+                super.dispatchDraw(canvas)
+                if (width > 2 && height > 2) {
+                    glowRect.set(0f, 0f, width.toFloat(), height.toFloat())
+                    HomeInnerLight.bitmap(width, height, height * 0.5f, dens)?.let {
+                        canvas.drawBitmap(it, null, glowRect, null)
+                    }
+                }
+            }
+        }.apply {
             layoutDirection = View.LAYOUT_DIRECTION_RTL
             visibility = View.GONE
             alpha = 0f
@@ -1132,9 +1285,8 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
             setPadding((16f * dens).roundToInt(), (8f * dens).roundToInt(), (16f * dens).roundToInt(), (8f * dens).roundToInt())
             background = GradientDrawable().apply {
-                setColor(Color.argb(208, 18, 20, 26))
+                setColor(Color.argb(182, 18, 20, 26))
                 cornerRadius = 999f
-                setStroke((0.8f * dens).roundToInt(), Color.argb(46, 255, 255, 255))
             }
             layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.CENTER_HORIZONTAL)
         }
@@ -1160,6 +1312,52 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
             }
         }
         phoneShell.addView(updateBanner)
+        iosNotifBanner = IosNotificationBannerView(
+            context = this,
+            backdrop = backdrop,
+            shell = phoneShell,
+            snapshotProvider = {
+                if (::homeView.isInitialized && isUnlocked) homeView.captureBannerBlurBackdrop() else null
+            },
+            liveSnapshotProvider = {
+                if (::homeView.isInitialized && isUnlocked) homeView.captureBannerLiveBackdrop() else null
+            },
+            onOpen = { item ->
+                if (item.isSystem) {
+                    OClockNotificationListenerService.sendContentIntent(this, item.id, item.packageName)
+                } else {
+                    showToast("معاينة إشعار ${item.appName}")
+                }
+            },
+            onDismissed = { item, cleared ->
+                if (cleared && item.isSystem && item.isDismissible) {
+                    notifHub.dismiss(item.id)
+                }
+            },
+            onFullyHidden = {
+                if (::homeView.isInitialized) homeView.releaseBannerBlurBuffers()
+                (phoneShell as? UnlockSwipeShell)?.releaseBannerSceneNode()
+            },
+            perf = perf
+        ).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            )
+            applyTopInset(safeTopPx)
+        }
+        homeView.onBannerBackdropDirty = { settled ->
+            if (::iosNotifBanner.isInitialized && isUnlocked && (iosNotifBanner.isBannerVisible || iosNotifBanner.visibility == View.VISIBLE)) {
+                (phoneShell as? UnlockSwipeShell)?.markBannerSceneDirty(bandAffected = true)
+                if (Build.VERSION.SDK_INT >= 33 && !settled) {
+                    iosNotifBanner.noteLiveSceneDirty()
+                } else {
+                    iosNotifBanner.notifyBackdropChanged(forceImmediate = settled)
+                }
+            }
+        }
+        phoneShell.addView(iosNotifBanner)
         appUpdates = AppUpdateManager(this, onDownloadProgress = { updateBanner.setDownloadProgress(it) }) { message, action, callback ->
             updateBanner.show(message, action, callback)
         }
@@ -1178,6 +1376,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
                     if (bmp != null) {
                         val subj = if (cfg.depth) customSubjectBmp else null
                         backdrop.updateWallAndSubject(bmp, subj, cfg.depth, max(1, phoneShell.width), max(1, phoneShell.height), wallView.scaleX)
+                        applyHomeWallpaper()
                         refreshAllGlass()
                     }
                     scheduleClockRender(force = false)
@@ -1189,11 +1388,17 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
 
     private fun attachInsetsListener() {
         val dens = resources.displayMetrics.density
+        rootFrame.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            applySystemGestureExclusion()
+        }
         ViewCompat.setOnApplyWindowInsetsListener(rootFrame) { _, insets ->
-            val sys = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+            val cutout = insets.getInsets(WindowInsetsCompat.Type.displayCutout())
+            val nav = insets.getInsets(WindowInsetsCompat.Type.navigationBars())
             val imeBottom = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
-            val newTop = max(sys.top, (14f * dens).roundToInt())
-            val newBottom = max(sys.bottom, (14f * dens).roundToInt())
+            // Ignore statusBars() top inset: immersive launcher draws its own status bar at the top.
+            // Use displayCutout only so content clears punch-hole/notch; keep nav-bar bottom inset.
+            val newTop = max(cutout.top, (4f * dens).roundToInt())
+            val newBottom = max(nav.bottom, (14f * dens).roundToInt())
             val sysChanged = !hasInitialLayout || newTop != safeTopPx || newBottom != safeBottomPx
             safeTopPx = newTop
             safeBottomPx = newBottom
@@ -1203,6 +1408,12 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
             if (::musicLibraryOverlay.isInitialized) {
                 musicLibraryOverlay.setImeBottomPx(imeBottom)
             }
+            // Always re-hide: MIUI/Xiaomi may keep system bars visible even in immersive mode.
+            WindowInsetsControllerCompat(window, window.decorView).apply {
+                systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                hide(WindowInsetsCompat.Type.systemBars())
+            }
+            collapseSystemPanels()
             insets
         }
         ViewCompat.setWindowInsetsAnimationCallback(
@@ -1250,9 +1461,10 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         if (::updateBanner.isInitialized) {
             (updateBanner.layoutParams as FrameLayout.LayoutParams).topMargin = safeTopPx + (62f * dens).roundToInt()
         }
-        (statusBar.layoutParams as FrameLayout.LayoutParams).topMargin = safeTopPx + (6f * dens).roundToInt()
-        (island.layoutParams as FrameLayout.LayoutParams).topMargin = safeTopPx + (7f * dens).roundToInt()
-        island.visibility = if (isShortLandscape) View.GONE else View.VISIBLE
+        if (::iosNotifBanner.isInitialized) {
+            iosNotifBanner.applyTopInset(safeTopPx)
+        }
+        (statusBar.layoutParams as FrameLayout.LayoutParams).topMargin = safeTopPx + (2f * dens).roundToInt()
 
         (toplineRow.layoutParams as FrameLayout.LayoutParams).topMargin = safeTopPx + (if (isShortLandscape) 26f else 48f).let { (it * dens).roundToInt() }
         (clockContainer.layoutParams as FrameLayout.LayoutParams).topMargin =
@@ -1532,6 +1744,8 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         if (::notificationCenter.isInitialized && notificationCenter.expandFrac > 0.05f) {
             notificationCenter.collapseScrollIfExpanded()
         }
+        wallpaperEditorFromLock = !isUnlocked
+        editorSheet.setLockDepthControlsVisible(wallpaperEditorFromLock)
         media.setSheetOpen(true)
         editorSheet.open(EditorSheetView.Mode.CLOCK)
     }
@@ -1543,6 +1757,8 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
             notificationCenter.collapseScrollIfExpanded()
         }
         haptic("heavy")
+        wallpaperEditorFromLock = !isUnlocked
+        editorSheet.setLockDepthControlsVisible(wallpaperEditorFromLock)
         media.setSheetOpen(true)
         editorSheet.open(EditorSheetView.Mode.WALLPAPER)
     }
@@ -1631,7 +1847,6 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
                 holdFired = true
                 undoSnap = cfg.snapshotForUndo()
                 resizeOverlay.open()
-                island.pulse("تخصيص حجم الساعة", 0xFF38BDF8.toInt(), 1500L)
             }
         }
         clockHoldPendingRunnable = holdRunnable
@@ -1782,7 +1997,6 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
             }
             when (ev.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    if (island.isExpanded) island.collapseIfExpanded()
                     pullAnimator?.cancel()
                     activePtrId = ev.getPointerId(0)
                     startX = ev.rawX
@@ -1898,7 +2112,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         }
 
         // Keep wallpaper & foreground depth subject 100% locked together during notification scroll so depth cutout stays intact!
-        val wallZoom = (1f + yDp * 0.00028f + passcodeProgress * 0.015f + unlockedFrac * 0.025f) * (1f - 0.018f * wallEditorStageFrac)
+        val wallZoom = (1f + yDp * 0.00028f + passcodeProgress * 0.015f + unlockFrame.wallZoomDelta) * (1f - 0.018f * wallEditorStageFrac)
         if (!isDepthRevealAnimating && abs(wallZoom - lastAppliedWallZoom) > 0.00005f) {
             lastAppliedWallZoom = wallZoom
             wallView.scaleX = wallZoom
@@ -1906,8 +2120,13 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
             subjectView.scaleX = wallZoom
             subjectView.scaleY = wallZoom
             subjectView.translationY = 0f
-            subjectView.alpha = 1f
         }
+
+        // Foreground cutouts are lock-only, including a bundled character. Fade
+        // with the same interruptible unlock frame and restore on relock.
+        val lockDepthAlpha = LockDepthVisibility.alphaForHomeReveal(unlockFrame.homeAlpha)
+        depthRevealView.alpha = lockDepthAlpha
+        if (!isDepthRevealAnimating) subjectView.alpha = lockDepthAlpha
 
         val artClock = clockView.activeArtifact
         val inkTopPx = ((artClock?.inkTopDp ?: 18f) * dens) * max(0.35f, clockView.scaleY)
@@ -1933,27 +2152,30 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         val effClockRest = clockRestOffset * (1f - clockEditorStageFrac) + stageOffsetY * clockEditorStageFrac
         val effFitScale = clockFitScale * (1f - clockEditorStageFrac) + stageFit * clockEditorStageFrac
         val clockLift = effClockRest + pullEff - clockLiftTravel * liftLead
-        clockContainer.visibility = if (clockStageAlpha > 0.01f && passFadeT < 0.995f) View.VISIBLE else View.INVISIBLE
+        val nextClockVis = if (clockStageAlpha > 0.01f && passFadeT < 0.995f) View.VISIBLE else View.INVISIBLE
+        if (clockContainer.visibility != nextClockVis) clockContainer.visibility = nextClockVis
         clockContainer.cameraDistance = 12000f * dens
         clockContainer.pivotX = clockContainer.width * 0.5f
         clockContainer.pivotY = inkTopPx + (clockContainer.height * 0.5f - inkTopPx) * liftLead
-        clockContainer.translationY = clockLift
+        val unlockClockLift = unlockFrame.lockLiftDp * dens
+        clockContainer.translationY = clockLift + unlockClockLift
         clockContainer.rotationX = liftLead * 10f
-        val cScale = (1f - 0.11f * liftLead) * effFitScale * lockScaleMult * smartBreathScale
+        val cScale = (1f - 0.11f * liftLead) * effFitScale * lockScaleMult * smartBreathScale * unlockFrame.lockScale
         if (!isDepthRevealAnimating) {
             clockContainer.scaleX = cScale
             clockContainer.scaleY = cScale
-            clockContainer.alpha = clockStageAlpha
+            clockContainer.alpha = clockStageAlpha * unlockFrame.lockAlpha
         }
-        clockView.pullOffsetYPx = clockLift
+        clockView.pullOffsetYPx = clockLift + unlockClockLift
 
         val toplineRest = if (effClockRest < 0f) max(effClockRest * 0.14f, -(3f * dens)) else effClockRest
         toplineRow.visibility = if (toplineStageAlpha > 0.01f && passFadeT < 0.995f) View.VISIBLE else View.INVISIBLE
-        toplineRow.translationY = toplineRest + pullEff - (clockLiftTravel + 18f * dens) * liftLead
-        val tScale = (1f - 0.08f * liftLead) * lockScaleMult
+        toplineRow.translationY = toplineRest + pullEff - (clockLiftTravel + 18f * dens) * liftLead -
+            (1f - unlockFrame.chromeAlpha) * 14f * dens
+        val tScale = (1f - 0.08f * liftLead) * lockScaleMult * (0.96f + 0.04f * unlockFrame.chromeAlpha)
         toplineRow.scaleX = tScale
         toplineRow.scaleY = tScale
-        toplineRow.alpha = toplineStageAlpha
+        toplineRow.alpha = toplineStageAlpha * unlockFrame.chromeAlpha
 
         npCard.cameraDistance = 12000f * dens
         npCard.translationY = npBaseTranslationY + pullEff * 0.6f + notifCouplingY - npLiftTravel * liftLead
@@ -1961,7 +2183,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         val mScale = (1f - 0.11f * liftLead) * lockScaleMult
         npCard.scaleX = mScale
         npCard.scaleY = mScale
-        npCard.alpha = ((1f - fastFade) * lockOverlayAlpha).coerceIn(0f, 1f)
+        npCard.alpha = ((1f - fastFade) * lockOverlayAlpha * unlockFrame.chromeAlpha).coerceIn(0f, 1f)
         if (npCard.visibility != View.GONE) {
             npCard.visibility = if (hideLockChrome == View.INVISIBLE || !cfg.music || lockOverlayAlpha <= 0.01f) View.INVISIBLE else View.VISIBLE
         }
@@ -1972,7 +2194,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
             notificationCenter.translationY = pullEff * 0.52f
             notificationCenter.scaleX = lockScaleMult
             notificationCenter.scaleY = lockScaleMult
-            notificationCenter.alpha = lockOverlayAlpha.coerceIn(0f, 1f)
+            notificationCenter.alpha = (lockOverlayAlpha * unlockFrame.chromeAlpha).coerceIn(0f, 1f)
             if (notificationCenter.visibility != View.GONE) {
                 notificationCenter.visibility = if (hideLockChrome == View.INVISIBLE || lockOverlayAlpha <= 0.01f) View.INVISIBLE else View.VISIBLE
             }
@@ -1981,23 +2203,51 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         bottomRow.translationY = pullEff * 0.4f
         bottomRow.scaleX = lockScaleMult
         bottomRow.scaleY = lockScaleMult
-        bottomRow.alpha = lockOverlayAlpha.coerceIn(0f, 1f)
+        bottomRow.alpha = (lockOverlayAlpha * unlockFrame.chromeAlpha).coerceIn(0f, 1f)
 
         if (::homeView.isInitialized) {
-            val homeAlpha = (unlockedFrac * (1f - passcodeProgress) * (1f - anyEditStage) * (1f - ccFadeT)).coerceIn(0f, 1f)
-            homeView.visibility = if (homeAlpha > 0.005f) View.VISIBLE else View.GONE
+            val frame = unlockFrame
+            val homeAlpha = if (isUnlocked) {
+                (frame.homeAlpha * (1f - passcodeProgress) * (1f - anyEditStage) * (1f - ccFadeT)).coerceIn(0f, 1f)
+            } else {
+                // Lock/relock must never leak the fading home through the lock
+                // chrome while the passcode progress is being reset.
+                (frame.homeAlpha * (1f - anyEditStage) * (1f - ccFadeT)).coerceIn(0f, 1f)
+            }
+            // INVISIBLE (not GONE) keeps the launcher laid out and its glass
+            // shaders warm while the lock screen is showing. The old GONE path
+            // forced first layout + first shader draw into the unlock animation,
+            // which produced the visible glass glitch.
+            val nextHomeVis = if (homeAlpha > 0.005f) View.VISIBLE else View.INVISIBLE
+            if (homeView.visibility != nextHomeVis) homeView.visibility = nextHomeVis
             homeView.alpha = homeAlpha
-            homeView.scaleX = 0.98f + 0.02f * unlockedFrac
-            homeView.scaleY = 0.98f + 0.02f * unlockedFrac
-            homeView.translationY = (1f - unlockedFrac) * 12f * dens
+            val wallAlpha = if (cfg.homeWallpaperShared) 0f else
+                (frame.homeAlpha * (1f - anyEditStage)).coerceIn(0f, 1f)
+            homeWallView.alpha = wallAlpha
+            homeWallView.visibility = if (wallAlpha > 0.005f && homeWallView.drawable != null) View.VISIBLE else View.INVISIBLE
+            if (homeView.width > 0 && homeView.height > 0) {
+                val hpx = homeView.width * 0.5f
+                val hpy = homeView.height * 0.5f
+                if (homeView.pivotX != hpx) homeView.pivotX = hpx
+                if (homeView.pivotY != hpy) homeView.pivotY = hpy
+            }
+            // The home screen is a rounded card that expands into the full display,
+            // the same optical language as opening an app on iOS.
+            homeView.scaleX = frame.homeScale
+            homeView.scaleY = frame.homeScale
+            homeView.translationY = frame.homeLiftDp * dens
+            homeView.setRevealRadius(frame.homeRadiusDp * dens)
+            homeView.setSceneDim(frame.dim)
+            homeView.setUnlockReveal(frame.iconCascade, frame.dockCascade, unlockOriginX, unlockOriginY)
         }
-        // Use the REAL system bars on home; avoid a second fake status row and gesture handle.
-        statusBar.alpha = ((1f - ccFadeT)*(1f-unlockedFrac)).coerceIn(0f, 1f)
-        statusBar.visibility=if(isUnlocked && unlockedFrac>.99f) View.INVISIBLE else View.VISIBLE
+        // Keep the in-app status bar visible on lock and home screens (real system bars are hidden by immersive mode).
+        statusBar.alpha = (1f - ccFadeT).coerceIn(0f, 1f)
+        val nextStatusVis = if (ccFadeT > 0.995f) View.INVISIBLE else View.VISIBLE
+        if (statusBar.visibility != nextStatusVis) statusBar.visibility = nextStatusVis
         homeBar.alpha=1f-unlockedFrac
-        if(isUnlocked && !media.isPlaying() && !flashOn) island.visibility=View.INVISIBLE else island.visibility=View.VISIBLE
 
         backdrop.updateZoomOnly(phoneShell.width, phoneShell.height, wallZoom)
+        homeBackdrop.updateZoomOnly(phoneShell.width, phoneShell.height, if (cfg.homeWallpaperShared) wallZoom else 1f)
         if (clockContainer.alpha > 0.02f &&
             (pullEff > 0.5f || exp > 0.005f || lastClockShaderLift.isNaN() ||
                 abs(clockLift - lastClockShaderLift) >= 0.5f || abs(wallZoom - lastClockShaderZoom) >= 0.004f)
@@ -2068,37 +2318,44 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
             wallView.scaleX
         )
 
+        applyHomeWallpaper()
+
         val token = ++blurRenderToken
         val depthOn = cfg.depth
-        bgExecutor.execute {
-            val blurred = LiquidGlassShaders.createSoftBlurredBackdrop(bmp, subj, depthOn, shellW, shellH)
-            mainHandler.post {
-                if (token == blurRenderToken && !isDestroyed) {
-                    val curW = max(1, phoneShell.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels)
-                    val curH = max(1, phoneShell.height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels)
-                    backdrop.updateBlurredBackdrop(blurred, curW, curH, wallView.scaleX)
-                    if (::homeView.isInitialized) homeView.refreshGlass()
-                    clockView.invalidate()
-                    shLeft.invalidate()
-                    shRight.invalidate()
-                    if (::passcodeOverlay.isInitialized && passcodeOverlay.isOpen) {
-                        passcodeOverlay.invalidate()
-                        passcodeOverlay.invalidateAllKeys()
-                    }
-                    if (::musicLibraryOverlay.isInitialized && musicLibraryOverlay.isOpen) {
-                        musicLibraryOverlay.refreshGlass()
-                    }
-                    if (::editorSheet.isInitialized && editorSheet.isOpen) {
-                        editorSheet.refreshGlass()
-                    }
-                    if (::volumeCapsule.isInitialized && volumeCapsule.isShowing) {
-                        volumeCapsule.invalidate()
-                    }
-                    if (::controlCenterOverlay.isInitialized && controlCenterOverlay.progress > 0.01f) {
-                        controlCenterOverlay.refreshGlass()
-                    }
-                    if (::notifShadeOverlay.isInitialized && notifShadeOverlay.progress > 0.01f) {
-                        notifShadeOverlay.refreshGlass()
+        val cachedBlurred = LiquidGlassShaders.peekSoftBlurredBackdrop(bmp, subj, depthOn, shellW, shellH)
+        if (cachedBlurred != null) {
+            backdrop.updateBlurredBackdrop(cachedBlurred, shellW, shellH, wallView.scaleX)
+        } else {
+            bgExecutor.execute {
+                val blurred = LiquidGlassShaders.createSoftBlurredBackdrop(bmp, subj, depthOn, shellW, shellH)
+                mainHandler.post {
+                    if (token == blurRenderToken && !isDestroyed) {
+                        val curW = max(1, phoneShell.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels)
+                        val curH = max(1, phoneShell.height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels)
+                        backdrop.updateBlurredBackdrop(blurred, curW, curH, wallView.scaleX)
+                        if (::homeView.isInitialized) homeView.refreshGlass()
+                        clockView.invalidate()
+                        shLeft.invalidate()
+                        shRight.invalidate()
+                        if (::passcodeOverlay.isInitialized && passcodeOverlay.isOpen) {
+                            passcodeOverlay.invalidate()
+                            passcodeOverlay.invalidateAllKeys()
+                        }
+                        if (::musicLibraryOverlay.isInitialized && musicLibraryOverlay.isOpen) {
+                            musicLibraryOverlay.refreshGlass()
+                        }
+                        if (::editorSheet.isInitialized && editorSheet.isOpen) {
+                            editorSheet.refreshGlass()
+                        }
+                        if (::volumeCapsule.isInitialized && volumeCapsule.isShowing) {
+                            volumeCapsule.invalidate()
+                        }
+                        if (::controlCenterOverlay.isInitialized && controlCenterOverlay.progress > 0.01f) {
+                            controlCenterOverlay.refreshGlass()
+                        }
+                        if (::notifShadeOverlay.isInitialized && notifShadeOverlay.progress > 0.01f) {
+                            notifShadeOverlay.refreshGlass()
+                        }
                     }
                 }
             }
@@ -2117,6 +2374,71 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         if (reRenderClock) scheduleClockRender(force = true)
     }
 
+    /** Keep Home's glass sampling independent of lock-screen glass and depth. */
+    private fun applyHomeWallpaper() {
+        if (!::homeWallView.isInitialized) return
+        val token = ++homeWallRenderToken
+        val shared = cfg.homeWallpaperShared
+        val wallId = cfg.homeWall
+        val lockBmp = currentWallBmp ?: backdrop.wallBitmap ?: return
+        val shellW = max(1, phoneShell.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels)
+        val shellH = max(1, phoneShell.height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels)
+        fun install(bmp: Bitmap, subject: Bitmap?, zoom: Float) {
+            homeBackdrop.updateWallAndSubject(bmp, subject, subject != null, shellW, shellH, zoom)
+            if (!shared) homeWallView.setImageBitmap(bmp) else homeWallView.setImageDrawable(null)
+            val cached = LiquidGlassShaders.peekSoftBlurredBackdrop(bmp, subject, subject != null, shellW, shellH)
+            if (cached != null) homeBackdrop.updateBlurredBackdrop(cached, shellW, shellH, zoom)
+            else bgExecutor.execute {
+                val blurred = LiquidGlassShaders.createSoftBlurredBackdrop(bmp, subject, subject != null, shellW, shellH)
+                mainHandler.post {
+                    if (!isDestroyed && token == homeWallRenderToken) {
+                        homeBackdrop.updateBlurredBackdrop(blurred, max(1, phoneShell.width), max(1, phoneShell.height), if (shared) wallView.scaleX else 1f)
+                        homeView.refreshGlass()
+                    }
+                }
+            }
+            applyDepthAndLayerTransforms()
+            homeView.refreshGlass()
+        }
+        if (shared) {
+            install(lockBmp, null, wallView.scaleX)
+        } else {
+            // Decoding custom files and generating uncached presets never block the UI.
+            bgExecutor.execute {
+                val custom = if (wallId == "custom") store.loadCustomHomeWall() else null
+                val bmp = WallpaperEngine.getWallpaper(wallId, custom)
+                mainHandler.post {
+                    if (!isDestroyed && token == homeWallRenderToken && !cfg.homeWallpaperShared && cfg.homeWall == wallId) {
+                        install(bmp, null, 1f)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun resolveToplineColor(configValue: String, fallback: Int): Int {
+        if (configValue == "auto") return fallback
+        return try { AppConstants.parseHexColor(configValue) } catch (_: Throwable) { fallback }
+    }
+
+    private fun applyToplineColors(uiInk: Int) {
+        val dateCol = resolveToplineColor(cfg.dateColor, uiInk)
+        val wxCol = resolveToplineColor(cfg.weatherColor, uiInk)
+        dateText.setTextColor(dateCol)
+        wxText.setTextColor(wxCol)
+        val radius = 2.5f * resources.displayMetrics.density
+        if (cfg.dateColor == "auto") {
+            WallpaperInk.applyTextTree(dateText)
+        } else {
+            dateText.setShadowLayer(radius, 0f, 0f, WallpaperInk.shadowColor)
+        }
+        if (cfg.weatherColor == "auto") {
+            WallpaperInk.applyTextTree(wxText)
+        } else {
+            wxText.setShadowLayer(radius, 0f, 0f, WallpaperInk.shadowColor)
+        }
+    }
+
     private fun applyThemeColors(cols: AdaptiveColors) {
         currentColors = cols
         WallpaperInk.setTheme(cols)
@@ -2127,20 +2449,20 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         if (::homeView.isInitialized) homeView.applyInk(cols.uiInk)
         clockView.colors = cols
         clockView.config = cfg
-        dateText.setTextColor(cols.uiInk)
-        wxText.setTextColor(cols.uiInk)
+        applyToplineColors(cols.uiInk)
         (homeBar.background as? GradientDrawable)?.setColor(cols.uiInk)
         statusBar.applyTheme(cols.uiInk, cfg.dnd)
         npCard.applyTheme(cols.uiInk, cols.uiDim, cols.glassBg)
         if (::notificationCenter.isInitialized) notificationCenter.applyTheme(cols.uiInk, cols.uiDim, cols.glassBg)
         if (::notifShadeOverlay.isInitialized) notifShadeOverlay.applyTheme(cols.uiInk, cols.uiDim, cols.glassBg)
+        if (::iosNotifBanner.isInitialized) iosNotifBanner.applyLockScreenTheme(cols.uiInk, cols.uiDim, cols.glassBg)
         if (::passcodeOverlay.isInitialized) passcodeOverlay.applyTheme(cols.uiInk)
         if (::volumeCapsule.isInitialized) volumeCapsule.applyTheme(cols.isLight, cols.uiInk)
         dndPill.applyTheme(cols.uiInk, cols.glassBg)
         shLeft.uiInk = cols.uiInk; shLeft.glassBg = cols.glassBg; shLeft.invalidate()
         shRight.uiInk = cols.uiInk; shRight.glassBg = cols.glassBg; shRight.invalidate()
         // Style fixed wallpaper-wide ink only when applying the theme, never on draw/scroll.
-        listOf<View>(dateText, wxText, statusBar, npCard, dndPill).forEach { WallpaperInk.applyTextTree(it) }
+        listOf<View>(statusBar, npCard, dndPill).forEach { WallpaperInk.applyTextTree(it) }
         if (::notificationCenter.isInitialized) WallpaperInk.applyTextTree(notificationCenter)
         if (::notifShadeOverlay.isInitialized) WallpaperInk.applyTextTree(notifShadeOverlay)
     }
@@ -2234,8 +2556,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
                         clockView.liveGlassModeOverride = fromGlassMode + (toGlassMode - fromGlassMode) * t
                         clockView.colors = curCols
                         clockView.config = interpCfg
-                        dateText.setTextColor(curCols.uiInk)
-                        wxText.setTextColor(curCols.uiInk)
+                        applyToplineColors(curCols.uiInk)
                         applyDepthAndLayerTransforms()
                         clockView.invalidate()
                     }
@@ -2338,6 +2659,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         clockView.invalidate()
         if (::homeView.isInitialized) homeView.refreshGlass()
         if (::updateBanner.isInitialized && updateBanner.visibility == View.VISIBLE) updateBanner.invalidate()
+        if (::iosNotifBanner.isInitialized && iosNotifBanner.visibility == View.VISIBLE) iosNotifBanner.refreshGlass()
         if (::clockGhostView.isInitialized && clockGhostView.visibility == View.VISIBLE) {
             clockGhostView.invalidate()
         }
@@ -2398,7 +2720,18 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         return maxW to maxTextH
     }
 
+    private var clockRenderDeferredWhileUnlocked = false
+
     private fun scheduleClockRender(force: Boolean) {
+        // Defer non-forced lock-screen C++ clock field renders (~177ms + ~5MB GPU cache spike)
+        // while the user is actively on the unlocked Home screen with the lock editor closed.
+        val editorOpen = ::editorSheet.isInitialized && editorSheet.isOpen
+        val transitioning = unlockDriver.isRunning || unlockDriver.isDragging
+        if (!force && isUnlocked && !editorOpen && !transitioning) {
+            clockRenderDeferredWhileUnlocked = true
+            return
+        }
+        clockRenderDeferredWhileUnlocked = false
         val hostW = estimatedShellWidthDp()
         val (_, maxTextH) = computeClockLimitsDp()
         val art = clockView.activeArtifact
@@ -2466,7 +2799,6 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         flashOn = on
         shLeft.isActive = on
         flashOverlay.visibility = View.GONE
-        island.syncFlashlight(on)
         try {
             val cm = getSystemService(Context.CAMERA_SERVICE) as? CameraManager ?: return
             for (id in cm.cameraIdList) {
@@ -2487,7 +2819,6 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         if (editorSheet.isOpen || musicLibraryOverlay.isOpen || passcodeOverlay.isOpen) return
         if (::notifShadeOverlay.isInitialized && notifShadeOverlay.isOpen) notifShadeOverlay.closeImmediate()
         cancelActivePullForPasscode()
-        if (island.isExpanded) island.collapseIfExpanded()
         if (resizeOverlay.isOpen) resizeOverlay.close()
         if (::volumeCapsule.isInitialized && volumeCapsule.isExpanded) volumeCapsule.collapseToCompact()
         haptic("pop")
@@ -2499,7 +2830,6 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         if (editorSheet.isOpen || musicLibraryOverlay.isOpen || passcodeOverlay.isOpen) return
         if (::controlCenterOverlay.isInitialized && controlCenterOverlay.isOpen) controlCenterOverlay.closeImmediate()
         cancelActivePullForPasscode()
-        if (island.isExpanded) island.collapseIfExpanded()
         if (resizeOverlay.isOpen) resizeOverlay.close()
         if (::volumeCapsule.isInitialized && volumeCapsule.isExpanded) volumeCapsule.collapseToCompact()
         haptic("pop")
@@ -2654,12 +2984,61 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         }.also { mainHandler.postDelayed(it, 1900L) }
     }
 
-    private fun setUnlocked(unlocked: Boolean) {
-        if (isUnlocked == unlocked && unlockAnim?.isRunning != true) return
+    /**
+     * The unlock scene is one continuous spring: drag, release, lock and screen-off all
+     * sample the same [UnlockMotion] curve, so a reversed gesture rewinds the same scene
+     * instead of cross-fading two independent animations.
+     */
+    private fun applyUnlockFrame(frame: UnlockFrame) {
+        unlockFrame = frame
+        unlockedFrac = frame.progress
+        applyDepthAndLayerTransforms()
+    }
+
+    private fun onUnlockSettled(unlocked: Boolean) {
+        unlockCommitHaptic = false
+        if (isUnlocked != unlocked) setUnlockedState(unlocked)
+        if (!::homeView.isInitialized) return
+        if (unlocked) {
+            haptic("pop")
+            if (entranceArmed) {
+                entranceArmed = false
+                homeView.playEntrance(unlockOriginX, unlockOriginY)
+            }
+        } else {
+            entranceArmed = false
+            homeView.cancelEntrance()
+        }
+    }
+
+    /** State only: never starts a second animation on top of the running spring. */
+    private fun setUnlockedState(unlocked: Boolean, silent: Boolean = false) {
         isUnlocked = unlocked
+        if (!unlocked && ::iosNotifBanner.isInitialized) {
+            iosNotifBanner.dismiss(animated = false)
+        }
+        if (unlocked) {
+            perf.recordInteraction("unlock", "to_home")
+        } else {
+            perf.setHomeContext(scene = "lock", editing = false, jiggling = false, paging = false, dragging = false, resizing = false)
+            perf.recordInteraction("lock", "to_lock")
+        }
         if (::homeView.isInitialized) {
             homeView.setActive(unlocked)
-            if(unlocked) homeView.revealFromUnlock()
+            if (unlocked) {
+                // Compile the AGSL programs and lens geometry before the first
+                // visible frame; otherwise the very first glass draw lands inside
+                // the transition and reads as a stutter.
+                homeView.prepareUnlockReveal()
+                homeView.revealFromUnlock()
+                entranceArmed = true
+                // Refresh banner refraction once unlock entrance settles if a notice is visible.
+                homeView.postDelayed({
+                    if (isUnlocked && ::iosNotifBanner.isInitialized && iosNotifBanner.isBannerVisible) {
+                        iosNotifBanner.notifyBackdropChanged(forceImmediate = true)
+                    }
+                }, 260L)
+            }
         }
         if (unlocked && ::resizeOverlay.isInitialized && resizeOverlay.isOpen) {
             resizeOverlay.close()
@@ -2668,34 +3047,59 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
             notificationCenter.collapseScrollIfExpanded()
         }
         if (!unlocked) {
+            ensureLockClockHealthy(forceRender = clockRenderDeferredWhileUnlocked)
             if (::passcodeOverlay.isInitialized) passcodeOverlay.resetToClosedState(notify = false)
             passcodeProgress = 0f
-            haptic("tick")
-            island.pulse("تم قفل الشاشة", 0xFF38BDF8.toInt(), 1400L)
-        }
-        unlockAnim?.cancel()
-        val start = unlockedFrac
-        val target = if (unlocked) 1f else 0f
-        unlockAnim = ValueAnimator.ofFloat(start, target).apply {
-            duration = if (unlocked) 540L else 340L
-            interpolator = android.view.animation.PathInterpolator(0.18f, 0.92f, 0.26f, 1f)
-            addUpdateListener { a ->
-                unlockedFrac = (a.animatedValue as Float).coerceIn(0f, 1f)
-                applyDepthAndLayerTransforms()
+            if (!silent) {
+                haptic("tick")
             }
-            start()
         }
+        // Re-apply the current scene immediately so the freshly armed cascade never
+        // shows one frame of fully opaque icons.
+        applyDepthAndLayerTransforms()
+    }
+
+    /** Immediate state snap (used on screen-off so lock clock/chrome are already visible at alpha=1 on wake). */
+    private fun snapUnlocked(unlocked: Boolean) {
+        setUnlockedState(unlocked, silent = !unlocked)
+        unlockDriver.snapTo(if (unlocked) 1f else 0f)
+    }
+
+    private fun setUnlocked(unlocked: Boolean) {
+        if (isUnlocked == unlocked && !unlockDriver.isRunning && !unlockDriver.isDragging) {
+            unlockDriver.snapTo(if (unlocked) 1f else 0f)
+            return
+        }
+        setUnlockedState(unlocked)
+        // Reuse the spring's current progress and momentum when the state is retargeted
+        // mid-flight (screen off while unlocking, PIN dismissed while settling, ...).
+        unlockDriver.animateTo(if (unlocked) 1f else 0f)
     }
 
     private fun previewUnlockGate(progress: Float) {
-        if (cfg.passcodeEnabled) passcodeOverlay.setInteractiveProgress(progress)
+        if (cfg.passcodeEnabled) {
+            passcodeOverlay.setInteractiveProgress(progress)
+            return
+        }
+        // No PIN: the lock chrome, wallpaper and home all follow the finger live.
+        if (progress > 0.02f && ::homeView.isInitialized) homeView.prepareUnlockReveal()
+        unlockDriver.preview(progress)
+        val ready = progress >= UnlockMotion.COMMIT_PROGRESS
+        if (ready != unlockCommitHaptic) {
+            unlockCommitHaptic = ready
+            if (ready) haptic("tick")
+        }
     }
     private fun openUnlockGate(velocity: Float) {
         if (cfg.passcodeEnabled) passcodeOverlay.openAnimated(velocity) else setUnlocked(true)
     }
     private fun settleUnlockGate(velocity: Float, distance: Float) {
-        if (cfg.passcodeEnabled) passcodeOverlay.settleInteractive(velocity, distance)
-        else if (distance >= 44f * resources.displayMetrics.density || velocity < -140f * resources.displayMetrics.density) setUnlocked(true)
+        if (cfg.passcodeEnabled) {
+            passcodeOverlay.settleInteractive(velocity, distance)
+            return
+        }
+        // Release keeps the gesture's momentum, so a flick from 5% still unlocks.
+        unlockDriver.release(velocity, distance, resources.displayMetrics.density)
     }
 
     private fun isPointInView(v: View, rawX: Float, rawY: Float, padPx: Float = 0f): Boolean {
@@ -2717,7 +3121,6 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
             notificationCenter.displayedCount() > 0
         if (hasVisibleNotifs && notifExpandFrac > 0.04f) return false
         if (::notificationCenter.isInitialized && notificationCenter.isActivelyInteracting()) return false
-        if (isPointInView(island, rawX, rawY, 6f * dens)) return false
         if (isPointInView(shLeft, rawX, rawY, 4f * dens)) return false
         if (isPointInView(shRight, rawX, rawY, 4f * dens)) return false
         if (::volumeCapsule.isInitialized && volumeCapsule.containsScreenTouch(rawX, rawY)) return false
@@ -2735,7 +3138,6 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         if (!::notifShadeOverlay.isInitialized || notifShadeOverlay.isOpen) return false
         if (editorSheet.isOpen || musicLibraryOverlay.isOpen || passcodeOverlay.isOpen) return false
         val dens = resources.displayMetrics.density
-        if (isPointInView(island, rawX, rawY, 6f * dens)) return false
         val shellLoc = IntArray(2)
         phoneShell.getLocationOnScreen(shellLoc)
         val localX = rawX - shellLoc[0]
@@ -2774,6 +3176,157 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         private var pullingNotifShade = false
         private var ccStartPullY = 0f
         private var vt: VelocityTracker? = null
+        private var bannerSceneRecorder: Any? = null
+        private var inBannerSceneDispatchDraw = false
+        private var bannerSceneDirty = true
+        private var bannerSceneW = 0
+        private var bannerSceneH = 0
+        private var bannerBandGen = 1
+        private val tmpBannerBand = FloatArray(2)
+
+        fun markBannerSceneDirty(bandAffected: Boolean = true) {
+            bannerSceneDirty = true
+            if (bandAffected) bannerBandGen++
+        }
+
+        fun releaseBannerSceneNode() {
+            bannerSceneDirty = true
+            bannerSceneW = 0
+            bannerSceneH = 0
+            bannerBandGen++
+            if (Build.VERSION.SDK_INT >= 33) {
+                (bannerSceneRecorder as? ShellBannerSceneRecorder)?.discard()
+            }
+            if (::iosNotifBanner.isInitialized) iosNotifBanner.clearLiveSceneNode()
+            invalidate()
+        }
+
+        override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+            super.onLayout(changed, left, top, right, bottom)
+            if (changed || (right - left) != bannerSceneW || (bottom - top) != bannerSceneH) {
+                bannerSceneDirty = true
+                bannerBandGen++
+            }
+        }
+
+        override fun onViewAdded(child: View?) {
+            super.onViewAdded(child)
+            if (!::iosNotifBanner.isInitialized || child !== iosNotifBanner) {
+                bannerSceneDirty = true
+                bannerBandGen++
+            }
+        }
+
+        override fun onViewRemoved(child: View?) {
+            super.onViewRemoved(child)
+            if (!::iosNotifBanner.isInitialized || child !== iosNotifBanner) {
+                bannerSceneDirty = true
+                bannerBandGen++
+            }
+        }
+
+        override fun invalidate() {
+            if (!inBannerSceneDispatchDraw) bannerSceneDirty = true
+            super.invalidate()
+        }
+
+        override fun dispatchDraw(canvas: Canvas) {
+            if (Build.VERSION.SDK_INT >= 33 &&
+                canvas.isHardwareAccelerated &&
+                isUnlocked &&
+                ::iosNotifBanner.isInitialized &&
+                iosNotifBanner.visibility == VISIBLE &&
+                width > 0 && height > 0
+            ) {
+                val recorder = (bannerSceneRecorder as? ShellBannerSceneRecorder)
+                    ?: ShellBannerSceneRecorder().also { bannerSceneRecorder = it }
+                inBannerSceneDispatchDraw = true
+                try {
+                    val dt = drawingTime
+                    val sizeChanged = width != bannerSceneW || height != bannerSceneH
+                    if (bannerSceneDirty || sizeChanged || !recorder.hasDisplayList()) {
+                        val rec = recorder.begin(width, height)
+                        try {
+                            for (i in 0 until childCount) {
+                                val child = getChildAt(i)
+                                if (child === iosNotifBanner || (child.visibility != VISIBLE && child.animation == null)) continue
+                                drawChild(rec, child, dt)
+                            }
+                        } finally {
+                            recorder.end()
+                        }
+                        bannerSceneDirty = false
+                        bannerSceneW = width
+                        bannerSceneH = height
+                        if (sizeChanged) bannerBandGen++
+                    }
+                    iosNotifBanner.setLiveSceneNode(recorder.node, width, height)
+                    iosNotifBanner.setLiveSceneGeneration(bannerBandGen)
+                    recorder.enableZ(canvas)
+                    try {
+                        recorder.drawScene(canvas)
+                        drawChild(canvas, iosNotifBanner, dt)
+                    } finally {
+                        recorder.disableZ(canvas)
+                    }
+                } finally {
+                    inBannerSceneDispatchDraw = false
+                }
+                return
+            }
+            if (Build.VERSION.SDK_INT >= 33 && bannerSceneRecorder != null) {
+                (bannerSceneRecorder as? ShellBannerSceneRecorder)?.discard()
+                bannerSceneDirty = true
+                bannerSceneW = 0
+                bannerSceneH = 0
+                if (::iosNotifBanner.isInitialized && iosNotifBanner.hasLiveSceneNode()) {
+                    iosNotifBanner.clearLiveSceneNode()
+                }
+            }
+            super.dispatchDraw(canvas)
+        }
+
+        override fun onDescendantInvalidated(child: View, target: View) {
+            super.onDescendantInvalidated(child, target)
+            if (inBannerSceneDispatchDraw) return
+            if (!::iosNotifBanner.isInitialized || child === iosNotifBanner) return
+            bannerSceneDirty = true
+            if (Build.VERSION.SDK_INT < 33 ||
+                !isUnlocked ||
+                iosNotifBanner.visibility != VISIBLE
+            ) return
+            if (targetOverlapsBannerBand(target)) {
+                bannerBandGen++
+                if (!iosNotifBanner.isLiveSceneRefreshPending()) {
+                    iosNotifBanner.noteLiveSceneDirty()
+                }
+            }
+        }
+
+        private fun targetOverlapsBannerBand(target: View): Boolean {
+            if (target === this || target === wallView ||
+                (::homeView.isInitialized && target === homeView) ||
+                target is HomeWorkspacePager || target is ScrollView
+            ) return true
+            if (!iosNotifBanner.getCardScreenBandY(tmpBannerBand)) return true
+            val margin = 48f * dens
+            val bandTop = tmpBannerBand[0] - margin
+            val bandBot = tmpBannerBand[1] + margin
+            var topY = 0f
+            var scaleAcc = 1f
+            var v: View? = target
+            while (v != null && v !== this) {
+                val vsy = v.scaleY
+                topY = (topY - v.pivotY) * vsy + v.pivotY + v.top + v.translationY
+                scaleAcc *= vsy
+                val p = v.parent as? View
+                if (p != null) topY -= p.scrollY
+                v = p
+            }
+            if (v !== this) return true
+            val h = target.height * abs(scaleAcc)
+            return topY <= bandBot && topY + h >= bandTop
+        }
 
         private fun trackRaw(ev: MotionEvent) {
             val copy = MotionEvent.obtain(ev)
@@ -2827,6 +3380,9 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
                     activePointerId = ev.getPointerId(0)
                     downX = ev.rawX
                     downY = ev.rawY
+                    // The home cascade radiates from where the finger actually landed.
+                    unlockOriginX = ev.rawX
+                    unlockOriginY = ev.rawY
                     startSwipeY = ev.rawY
                     ccStartPullY = ev.rawY
                     swipingUp = false
@@ -2857,7 +3413,6 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
                         ccStartPullY = downY + slop * 0.35f
                         eligible = false
                         cancelActivePullForPasscode()
-                        if (island.isExpanded) island.collapseIfExpanded()
                         if (resizeOverlay.isOpen) resizeOverlay.close()
                         val travel = max(200f * dens, height * 0.34f)
                         val p = ((curRawY - ccStartPullY) / travel).coerceIn(0.01f, 1.04f)
@@ -2870,7 +3425,6 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
                         ccStartPullY = downY + slop * 0.35f
                         eligible = false
                         cancelActivePullForPasscode()
-                        if (island.isExpanded) island.collapseIfExpanded()
                         if (resizeOverlay.isOpen) resizeOverlay.close()
                         val travel = max(200f * dens, height * 0.34f)
                         val p = ((curRawY - ccStartPullY) / travel).coerceIn(0.01f, 1.04f)
@@ -2887,7 +3441,6 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
                         swipingUp = true
                         startSwipeY = downY + slop * 0.35f
                         cancelActivePullForPasscode()
-                        if (island.isExpanded) island.collapseIfExpanded()
                         if (resizeOverlay.isOpen) resizeOverlay.close()
                         val travel = max(220f * dens, height * 0.42f)
                         val p = ((startSwipeY - curRawY) / travel).coerceIn(0.01f, 1f)
@@ -2941,6 +3494,9 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
                     activePointerId = ev.getPointerId(0)
                     downX = ev.rawX
                     downY = ev.rawY
+                    // The home cascade radiates from where the finger actually landed.
+                    unlockOriginX = ev.rawX
+                    unlockOriginY = ev.rawY
                     startSwipeY = ev.rawY
                     ccStartPullY = ev.rawY
                     swipingUp = false
@@ -2969,7 +3525,6 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
                         ccStartPullY = downY + slop * 0.35f
                         eligible = false
                         cancelActivePullForPasscode()
-                        if (island.isExpanded) island.collapseIfExpanded()
                         if (resizeOverlay.isOpen) resizeOverlay.close()
                     }
                     if (pullingControlCenter) {
@@ -2984,7 +3539,6 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
                         ccStartPullY = downY + slop * 0.35f
                         eligible = false
                         cancelActivePullForPasscode()
-                        if (island.isExpanded) island.collapseIfExpanded()
                         if (resizeOverlay.isOpen) resizeOverlay.close()
                     }
                     if (pullingNotifShade) {
@@ -3006,7 +3560,6 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
                         swipingUp = true
                         startSwipeY = downY + slop * 0.35f
                         cancelActivePullForPasscode()
-                        if (island.isExpanded) island.collapseIfExpanded()
                         if (resizeOverlay.isOpen) resizeOverlay.close()
                     }
                     if (swipingUp) {
@@ -3115,9 +3668,9 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
             ::notifShadeOverlay.isInitialized && notifShadeOverlay.handleBackPressed() -> {}
             musicLibraryOverlay.isOpen -> musicLibraryOverlay.close()
             resizeOverlay.isOpen -> resizeOverlay.close()
+            editorSheet.isOpen && editorSheet.dismissWallpaperDestination() -> {}
             editorSheet.isOpen -> editorSheet.close()
             ::passcodeOverlay.isInitialized && passcodeOverlay.isOpen -> passcodeOverlay.closeAnimated()
-            island.isExpanded -> island.collapseIfExpanded()
             ::notificationCenter.isInitialized && notificationCenter.expandFrac > 0.08f -> {
                 notificationCenter.collapseScrollIfExpanded()
             }
@@ -3161,7 +3714,9 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
 
     private val homeScreenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            if (intent?.action == Intent.ACTION_SCREEN_OFF && ::cfg.isInitialized && isUnlocked) setUnlocked(false)
+            // Snap immediately on screen-off so Choreographer pausing never freezes
+            // the lock screen at alpha=0 when the user wakes the display.
+            if (intent?.action == Intent.ACTION_SCREEN_OFF && ::cfg.isInitialized && isUnlocked) snapUnlocked(false)
         }
     }
 
@@ -3254,35 +3809,22 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         when (requestCode) {
             REQ_AUDIO -> {
                 media.loadLocalAudio(uri)
-                island.pulse("تم اختيار مقطع صوتي", 0xFF30D158.toInt(), 1600L)
             }
-            REQ_WALL, REQ_SUBJECT, REQ_ART -> {
+            REQ_WALL -> {
+                pendingWallpaperUri = uri.toString()
+                pendingWallpaperPreset = null
+                if (!editorSheet.isOpen) {
+                    editorSheet.setLockDepthControlsVisible(wallpaperEditorFromLock)
+                    media.setSheetOpen(true)
+                    editorSheet.open(EditorSheetView.Mode.WALLPAPER)
+                }
+                showPendingWallpaperChoice()
+            }
+            REQ_SUBJECT, REQ_ART -> {
                 bgExecutor.execute {
                     val bmp = decodeUriBitmap(uri, maxSide = if (requestCode == REQ_ART) 512 else 1920) ?: return@execute
                     mainHandler.post {
                         when (requestCode) {
-                            REQ_WALL -> {
-                                val prevColors = currentColors
-                                val prevCfg = cfg.copy()
-                                customWallBmp = bmp
-                                cfg.wall = "custom"
-                                cfg.hasCustomWall = store.saveCustomWall(bmp)
-                                cfg.hasCustomSubject = false
-                                customSubjectBmp = null
-                                store.clearCustomSubject()
-                                store.save(cfg)
-                                applyWallpaperAndTheme(reRenderClock = true)
-                                if (cfg.smartWallTheme || cfg.clockGlassPreset) {
-                                    runSmartWallpaperHarmony(
-                                        bmp = bmp,
-                                        animated = true,
-                                        playEffect = true,
-                                        prevColorsOverride = prevColors,
-                                        prevConfigOverride = prevCfg
-                                    )
-                                }
-                                if (cfg.depth) onExtractAiDepth()
-                            }
                             REQ_SUBJECT -> {
                                 customSubjectBmp = bmp
                                 cfg.depth = true
@@ -3337,6 +3879,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
 
     // ─────────────── EditorCallbacks ───────────────
     override fun onClose() {
+        if (!wallpaperChoiceSaving) clearPendingWallpaperChoice()
         media.setSheetOpen(false)
         animateEditorStage(clockTarget = 0f, wallTarget = 0f)
     }
@@ -3418,36 +3961,98 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         currentColors = adaptive.sample(wallKey, bmp, cfg)
         clockView.colors = currentColors
         clockView.config = cfg
+        applyToplineColors(currentColors?.uiInk ?: Color.WHITE)
         clockView.invalidate()
         store.save(cfg)
     }
 
-    override fun onWallSelected(wallId: String) {
-        haptic("tick")
-        cancelDepthActivationFlow()
-        val prevColors = currentColors
-        val prevCfg = cfg.copy()
-        cfg.wall = wallId
-        customSubjectBmp = null
-        cfg.hasCustomSubject = false
-        cfg.depth = false
-        store.clearCustomSubject()
-        store.save(cfg)
-        applyWallpaperAndTheme(reRenderClock = true)
-        if (cfg.smartWallTheme || cfg.clockGlassPreset) {
-            currentWallBmp?.let { bmp ->
-                runSmartWallpaperHarmony(
-                    bmp = bmp,
-                    animated = true,
-                    playEffect = true,
-                    prevColorsOverride = prevColors,
-                    prevConfigOverride = prevCfg
-                )
+    override fun onPickCustomWall() {
+        if (!wallpaperChoiceSaving) launchPhotoPicker(REQ_WALL)
+    }
+
+    private fun clearPendingWallpaperChoice() {
+        wallpaperChoiceToken++
+        pendingWallpaperUri = null
+        pendingWallpaperPreset = null
+    }
+
+    private fun showPendingWallpaperChoice() {
+        val uri = pendingWallpaperUri
+        val preset = pendingWallpaperPreset
+        if (uri == null && preset == null) return
+        val token = ++wallpaperChoiceToken
+        bgExecutor.execute {
+            val bmp = when {
+                uri != null -> decodeUriBitmap(Uri.parse(uri), 1920)
+                else -> WallpaperEngine.getWallpaper(preset ?: "angel", null)
+            }
+            mainHandler.post {
+                if (isDestroyed || !editorSheet.isOpen || token != wallpaperChoiceToken) return@post
+                if (bmp == null) {
+                    clearPendingWallpaperChoice()
+                    showToast("تعذر فتح الصورة، اختر صورة أخرى")
+                    return@post
+                }
+                editorSheet.showWallpaperDestination(bmp, { destination ->
+                    applyWallpaperChoice(destination, if (uri != null) "custom" else preset ?: "angel", bmp)
+                }, { clearPendingWallpaperChoice() })
             }
         }
     }
 
-    override fun onPickCustomWall() = launchPhotoPicker(REQ_WALL)
+    private fun applyWallpaperChoice(destination: WallpaperDestination, wallId: String, bmp: Bitmap) {
+        if (wallpaperChoiceSaving) return
+        wallpaperChoiceSaving = true
+        val plan = WallpaperDestinationPlan.forChoice(destination, cfg.homeWallpaperShared)
+        val oldWall = cfg.wall
+        val oldCustom = customWallBmp
+        val prevColors = currentColors
+        val prevCfg = cfg.copy()
+        bgExecutor.execute {
+            // Prepare private files before touching either live wallpaper. The rename and
+            // settings update happen together on the UI thread only if this editor survives.
+            val previousShared = if (plan.preserveSharedHome && oldWall == "custom")
+                oldCustom ?: store.loadCustomWall() else null
+            val oldStage = if (plan.preserveSharedHome && oldWall == "custom" && previousShared != null)
+                store.stageWallpaperImage(previousShared) else null
+            val newStage = if (wallId == "custom") store.stageWallpaperImage(bmp) else null
+            val prepared = (!plan.preserveSharedHome || oldWall != "custom" || oldStage != null) &&
+                (wallId != "custom" || newStage != null)
+            mainHandler.post {
+                wallpaperChoiceSaving = false
+                if (isDestroyed) { oldStage?.delete(); newStage?.delete(); return@post }
+                val savedOld = prepared && (oldStage == null ||
+                    (previousShared != null && store.commitWallpaperImage(oldStage, previousShared, home = true)))
+                val saved = savedOld && (newStage == null ||
+                    store.commitWallpaperImage(newStage, bmp, home = destination == WallpaperDestination.HOME))
+                oldStage?.delete()
+                newStage?.delete()
+                if (!saved) {
+                    showToast("تعذر حفظ الخلفية، حاول مرة أخرى")
+                    if (editorSheet.isOpen) showPendingWallpaperChoice() else clearPendingWallpaperChoice()
+                    return@post
+                }
+                plan.applyTo(cfg, wallId)
+                if (plan.changeLock) {
+                    cancelDepthActivationFlow()
+                    if (wallId == "custom") customWallBmp = bmp
+                    customSubjectBmp = null
+                    store.clearCustomSubject()
+                }
+                store.save(cfg)
+                clearPendingWallpaperChoice()
+                if (plan.changeLock) {
+                    applyWallpaperAndTheme(reRenderClock = true)
+                    if (cfg.smartWallTheme || cfg.clockGlassPreset) {
+                        runSmartWallpaperHarmony(bmp, animated = true, playEffect = true,
+                            prevColorsOverride = prevColors, prevConfigOverride = prevCfg)
+                    }
+                } else applyHomeWallpaper()
+                editorSheet.syncFromConfig()
+                showToast("تم تعيين الخلفية ✓")
+            }
+        }
+    }
 
     private fun cancelDepthActivationFlow() {
         depthFlowGen++
@@ -3479,7 +4084,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
             baseScale = baseWallZoom,
             clockCenterY = clockCenterY,
             onFrameProgress = { t, liftAlpha, liftScale, liftTyPx, wallDip, clockDip ->
-                subjectView.alpha = liftAlpha
+                subjectView.alpha = liftAlpha * LockDepthVisibility.alphaForHomeReveal(unlockFrame.homeAlpha)
                 subjectView.scaleX = liftScale
                 subjectView.scaleY = liftScale
                 subjectView.translationY = liftTyPx
@@ -3525,7 +4130,6 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
                 applyWallpaperAndTheme(reRenderClock = false)
                 editorSheet.syncFromConfig()
                 playDepthSeparationReveal(existingSubject)
-                island.pulse("تم تفعيل تأثير العمق ✓", 0xFF38BDF8.toInt(), 1600L)
             }, 680L)
             return
         }
@@ -3554,7 +4158,6 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
                     editorSheet.syncFromConfig()
                     editorSheet.setAiStatus("تم عزل العنصر بنجاح ✓", false)
                     playDepthSeparationReveal(cutout)
-                    island.pulse("تم عزل العمق بنجاح ✓", 0xFF38BDF8.toInt(), 1800L)
                 }, remain)
             },
             onError = { err ->
@@ -3581,7 +4184,10 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         runLockScreenDepthActivation(forceAiExtract = true)
     }
 
-    override fun onPickManualSubject() = launchPhotoPicker(REQ_SUBJECT)
+    override fun onPickManualSubject() {
+        cancelDepthActivationFlow()
+        launchPhotoPicker(REQ_SUBJECT)
+    }
 
     override fun onInnerShadowChanged() {
         smartMorphAnim?.cancel()
@@ -3794,7 +4400,6 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         cfg.dnd = !cfg.dnd
         store.save(cfg)
         applyToggles()
-        island.syncDnd(cfg.dnd)
         haptic("tick")
     }
 
@@ -3881,9 +4486,39 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
             !passcodeOverlay.isOpen && !editorSheet.isOpen) homeController.showIntroduction()
     }
 
+    private fun showSampleIosBanner() {
+        if (!::iosNotifBanner.isInitialized) return
+        val sample = LockNotification(
+            id = "preview_${System.currentTimeMillis()}",
+            packageName = "org.telegram.messenger",
+            appName = "Telegram",
+            title = "Telegram • من \u200E@OClockGlass",
+            text = "التصميم الزجاجي الشفاف الجديد بحركة iOS 27 السلسة",
+            timestampMs = System.currentTimeMillis(),
+            count = 1,
+            accentColor = 0xFF38BDF8.toInt(),
+            isSystem = false,
+            isDismissible = true
+        )
+        val icon = notifHub.getAppIcon(sample.packageName, (34f * resources.displayMetrics.density).roundToInt())
+        mainHandler.postDelayed({
+            if (!isFinishing && !isDestroyed && ::iosNotifBanner.isInitialized) {
+                iosNotifBanner.show(sample, icon)
+            }
+        }, 140L)
+    }
+
     override fun onResume() {
         super.onResume()
+        applyImmersiveMode()
+        OClockNotificationListenerService.isAppForeground = true
+        IosNotificationBannerOverlay.hideAll(animated = false)
         if (::homeView.isInitialized) homeView.setActive(isUnlocked)
+        if (!isUnlocked && !unlockDriver.isDragging && (unlockDriver.isRunning || unlockedFrac > 0.005f)) {
+            unlockDriver.snapTo(0f)
+        } else if (!isUnlocked && hasInitialLayout) {
+            applyDepthAndLayerTransforms()
+        }
         mainHandler.removeCallbacks(launcherIntro)
         mainHandler.postDelayed(launcherIntro,650L)
         if (::appUpdates.isInitialized) appUpdates.resume()
@@ -3912,15 +4547,166 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
             notifShadeOverlay.refreshAccessBadge()
         }
         updateDateLabel()
-        scheduleClockRender(force = false)
+        if (!isUnlocked) {
+            ensureLockClockHealthy(forceRender = false)
+        } else {
+            scheduleClockRender(force = false)
+        }
         scheduleMinuteTicker()
         if (::controlCenterOverlay.isInitialized && controlCenterOverlay.isOpen) {
             controlCenterOverlay.refreshTileStates()
         }
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            applyImmersiveMode()
+            window.decorView.post { if (!isDestroyed) applyImmersiveMode() }
+            window.decorView.postDelayed({ if (!isDestroyed) applyImmersiveMode() }, 350L)
+        } else {
+            collapseSystemPanels()
+        }
+        if (hasFocus && !isDestroyed && ::clockView.isInitialized && ::cfg.isInitialized && !isUnlocked) {
+            if (!clockView.isArtifactHealthy(cfg) || backdrop.wallShader == null) {
+                ensureLockClockHealthy(forceRender = false)
+            } else {
+                clockView.ensureGpuShaderReady()
+                clockView.invalidate()
+            }
+        }
+    }
+
+    private fun applyImmersiveMode() {
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        @Suppress("DEPRECATION")
+        window.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
+        @Suppress("DEPRECATION")
+        window.clearFlags(WindowManager.LayoutParams.FLAG_FORCE_NOT_FULLSCREEN)
+        val controller = WindowInsetsControllerCompat(window, window.decorView)
+        controller.systemBarsBehavior =
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        controller.hide(WindowInsetsCompat.Type.systemBars())
+        controller.isAppearanceLightStatusBars = false
+        controller.isAppearanceLightNavigationBars = false
+        if (Build.VERSION.SDK_INT >= 29) {
+            window.isNavigationBarContrastEnforced = false
+            window.isStatusBarContrastEnforced = false
+        }
+        // Fallback for devices where WindowInsetsControllerCompat alone doesn't stick.
+        @Suppress("DEPRECATION")
+        window.decorView.systemUiVisibility = (
+            View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                or View.SYSTEM_UI_FLAG_FULLSCREEN
+                or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+            )
+        applySystemGestureExclusion()
+    }
+
+    private fun applySystemGestureExclusion() {
+        if (Build.VERSION.SDK_INT < 29) return
+        val v = if (::rootFrame.isInitialized) rootFrame else return
+        val w = v.width
+        val h = v.height
+        if (w <= 0 || h <= 0) return
+        // Reserve only the top strip for OClock's own status/shade/control-center gestures so
+        // the system status-bar pull-down does not steal them. Side (back) and bottom (home)
+        // system gestures remain available outside this strip.
+        val topBand = (safeTopPx + (72f * resources.displayMetrics.density).roundToInt()).coerceIn(0, h)
+        v.systemGestureExclusionRects = listOf(android.graphics.Rect(0, 0, w, topBand))
+    }
+
+    @SuppressLint("MissingPermission")
+    @Suppress("DEPRECATION", "WrongConstant")
+    private fun collapseSystemPanels() {
+        // Best-effort: ask system to close notification shade / QS / recents so our own
+        // launcher overlays remain the only panels. Requires no special permission.
+        try {
+            sendBroadcast(Intent(Intent.ACTION_CLOSE_SYSTEM_DIALOGS))
+        } catch (_: Throwable) {}
+        // Legacy reflection fallback (may throw SecurityException on modern Android; ignored).
+        try {
+            val sbm = getSystemService("statusbar") ?: return
+            val clazz = Class.forName("android.app.StatusBarManager")
+            val method = if (Build.VERSION.SDK_INT >= 17) {
+                clazz.getMethod("collapsePanels")
+            } else {
+                clazz.getMethod("collapse")
+            }
+            method.invoke(sbm)
+        } catch (_: Throwable) {}
+    }
+
+    /**
+     * Re-sync wallpaper shader, theme colors, clock alignment/margin, live glass override,
+     * preview scale, and full-resolution C++ Liquid Glass artifact whenever returning to the
+     * lock screen after leaving the app or unlocking for an extended period.
+     */
+    private fun ensureLockClockHealthy(forceRender: Boolean = false) {
+        if (isDestroyed || !::clockView.isInitialized || !::cfg.isInitialized) return
+        val bmp = currentWallBmp
+        val wallMissing = backdrop.wallShader == null ||
+            backdrop.wallBitmap?.isRecycled == true ||
+            bmp == null || bmp.isRecycled
+        if (wallMissing) {
+            if (cfg.hasCustomWall && (customWallBmp == null || customWallBmp?.isRecycled == true)) {
+                customWallBmp = store.peekCachedCustomWall()
+            }
+            if (cfg.hasCustomSubject && (customSubjectBmp == null || customSubjectBmp?.isRecycled == true)) {
+                customSubjectBmp = store.peekCachedCustomSubject()
+            }
+            applyWallpaperAndTheme(reRenderClock = false)
+        } else {
+            val shellW = max(1, phoneShell.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels)
+            val shellH = max(1, phoneShell.height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels)
+            val subj = if (cfg.depth) customSubjectBmp?.takeIf { !it.isRecycled } else null
+            backdrop.updateWallAndSubject(bmp, subj, cfg.depth && subj != null, shellW, shellH, wallView.scaleX)
+        }
+        if (smartMorphAnim?.isRunning != true) {
+            clockView.liveGlassModeOverride = null
+        }
+        if (!geometryLiveActive && (!::resizeOverlay.isInitialized || !resizeOverlay.isOpen)) {
+            if (clockView.previewScaleX != 1f || clockView.previewScaleY != 1f ||
+                clockView.scaleX != 1f || clockView.scaleY != 1f
+            ) {
+                clockView.clearPreviewTransform()
+            }
+        }
+        currentColors?.let { clockView.colors = it }
+        clockView.config = cfg
+        clockView.ensureGpuShaderReady()
+        val dens = resources.displayMetrics.density
+        val isShortLandscape = resources.displayMetrics.widthPixels > resources.displayMetrics.heightPixels &&
+            (resources.displayMetrics.heightPixels / dens) < 520f
+        val wantTop = safeTopPx + ((if (isShortLandscape) 48f else 78f) + cfg.clockY).let { (it * dens).roundToInt() }
+        val clp = clockContainer.layoutParams as? FrameLayout.LayoutParams
+        if (clp != null && clp.topMargin != wantTop) {
+            clp.topMargin = wantTop
+            clockContainer.layoutParams = clp
+        }
+        applyClockAlignment()
+        val art = clockView.activeArtifact
+        val broken = art == null || art.alphaBmp.isRecycled || art.fieldBmp.isRecycled
+        if (broken) {
+            clockView.resetCommittedBootKey()
+        }
+        if (broken || forceRender || !clockView.isArtifactHealthy(cfg)) {
+            scheduleClockRender(force = broken || forceRender)
+        }
+        if (hasInitialLayout && !isUnlocked) {
+            updateMusicAndNotificationsLayout(animated = false)
+            applyDepthAndLayerTransforms()
+        }
+        clockView.invalidate()
+    }
+
     override fun onPause() {
         super.onPause()
+        OClockNotificationListenerService.isAppForeground = false
+        if (::iosNotifBanner.isInitialized) iosNotifBanner.dismiss(animated = false)
         mainHandler.removeCallbacks(launcherIntro)
         updatePermissionRequest?.let { mainHandler.removeCallbacks(it) }
         updatePermissionRequest = null
@@ -3928,8 +4714,6 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         perf.setVisible(false)
         media.setVisible(false)
         minuteTickRunnable?.let { mainHandler.removeCallbacks(it) }
-        val snapCfg = cfg.copy()
-        bgExecutor.execute { perf.saveReportToDownloads(snapCfg, "OClock-Perf-Latest.json") }
     }
 
     override fun onStop() {
@@ -3973,7 +4757,60 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         media.shutdown()
         notifHub.shutdown()
         aiDepth.shutdown()
+        if (::phoneShell.isInitialized) (phoneShell as? UnlockSwipeShell)?.releaseBannerSceneNode()
         perf.shutdown()
         bgExecutor.shutdownNow()
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN && ::homeView.isInitialized) {
+            homeView.trimMemoryCaches(aggressive = level >= android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND)
+        }
+    }
+}
+
+/**
+ * Isolates API 29+/33+ [RenderNode] calls from [MainActivity] bytecode verification on API 26–28.
+ * Records all visible shell children beneath `iosNotifBanner` once as GPU display-list references
+ * (zero CPU redraw of clean views) so the unlocked notification banner refracts every app, widget,
+ * folder, status bar, and open sheet behind it at full 1:1 native screen resolution.
+ */
+@RequiresApi(33)
+private class ShellBannerSceneRecorder {
+    val node = RenderNode("OClockBannerScene")
+    private var activeRec: Canvas? = null
+
+    fun begin(w: Int, h: Int): Canvas {
+        node.setPosition(0, 0, w, h)
+        node.setClipToBounds(true)
+        val rec = node.beginRecording(w, h)
+        rec.enableZ()
+        activeRec = rec
+        return rec
+    }
+
+    fun end() {
+        activeRec?.disableZ()
+        activeRec = null
+        node.endRecording()
+    }
+
+    fun enableZ(canvas: Canvas) {
+        canvas.enableZ()
+    }
+
+    fun drawScene(canvas: Canvas) {
+        canvas.drawRenderNode(node)
+    }
+
+    fun disableZ(canvas: Canvas) {
+        canvas.disableZ()
+    }
+
+    fun hasDisplayList(): Boolean = node.hasDisplayList()
+
+    fun discard() {
+        if (node.hasDisplayList()) node.discardDisplayList()
     }
 }

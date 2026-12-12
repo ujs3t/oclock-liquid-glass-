@@ -1,0 +1,38 @@
+name: Publish test APK link
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  link:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Download APK artifact
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/apk
+          gh run download 48435288947 -n "OClock-PR-Test-APK-not-an-update" -D /tmp/apk
+          ls -lh /tmp/apk/
+          APK=$(find /tmp/apk -name '*.apk' | head -n 1)
+          test -n "$APK"
+          cp "$APK" OClock-v1.9.30-test.apk
+          sha256sum OClock-v1.9.30-test.apk | tee apk.sha256
+          SHA=$(cut -d' ' -f1 apk.sha256)
+          SIZE=$(stat -c%s OClock-v1.9.30-test.apk)
+          SHA="$SHA" SIZE="$SIZE" python3 -c "import json,os; m={'versionCode':1735,'versionName':'1.9.30','apkUrl':'https://github.com/ujs3t/oclock-liquid-glass-/releases/download/test-v1.9.30/OClock-v1.9.30-test.apk','sha256':os.environ['SHA'],'size':int(os.environ['SIZE']),'note':'Test build from PR #64. Disposable PR signer (not the official in-place update channel).'}; open('update-test.json','w').write(json.dumps(m,indent=2)+'\\n'); print(json.dumps(m,indent=2))"
+      - name: Upload to test release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="test-v1.9.30"
+          NOTES="Test APK for v1.9.30 (PR #64): kube.io switch refraction/specular + softer volume capsule edge. Built with a disposable PR signer, so it is NOT an in-place update over the published OClock release channel. Install manually (uninstall old build first if signatures differ). Direct APK: https://github.com/ujs3t/oclock-liquid-glass-/releases/download/test-v1.9.30/OClock-v1.9.30-test.apk Update file: https://github.com/ujs3t/oclock-liquid-glass-/releases/download/test-v1.9.30/update-test.json"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" OClock-v1.9.30-test.apk apk.sha256 update-test.json --clobber
+            gh release edit "$TAG" --prerelease --title "OClock v1.9.30 (test APK)" --notes "$NOTES"
+          else
+            gh release create "$TAG" OClock-v1.9.30-test.apk apk.sha256 update-test.json --prerelease --title "OClock v1.9.30 (test APK)" --notes "$NOTES" --target "${GITHUB_SHA}"
+          fi

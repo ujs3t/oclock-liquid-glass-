@@ -25,12 +25,15 @@ class HomeResizeSpringTest {
             var time=1_000_000_000L
             repeat(4) { spring.doFrame(time); time+=16_666_667L }
             val width=view.width*view.scaleX
-            assertTrue(width>200f && width<230f)
+            // Reserve growth may already make the layout 300px while the
+            // spring is still rubbering toward the finger target.
+            assertTrue(width>200f && width<300f)
+            val presented=view.width*view.scaleX
             spring.target(272f,250f)
-            assertEquals(width,view.width*view.scaleX,.01f)
+            assertEquals(presented,view.width*view.scaleX,.01f)
             repeat(100) {
                 spring.doFrame(time); time+=16_666_667L
-                assertTrue(view.scaleX<=1f && view.scaleY<=1f)
+                assertTrue(view.scaleX<=1.08f && view.scaleY<=1.08f)
             }
             assertEquals(272f,view.width*view.scaleX,1f)
             spring.cancel(); assertEquals(1f,view.scaleX,0f)

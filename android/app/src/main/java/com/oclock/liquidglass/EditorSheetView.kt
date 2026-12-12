@@ -4,6 +4,7 @@ import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.app.AlertDialog
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -62,7 +63,6 @@ class EditorSheetView(
         fun onGeometryCommit()
         fun onFormatToggled()
         fun onColorOrOpacityChanged()
-        fun onWallSelected(wallId: String)
         fun onPickCustomWall()
         fun onExtractAiDepth()
         fun onPickManualSubject()
@@ -86,6 +86,7 @@ class EditorSheetView(
         fun onSharePerf()
         fun onUpdateNotificationSettings()
         fun onCheckForAppUpdate()
+        fun onClearAppCache() {}
         fun onResetPerf()
         fun onHaptic(kind: String)
     }
@@ -127,6 +128,8 @@ class EditorSheetView(
     private lateinit var togClockGlass: IosToggleRow
 
     private val colorSwatches = HashMap<String, View>()
+    private val dateColorSwatches = HashMap<String, View>()
+    private val weatherColorSwatches = HashMap<String, View>()
     private lateinit var proSwatch: View
     private lateinit var proHex: TextView
     private lateinit var hueSeek: SeekBar
@@ -151,7 +154,13 @@ class EditorSheetView(
     private val innerSwatches = HashMap<String, View>()
 
     // Wallpaper & Lock customizer controls
-    private val wallThumbs = HashMap<String, FrameLayout>()
+    private lateinit var lockDepthControls: View
+    private lateinit var wallpaperActionsRow: LinearLayout
+    private lateinit var wallpaperPhotoTile: IosWallActionTile
+    private val lockOnlyWallpaperActions = ArrayList<View>()
+    private var showLockDepthControls = true
+    private var destinationOverlay: FrameLayout? = null
+    private var destinationCancel: (() -> Unit)? = null
     private lateinit var aiDepthBtn: IosWallActionTile
     private lateinit var aiDepthStatus: TextView
 
@@ -209,14 +218,14 @@ class EditorSheetView(
     private var lastSyncedProSwatchCol = 0
     private var lastActiveSwatchId = ""
     private var lastActiveInnerHex = ""
-    private var lastActiveWallId = ""
     private lateinit var hueTrackGrad: GradientDrawable
     private lateinit var toneTrackGrad: GradientDrawable
     private lateinit var opacityTrackGrad: GradientDrawable
     private lateinit var proSwatchGrad: GradientDrawable
     private val colorSwatchGrads = HashMap<String, GradientDrawable>()
+    private val dateColorSwatchGrads = HashMap<String, GradientDrawable>()
+    private val weatherColorSwatchGrads = HashMap<String, GradientDrawable>()
     private val innerSwatchGrads = HashMap<String, GradientDrawable>()
-    private val wallThumbGrads = HashMap<String, GradientDrawable>()
 
     private val sheetSpringCallback = object : Choreographer.FrameCallback {
         override fun doFrame(frameTimeNanos: Long) {
@@ -1436,6 +1445,7 @@ class EditorSheetView(
         init {
             setWillNotDraw(false)
             isClickable = true
+            contentDescription = label
             layoutParams = LinearLayout.LayoutParams((64f * dens).roundToInt(), (68f * dens).roundToInt()).apply {
                 marginEnd = (8f * dens).roundToInt()
             }
@@ -1448,7 +1458,7 @@ class EditorSheetView(
             }
             val iconColor = if (accentBg) 0xFF7DD3FC.toInt() else Color.WHITE
             val circleColor = if (accentBg) Color.argb(46, 56, 189, 248) else Color.argb(26, 255, 255, 255)
-            iconCircle = object : View(context) {
+            val icon: View = object : View(context) {
                 private val bgP = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = circleColor }
                 override fun onDraw(canvas: Canvas) {
                     val cx = width * 0.5f
@@ -1456,7 +1466,8 @@ class EditorSheetView(
                     canvas.drawCircle(cx, cy, min(width, height) * 0.48f, bgP)
                     drawIosGlyph(canvas, iconId, cx, cy, min(width, height) * 0.56f, iconColor)
                 }
-            }.apply {
+            }
+            iconCircle = icon.apply {
                 val sz = (29f * dens).roundToInt()
                 layoutParams = LinearLayout.LayoutParams(sz, sz).apply { bottomMargin = (4f * dens).roundToInt() }
             }
@@ -1601,89 +1612,6 @@ class EditorSheetView(
         }
     }
 
-    // ─────────────── Authentic Animated iOS Liquid Glass Switch ───────────────
-    private inner class IosSwitchView(
-        context: Context,
-        private val onColor: Int = 0xFF30D158.toInt()
-    ) : View(context) {
-        private var checked = false
-        private var frac = 0f
-        private var anim: ValueAnimator? = null
-        private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-        private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeWidth = 0.8f * dens
-        }
-        private val thumbPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
-            setShadowLayer(4f * dens, 0f, 1.5f * dens, Color.argb(72, 0, 0, 0))
-        }
-        private val trackRect = RectF()
-        private val thumbRect = RectF()
-
-        init {
-            val w = (48f * dens).roundToInt()
-            val h = (28f * dens).roundToInt()
-            layoutParams = LinearLayout.LayoutParams(w, h)
-        }
-
-        fun setChecked(on: Boolean, animated: Boolean) {
-            if (checked == on && anim == null) return
-            checked = on
-            val target = if (on) 1f else 0f
-            if (!animated) {
-                anim?.cancel()
-                anim = null
-                frac = target
-                invalidate()
-            } else {
-                anim?.cancel()
-                val start = frac
-                anim = ValueAnimator.ofFloat(start, target).apply {
-                    duration = 230L
-                    interpolator = OvershootInterpolator(1.1f)
-                    addUpdateListener { a ->
-                        frac = (a.animatedValue as Float).coerceIn(-0.08f, 1.08f)
-                        invalidate()
-                    }
-                    start()
-                }
-            }
-        }
-
-        override fun onDraw(canvas: Canvas) {
-            val w = width.toFloat()
-            val h = height.toFloat()
-            if (w <= 4f || h <= 4f) return
-            val t = frac.coerceIn(0f, 1f)
-            val offCol = Color.argb(92, 118, 120, 134)
-            trackPaint.color = blendColors(offCol, onColor, t)
-            trackRect.set(0.5f, 0.5f, w - 0.5f, h - 0.5f)
-            val rad = h * 0.5f
-            canvas.drawRoundRect(trackRect, rad, rad, trackPaint)
-            rimPaint.color = Color.argb((34 + 34 * t).roundToInt(), 255, 255, 255)
-            canvas.drawRoundRect(trackRect, rad, rad, rimPaint)
-
-            // iOS 26 pill-elastic thumb widens gently mid-transition
-            val pad = 2.6f * dens
-            val baseThumb = h - pad * 2f
-            val stretch = sin(t * Math.PI).toFloat() * (4.2f * dens)
-            val thumbW = baseThumb + stretch
-            val travel = w - pad * 2f - thumbW
-            val left = pad + travel * frac.coerceIn(0f, 1f)
-            thumbRect.set(left, pad, left + thumbW, h - pad)
-            canvas.drawRoundRect(thumbRect, baseThumb * 0.5f, baseThumb * 0.5f, thumbPaint)
-        }
-    }
-
-    private fun blendColors(c0: Int, c1: Int, t: Float): Int {
-        val a = (Color.alpha(c0) + (Color.alpha(c1) - Color.alpha(c0)) * t).roundToInt().coerceIn(0, 255)
-        val r = (Color.red(c0) + (Color.red(c1) - Color.red(c0)) * t).roundToInt().coerceIn(0, 255)
-        val g = (Color.green(c0) + (Color.green(c1) - Color.green(c0)) * t).roundToInt().coerceIn(0, 255)
-        val b = (Color.blue(c0) + (Color.blue(c1) - Color.blue(c0)) * t).roundToInt().coerceIn(0, 255)
-        return Color.argb(a, r, g, b)
-    }
-
     // ─────────────── iOS Settings Icon Badge + Toggle Row ───────────────
     private fun makeIconBadge(iconId: String, badgeTint: Int): View {
         return object : View(context) {
@@ -1711,6 +1639,9 @@ class EditorSheetView(
         }
     }
 
+    /** Real refractive glass for every switch capsule in this sheet. */
+    private val switchGlass = LiquidGlassSwitchPainter(backdrop, perf)
+
     @SuppressLint("ClickableViewAccessibility")
     private inner class IosToggleRow(
         context: Context,
@@ -1720,7 +1651,28 @@ class EditorSheetView(
         switchColor: Int = 0xFF30D158.toInt(),
         private val onToggle: () -> Unit
     ) : LinearLayout(context) {
-        private val switchView = IosSwitchView(context, switchColor)
+        // The switch is the kube.io reference ported 1:1, with real refraction: the capsule
+        // displaces the backdrop/track and composites the reference specular map (thumb-filter).
+        private val switchView = LiquidGlassSwitchView(context, switchColor).apply {
+            glassPainter = LiquidGlassSwitchView.GlassPainter { view, canvas,
+                    capsuleLeft, capsuleTop, capsuleW, capsuleH, capR,
+                    trackLeft, trackTop, trackW, trackH, trackR, trackColor,
+                    thumbScale, displacementScaleRefPx ->
+                val d = view.resources.displayMetrics.density
+                // Reference geometry anchors (kept for layout invariants / tests).
+                val tw = LiquidGlassSwitchView.THUMB_W_DP * d
+                val th = LiquidGlassSwitchView.THUMB_H_DP * d
+                if (tw <= 0f || th <= 0f) return@GlassPainter false
+                val (ox, oy) = computeShellOrigin(view)
+                switchGlass.draw(
+                    view, canvas,
+                    capsuleLeft, capsuleTop, capsuleW, capsuleH, capR,
+                    trackLeft, trackTop, trackW, trackH, trackR, trackColor,
+                    thumbScale, displacementScaleRefPx,
+                    ox, oy
+                )
+            }
+        }
         private var initDone = false
         private val pressBg = GradientDrawable().apply {
             setColor(Color.TRANSPARENT)
@@ -1732,7 +1684,7 @@ class EditorSheetView(
             gravity = Gravity.CENTER_VERTICAL
             isClickable = true
             background = pressBg
-            setPadding((4f * dens).roundToInt(), (7f * dens).roundToInt(), (4f * dens).roundToInt(), (7f * dens).roundToInt())
+            setPadding((4f * dens).roundToInt(), (6f * dens).roundToInt(), (4f * dens).roundToInt(), (6f * dens).roundToInt())
             layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
 
             addView(makeIconBadge(iconId, badgeTint))
@@ -1744,7 +1696,16 @@ class EditorSheetView(
                 layoutParams = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
             }
             addView(tv)
-            addView(switchView)
+            addView(switchView, LayoutParams(
+                (LiquidGlassSwitchView.VIEW_W_DP * dens).roundToInt(),
+                (LiquidGlassSwitchView.VIEW_H_DP * dens).roundToInt()
+            ).apply {
+                // Keep the capsule stroke and its shadow clear of the section card edge.
+                marginEnd = (2f * dens).roundToInt()
+            })
+            // The capsule is taller than the row's text line, so give the row the extra height:
+            // one clean outline, nothing clipped at the top or bottom.
+            setPadding(paddingLeft, (2f * dens).roundToInt(), paddingRight, (2f * dens).roundToInt())
 
             setOnTouchListener { _, ev ->
                 when (ev.actionMasked) {
@@ -1763,6 +1724,10 @@ class EditorSheetView(
                     else -> false
                 }
             }
+            // The switch owns the gesture (tap / long-press / slow drag); the row itself
+            // still responds to a tap anywhere else.
+            switchView.onToggleRequest = { performClick() }
+            switchView.onGrabHaptic = { callbacks.onHaptic("tick") }
             setOnClickListener { onToggle() }
         }
 
@@ -1788,7 +1753,7 @@ class EditorSheetView(
             gravity = Gravity.CENTER_VERTICAL
             isClickable = true
             background = pressBg
-            setPadding((4f * dens).roundToInt(), (7f * dens).roundToInt(), (4f * dens).roundToInt(), (7f * dens).roundToInt())
+            setPadding((4f * dens).roundToInt(), (6f * dens).roundToInt(), (4f * dens).roundToInt(), (6f * dens).roundToInt())
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
 
             addView(makeIconBadge(iconId, badgeTint))
@@ -2519,73 +2484,43 @@ class EditorSheetView(
     // ─────────────── Wallpaper, Depth & Lock-Screen Sheet Content ───────────────
     private fun buildWallpaperBody(body: LinearLayout) {
         // 1. Wallpapers + Depth iOS Card
-        body.addView(secHeader("الخلفية والعمق"))
+        body.addView(secHeader("اختر خلفية"))
         val wallCard = GlassSectionCard(context, padHdp = 12f, padVdp = 10f)
-        val wallScroll = RubberHorizontalScrollView(context).apply {
-            layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
-            onScrollOrRubber = { invalidateVisibleGlass(this) }
-        }
-        val wallRow = LinearLayout(context).apply {
+        // One row: device photo, AI cutout and foreground; the depth tools stay lock-only.
+        wallpaperActionsRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
-            layoutDirection = LAYOUT_DIRECTION_LTR
+            layoutDirection = LAYOUT_DIRECTION_RTL
             gravity = Gravity.CENTER_VERTICAL
         }
-        for (pw in PresetWall.entries) {
-            val boxGrad = GradientDrawable().apply {
-                cornerRadius = 13f * dens
-                setStroke((0.8f * dens).roundToInt(), Color.argb(40, 255, 255, 255))
-            }
-            wallThumbGrads[pw.id] = boxGrad
-            val box = FrameLayout(context).apply {
-                layoutParams = LinearLayout.LayoutParams((54f * dens).roundToInt(), (68f * dens).roundToInt()).apply {
-                    marginEnd = (8f * dens).roundToInt()
-                }
-                foreground = boxGrad
-                val img = ImageView(context).apply {
-                    layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
-                    scaleType = ImageView.ScaleType.CENTER_CROP
-                    setImageBitmap(WallpaperEngine.getThumb(pw.id, null))
-                    clipToOutline = true
-                    outlineProvider = object : android.view.ViewOutlineProvider() {
-                        override fun getOutline(v: View, outline: android.graphics.Outline) {
-                            outline.setRoundRect(0, 0, v.width, v.height, 13f * dens)
-                        }
-                    }
-                }
-                addView(img)
-                setOnClickListener {
-                    cfg.wall = pw.id
-                    callbacks.onWallSelected(pw.id)
-                    syncFromConfig()
-                }
-            }
-            wallThumbs[pw.id] = box
-            wallRow.addView(box)
-        }
-        wallRow.addView(IosWallActionTile(context, "gallery", "صور جهازي") { callbacks.onPickCustomWall() })
+        wallpaperPhotoTile = IosWallActionTile(context, "gallery", "صور جهازي") { callbacks.onPickCustomWall() }
         aiDepthBtn = IosWallActionTile(context, "ai", "عزل AI", accentBg = true) { callbacks.onExtractAiDepth() }
-        wallRow.addView(aiDepthBtn)
-        wallRow.addView(IosWallActionTile(context, "subject", "أمام الساعة") { callbacks.onPickManualSubject() })
-        wallScroll.addView(wallRow)
-        wallCard.addView(wallScroll)
-
-        wallCard.addView(makeHairlineDivider(indented = false).apply {
-            (layoutParams as LinearLayout.LayoutParams).topMargin = (10f * dens).roundToInt()
-            (layoutParams as LinearLayout.LayoutParams).bottomMargin = (4f * dens).roundToInt()
-        })
-
-        togDepth = IosToggleRow(
-            context,
-            iconId = "depth",
-            badgeTint = 0xFF38BDF8.toInt(),
-            label = "تأثير العمق",
-            switchColor = 0xFF0A84FF.toInt()
-        ) {
-            callbacks.onToggleDepth()
-            syncFromConfig()
+        val manualTile = IosWallActionTile(context, "subject", "أمام الساعة") { callbacks.onPickManualSubject() }
+        lockOnlyWallpaperActions.addAll(listOf(aiDepthBtn, manualTile))
+        for (tile in listOf(wallpaperPhotoTile, aiDepthBtn, manualTile)) {
+            wallpaperActionsRow.addView(tile, LinearLayout.LayoutParams(0, (68f * dens).roundToInt(), 1f).apply {
+                marginEnd = (5f * dens).roundToInt()
+            })
         }
-        wallCard.addView(togDepth)
-
+        wallCard.addView(wallpaperActionsRow, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        updateWallpaperActionVisibility()
+        val depthControls = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        lockDepthControls = depthControls
+        depthControls.addView(makeHairlineDivider(indented = false))
+        togDepth = IosToggleRow(
+            context, iconId = "depth", badgeTint = 0xFF38BDF8.toInt(),
+            label = "تأثير العمق", switchColor = 0xFF0A84FF.toInt()
+        ) { callbacks.onToggleDepth(); syncFromConfig() }
+        depthControls.addView(togDepth)
+        aiDepthStatus = TextView(context).apply {
+            text = ""
+            visibility = View.GONE
+            setTextColor(Color.argb(175, 255, 255, 255))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            setPadding((4f * dens).roundToInt(), (4f * dens).roundToInt(), (4f * dens).roundToInt(), 0)
+        }
+        depthControls.addView(aiDepthStatus)
+        depthControls.visibility = if (showLockDepthControls) View.VISIBLE else View.GONE
+        wallCard.addView(depthControls)
         wallCard.addView(makeHairlineDivider())
 
         togSmartWallTheme = IosToggleRow(
@@ -2601,14 +2536,6 @@ class EditorSheetView(
         }
         wallCard.addView(togSmartWallTheme)
 
-        aiDepthStatus = TextView(context).apply {
-            text = ""
-            visibility = View.GONE
-            setTextColor(Color.argb(175, 255, 255, 255))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-            setPadding((4f * dens).roundToInt(), (4f * dens).roundToInt(), (4f * dens).roundToInt(), 0)
-        }
-        wallCard.addView(aiDepthStatus)
         body.addView(wallCard)
 
         // 2. Grouped iOS Toggle Switch Rows
@@ -2632,6 +2559,65 @@ class EditorSheetView(
         togglesCard.addView(makeHairlineDivider())
         body.addView(togglesCard)
 
+        // Topline (date/weather) colors
+        body.addView(secHeader("ألوان التاريخ والطقس"))
+        val toplineColorCard = GlassSectionCard(context, padHdp = 12f, padVdp = 10f)
+
+        fun buildToplineColorRow(
+            label: String,
+            swatches: HashMap<String, View>,
+            grads: HashMap<String, GradientDrawable>,
+            onPick: (String) -> Unit
+        ) {
+            val rowLabel = TextView(context).apply {
+                text = label
+                setTextColor(Color.WHITE)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                    bottomMargin = (8f * dens).roundToInt()
+                }
+            }
+            toplineColorCard.addView(rowLabel)
+            val row = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutDirection = LAYOUT_DIRECTION_LTR
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            val scroll = RubberHorizontalScrollView(context).apply {
+                layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                    bottomMargin = (10f * dens).roundToInt()
+                }
+            }
+            for (cId in AppConstants.CLOCK_COLORS) {
+                val dotGrad = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(if (cId == "auto") 0xFF475569.toInt() else AppConstants.parseHexColor(cId))
+                    setStroke((1f * dens).roundToInt(), Color.argb(80, 255, 255, 255))
+                }
+                grads[cId] = dotGrad
+                val dot = View(context).apply {
+                    val s = (30f * dens).roundToInt()
+                    layoutParams = LinearLayout.LayoutParams(s, s).apply { marginEnd = (8f * dens).roundToInt() }
+                    background = dotGrad
+                    setOnClickListener {
+                        onPick(cId)
+                        refreshToplineColorSwatches()
+                        callbacks.onColorOrOpacityChanged()
+                    }
+                }
+                swatches[cId] = dot
+                row.addView(dot)
+            }
+            scroll.addView(row)
+            toplineColorCard.addView(scroll)
+        }
+
+        buildToplineColorRow("التاريخ", dateColorSwatches, dateColorSwatchGrads) { cfg.dateColor = it }
+        buildToplineColorRow("الطقس", weatherColorSwatches, weatherColorSwatchGrads) { cfg.weatherColor = it }
+        body.addView(toplineColorCard)
+        refreshToplineColorSwatches()
+
         // 3. Grouped iOS Action Rows
         body.addView(secHeader("أدوات سريعة"))
         val toolsCard = GlassSectionCard(context, padHdp = 12f, padVdp = 6f)
@@ -2648,6 +2634,8 @@ class EditorSheetView(
         toolsCard.addView(makeIosActionRow("art", 0xFFC084FC.toInt(), "غلاف الألبوم") { callbacks.onPickAlbumArt() })
         toolsCard.addView(makeHairlineDivider())
         toolsCard.addView(makeIosActionRow("reset", 0xFFB3DFFF.toInt(), "التحقق من تحديث التطبيق") { callbacks.onCheckForAppUpdate() })
+        toolsCard.addView(makeHairlineDivider())
+        toolsCard.addView(makeIosActionRow("reset", 0xFFFBBF24.toInt(), "مسح الكاش وإعادة التحميل") { callbacks.onClearAppCache() })
         toolsCard.addView(makeHairlineDivider())
         toolsCard.addView(makeIosActionRow("notif", 0xFF75CFFF.toInt(), "إشعارات التحديث") { callbacks.onUpdateNotificationSettings() })
         body.addView(toolsCard)
@@ -2921,6 +2909,21 @@ class EditorSheetView(
         }
     }
 
+    private fun refreshToplineColorSwatches() {
+        fun refresh(map: HashMap<String, View>, grads: HashMap<String, GradientDrawable>, selected: String) {
+            for ((id, dotGrad) in grads) {
+                val isSel = id == selected
+                dotGrad.setStroke(((if (isSel) 2.5f else 1f) * dens).roundToInt().coerceAtLeast(1), if (isSel) Color.WHITE else Color.argb(80, 255, 255, 255))
+                val dot = map[id] ?: continue
+                dot.scaleX = if (isSel) 1.16f else 1f
+                dot.scaleY = if (isSel) 1.16f else 1f
+                dot.alpha = if (isSel) 1f else 0.82f
+            }
+        }
+        refresh(dateColorSwatches, dateColorSwatchGrads, cfg.dateColor)
+        refresh(weatherColorSwatches, weatherColorSwatchGrads, cfg.weatherColor)
+    }
+
     fun syncFromConfig() {
         if (!bodiesBuilt) return
         suppressSeek = true
@@ -2961,21 +2964,7 @@ class EditorSheetView(
             lastActiveSwatchId = curColorNorm
         }
         syncProUi()
-
-        if (cfg.wall != lastActiveWallId) {
-            for ((id, boxGrad) in wallThumbGrads) {
-                val active = cfg.wall == id
-                val wasActive = lastActiveWallId == id
-                if (active || wasActive || lastActiveWallId.isEmpty()) {
-                    boxGrad.setStroke(
-                        (if (active) 2.2f else 0.8f * dens).roundToInt(),
-                        if (active) 0xFFB3DFFF.toInt() else Color.argb(40, 255, 255, 255)
-                    )
-                    wallThumbs[id]?.invalidate()
-                }
-            }
-            lastActiveWallId = cfg.wall
-        }
+        refreshToplineColorSwatches()
 
         inOpSeek.progress = cfg.innerOpacity
         inOpVal.text = "${cfg.innerOpacity}%"
@@ -3090,6 +3079,112 @@ class EditorSheetView(
         }
     }
 
+    private fun updateWallpaperActionVisibility() {
+        if (!::wallpaperActionsRow.isInitialized) return
+        for (tile in lockOnlyWallpaperActions) tile.visibility = if (showLockDepthControls) View.VISIBLE else View.GONE
+        for (tile in listOf(wallpaperPhotoTile)) {
+            tile.layoutParams = LinearLayout.LayoutParams(
+                if (showLockDepthControls) 0 else (68f * dens).roundToInt(),
+                (68f * dens).roundToInt(), if (showLockDepthControls) 1f else 0f
+            ).apply { marginEnd = (5f * dens).roundToInt() }
+        }
+    }
+
+    fun setLockDepthControlsVisible(visible: Boolean) {
+        showLockDepthControls = visible
+        if (bodiesBuilt) {
+            lockDepthControls.visibility = if (visible) View.VISIBLE else View.GONE
+            updateWallpaperActionVisibility()
+            syncFromConfig()
+        }
+    }
+
+    fun dismissWallpaperDestination(): Boolean {
+        val overlay = destinationOverlay ?: return false
+        destinationOverlay = null
+        removeView(overlay)
+        val cancel = destinationCancel
+        destinationCancel = null
+        cancel?.invoke()
+        return true
+    }
+
+    /** A single destination picker, using the same glass and spring vocabulary as the editor. */
+    fun showWallpaperDestination(preview: Bitmap, onChoose: (WallpaperDestination) -> Unit, onCancel: () -> Unit) {
+        dismissWallpaperDestination()
+        destinationCancel = onCancel
+        val overlay = FrameLayout(context).apply {
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
+            setBackgroundColor(Color.argb(128, 0, 0, 0))
+            isClickable = true
+            setOnClickListener { dismissWallpaperDestination() }
+        }
+        val card = GlassSectionCard(context, padHdp = 18f, padVdp = 16f).apply {
+            isClickable = true
+            layoutDirection = LAYOUT_DIRECTION_RTL
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER).apply {
+                leftMargin = (26f * dens).roundToInt()
+                rightMargin = (26f * dens).roundToInt()
+            }
+        }
+        val title = TextView(context).apply {
+            text = "تعيين الخلفية"
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+        }
+        card.addView(title, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        val subtitle = TextView(context).apply {
+            text = "أين تريد عرض هذه الصورة؟"
+            gravity = Gravity.CENTER
+            setTextColor(Color.argb(185, 255, 255, 255))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+        }
+        card.addView(subtitle, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { topMargin = (5f * dens).roundToInt() })
+        val image = ImageView(context).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            setImageBitmap(preview)
+            clipToOutline = true
+            outlineProvider = object : android.view.ViewOutlineProvider() {
+                override fun getOutline(v: View, outline: android.graphics.Outline) {
+                    outline.setRoundRect(0, 0, v.width, v.height, 16f * dens)
+                }
+            }
+        }
+        card.addView(image, LinearLayout.LayoutParams((78f * dens).roundToInt(), (104f * dens).roundToInt()).apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+            topMargin = (12f * dens).roundToInt()
+            bottomMargin = (8f * dens).roundToInt()
+        })
+        for ((label, destination) in listOf(
+            "شاشة القفل" to WallpaperDestination.LOCK,
+            "الشاشة الرئيسية" to WallpaperDestination.HOME,
+            "كلاهما" to WallpaperDestination.BOTH
+        )) {
+            card.addView(GlassPillButton(context, label, radiusDp = 16f) {
+                destinationCancel = null
+                destinationOverlay = null
+                removeView(overlay)
+                onChoose(destination)
+            }, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, (43f * dens).roundToInt()).apply {
+                topMargin = (7f * dens).roundToInt()
+            })
+        }
+        card.addView(GlassPillButton(context, "إلغاء", radiusDp = 16f) { dismissWallpaperDestination() },
+            LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, (40f * dens).roundToInt()).apply { topMargin = (7f * dens).roundToInt() })
+        overlay.addView(card)
+        addView(overlay)
+        destinationOverlay = overlay
+        overlay.alpha = 0f
+        card.scaleX = 0.92f
+        card.scaleY = 0.92f
+        card.translationY = 16f * dens
+        overlay.animate().alpha(1f).setDuration(180L).start()
+        card.animate().scaleX(1f).scaleY(1f).translationY(0f).setDuration(360L)
+            .setInterpolator(OvershootInterpolator(1.25f)).setUpdateListener { card.invalidate() }.start()
+    }
+
     fun open(mode: Mode = Mode.WALLPAPER) {
         afterSheetClosed = null
         if (isOpen && !sheetClosing) {
@@ -3099,6 +3194,7 @@ class EditorSheetView(
         ensureBodiesBuilt()
         isOpen = true
         sheetClosing = false
+        perf.setEditorSampling(true)
         clockScrollView.animate().cancel()
         wallScrollView.animate().cancel()
         clockScrollView.abortScrolling()
@@ -3226,10 +3322,12 @@ class EditorSheetView(
     }
 
     fun close(afterClose: (() -> Unit)? = null) {
+        dismissWallpaperDestination()
         if (!isOpen && !sheetClosing) { afterClose?.invoke(); return }
         if (afterClose != null) afterSheetClosed = afterClose
         isOpen = false
         sheetClosing = true
+        perf.setEditorSampling(false)
         animateScrimTo(0, 190L)
         val slideOut = max(160f, sheetHeightFor(currentMode).toFloat() * 0.84f + 36f * dens)
         targetSlideY = slideOut
