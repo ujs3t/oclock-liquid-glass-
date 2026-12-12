@@ -2427,15 +2427,19 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         dateText.setTextColor(dateCol)
         wxText.setTextColor(wxCol)
         val radius = 2.5f * resources.displayMetrics.density
+        val shadow = WallpaperInk.shadowColor
+        val isWhiteShadow = Color.red(shadow) > 127 && Color.green(shadow) > 127 && Color.blue(shadow) > 127
+        val shadowRadius = if (shadow == Color.TRANSPARENT || isWhiteShadow) 0f else radius
+        val shadowColor = if (isWhiteShadow) Color.TRANSPARENT else shadow
         if (cfg.dateColor == "auto") {
             WallpaperInk.applyTextTree(dateText)
         } else {
-            dateText.setShadowLayer(radius, 0f, 0f, WallpaperInk.shadowColor)
+            dateText.setShadowLayer(shadowRadius, 0f, 0f, shadowColor)
         }
         if (cfg.weatherColor == "auto") {
             WallpaperInk.applyTextTree(wxText)
         } else {
-            wxText.setShadowLayer(radius, 0f, 0f, WallpaperInk.shadowColor)
+            wxText.setShadowLayer(shadowRadius, 0f, 0f, shadowColor)
         }
     }
 

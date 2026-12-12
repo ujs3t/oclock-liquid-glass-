@@ -440,7 +440,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         controller.layout.items.firstOrNull { it.id==fallback.id } ?: fallback
     private fun titleShadowColor(color: Int): Int {
         val lum=0.2126f*Color.red(color)+0.7152f*Color.green(color)+0.0722f*Color.blue(color)
-        return if(lum<72f) 0x88ffffff.toInt() else 0xb8000000.toInt()
+        return if(lum<72f) Color.TRANSPARENT else 0xb8000000.toInt()
     }
     private fun cancelDropSprings() {
         if(activeDropSprings.isEmpty()) return
@@ -879,7 +879,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         ink = color; dots.setInk(color)
         searchButton.tv.setTextColor(color)
         searchButtonIcon.setGlyphTint(color)
-        searchButton.tv.setShadowLayer(2.4f * d, 0f, 0.8f * d, if (color == Color.BLACK) 0x55FFFFFF else 0x80000000.toInt())
+        searchButton.tv.setShadowLayer(2.4f * d, 0f, 0.8f * d, if (color == Color.BLACK) Color.TRANSPARENT else 0x80000000.toInt())
         searchButton.invalidate()
         HomeEditItemView.clearAppSpriteCache()
         for (i in 0 until tools.childCount) {
@@ -2383,7 +2383,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             val label = TextView(context).apply {
                 text = app?.label ?: item.target.substringBefore('/').substringAfterLast('.')
                 setTextColor(ink); textSize = 11f; maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
-                gravity = Gravity.CENTER; setShadowLayer(3*d, 0f, d, if (ink == Color.BLACK) 0x66ffffff else 0xaa000000.toInt())
+                gravity = Gravity.CENTER; setShadowLayer(3*d, 0f, d, if (ink == Color.BLACK) Color.TRANSPARENT else 0xaa000000.toInt())
                 visibility = if (item.inDock) GONE else VISIBLE
             }
             wrapper.addView(label, LayoutParams(-1, dp(19), Gravity.BOTTOM))
@@ -2406,7 +2406,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             wrapper.addView(TextView(context).apply {
                 textSize=10f; gravity=Gravity.CENTER; setTextColor(ink); maxLines=1
                 ellipsize=android.text.TextUtils.TruncateAt.END
-                setShadowLayer(3*d, 0f, d, if (ink == Color.BLACK) 0x66ffffff else 0xb3000000.toInt())
+                setShadowLayer(3*d, 0f, d, if (ink == Color.BLACK) Color.TRANSPARENT else 0xb3000000.toInt())
                 if(item.inDock) visibility=GONE
             }, LayoutParams(-1,dp(19),Gravity.BOTTOM))
             updateFolderTileInPlace(wrapper, item)

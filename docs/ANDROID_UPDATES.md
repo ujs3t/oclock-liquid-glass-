@@ -1,3 +1,7 @@
+### 1.9.47 — remove white shadow behind dark text
+
+- **No white text halo in dark-text mode.** Removed the white shadow/halo rendered behind dark/black launcher text (status bar, date/weather, home icon/folder labels, and notification banner dark-ink text) so black text renders cleanly without a white outline.
+
 ### 1.9.46 — raise launcher status bar position
 
 - **Higher status bar placement.** Reduced top safe-area minimum/margin so the launcher status bar sits higher (closer to the top edge) while still respecting display cutout.
