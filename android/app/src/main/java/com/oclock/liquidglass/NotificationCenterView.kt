@@ -2398,7 +2398,7 @@ class NotificationCenterView(
             bodyText = TextView(context).apply {
                 setTextColor(uiDim)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-                maxLines = 2
+                maxLines = 4
                 ellipsize = TextUtils.TruncateAt.END
                 setShadowLayer(4.0f * dens, 0f, 0.9f * dens, Color.argb(118, 0, 0, 0))
             }

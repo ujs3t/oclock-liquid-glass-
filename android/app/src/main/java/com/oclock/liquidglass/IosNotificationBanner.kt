@@ -71,6 +71,7 @@ internal object IosNotificationBannerPolicy {
     private const val KEY_MUTED_PKGS = "muted_pkgs"
     const val CONNECT_GRACE_MS = 1_200L
     const val DEDUPE_WINDOW_MS = 3_000L
+    const val STALE_ARRIVAL_MS = 20_000L
 
     /** Horizontal pivot fraction right under the status-bar clock (LTR top-left, RTL top-right). */
     const val CLOCK_PIVOT_LTR = 0.13f
@@ -226,6 +227,8 @@ internal object IosNotificationBannerPolicy {
         if (isOngoing) return false
         if (importance in 0 until NotificationManager.IMPORTANCE_DEFAULT) return false
         if (listenerConnectedAtMs > 0L && (nowMs - listenerConnectedAtMs) < CONNECT_GRACE_MS) return false
+        // Don't replay old/stale notifications as "new" banners (boot/reconnect flood).
+        if (item.timestampMs > 0L && (nowMs - item.timestampMs) > STALE_ARRIVAL_MS) return false
 
         val fp = "${item.id}|${item.title}|${item.text}"
         synchronized(recentLock) {
@@ -1293,7 +1296,7 @@ internal class IosNotificationBannerView(
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
             includeFontPadding = false
-            maxLines = 2
+            maxLines = 3
             ellipsize = TextUtils.TruncateAt.END
             setLineSpacing(0.5f * d, 0.98f)
             gravity = Gravity.START
@@ -1508,9 +1511,18 @@ internal class IosNotificationBannerView(
      * unroll across the top of the screen with soft transient directional motion blur).
      */
     fun show(item: LockNotification, iconBmp: Bitmap?, durationMs: Long = AUTO_HIDE_MS) {
-        if (showing && dragging) {
+        val isBusy = showing || (visibility == VISIBLE && activeItem != null)
+        if (isBusy) {
+            // Same notification already on screen: refresh content in place.
+            if (showing && activeItem?.id == item.id && !dragging) {
+                activeItem = item
+                bindContent(item, iconBmp, animateSwap = true)
+                scheduleAutoHide(durationMs)
+                return
+            }
+            // Queue so notifications arrive one-by-one with full animation (no overlap/replace).
             queue.removeAll { it.first.id == item.id }
-            if (queue.size >= 4) queue.removeFirst()
+            if (queue.size >= 8) queue.removeFirst()
             queue.addLast(item to iconBmp)
             return
         }
@@ -1519,7 +1531,7 @@ internal class IosNotificationBannerView(
         activeItem = item
         showing = true
         expanded = false
-        bodyView.maxLines = 2
+        bodyView.maxLines = 3
         bindContent(item, iconBmp, animateSwap = wasShowing)
         scheduleAutoHide(durationMs)
 

@@ -1,3 +1,9 @@
+### 1.9.48 — sequential notification banners and fuller notification text
+
+- **No overlapping notification banners.** When notifications arrive while one is already showing, they are queued and played one-by-one with the full banner animation (no in-place replacement/overlap).
+- **No stale boot/reconnect banner storm.** Old notifications reposted on listener reconnect/boot (stale post time) are not replayed as fresh pop-up banners; they remain in the notification list/shade.
+- **Less cut-off content.** Notification card body shows up to 4 lines and the top banner body shows up to 3 lines so longer messages are less truncated.
+
 ### 1.9.47 — remove white shadow behind dark text
 
 - **No white text halo in dark-text mode.** Removed the white shadow/halo rendered behind dark/black launcher text (status bar, date/weather, home icon/folder labels, and notification banner dark-ink text) so black text renders cleanly without a white outline.
