@@ -181,18 +181,23 @@ class IosNotificationBannerTest {
         assertEquals("from @BetaProfiles", subView.text.toString())
         assertEquals("Don't miss the latest iOS 27 beta news!", banner.findViewWithTag<TextView>("iosBannerBody").text.toString())
 
-        // Consecutive single-line-title alert swaps smoothly in place and hides subtitle.
+        // Consecutive notifications queue one-by-one (no in-place overlap/replace).
         val second = sample(id = "k2", app = "Snapchat", title = "Snapchat", text = "2 إشعارات جديدة")
         banner.show(second, null)
-        assertEquals("k2", banner.currentNotificationId)
-        assertEquals("Snapchat", banner.findViewWithTag<TextView>("iosBannerTitle").text.toString())
-        assertEquals(View.GONE, subView.visibility)
-        assertTrue("in-place swap keeps card near full size with elastic breath", banner.card.scaleX > 0.8f)
+        assertEquals("k1", banner.currentNotificationId)
+        assertEquals("Test", banner.findViewWithTag<TextView>("iosBannerTitle").text.toString())
+        assertEquals(View.VISIBLE, subView.visibility)
+        assertEquals("from @BetaProfiles", subView.text.toString())
+
+        // Removing a queued notification does not disturb the active banner.
+        banner.dismissIfMatches("k2", animated = false)
+        assertTrue(banner.isBannerVisible)
+        assertEquals("k1", banner.currentNotificationId)
 
         // Matching removal cleans up cleanly.
         banner.dismissIfMatches("other_id", animated = false)
         assertTrue(banner.isBannerVisible)
-        banner.dismissIfMatches("k2", animated = false)
+        banner.dismissIfMatches("k1", animated = false)
         assertFalse(banner.isBannerVisible)
         assertEquals(View.GONE, banner.visibility)
         assertTrue(hiddenCalled)
