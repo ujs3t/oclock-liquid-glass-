@@ -523,9 +523,16 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
                     if (::iosNotifBanner.isInitialized && isUnlocked &&
                         (!::notifShadeOverlay.isInitialized || !notifShadeOverlay.isOpen) &&
                         IosNotificationBannerPolicy.isEnabled(this@MainActivity)) {
-                        // Real system notifications already show a system heads-up; showing our in-app
-                        // banner too causes overlap. Keep the in-app banner for local/preview items only.
-                        val allowInApp = !added.isSystem
+                        val allowInApp = !added.isSystem || IosNotificationBannerPolicy.shouldPresent(
+                            enabled = true,
+                            item = added,
+                            selfPackage = packageName,
+                            muted = notifHub.isAppMuted(added.packageName),
+                            isOngoing = !added.isDismissible,
+                            importance = android.app.NotificationManager.IMPORTANCE_DEFAULT,
+                            nowMs = System.currentTimeMillis(),
+                            listenerConnectedAtMs = OClockNotificationListenerService.connectedAtMs
+                        )
                         if (allowInApp) {
                             val bannerIcon = notifHub.getAppIcon(
                                 added.packageName,
