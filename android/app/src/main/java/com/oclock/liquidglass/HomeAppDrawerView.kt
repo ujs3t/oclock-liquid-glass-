@@ -264,15 +264,71 @@ internal class HomeAppDrawerView(
         // Do not animate alpha/scale on the entire recycled grid: it forces a
         // screen-sized offscreen layer and causes visible frame drops on phones.
         content.scaleX = 1f; content.scaleY = 1f; content.alpha = 1f
-        blurView.alpha = p
+        blurView.alpha = (p * 1.12f).coerceIn(0f, 1f)
+        // Interactive reveal: apps rise in slightly as the drawer is pulled up.
+        val gridParallax = dp(72) * (1f - p) * (1f - p)
+        grid.translationY = gridParallax
+        applyInteractiveGridReveal(p)
     }
+
+    private fun applyInteractiveGridReveal(progress: Float) {
+        val p = progress.coerceIn(0f, 1f)
+        val childCount = grid.childCount
+        if (childCount <= 0) return
+        val columns = grid.numColumns.coerceAtLeast(1)
+        val first = grid.firstVisiblePosition
+        for (i in 0 until childCount) {
+            val child = grid.getChildAt(i) ?: continue
+            val row = i / columns
+            // Rows appear progressively as the drawer opens.
+            val rowStart = 0.08f + row * 0.055f
+            val rowP = ((p - rowStart) / 0.32f).coerceIn(0f, 1f)
+            val eased = rowP * rowP * (3f - 2f * rowP)
+            val app = shownApps.getOrNull(first + i)
+            val baseAlpha = if (previewLetter == null || (app != null && letterOf(app) == previewLetter)) 1f else .27f
+            child.alpha = baseAlpha * (0.35f + 0.65f * eased)
+            child.translationY = dp(18) * (1f - eased)
+            val s = 0.96f + 0.04f * eased
+            child.scaleX = s
+            child.scaleY = s
+        }
+    }
+
     fun settleOpen(velocityY: Float) {
         settling?.cancel()
         settling = SpringAnimation(content, DynamicAnimation.TRANSLATION_Y).apply {
-            spring = SpringForce(0f).apply { stiffness = 160f; dampingRatio = .76f }
-            setStartVelocity(velocityY.coerceIn(-dp(750).toFloat(), 0f) * .16f); start()
+            spring = SpringForce(0f).apply { stiffness = 320f; dampingRatio = .84f }
+            setStartVelocity(velocityY.coerceIn(-dp(900).toFloat(), 0f) * .18f)
+            addUpdateListener { _, _, _ ->
+                val travel = if (height > 0) height else resources.displayMetrics.heightPixels
+                val fullTravel = travel.coerceAtLeast(dp(180)).toFloat()
+                val p = if (fullTravel <= 0f) 1f else (1f - (content.translationY / fullTravel)).coerceIn(0f, 1f)
+                blurView.alpha = (p * 1.12f).coerceIn(0f, 1f)
+                grid.translationY = dp(72) * (1f - p) * (1f - p)
+                applyInteractiveGridReveal(p)
+            }
+            addEndListener { _, _, _, _ ->
+                blurView.alpha = 1f
+                grid.translationY = 0f
+                resetGridReveal()
+            }
+            start()
         }
-        blurView.animate().alpha(1f).setStartDelay(0L).setDuration(430L).setInterpolator(softEase).start()
+        blurView.animate().alpha(1f).setStartDelay(0L).setDuration(260L).setInterpolator(softEase).start()
+    }
+
+    private fun resetGridReveal() {
+        val childCount = grid.childCount
+        val first = grid.firstVisiblePosition
+        for (i in 0 until childCount) {
+            val child = grid.getChildAt(i) ?: continue
+            val app = shownApps.getOrNull(first + i)
+            val baseAlpha = if (previewLetter == null || (app != null && letterOf(app) == previewLetter)) 1f else .27f
+            child.alpha = baseAlpha
+            child.translationY = 0f
+            child.scaleX = 1f
+            child.scaleY = 1f
+        }
     }
     fun dismiss(animated: Boolean, done: () -> Unit) {
         settling?.cancel(); settling = null

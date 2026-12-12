@@ -1,3 +1,8 @@
+### 1.9.45 — smoother app drawer pull-up animation
+
+- **Interactive drawer reveal.** Swiping up to open the app library now drives a lighter, interactive reveal: blur/content follow the pull and app icons rise in with staggered parallax/scale/alpha instead of a single slow block slide.
+- **Snappier open spring.** Drawer settles with a faster, smoother spring and cleans up reveal transforms at the end for stable scrolling.
+
 ### 1.9.44 — notification clear reliability and ghost-card cleanup
 
 - **Fix stuck music/ghost card after dismiss.** Dismiss fly-away now finalizes on animation end/cancel (not only withEndAction), and empty-exit clears any stuck dismissLayer rows so layout is never held by a ghost card.
