@@ -1383,7 +1383,8 @@ internal class IosNotificationBannerView(
     fun applyTopInset(safeTopPx: Int) {
         topInsetPx = max(0, safeTopPx)
         val lp = card.layoutParams as LayoutParams
-        val desired = topInsetPx + dp(6f)
+        // Keep enough top room so the clock-tuck enter/exit animation (-16dp) never clips above screen.
+        val desired = max(topInsetPx + dp(6f), dp(24f))
         if (lp.topMargin != desired) {
             lp.topMargin = desired
             card.layoutParams = lp

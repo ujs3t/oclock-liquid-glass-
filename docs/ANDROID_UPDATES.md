@@ -1,3 +1,8 @@
+### 1.9.49 — keep large notification banner top visible
+
+- **Banner top no longer clips after status-bar reposition.** The in-app notification banner now enforces a minimum top inset so its clock-tuck enter/exit animation (-16dp) does not push a tall notification banner above the screen edge.
+- **Safer tall-notification card height estimate.** Notification stack layout uses a line-aware fallback height for 4-line cards so tall notifications are less likely to be positioned/clipped incorrectly before measurement.
+
 ### 1.9.48 — sequential notification banners and fuller notification text
 
 - **No overlapping notification banners.** When notifications arrive while one is already showing, they are queued and played one-by-one with the full banner animation (no in-place replacement/overlap).

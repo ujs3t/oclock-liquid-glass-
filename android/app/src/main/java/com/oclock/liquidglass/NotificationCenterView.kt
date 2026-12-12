@@ -1069,7 +1069,7 @@ class NotificationCenterView(
                 }
             } else {
                 expandGapAnim?.cancel()
-                val firstExistingH = ((listCol.getChildAt(0) as? NotificationCardRow)?.cardHeightEstimate() ?: (68f * dens)) + 8f * dens
+                val firstExistingH = ((listCol.getChildAt(0) as? NotificationCardRow)?.cardHeightEstimate() ?: (104f * dens)) + 8f * dens
                 expandGapStartIdx = 1
                 expandGapShift = -firstExistingH
                 expandGapAnim = ValueAnimator.ofFloat(-firstExistingH, 0f).apply {
@@ -2454,7 +2454,13 @@ class NotificationCenterView(
             invalidate()
         }
 
-        fun cardHeightEstimate(): Float = if (height > 0) height.toFloat() else (68f * dens)
+        fun cardHeightEstimate(): Float {
+            if (height > 0) return height.toFloat()
+            val lineCount = bodyText.layout?.lineCount?.takeIf { it > 0 }
+                ?: if (bodyText.text.isNullOrBlank()) 1 else minOf(4, maxOf(1, (bodyText.text.length / 28) + 1))
+            val bodyH = 16f * lineCount
+            return (46f + bodyH) * dens
+        }
 
         fun resetForReuse() {
             animate().cancel()
