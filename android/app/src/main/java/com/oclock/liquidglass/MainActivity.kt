@@ -81,6 +81,9 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
+/** Glyphs brighter than this (0..1 luminance) read as light and therefore get the dark slab. */
+private const val TOPLINE_TINT_LUMINANCE = 0.25
+
 class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.EditorCallbacks {
 
     companion object {
@@ -2439,9 +2442,6 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         if (configValue == "auto") return fallback
         return try { AppConstants.parseHexColor(configValue) } catch (_: Throwable) { fallback }
     }
-
-    /** Glyphs brighter than this (0..1 luminance) read as light and therefore get the dark slab. */
-    private const val TOPLINE_TINT_LUMINANCE = 0.25
 
     private fun applyToplineColors(uiInk: Int) {
         val dateCol = resolveToplineColor(cfg.dateColor, uiInk)

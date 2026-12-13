@@ -4,6 +4,7 @@ import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
+import android.view.Gravity
 import android.view.View
 import android.view.animation.DecelerateInterpolator
 import android.widget.LinearLayout
@@ -106,7 +107,7 @@ class ToplineGlassPanel(
                 translationY = (1f - reveal) * 10f * dens
                 invalidate()
             }
-            addListener(object : ValueAnimator.AnimatorListener {
+            addListener(object : android.animation.Animator.AnimatorListener {
                 override fun onAnimationEnd(animation: android.animation.Animator) {
                     reveal = 1f
                     translationY = 0f
