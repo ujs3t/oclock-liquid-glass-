@@ -3,7 +3,7 @@
 - **Date and weather now sit on their own glass window.** A small Liquid Glass slab — the same card shader the notification surfaces use, with no new renderer and no change to the shader sources — now sits behind the lock-screen readout, so the two lines read as a deliberate instrument cluster instead of floating text.
 - **Contrast is guaranteed, not hoped for.** The slab is tinted from the colour you picked: white (or any pale pick) gets a near-black window behind it, black gets a near-white one, and “auto” follows the wallpaper ink. The tint cross-fades over about a quarter of a second when the colour or the wallpaper polarity changes, so switching the readout never flashes.
 - **It arrives with motion.** The window fades in and settles upwards the first time the readout appears, instead of popping in with the row; the glyph drop shadows that used to keep text legible on a busy photo are dropped once the slab is in place (and kept only while the window is still fading in), because they smear on the tinted glass.
-- **Nothing else moves.** The readout keeps its position, size and timing; the clock stack, cards and notifications are untouched.
+- **Nothing else changes.** The clock stack, cards and notifications keep their layout and timing; the readout simply sits a little higher so its window stays clear of the clock's lifted ink.
 
 ### 1.9.51 — full notification bodies and a steady deck while swiping
 

@@ -57,17 +57,18 @@ class ToplineGlassPanel(
         gravity = Gravity.CENTER_VERTICAL
         layoutDirection = View.LAYOUT_DIRECTION_RTL
         setWillNotDraw(false)
+        // Tight vertical padding: the window has to stay inside the band above the clock's lifted ink.
         setPadding(
             (18f * dens).roundToInt(),
-            (11f * dens).roundToInt(),
+            (8f * dens).roundToInt(),
             (18f * dens).roundToInt(),
-            (11f * dens).roundToInt()
+            (8f * dens).roundToInt()
         )
     }
 
     /**
-     * Cross-fades the slab between the dark and light tints. `animate = false` snaps (used for
-     * the first paint, where there is nothing to morph from).
+     * Cross-fades the slab between the dark and light tints. `animate = false` snaps straight to
+     * the target instead of morphing.
      */
     fun setDarkBackdrop(dark: Boolean, animate: Boolean) {
         val target = if (dark) darkTint else lightTint

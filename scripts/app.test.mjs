@@ -2764,4 +2764,7 @@ test('v1.9.52 gives the lock-screen date and weather a tinted frosted window', (
   // Only the readout is wrapped; the clock stack and the rest of the shell are untouched.
   assert.match(main, /toplinePanel\.addView\(dateText\)\s*\n\s*toplinePanel\.addView\(wxText\)\s*\n\s*toplineRow\.addView\(toplinePanel\)/);
   assert.match(main, /if \(toplineVisible && !toplineShown\) \{[\s\S]*?toplinePanel\.revealIn\(\)/);
+  // The window owns the top band: the clock may never be lifted into it while notifications push it up.
+  assert.match(main, /val toplineBand = if \(toplineRow\.visibility == View\.VISIBLE\) \{/);
+  assert.match(main, /val minClockInkTop = max\(safeTopPx \+ \(74f \* dens\), toplineBand\)/);
 });

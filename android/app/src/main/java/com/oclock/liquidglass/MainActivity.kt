@@ -1469,7 +1469,9 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         }
         (statusBar.layoutParams as FrameLayout.LayoutParams).topMargin = safeTopPx + (2f * dens).roundToInt()
 
-        (toplineRow.layoutParams as FrameLayout.LayoutParams).topMargin = safeTopPx + (if (isShortLandscape) 26f else 48f).let { (it * dens).roundToInt() }
+        // The frosted window is taller than the plain readout, so the band starts a little higher to
+        // keep the clock's lifted ink clear of it.
+        (toplineRow.layoutParams as FrameLayout.LayoutParams).topMargin = safeTopPx + (if (isShortLandscape) 26f else 32f).let { (it * dens).roundToInt() }
         (clockContainer.layoutParams as FrameLayout.LayoutParams).topMargin =
             safeTopPx + ((if (isShortLandscape) 48f else 78f) + cfg.clockY).let { (it * dens).roundToInt() }
 
@@ -1596,7 +1598,13 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         val clockNaturalInkTop = clockNaturalTop + inkTopInView
         val clockNaturalInkBot = clockNaturalTop + inkBotInView
         val curInkH = max(1f, inkBotInView - inkTopInView)
-        val minClockInkTop = safeTopPx + (74f * dens)
+        // The frosted date/weather window owns the top band; the clock must never be lifted into it.
+        val toplineBand = if (toplineRow.visibility == View.VISIBLE) {
+            (toplineRow.top + toplineRow.height).toFloat() + 6f * dens
+        } else {
+            0f
+        }
+        val minClockInkTop = max(safeTopPx + (74f * dens), toplineBand)
         val maxUpLift = max(0f, clockNaturalInkTop - minClockInkTop)
 
         var targetClockRest = 0f
