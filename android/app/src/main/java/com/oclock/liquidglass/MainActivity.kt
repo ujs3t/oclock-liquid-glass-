@@ -125,6 +125,8 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
     private lateinit var npCard: NowPlayingCardView
     private lateinit var notificationCenter: NotificationCenterView
     private lateinit var toplineRow: LinearLayout
+    private lateinit var toplinePanel: ToplineGlassPanel
+    private var toplineShown = false
     private lateinit var dateText: TextView
     private lateinit var wxText: TextView
     private lateinit var bottomRow: FrameLayout
@@ -947,19 +949,20 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
             layoutDirection = View.LAYOUT_DIRECTION_RTL
             layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP)
         }
+        // Frosted "window" that keeps the readout legible over any wallpaper.
+        toplinePanel = ToplineGlassPanel(this, backdrop, perf) { phoneShell }
         dateText = TextView(this).apply {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-            setShadowLayer(8f * dens, 0f, 1f * dens, Color.argb(72, 0, 0, 0))
         }
         wxText = TextView(this).apply {
             text = "  •  $weatherTempStr"
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
-            setShadowLayer(8f * dens, 0f, 1f * dens, Color.argb(72, 0, 0, 0))
         }
-        toplineRow.addView(dateText)
-        toplineRow.addView(wxText)
+        toplinePanel.addView(dateText)
+        toplinePanel.addView(wxText)
+        toplineRow.addView(toplinePanel)
         phoneShell.addView(toplineRow)
 
         // 7. Bottom Shortcuts + DND Pill (z = 5)
@@ -2169,7 +2172,15 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         clockView.pullOffsetYPx = clockLift + unlockClockLift
 
         val toplineRest = if (effClockRest < 0f) max(effClockRest * 0.14f, -(3f * dens)) else effClockRest
-        toplineRow.visibility = if (toplineStageAlpha > 0.01f && passFadeT < 0.995f) View.VISIBLE else View.INVISIBLE
+        val toplineVisible = toplineStageAlpha > 0.01f && passFadeT < 0.995f
+        if (toplineVisible && !toplineShown) {
+            toplineShown = true
+            if (::toplinePanel.isInitialized) toplinePanel.revealIn()
+        } else if (!toplineVisible && toplineShown) {
+            toplineShown = false
+            if (::toplinePanel.isInitialized) toplinePanel.resetReveal()
+        }
+        toplineRow.visibility = if (toplineVisible) View.VISIBLE else View.INVISIBLE
         toplineRow.translationY = toplineRest + pullEff - (clockLiftTravel + 18f * dens) * liftLead -
             (1f - unlockFrame.chromeAlpha) * 14f * dens
         val tScale = (1f - 0.08f * liftLead) * lockScaleMult * (0.96f + 0.04f * unlockFrame.chromeAlpha)
@@ -2421,6 +2432,9 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         return try { AppConstants.parseHexColor(configValue) } catch (_: Throwable) { fallback }
     }
 
+    /** Glyphs brighter than this (0..1 luminance) read as light and therefore get the dark slab. */
+    private const val TOPLINE_TINT_LUMINANCE = 0.25
+
     private fun applyToplineColors(uiInk: Int) {
         val dateCol = resolveToplineColor(cfg.dateColor, uiInk)
         val wxCol = resolveToplineColor(cfg.weatherColor, uiInk)
@@ -2431,16 +2445,22 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         val isWhiteShadow = Color.red(shadow) > 127 && Color.green(shadow) > 127 && Color.blue(shadow) > 127
         val shadowRadius = if (shadow == Color.TRANSPARENT || isWhiteShadow) 0f else radius
         val shadowColor = if (isWhiteShadow) Color.TRANSPARENT else shadow
-        if (cfg.dateColor == "auto") {
-            WallpaperInk.applyTextTree(dateText)
-        } else {
-            dateText.setShadowLayer(shadowRadius, 0f, 0f, shadowColor)
+        // The slab supplies the contrast once it is in place; while the window is still fading
+        // in the glyphs keep their soft shadow so they never sit on a bare photograph.
+        val glyphShadow = if (::toplinePanel.isInitialized && toplinePanel.isFadingIn) shadowRadius else 0f
+        dateText.setShadowLayer(glyphShadow, 0f, 0f, shadowColor)
+        wxText.setShadowLayer(glyphShadow, 0f, 0f, shadowColor)
+        if (::toplinePanel.isInitialized) {
+            toplinePanel.setDarkBackdrop(toplineNeedsDarkBackdrop(dateCol, wxCol, uiInk), animate = true)
         }
-        if (cfg.weatherColor == "auto") {
-            WallpaperInk.applyTextTree(wxText)
-        } else {
-            wxText.setShadowLayer(shadowRadius, 0f, 0f, shadowColor)
-        }
+    }
+
+    /** Light glyphs need a dark slab (and dark glyphs a light one); auto follows the wallpaper ink. */
+    private fun toplineNeedsDarkBackdrop(dateCol: Int, wxCol: Int, uiInk: Int): Boolean {
+        val autoLight = uiInk == Color.WHITE
+        val dateLight = if (cfg.dateColor == "auto") autoLight else InkContrast.luminance(dateCol) > TOPLINE_TINT_LUMINANCE
+        val wxLight = if (cfg.weatherColor == "auto") autoLight else InkContrast.luminance(wxCol) > TOPLINE_TINT_LUMINANCE
+        return dateLight || wxLight
     }
 
     private fun applyThemeColors(cols: AdaptiveColors) {

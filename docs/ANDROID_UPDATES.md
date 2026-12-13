@@ -1,3 +1,10 @@
+### 1.9.52 — a frosted window behind the date and weather
+
+- **Date and weather now sit on their own glass window.** A small Liquid Glass slab — the same card shader the notification surfaces use, with no new renderer and no change to the shader sources — now sits behind the lock-screen readout, so the two lines read as a deliberate instrument cluster instead of floating text.
+- **Contrast is guaranteed, not hoped for.** The slab is tinted from the colour you picked: white (or any pale pick) gets a near-black window behind it, black gets a near-white one, and “auto” follows the wallpaper ink. The tint cross-fades over about a quarter of a second when the colour or the wallpaper polarity changes, so switching the readout never flashes.
+- **It arrives with motion.** The window fades in and settles upwards the first time the readout appears, instead of popping in with the row; the glyph drop shadows that used to keep text legible on a busy photo are dropped once the slab is in place (and kept only while the window is still fading in), because they smear on the tinted glass.
+- **Nothing else moves.** The readout keeps its position, size and timing; the clock stack, cards and notifications are untouched.
+
 ### 1.9.51 — full notification bodies and a steady deck while swiping
 
 - **Long notifications are no longer cut off in the large banner.** The in-app top banner now shows up to 4 lines at rest and up to 8 while pulled down (previously 3 and 6), the lock-screen card body was raised from 4 to 5 lines, and the shade card from 2 to 3. All four caps now live in one shared policy (`NotificationBodyText`) instead of being hard-coded per renderer, so the surfaces stay consistent.
