@@ -295,6 +295,7 @@ class WallpaperDestinationTest {
             if (v is ViewGroup) for (i in 0 until v.childCount) scan(v.getChildAt(i))
         }
         scan(editor)
-        assertEquals(8, switches)
+        // Seven rows remain after the lock-screen weather toggle was removed in 1.9.53.
+        assertEquals(7, switches)
     }
 }
