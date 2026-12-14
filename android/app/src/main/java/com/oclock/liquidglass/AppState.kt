@@ -85,6 +85,9 @@ data class LockNotification(
 data class LockConfig(
     var wall: String = "angel",
     var hasCustomWall: Boolean = false,
+    var homeWallpaperShared: Boolean = true,
+    var homeWall: String = "angel",
+    var hasCustomHomeWall: Boolean = false,
     var hasCustomSubject: Boolean = false,
     var font: String = "bebas",
     var clockLayout: String = "inline",
@@ -113,7 +116,6 @@ data class LockConfig(
     var clockRefraction: Int = 127,
     var clockBevel: Int = 124,
     var depth: Boolean = false,
-    var weather: Boolean = true,
     var music: Boolean = true,
     var notifications: Boolean = true,
     var dnd: Boolean = false,
@@ -230,6 +232,7 @@ object AppConstants {
 class StateStore(private val context: Context) {
     private val prefs = context.getSharedPreferences("lock_glass_native_v1", Context.MODE_PRIVATE)
     private val wallFile = File(context.filesDir, "custom_wall.jpg")
+    private val homeWallFile = File(context.filesDir, "custom_home_wall.jpg")
     private val subjectFile = File(context.filesDir, "custom_subject.png")
 
     fun hasSavedConfig(): Boolean = prefs.contains("config")
@@ -241,6 +244,10 @@ class StateStore(private val context: Context) {
             val j = JSONObject(raw)
             cfg.wall = j.optString("wall", cfg.wall)
             cfg.hasCustomWall = j.optBoolean("hasCustomWall", false) && wallFile.exists()
+            cfg.homeWallpaperShared = j.optBoolean("homeWallpaperShared", true)
+            cfg.homeWall = j.optString("homeWall", "angel")
+            cfg.hasCustomHomeWall = j.optBoolean("hasCustomHomeWall", false) && homeWallFile.exists()
+            if (cfg.homeWall == "custom" && !cfg.hasCustomHomeWall) cfg.homeWall = "angel"
             cfg.hasCustomSubject = j.optBoolean("hasCustomSubject", false) && subjectFile.exists()
             cfg.font = j.optString("font", cfg.font)
             cfg.clockLayout = j.optString("clockLayout", cfg.clockLayout)
@@ -269,7 +276,6 @@ class StateStore(private val context: Context) {
             cfg.clockRefraction = j.optInt("clockRefraction", cfg.clockRefraction)
             cfg.clockBevel = j.optInt("clockBevel", cfg.clockBevel)
             cfg.depth = j.optBoolean("depth", cfg.depth)
-            cfg.weather = j.optBoolean("weather", cfg.weather)
             cfg.music = j.optBoolean("music", cfg.music)
             cfg.notifications = j.optBoolean("notifications", cfg.notifications)
             cfg.dnd = j.optBoolean("dnd", cfg.dnd)
@@ -295,6 +301,9 @@ class StateStore(private val context: Context) {
         val j = JSONObject().apply {
             put("wall", cfg.wall)
             put("hasCustomWall", cfg.hasCustomWall && wallFile.exists())
+            put("homeWallpaperShared", cfg.homeWallpaperShared)
+            put("homeWall", cfg.homeWall)
+            put("hasCustomHomeWall", cfg.hasCustomHomeWall && homeWallFile.exists())
             put("hasCustomSubject", cfg.hasCustomSubject && subjectFile.exists())
             put("font", cfg.font)
             put("clockLayout", cfg.clockLayout)
@@ -323,7 +332,6 @@ class StateStore(private val context: Context) {
             put("clockRefraction", cfg.clockRefraction)
             put("clockBevel", cfg.clockBevel)
             put("depth", cfg.depth)
-            put("weather", cfg.weather)
             put("music", cfg.music)
             put("notifications", cfg.notifications)
             put("dnd", cfg.dnd)
@@ -333,27 +341,80 @@ class StateStore(private val context: Context) {
         prefs.edit().putString("config", j.toString()).apply()
     }
 
-    fun saveCustomWall(bmp: Bitmap): Boolean {
-        return try {
-            FileOutputStream(wallFile).use { fos ->
-                bmp.compress(Bitmap.CompressFormat.JPEG, 90, fos)
-            }
-            true
-        } catch (_: Throwable) {
-            false
+    companion object {
+        @Volatile private var cachedCustomWall: Bitmap? = null
+        @Volatile private var cachedCustomHomeWall: Bitmap? = null
+        @Volatile private var cachedCustomSubject: Bitmap? = null
+
+        fun peekCachedCustomWall(): Bitmap? = cachedCustomWall?.takeIf { !it.isRecycled }
+        fun peekCachedCustomSubject(): Bitmap? = cachedCustomSubject?.takeIf { !it.isRecycled }
+        /** Drops in-memory references only; saved wallpaper/subject files on disk remain untouched. */
+        fun clearRamCaches() {
+            cachedCustomWall = null
+            cachedCustomHomeWall = null
+            cachedCustomSubject = null
         }
     }
 
+    fun peekCachedCustomWall(): Bitmap? = Companion.peekCachedCustomWall()
+    fun peekCachedCustomSubject(): Bitmap? = Companion.peekCachedCustomSubject()
+
+    fun saveCustomWall(bmp: Bitmap): Boolean {
+        val temp = File(context.filesDir, "custom_wall.tmp")
+        return try {
+            val ok = FileOutputStream(temp).use { bmp.compress(Bitmap.CompressFormat.JPEG, 90, it) }
+            if (!ok || !temp.renameTo(wallFile)) { temp.delete(); false }
+            else { cachedCustomWall = bmp; true }
+        } catch (_: Throwable) { temp.delete(); false }
+    }
+
     fun loadCustomWall(): Bitmap? {
+        cachedCustomWall?.takeIf { !it.isRecycled }?.let { return it }
         if (!wallFile.exists()) return null
         return try {
-            BitmapFactory.decodeFile(wallFile.absolutePath)
+            BitmapFactory.decodeFile(wallFile.absolutePath)?.also { cachedCustomWall = it }
         } catch (_: Throwable) {
             null
         }
     }
 
+    /** Prepare an image off-thread. A cancelled or destroyed editor never alters a live wallpaper. */
+    fun stageWallpaperImage(bmp: Bitmap): File? {
+        var temp: File? = null
+        return try {
+            temp = File.createTempFile("wall_choice_", ".jpg", context.cacheDir)
+            val ok = FileOutputStream(temp).use { bmp.compress(Bitmap.CompressFormat.JPEG, 90, it) }
+            if (ok) temp else { temp.delete(); null }
+        } catch (_: Throwable) { temp?.delete(); null }
+    }
+
+    fun commitWallpaperImage(staged: File, bmp: Bitmap, home: Boolean): Boolean {
+        val target = if (home) homeWallFile else wallFile
+        if (!staged.renameTo(target)) return false
+        if (home) cachedCustomHomeWall = bmp else cachedCustomWall = bmp
+        return true
+    }
+
+    fun peekCachedCustomHomeWall(): Bitmap? = cachedCustomHomeWall?.takeIf { !it.isRecycled }
+
+    // Separate file and cache: changing Home must never overwrite the lock or depth image.
+    fun saveCustomHomeWall(bmp: Bitmap): Boolean {
+        val temp = File(context.filesDir, "custom_home_wall.tmp")
+        return try {
+            val ok = FileOutputStream(temp).use { bmp.compress(Bitmap.CompressFormat.JPEG, 90, it) }
+            if (!ok || !temp.renameTo(homeWallFile)) { temp.delete(); false }
+            else { cachedCustomHomeWall = bmp; true }
+        } catch (_: Throwable) { temp.delete(); false }
+    }
+
+    fun loadCustomHomeWall(): Bitmap? {
+        peekCachedCustomHomeWall()?.let { return it }
+        return try { BitmapFactory.decodeFile(homeWallFile.absolutePath)?.also { cachedCustomHomeWall = it } }
+        catch (_: Throwable) { null }
+    }
+
     fun saveCustomSubject(bmp: Bitmap): Boolean {
+        cachedCustomSubject = bmp
         return try {
             FileOutputStream(subjectFile).use { fos ->
                 bmp.compress(Bitmap.CompressFormat.PNG, 95, fos)
@@ -365,19 +426,22 @@ class StateStore(private val context: Context) {
     }
 
     fun loadCustomSubject(): Bitmap? {
+        cachedCustomSubject?.takeIf { !it.isRecycled }?.let { return it }
         if (!subjectFile.exists()) return null
         return try {
-            BitmapFactory.decodeFile(subjectFile.absolutePath)
+            BitmapFactory.decodeFile(subjectFile.absolutePath)?.also { cachedCustomSubject = it }
         } catch (_: Throwable) {
             null
         }
     }
 
     fun clearCustomSubject() {
+        cachedCustomSubject = null
         if (subjectFile.exists()) subjectFile.delete()
     }
 
     fun clearCustomWall() {
+        cachedCustomWall = null
         if (wallFile.exists()) wallFile.delete()
     }
 

@@ -48,6 +48,35 @@ class ClockGlassView(
     private val perf: PerfMonitor
 ) : View(context) {
 
+    companion object {
+        /**
+         * Process-global monotonic version shared with C++ `g_latest_version` so recreating
+         * [MainActivity] after leaving the lock screen never resets version to 0 and cancels
+         * its own Liquid Glass field build.
+         */
+        private val globalApplyVersion = AtomicLong(0L)
+        private const val MAX_RENDER_RETRIES = 3
+
+        @Volatile private var lastArtifact: ClockArtifact? = null
+        @Volatile private var lastArtifactMinuteKey: String = ""
+        @Volatile private var lastArtifactFont: String = ""
+        @Volatile private var lastArtifactLayout: String = ""
+
+        fun peekLastArtifact(minuteKey: String, font: String, layout: String): ClockArtifact? {
+            val art = lastArtifact ?: return null
+            if (art.alphaBmp.isRecycled || art.fieldBmp.isRecycled) return null
+            if (lastArtifactMinuteKey != minuteKey || lastArtifactFont != font || lastArtifactLayout != layout) return null
+            return art
+        }
+
+        fun clearCachedArtifact() {
+            lastArtifact = null
+            lastArtifactMinuteKey = ""
+            lastArtifactFont = ""
+            lastArtifactLayout = ""
+        }
+    }
+
     var activeArtifact: ClockArtifact? = null
         private set
 
@@ -60,6 +89,11 @@ class ClockGlassView(
 
     private var clockShader: RuntimeShader? = null
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val fallbackTextPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
+        textAlign = Paint.Align.CENTER
+    }
+    private val fallbackMaskPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private var cachedFallbackTint: Int = Int.MIN_VALUE
     private val dstRect = RectF()
     private var cpuFallbackBmp: Bitmap? = null
     private var cpuFallbackKey: String = ""
@@ -73,7 +107,7 @@ class ClockGlassView(
     private var committedAvailHDp = 0f
     private var inFlightBootKey = ""
     private var inFlightAvailHDp = 0f
-    private val applyVersion = AtomicLong(0L)
+    private var pendingRetryRunnable: Runnable? = null
     @Volatile
     private var latestScheduledSeq = 0L
     private val worker = Executors.newSingleThreadExecutor()
@@ -89,10 +123,27 @@ class ClockGlassView(
     private var hostWDp = 390f
     private var availableHDp = 400f
     private var onArtifactCommitted: ((ClockArtifact, Boolean) -> Unit)? = null
+    private var onArtifactRecoveryNeeded: (() -> Unit)? = null
+    private var recoveryPosted = false
+
+    private fun requestArtifactRecoveryOnce() {
+        if (recoveryPosted || inFlightBootKey.isNotEmpty() || worker.isShutdown) return
+        val cb = onArtifactRecoveryNeeded ?: return
+        recoveryPosted = true
+        mainHandler.post {
+            recoveryPosted = false
+            val cur = activeArtifact
+            if (!worker.isShutdown && inFlightBootKey.isEmpty() &&
+                (cur == null || cur.alphaBmp.isRecycled || cur.fieldBmp.isRecycled)
+            ) {
+                cb.invoke()
+            }
+        }
+    }
 
     init {
         if (Build.VERSION.SDK_INT >= 33) {
-            clockShader = LiquidGlassShaders.createClockShader()
+            clockShader = runCatching { LiquidGlassShaders.createClockShader() }.getOrNull()
         }
     }
 
@@ -104,12 +155,48 @@ class ClockGlassView(
         onArtifactCommitted = cb
     }
 
+    fun setOnArtifactRecoveryNeeded(cb: (() -> Unit)?) {
+        onArtifactRecoveryNeeded = cb
+    }
+
+    fun isArtifactHealthy(cfg: LockConfig = config): Boolean {
+        val art = activeArtifact ?: return false
+        if (art.alphaBmp.isRecycled || art.fieldBmp.isRecycled) return false
+        if (art.isDraft) return false
+        val minuteKey = currentTimeLines(cfg).joinToString("|")
+        return art.minuteKey == minuteKey && lastCommittedFont == cfg.font
+    }
+
+    /** Ensure GPU AGSL shader exists on API 33+ after returning from background / EGL restore. */
+    fun ensureGpuShaderReady() {
+        if (Build.VERSION.SDK_INT >= 33 && clockShader == null) {
+            clockShader = runCatching { LiquidGlassShaders.createClockShader() }.getOrNull()
+        }
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        ensureGpuShaderReady()
+        val art = activeArtifact
+        if ((art == null || art.alphaBmp.isRecycled || art.fieldBmp.isRecycled) && inFlightBootKey.isEmpty()) {
+            onArtifactRecoveryNeeded?.invoke()
+        }
+    }
+
     fun committedSize(): Float = lastCommittedSize
     fun committedSx(): Float = lastCommittedSx
     fun committedSy(): Float = lastCommittedSy
 
     fun beginFontTransition() {
         fontChangeRequested = true
+    }
+
+    /** Clears committed boot/in-flight keys so the next render rebuilds cleanly while keeping the current artifact visible. */
+    fun resetCommittedBootKey() {
+        committedBootKey = ""
+        inFlightBootKey = ""
+        cpuFallbackBmp = null
+        cpuFallbackKey = ""
     }
 
     val isBuildingArtifact: Boolean get() = inFlightBootKey.isNotEmpty()
@@ -151,6 +238,12 @@ class ClockGlassView(
 
         activeArtifact = art
         lastMinuteKey = art.minuteKey
+        if (!art.alphaBmp.isRecycled && !art.fieldBmp.isRecycled) {
+            lastArtifact = art
+            lastArtifactMinuteKey = art.minuteKey
+            lastArtifactFont = snapCfg.font
+            lastArtifactLayout = snapCfg.clockLayout
+        }
         lastCommittedSize = snapCfg.size
         lastCommittedSx = snapCfg.sx
         lastCommittedSy = snapCfg.sy
@@ -208,7 +301,12 @@ class ClockGlassView(
             ghostView?.clear()
         }
 
-        requestLayout()
+        val dens = resources.displayMetrics.density
+        val newW = (art.wDp * dens).roundToInt().coerceAtLeast(8)
+        val newH = (art.hDp * dens).roundToInt().coerceAtLeast(8)
+        if (prevArt == null || newW != measuredWidth || newH != measuredHeight) {
+            requestLayout()
+        }
         invalidate()
         onArtifactCommitted?.invoke(art, isFontSwitch)
     }
@@ -219,6 +317,17 @@ class ClockGlassView(
         availH: Float,
         force: Boolean = false
     ) {
+        scheduleRenderInternal(cfg, hostW, availH, force, retryAttempt = 0)
+    }
+
+    private fun scheduleRenderInternal(
+        cfg: LockConfig,
+        hostW: Float,
+        availH: Float,
+        force: Boolean,
+        retryAttempt: Int
+    ) {
+        if (worker.isShutdown) return
         config = cfg
         hostWDp = hostW
         availableHDp = availH
@@ -226,89 +335,181 @@ class ClockGlassView(
         val minuteKey = lines.joinToString("|")
         val bootKey = "outline4|${cfg.clockLayout}|${cfg.clockAlignment}|${cfg.clockStretch}|${cfg.font}|${"%.2f".format(cfg.size)}|${"%.3f".format(cfg.sx)}|${"%.3f".format(cfg.sy)}|${"%.1f".format(cfg.tracking)}|${hostW.roundToInt()}|${cfg.music}|${cfg.notifications}|$minuteKey"
 
-        val curArt = activeArtifact
+        val rawArt = activeArtifact
+        val curArt = if (rawArt != null && (rawArt.alphaBmp.isRecycled || rawArt.fieldBmp.isRecycled)) {
+            activeArtifact = null
+            committedBootKey = ""
+            null
+        } else rawArt
+
         if (curArt != null && !curArt.isDraft && committedBootKey == bootKey &&
             (!force || abs(committedAvailHDp - availH) < 18f)
         ) {
             if (previewScaleX != 1f || previewScaleY != 1f) clearPreviewTransform()
             return
         }
-        if (inFlightBootKey == bootKey && (!force || abs(inFlightAvailHDp - availH) < 18f)) {
+        if (inFlightBootKey == bootKey && retryAttempt == 0 && (!force || abs(inFlightAvailHDp - availH) < 18f)) {
             return
         }
+
+        pendingRetryRunnable?.let { mainHandler.removeCallbacks(it) }
+        pendingRetryRunnable = null
 
         val dens = resources.displayMetrics.density
         val snapCfg = cfg.copy()
 
         // Zero-latency synchronous RAM cache hit (e.g. reopening after Back/finish)
         val memHit = renderer.peekFastMemoryArtifact(lines, snapCfg, hostW, availH, dens)
-        if (memHit != null) {
+        if (memHit != null && !memHit.alphaBmp.isRecycled && !memHit.fieldBmp.isRecycled) {
             inFlightBootKey = ""
             ++latestScheduledSeq
             commitArtifactOnUi(memHit, snapCfg, bootKey, availH)
             return
         }
 
+        // Warm reopen safety net: keep the last committed full-quality artifact visible synchronously
+        // while the exact match builds (matching minute/font/layout).
+        if (curArt == null) {
+            val warmArt = peekLastArtifact(minuteKey, snapCfg.font, snapCfg.clockLayout)
+            if (warmArt != null) {
+                activeArtifact = warmArt
+                lastMinuteKey = warmArt.minuteKey
+                lastCommittedFont = snapCfg.font
+                requestLayout()
+                invalidate()
+            } else {
+                // Re-measure immediately against exact estimated geometry so onMeasure never sits at 260×210dp.
+                requestLayout()
+            }
+        }
+
         val needFastBootstrap = curArt == null || minuteKey != lastMinuteKey || committedBootKey != bootKey
         inFlightBootKey = bootKey
         inFlightAvailHDp = availH
         val seq = ++latestScheduledSeq
-        val ver = applyVersion.incrementAndGet()
+        val ver = globalApplyVersion.incrementAndGet()
         NativeGlass.setLatestVersion(ver)
 
-        worker.execute {
-            if (seq != latestScheduledSeq) return@execute
+        try {
+            worker.execute {
+                var finishedCleanly = false
+                try {
+                    if (seq != latestScheduledSeq) {
+                        finishedCleanly = true
+                        return@execute
+                    }
 
-            val ramArt = renderer.peekCachedArtifact(lines, snapCfg, hostW, availH, dens)
-            if (ramArt != null) {
-                perf.setCacheBytes(renderer.getCacheBytes())
-                mainHandler.post {
-                    if (seq != latestScheduledSeq) return@post
-                    commitArtifactOnUi(ramArt, snapCfg, bootKey, availH)
-                }
-                return@execute
-            }
+                    val ramArt = renderer.peekCachedArtifact(lines, snapCfg, hostW, availH, dens)
+                    if (ramArt != null && !ramArt.alphaBmp.isRecycled && !ramArt.fieldBmp.isRecycled) {
+                        perf.setCacheBytes(renderer.getCacheBytes())
+                        finishedCleanly = true
+                        mainHandler.post {
+                            if (seq != latestScheduledSeq) return@post
+                            commitArtifactOnUi(ramArt, snapCfg, bootKey, availH)
+                        }
+                        return@execute
+                    }
 
-            if (needFastBootstrap) {
-                val bootArt = renderer.tryLoadBootArtifact(bootKey)
-                if (bootArt != null) {
+                    if (needFastBootstrap) {
+                        val bootArt = renderer.tryLoadBootArtifact(bootKey)
+                        if (bootArt != null && !bootArt.alphaBmp.isRecycled && !bootArt.fieldBmp.isRecycled) {
+                            perf.setCacheBytes(renderer.getCacheBytes())
+                            finishedCleanly = true
+                            mainHandler.post {
+                                if (seq != latestScheduledSeq) return@post
+                                commitArtifactOnUi(bootArt, snapCfg, bootKey, availH)
+                            }
+                            return@execute
+                        }
+
+                        // Stage 1: ultra-fast (~15-25ms) Liquid Glass draft so clock appears immediately
+                        val draftArt = try {
+                            renderer.buildArtifact(lines, snapCfg, hostW, availH, dens, ver, ssOverride = 1.25f)
+                        } catch (_: OutOfMemoryError) {
+                            renderer.clearTransientGlyphs()
+                            runCatching {
+                                renderer.buildArtifact(lines, snapCfg, hostW, availH, dens, ver, ssOverride = 1.0f)
+                            }.getOrNull()
+                        }
+                        if (draftArt != null && seq == latestScheduledSeq) {
+                            mainHandler.post {
+                                if (seq != latestScheduledSeq) return@post
+                                commitArtifactOnUi(draftArt, snapCfg, bootKey, availH)
+                            }
+                        }
+                        if (seq != latestScheduledSeq) {
+                            finishedCleanly = true
+                            return@execute
+                        }
+                    }
+
+                    // Stage 2: full native-resolution Liquid Glass (with low-res Liquid Glass OOM recovery)
+                    val t0 = SystemClock.elapsedRealtimeNanos()
+                    val art = try {
+                        renderer.buildArtifact(lines, snapCfg, hostW, availH, dens, ver, ssOverride = null)
+                    } catch (_: OutOfMemoryError) {
+                        renderer.clearTransientGlyphs()
+                        runCatching {
+                            renderer.buildArtifact(lines, snapCfg, hostW, availH, dens, ver, ssOverride = 1.2f)
+                        }.getOrNull()
+                    }
+                    if (art == null) {
+                        // Never stay stuck on the cold-start plain-text fallback if cancelled by a concurrent
+                        // global version write during Activity recreation — retry cleanly with a fresh version.
+                        mainHandler.post {
+                            if (seq != latestScheduledSeq) return@post
+                            inFlightBootKey = ""
+                            if (retryAttempt < MAX_RENDER_RETRIES && !worker.isShutdown) {
+                                val r = Runnable {
+                                    pendingRetryRunnable = null
+                                    if (!worker.isShutdown && seq == latestScheduledSeq) {
+                                        scheduleRenderInternal(snapCfg, hostW, availH, force = true, retryAttempt = retryAttempt + 1)
+                                    }
+                                }
+                                pendingRetryRunnable = r
+                                mainHandler.postDelayed(r, 90L * (retryAttempt + 1))
+                            }
+                        }
+                        finishedCleanly = true
+                        return@execute
+                    }
+                    val elapsedMs = (SystemClock.elapsedRealtimeNanos() - t0) / 1_000_000.0
+                    perf.recordWork("clockFieldCpp", elapsedMs)
                     perf.setCacheBytes(renderer.getCacheBytes())
+                    finishedCleanly = true
+
                     mainHandler.post {
                         if (seq != latestScheduledSeq) return@post
-                        commitArtifactOnUi(bootArt, snapCfg, bootKey, availH)
+                        commitArtifactOnUi(art, snapCfg, bootKey, availH)
                     }
-                    return@execute
-                }
-
-                // Stage 1: ultra-fast (~15-25ms) Liquid Glass draft so clock appears immediately
-                val draftArt = renderer.buildArtifact(lines, snapCfg, hostW, availH, dens, ver, ssOverride = 1.25f)
-                if (draftArt != null && seq == latestScheduledSeq) {
+                    if (seq == latestScheduledSeq) {
+                        renderer.saveBootArtifact(bootKey, art)
+                    }
+                } catch (_: Throwable) {
                     mainHandler.post {
                         if (seq != latestScheduledSeq) return@post
-                        commitArtifactOnUi(draftArt, snapCfg, bootKey, availH)
+                        inFlightBootKey = ""
+                        if (retryAttempt < MAX_RENDER_RETRIES && !worker.isShutdown) {
+                            val r = Runnable {
+                                pendingRetryRunnable = null
+                                if (!worker.isShutdown && seq == latestScheduledSeq) {
+                                    scheduleRenderInternal(snapCfg, hostW, availH, force = true, retryAttempt = retryAttempt + 1)
+                                }
+                            }
+                            pendingRetryRunnable = r
+                            mainHandler.postDelayed(r, 120L * (retryAttempt + 1))
+                        }
+                    }
+                } finally {
+                    if (!finishedCleanly) {
+                        mainHandler.post {
+                            if (seq == latestScheduledSeq) inFlightBootKey = ""
+                        }
                     }
                 }
-                if (seq != latestScheduledSeq) return@execute
             }
-
-            // Stage 2: full native-resolution Liquid Glass
-            val t0 = SystemClock.elapsedRealtimeNanos()
-            val art = renderer.buildArtifact(lines, snapCfg, hostW, availH, dens, ver, ssOverride = null)
-            if (art == null) {
-                mainHandler.post { if (seq == latestScheduledSeq) inFlightBootKey = "" }
-                return@execute
-            }
-            val elapsedMs = (SystemClock.elapsedRealtimeNanos() - t0) / 1_000_000.0
-            perf.recordWork("clockFieldCpp", elapsedMs)
-            perf.setCacheBytes(renderer.getCacheBytes())
-
-            mainHandler.post {
-                if (seq != latestScheduledSeq) return@post
-                commitArtifactOnUi(art, snapCfg, bootKey, availH)
-            }
-            if (seq == latestScheduledSeq) {
-                renderer.saveBootArtifact(bootKey, art)
-            }
+        } catch (_: Throwable) {
+            inFlightBootKey = ""
         }
     }
 
@@ -319,6 +520,8 @@ class ClockGlassView(
     }
 
     fun shutdown() {
+        pendingRetryRunnable?.let { mainHandler.removeCallbacks(it) }
+        pendingRetryRunnable = null
         fontCrossAnim?.cancel()
         ghostView?.clear()
         worker.shutdownNow()
@@ -326,21 +529,96 @@ class ClockGlassView(
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val dens = resources.displayMetrics.density
-        val art = activeArtifact
-        val w = ((art?.wDp ?: 260f) * dens).roundToInt().coerceAtLeast(8)
-        val h = ((art?.hDp ?: 210f) * dens).roundToInt().coerceAtLeast(8)
+        val art = activeArtifact?.takeIf { !it.alphaBmp.isRecycled && !it.fieldBmp.isRecycled }
+        if (art != null) {
+            val w = (art.wDp * dens).roundToInt().coerceAtLeast(8)
+            val h = (art.hDp * dens).roundToInt().coerceAtLeast(8)
+            setMeasuredDimension(w, h)
+            return
+        }
+        val est = renderer.estimateClockGeometry(currentTimeLines(config), config, hostWDp, availableHDp)
+        val w = (est.wDp * dens).roundToInt().coerceAtLeast(8)
+        val h = (est.hDp * dens).roundToInt().coerceAtLeast(8)
         setMeasuredDimension(w, h)
     }
 
-    override fun onDraw(canvas: Canvas) {
-        val art = activeArtifact ?: return
-        val cols = colors ?: return
-        val wallShader = backdrop.wallShader ?: return
+    private fun drawColdStartFallback(canvas: Canvas) {
         val dstW = width.toFloat().coerceAtLeast(1f)
         val dstH = height.toFloat().coerceAtLeast(1f)
+        // Soft translucent placeholder matched to the exact configured size, stretch, alignment,
+        // and tracking so the user never sees a smaller misplaced solid-white text clock.
+        val glassAlpha = if (config.clockGlassPreset) 112f else 196f
+        val alphaByte = (fontInAlpha.coerceIn(0f, 1f) * glassAlpha).roundToInt()
+        if (alphaByte <= 1) return
+        val lines = currentTimeLines(config)
+        if (lines.isEmpty()) return
         val dens = resources.displayMetrics.density
+        val est = renderer.estimateClockGeometry(lines, config, hostWDp, availableHDp)
+        val baseTint = colors?.clockTintTop ?: Color.WHITE
+        val tint = Color.argb(alphaByte, Color.red(baseTint), Color.green(baseTint), Color.blue(baseTint))
+        fallbackTextPaint.typeface = renderer.getTypeface(config.font)
+        fallbackTextPaint.color = tint
+        fallbackTextPaint.textSize = est.fittedSizeDp
+        val capH = est.fittedSizeDp * est.capRatio
+        val lineStep = capH * config.sy * 1.06f * dens
+        val centerX = dstW * 0.5f
+        val centerY = dstH * 0.5f
+        val baseOffset = -est.refMidRel * est.fittedSizeDp
+        for ((li, ln) in lines.withIndex()) {
+            val advs = FloatArray(ln.length) { i -> fallbackTextPaint.measureText(ln[i].toString()) }
+            val totalW = advs.sum() + max(0, ln.length - 1) * config.tracking
+            val lineCenterY = centerY + (li - (lines.size - 1) * 0.5f) * lineStep
+            var curX = ClockStyleMath.lineStart(totalW, est.maxLineWDp, config.clockAlignment)
+            for (i in ln.indices) {
+                val adv = advs[i]
+                val cx = centerX + (curX + adv * 0.5f) * config.sx * dens
+                curX += adv + config.tracking
+                canvas.save()
+                canvas.translate(cx, lineCenterY)
+                canvas.scale(dens * config.sx, dens * config.sy)
+                canvas.drawText(ln[i].toString(), 0f, baseOffset, fallbackTextPaint)
+                canvas.restore()
+            }
+        }
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val rawArt = activeArtifact
+        val art = if (rawArt != null && (rawArt.alphaBmp.isRecycled || rawArt.fieldBmp.isRecycled)) {
+            activeArtifact = null
+            committedBootKey = ""
+            null
+        } else rawArt
+        if (art == null) {
+            requestArtifactRecoveryOnce()
+            drawColdStartFallback(canvas)
+            return
+        }
+        ensureGpuShaderReady()
+        val cols = colors
+        val dstW = width.toFloat().coerceAtLeast(1f)
+        val dstH = height.toFloat().coerceAtLeast(1f)
         val alphaByte = (fontInAlpha.coerceIn(0f, 1f) * 255f).roundToInt()
         if (alphaByte <= 1) return
+        val wallShader = backdrop.wallShader
+        if (cols == null || wallShader == null) {
+            if (!art.alphaBmp.isRecycled) {
+                val baseTint = cols?.clockTintTop ?: Color.WHITE
+                val tint = Color.rgb(Color.red(baseTint), Color.green(baseTint), Color.blue(baseTint))
+                if (cachedFallbackTint != tint) {
+                    cachedFallbackTint = tint
+                    fallbackMaskPaint.colorFilter = android.graphics.PorterDuffColorFilter(tint, android.graphics.PorterDuff.Mode.SRC_IN)
+                }
+                fallbackMaskPaint.alpha = (alphaByte * (if (config.clockGlassPreset) 0.45f else 0.85f)).roundToInt()
+                dstRect.set(0f, 0f, dstW, dstH)
+                canvas.drawBitmap(art.alphaBmp, null, dstRect, fallbackMaskPaint)
+                fallbackMaskPaint.alpha = 255
+            } else {
+                drawColdStartFallback(canvas)
+            }
+            return
+        }
+        val dens = resources.displayMetrics.density
 
         // Compute top-left in parent lock-screen coordinates (clockContainer.y already includes pullOffset)
         val originX = (parent as? View)?.x?.plus(x) ?: x

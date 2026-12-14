@@ -28,7 +28,7 @@ internal object WallpaperInk {
             // Keep semantic accent labels (e.g. red mute) and dark-on-white count badges.
             if (!solidBadge && channels.maxOrNull()!! - channels.minOrNull()!! <= 32) {
                 view.setTextColor(if (Color.alpha(color) < 245) dim else ink)
-                val radius = if (shadowColor == Color.TRANSPARENT) 0f else 2.5f * view.resources.displayMetrics.density
+                val radius = if (shadowColor == Color.TRANSPARENT || ink == Color.BLACK) 0f else 2.5f * view.resources.displayMetrics.density
                 view.setShadowLayer(radius, 0f, 0f, shadowColor)
             }
         }

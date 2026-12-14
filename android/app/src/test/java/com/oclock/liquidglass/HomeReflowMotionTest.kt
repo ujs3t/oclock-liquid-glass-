@@ -28,15 +28,14 @@ class HomeReflowMotionTest {
             motion.capture(listOf(view)); (view.layoutParams as FrameLayout.LayoutParams).leftMargin=100; view.layout(100,0,180,80)
             motion.capture(listOf(view)); (view.layoutParams as FrameLayout.LayoutParams).leftMargin=200; view.layout(200,0,280,80); motion.afterLayout()
             assertTrue(motion.isRunning); assertEquals(-200f,view.translationX,.5f)
-            // Seek this isolated animator deterministically: decor's unrelated first layout must
-            // not overwrite manually positioned synthetic test children during an idle traversal.
-            val animator=HomeReflowMotion::class.java.getDeclaredField("animation").apply { isAccessible=true }.get(motion) as android.animation.ValueAnimator
-            animator.currentPlayTime=80L
+            // The spring owns the presentation from the first frame: advance the
+            // paused looper instead of seeking an animator's play time.
+            motion.advanceForTest(0.07f)
             assertTrue("Presentation x=${view.x}",view.x>0f && view.x<200f)
             val presentation=view.x
             motion.capture(listOf(view)); (view.layoutParams as FrameLayout.LayoutParams).leftMargin=300; view.layout(300,0,380,80); motion.afterLayout()
             assertEquals(presentation,view.x,1.1f)
-            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(300))
+            motion.advanceForTest(1.2f)
             assertFalse(motion.isRunning); assertEquals(0f,view.translationX,.01f); assertEquals(1f,view.scaleX,.01f)
         } finally { motion.finish(); ac.pause().stop().destroy() }
     }

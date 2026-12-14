@@ -356,6 +356,7 @@ class NotificationCenterView(
             animateClearCascade()
         }.apply {
             layoutParams = LinearLayout.LayoutParams(btnSz, btnSz)
+            visibility = GONE
         }
 
         headerRow.addView(accessPill)
@@ -591,6 +592,11 @@ class NotificationCenterView(
         accessPill.visibility = if (hub.hasNotificationAccess()) GONE else VISIBLE
     }
 
+    private fun refreshClearVisibility() {
+        val show = targetItems.any { it.isDismissible } || currentItems.any { it.isDismissible }
+        clearBtn.visibility = if (show) VISIBLE else GONE
+    }
+
     fun applyTheme(ink: Int, dim: Int, gBg: Int) {
         uiInk = ink
         uiDim = dim
@@ -606,7 +612,7 @@ class NotificationCenterView(
     }
 
     fun nudgeFromMusic() {
-        if (visibility != VISIBLE || currentItems.isEmpty() || expandFrac > 0.35f) return
+        if (visibility != VISIBLE || currentItems.isEmpty() || hidingOnEmpty || clearCascadeActive || expandFrac > 0.35f) return
         containerCol.animate().cancel()
         val baseTy = restingOffsetPx * (1f - expandFrac)
         containerCol.translationY = baseTy + 4.5f * dens
@@ -657,6 +663,17 @@ class NotificationCenterView(
         containerCol.scaleX = 1f
         containerCol.scaleY = 1f
         containerCol.alpha = 1f
+        // If a dismissed row is still stuck in dismissLayer (cancelled animation / missed endAction),
+        // clear it so layout is not held forever.
+        if (dismissLayer.childCount > 0) {
+            for (i in 0 until dismissLayer.childCount) {
+                (dismissLayer.getChildAt(i) as? NotificationCardRow)?.let { row ->
+                    row.animate().cancel()
+                    row.resetForReuse()
+                }
+            }
+            dismissLayer.removeAllViews()
+        }
         onScrollExpandChanged(0f)
         checkHideWhenEmpty()
     }
@@ -803,10 +820,15 @@ class NotificationCenterView(
             .setDuration(dur)
             .setInterpolator(iosEase)
             .setUpdateListener { row.invalidate() }
-            .withEndAction {
-                dismissLayer.removeView(row)
-                checkHideWhenEmpty()
-            }
+            .setListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) {
+                    row.animate().setListener(null)
+                    if (row.parent === dismissLayer) {
+                        dismissLayer.removeView(row)
+                    }
+                    checkHideWhenEmpty()
+                }
+            })
             .start()
 
         onDismissNotification(cur)
@@ -816,6 +838,7 @@ class NotificationCenterView(
         refreshPermissionBadge()
         targetItems.clear()
         targetItems.addAll(items)
+        refreshClearVisibility()
 
         if (items.isEmpty()) {
             if (currentItems.isEmpty() && hidingOnEmpty) return
@@ -840,6 +863,13 @@ class NotificationCenterView(
             currentItems = emptyList()
             cardViews.clear()
             listCol.removeAllViews()
+            for (i in 0 until dismissLayer.childCount) {
+                (dismissLayer.getChildAt(i) as? NotificationCardRow)?.let { row ->
+                    row.animate().cancel()
+                    row.resetForReuse()
+                }
+            }
+            dismissLayer.removeAllViews()
             val wasClearCascade = clearCascadeActive
             clearCascadeActive = false
             if (visibility == VISIBLE) {
@@ -964,6 +994,7 @@ class NotificationCenterView(
         animateAddedId: String?,
         seedEntrance: Boolean
     ) {
+        refreshClearVisibility()
         if (animateAddedId == null && !seedEntrance && visibility == VISIBLE && !hidingOnEmpty &&
             displayItems.size == currentItems.size && displayItems.isNotEmpty() &&
             displayItems.indices.all { displayItems[it].id == currentItems[it].id && displayItems[it].count == currentItems[it].count }
@@ -1038,7 +1069,7 @@ class NotificationCenterView(
                 }
             } else {
                 expandGapAnim?.cancel()
-                val firstExistingH = ((listCol.getChildAt(0) as? NotificationCardRow)?.cardHeightEstimate() ?: (68f * dens)) + 8f * dens
+                val firstExistingH = ((listCol.getChildAt(0) as? NotificationCardRow)?.cardHeightEstimate() ?: (104f * dens)) + 8f * dens
                 expandGapStartIdx = 1
                 expandGapShift = -firstExistingH
                 expandGapAnim = ValueAnimator.ofFloat(-firstExistingH, 0f).apply {
@@ -1074,7 +1105,11 @@ class NotificationCenterView(
         cardViews.clear()
 
         for ((index, item) in displayItems.withIndex()) {
-            val row = existingById[item.id]?.also { it.bind(item, hub) }
+            val row = existingById[item.id]?.also {
+                // Keep existing transforms/animation state to avoid a visible jump on list rebuild.
+                it.bind(item, hub)
+                it.applyTheme(uiInk, uiDim, glassBg)
+            }
                 ?: NotificationCardRow(
                     context = context,
                     hub = hub,
@@ -1297,6 +1332,10 @@ class NotificationCenterView(
     private fun updateCard3DAndPeek() {
         val count = listCol.childCount
         if (count == 0) return
+        // Nothing can be measured before the first layout pass. Transforming unmeasured rows
+        // collapsed the whole deck onto one point (a frame of blank cards) whenever a list was
+        // rebuilt, so wait for real geometry instead of guessing.
+        if (listCol.height <= 0) return
 
         val svW = scrollView.width
         val svH = scrollView.height
@@ -1306,14 +1345,22 @@ class NotificationCenterView(
         val scrollY = scrollView.scrollY.toFloat()
         val maxScroll = max(0f, listCol.height.toFloat() - visH)
         val rubberY = scrollView.rubberBotY
-        val firstRow = listCol.getChildAt(0)
-        val firstBot = (if (firstRow != null && firstRow.height > 0) firstRow.bottom.toFloat() else (70f * dens)) + heightCompOffset
+        // Followers peek a constant strip below the front card: their TOP edge is anchored to
+        // the front card's top. Anchoring to the front card's BOTTOM (the old behaviour) moved
+        // every follower by the full height delta whenever the front card's body grew or shrank,
+        // which is what left blank gaps while swiping between notifications of different lengths.
+        val firstRow = listCol.getChildAt(0) ?: return
+        if (firstRow.height <= 0) return
+        val stackTop = firstRow.top.toFloat() + heightCompOffset
         val effTopBand = 6f * dens + min(54f * dens, max(0f, scrollY - rubberY) * 0.65f)
         val effBotBand = 16f * dens + min(54f * dens, max(0f, (maxScroll - scrollY) + rubberY) * 0.72f)
 
         for (i in 0 until count) {
             val row = listCol.getChildAt(i) as? NotificationCardRow ?: continue
             if (row.isDismissing || row.isDragging) continue
+            // A row that has not been measured yet has no trustworthy slot; leave its transform
+            // alone until the layout pass that assigns it a height.
+            if (row.height <= 0) continue
 
             // Continuous C1 slot evaluation: handles rest stacking, live swipe-peek advance, smooth promotion/demotion, and unfolding!
             var restSc = 1f
@@ -1341,9 +1388,8 @@ class NotificationCenterView(
                     val destAlpha = destVal[3]
                     val destZ = destVal[4]
 
-                    val rowH = if (row.height > 0) row.height.toFloat() else row.cardHeightEstimate()
                     val destCollapsedTy = if (row.top > 0 || i == 0) {
-                        (firstBot - rowH + destPeek) - row.top.toFloat()
+                        (stackTop + destPeek) - row.top.toFloat()
                     } else {
                         -row.cardHeightEstimate() * min(count - 1, 3) * 0.85f
                     }
@@ -1394,9 +1440,8 @@ class NotificationCenterView(
                         val unfold = cardP * cardP * (3f - 2f * cardP)
                         val closed = 1f - unfold
 
-                        val rowH = if (row.height > 0) row.height.toFloat() else row.cardHeightEstimate()
                         val collapsedTy = if (row.top > 0 || i == 0) {
-                            (firstBot - rowH + dPeek) - row.top.toFloat()
+                            (stackTop + dPeek) - row.top.toFloat()
                         } else {
                             -row.cardHeightEstimate() * min(i, 4) * 0.85f
                         }
@@ -1525,6 +1570,15 @@ class NotificationCenterView(
             onClearAll()
             return
         }
+        val dismissibleRows = ArrayList<NotificationCardRow>(count)
+        for (i in 0 until count) {
+            val row = listCol.getChildAt(i) as? NotificationCardRow ?: continue
+            if (row.item?.isDismissible != false) dismissibleRows.add(row)
+        }
+        if (dismissibleRows.isEmpty()) {
+            onClearAll()
+            return
+        }
         clearCascadeActive = true
         val myGen = ++clearCascadeGen
         deckPromoteAnim?.cancel()
@@ -1545,10 +1599,7 @@ class NotificationCenterView(
             .setUpdateListener { clearBtn.invalidate() }
             .start()
 
-        val rows = ArrayList<NotificationCardRow>(count)
-        for (i in 0 until count) {
-            (listCol.getChildAt(i) as? NotificationCardRow)?.let { rows.add(it) }
-        }
+        val rows = dismissibleRows
 
         val visH = max(1f, scrollView.height.toFloat())
         val scrollY = scrollView.scrollY.toFloat()
@@ -2114,6 +2165,8 @@ class NotificationCenterView(
         }
         var uiInk = Color.WHITE
         var glassBg = Color.argb(20, 255, 255, 255)
+        private val locBuf = IntArray(2)
+        private val rootLocBuf = IntArray(2)
 
         init {
             setWillNotDraw(false)
@@ -2168,13 +2221,16 @@ class NotificationCenterView(
 
         override fun onDraw(canvas: Canvas) {
             val rootShell = getRootShell()
-            var ox = x
-            var oy = y
-            var p = parent as? View
-            while (p != null && p !== rootShell) {
-                ox += p.x - p.scrollX
-                oy += p.y - p.scrollY
-                p = p.parent as? View
+            getLocationInWindow(locBuf)
+            val ox: Float
+            val oy: Float
+            if (rootShell != null) {
+                rootShell.getLocationInWindow(rootLocBuf)
+                ox = (locBuf[0] - rootLocBuf[0]).toFloat()
+                oy = (locBuf[1] - rootLocBuf[1]).toFloat()
+            } else {
+                ox = locBuf[0].toFloat()
+                oy = locBuf[1].toFloat()
             }
             glassHelper.draw(this, canvas, glassBg, ox, oy)
             xPaint.color = uiInk
@@ -2230,7 +2286,7 @@ class NotificationCenterView(
         private val bodyText: TextView
         private val timeText: TextView
 
-        private var item: LockNotification? = null
+        internal var item: LockNotification? = null
         private var uiInk = Color.WHITE
         private var uiDim = Color.argb(212, 255, 255, 255)
         private var glassBg = Color.argb(26, 18, 22, 30)
@@ -2352,7 +2408,7 @@ class NotificationCenterView(
             bodyText = TextView(context).apply {
                 setTextColor(uiDim)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-                maxLines = 2
+                maxLines = NotificationBodyText.LOCK_SCREEN_LINES
                 ellipsize = TextUtils.TruncateAt.END
                 setShadowLayer(4.0f * dens, 0f, 0.9f * dens, Color.argb(118, 0, 0, 0))
             }
@@ -2408,7 +2464,39 @@ class NotificationCenterView(
             invalidate()
         }
 
-        fun cardHeightEstimate(): Float = if (height > 0) height.toFloat() else (68f * dens)
+        fun cardHeightEstimate(): Float {
+            if (height > 0) return height.toFloat()
+            val lineCount = bodyText.layout?.lineCount?.takeIf { it > 0 }
+                ?: if (bodyText.text.isNullOrBlank()) 1 else
+                    minOf(NotificationBodyText.LOCK_SCREEN_LINES, maxOf(1, (bodyText.text.length / 28) + 1))
+            val bodyH = 16f * lineCount
+            return (46f + bodyH) * dens
+        }
+
+        fun resetForReuse() {
+            animate().cancel()
+            enterAnim?.cancel()
+            enterAnim = null
+            enterFrac = 1f
+            isDismissing = false
+            isDragging = false
+            lpFired = false
+            cardPtrId = MotionEvent.INVALID_POINTER_ID
+            removeCallbacks(lpRunnable)
+            vt?.recycle(); vt = null
+            clearGapSpring()
+            translationX = 0f
+            translationY = 0f
+            translationZ = 0f
+            rotation = 0f
+            rotationX = 0f
+            rotationY = 0f
+            scaleX = 1f
+            scaleY = 1f
+            alpha = 1f
+            pivotX = width * 0.5f
+            pivotY = height * 0.5f
+        }
 
         fun playEntrance3D(delayMs: Long) {
             enterAnim?.cancel()
@@ -2613,6 +2701,9 @@ class NotificationCenterView(
             onDismiss(this, cur, dir, vx)
         }
 
+        private val locBuf = IntArray(2)
+        private val rootLocBuf = IntArray(2)
+
         override fun onDraw(canvas: Canvas) {
             val w = width.toFloat()
             val h = height.toFloat()
@@ -2620,13 +2711,16 @@ class NotificationCenterView(
 
             // Exact same crisp Liquid Glass refraction + sharp directional white Fresnel inner highlight as Flashlight/Camera buttons
             val rootShell = getRootShell()
-            var ox = x
-            var oy = y
-            var p = parent as? View
-            while (p != null && p !== rootShell) {
-                ox += p.x - p.scrollX
-                oy += p.y - p.scrollY
-                p = p.parent as? View
+            getLocationInWindow(locBuf)
+            val ox: Float
+            val oy: Float
+            if (rootShell != null) {
+                rootShell.getLocationInWindow(rootLocBuf)
+                ox = (locBuf[0] - rootLocBuf[0]).toFloat()
+                oy = (locBuf[1] - rootLocBuf[1]).toFloat()
+            } else {
+                ox = locBuf[0].toFloat()
+                oy = locBuf[1].toFloat()
             }
 
             glassHelper.draw(this, canvas, glassBg, ox, oy)

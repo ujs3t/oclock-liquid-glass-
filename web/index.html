@@ -798,22 +798,59 @@ body.editing #edit{will-change:transform}
 .w-chip.upload svg{width:20px;height:20px}
 .w-chip.gallery{width:auto;padding:0 12px;display:flex;align-items:center;gap:6px;background:rgba(255,255,255,.14);color:#fff;font-size:11.5px;font-weight:600;white-space:nowrap}
 .w-chip.gallery svg{width:17px;height:17px;flex:none}
-/* toggles */
-.t-row{display:flex;gap:6px;flex-wrap:wrap;padding:1px 2px 2px}
-.fmt-row{display:grid;grid-template-columns:1fr 1fr;gap:8px;padding:1px 2px 4px}
-.fmt-row .t-btn{justify-content:center}
-.t-btn{
-  padding:6px 11px;border-radius:13px;
-  background:rgba(255,255,255,.09);
-  font-size:12.5px;font-weight:600;
-  color:rgba(255,255,255,.7);
-  display:flex;align-items:center;gap:6px;
-  transition:background .25s, color .25s, transform .2s var(--spring);
+@keyframes lg-knob-tap{
+  0%{transform:translateX(var(--sx,0)) scale(1)}
+  15%{transform:translateX(var(--x1,0)) scale(var(--pk,1.45))}
+  85%{transform:translateX(var(--x2,0)) scale(var(--pk,1.45))}
+  100%{transform:translateX(var(--ex,0)) scale(1)}
 }
-.t-btn.on{background:rgba(255,255,255,.9);color:#111}
-.t-btn:active{transform:scale(.95)}
-.t-btn svg{width:15px;height:15px}
-
+/* toggles — iOS 27 switch: white disc at rest, glass capsule only while held */
+.t-row{display:flex;flex-direction:column;gap:2px;padding:2px 0}
+.t-row .t-btn{display:none}
+.sw-row{
+  display:flex;align-items:center;gap:9px;padding:4px 9px;border-radius:14px;
+  background:rgba(255,255,255,.06);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.14), inset 0 -1px 0 rgba(0,0,0,.16);
+  color:rgba(255,255,255,.86);font-size:12.5px;font-weight:600;
+}
+.sw-row .sw-label{flex:1;text-align:right}
+/* reference: 160×67 track → 54×22.6125, thumb 146×92 → 49.275×31.05, travel 57.9 → 19.54125.
+   The button is 74×40 so the pressed capsule always fits; nothing is ever clipped. */
+.sw{
+  position:relative;flex:none;width:74px;height:40px;padding:0;background:transparent;
+  border:0;overflow:visible;cursor:pointer;touch-action:pan-y;
+}
+.sw .sw-track{
+  position:absolute;left:50%;top:50%;width:54px;height:22.6125px;margin:-11.30625px 0 0 -25px;
+  border-radius:999px;background:rgba(148,148,159,.46667);
+}
+/* the travelling thumb: a pure white disc at rest, a glass capsule while held */
+.sw .sw-thumb{
+  position:absolute;left:50%;top:50%;width:49.275px;height:31.05px;margin:-15.525px 0 0 -24.6375px;
+  border-radius:999px;background:#fff;z-index:3;pointer-events:none;
+  /* no border stroke: separation comes from the drop shadow and the fading inner white */
+  box-shadow:0 2px 10px rgba(0,0,0,.12), inset 0 0 6px 2px rgba(255,255,255,.55);
+  will-change:transform;
+}
+/* only while inflated: liquid-glass capsule (reference: kube.io thumb-filter) */
+.sw .sw-thumb.is-glass{
+  background:rgba(255,255,255,.10);
+  backdrop-filter:blur(1.2px) saturate(1.4) brightness(1.04);
+  -webkit-backdrop-filter:blur(1.2px) saturate(1.4) brightness(1.04);
+  box-shadow:
+    0 4px 22px rgba(0,0,0,.10),
+    inset 2px 7px 24px rgba(0,0,0,.09),
+    inset -2px -7px 24px rgba(255,255,255,.09);
+}
+.sw .sw-thumb::after{
+  content:'';position:absolute;inset:0;border-radius:inherit;pointer-events:none;
+  background:linear-gradient(180deg,rgba(255,255,255,.38),rgba(255,255,255,.05) 42%,rgba(255,255,255,0) 100%);
+  opacity:.45;
+}
+.sw .sw-thumb.is-glass::after{
+  opacity:.35;
+  background:linear-gradient(180deg,rgba(255,255,255,.30),rgba(255,255,255,.04) 44%,rgba(255,255,255,0) 100%);
+}
 /* ─────────────── Toast ─────────────── */
 #toast{
   position:absolute;left:50%;bottom:calc(var(--safe-b) + 118px);
@@ -4577,25 +4614,164 @@ const Editor = (() => {
       ['dndOn', 'عدم الإزعاج', state.dndOn]
     ];
     row.innerHTML = items.map(([k, label, on]) => `
-      <button class="t-btn ${on ? 'on' : ''}" data-tg="${k}" aria-pressed="${on ? 'true' : 'false'}">${label}</button>`).join('') +
-      `<button class="t-btn" id="pick-audio" type="button">ملف صوتي…</button>
-       <button class="t-btn" id="pick-art" type="button">غلاف…</button>`;
-    row.querySelectorAll('[data-tg]').forEach(b => {
-      b.addEventListener('click', () => {
-        const k = b.dataset.tg;
-        state[k] = !state[k];
-        save(); toggles(); applyToggles(); vib(8, 'pop');
-        if (k === 'npOn') setTimeout(() => Clock.guard(), 40);
-        if (k === 'dndOn') Island.pulse(state.dndOn ? 'عدم الإزعاج مفعّل' : 'إيقاف عدم الإزعاج', state.dndOn ? '#a78bfa' : '#8e8e93', 1800);
-        if (k === 'depth') {
+      <div class="sw-row">
+        <span class="sw-label">${label}</span>
+        <button class="sw" type="button" role="switch" aria-checked="${on ? 'true' : 'false'}" aria-label="${label}" data-tg="${k}">
+          <span class="sw-track"></span>
+          <span class="sw-thumb"></span>
+        </button>
+      </div>`).join('') +
+      `<div class="sw-row"><span class="sw-label">ملف صوتي</span><button class="t-btn" id="pick-audio" type="button" style="display:block">اختيار…</button></div>
+       <div class="sw-row"><span class="sw-label">غلاف</span><button class="t-btn" id="pick-art" type="button" style="display:block">اختيار…</button></div>`;
+    row.querySelectorAll('.sw').forEach(b => {
+      const k = b.dataset.tg;
+      const thumb = b.querySelector('.sw-thumb');
+      const track = b.querySelector('.sw-track');
+      /* ---------- exact constants from kube.io (scaled to the 54dp track) ---------- */
+      const TRACK_W = 54, TRACK_H = 22.6125, THUMB_W = 49.275, THUMB_H = 31.05;
+      const VIEW_W = 74, VIEW_H = 40, TRACK_SHIFT = 2;
+      const BASE_SCALE = 0.65, ACTIVE_SCALE = 0.90;
+      const ALPHA_REST = 1.0, ALPHA_ACTIVE = 0.1;
+      const RATIO_REST = 0.4, RATIO_ACTIVE = 0.9;
+      const TRAVEL = 19.54125;
+      const POS_STIFFNESS = 1000, ALPHA_STIFFNESS = 2000, SCALE_STIFFNESS = 2000;
+      const RATIO_STIFFNESS = 100, COLOR_STIFFNESS = 1000;
+      const SPRING_DAMPING = 80, RATIO_DAMPING = 10;
+      const RUBBER = 22;
+      function Spring(initial, stiffness, damping){
+        this.x = initial; this.v = 0; this.target = initial;
+        this.stiffness = stiffness; this.damping = damping;
+      }
+      Spring.prototype.update = function(dt){
+        const steps = 4, h = dt / steps;
+        for (let i = 0; i < steps; i++){
+          const a = -this.stiffness * (this.x - this.target) - this.damping * this.v;
+          this.v += a * h; this.x += this.v * h;
+        }
+        if (Math.abs(this.x - this.target) < 0.0005 && Math.abs(this.v) < 0.0005){
+          this.x = this.target; this.v = 0;
+        }
+      };
+      const posSpring = new Spring(state[k] ? 1 : 0, POS_STIFFNESS, SPRING_DAMPING);
+      const alphaSpring = new Spring(ALPHA_REST, ALPHA_STIFFNESS, SPRING_DAMPING);
+      const scaleSpring = new Spring(BASE_SCALE, SCALE_STIFFNESS, SPRING_DAMPING);
+      const ratioSpring = new Spring(RATIO_REST, RATIO_STIFFNESS, RATIO_DAMPING);
+      const colorSpring = new Spring(state[k] ? 1 : 0, COLOR_STIFFNESS, SPRING_DAMPING);
+      let pressing = false, horizontal = false, downX = 0, downY = 0, dragPos = state[k] ? 1 : 0;
+      let last = 0, raf = 0;
+      const rubber = (n) => {
+        const clamped = Math.min(1, Math.max(0, n));
+        const over = n < 0 ? -n : (n > 1 ? n - 1 : 0);
+        const sign = n < 0 ? -1 : 1;
+        return clamped + sign * over / RUBBER;
+      };
+      const paint = () => {
+        const expanded = pressing ? 1 : 0;
+        posSpring.target = pressing ? dragPos : (state[k] ? 1 : 0);
+        alphaSpring.target = ALPHA_REST + (ALPHA_ACTIVE - ALPHA_REST) * expanded;
+        scaleSpring.target = BASE_SCALE + (ACTIVE_SCALE - BASE_SCALE) * expanded;
+        ratioSpring.target = RATIO_REST + (RATIO_ACTIVE - RATIO_REST) * expanded;
+        colorSpring.target = pressing ? (dragPos > 0.5 ? 1 : 0) : (state[k] ? 1 : 0);
+        const now = performance.now();
+        const dt = last ? Math.min(0.05, (now - last) / 1000) : 0.016;
+        last = now;
+        posSpring.update(dt); alphaSpring.update(dt); scaleSpring.update(dt);
+        ratioSpring.update(dt); colorSpring.update(dt);
+        const sc = scaleSpring.x;
+        const tw = THUMB_W * sc, th = THUMB_H * sc;
+        thumb.style.width = tw.toFixed(2) + 'px';
+        thumb.style.height = th.toFixed(2) + 'px';
+        thumb.style.marginLeft = (-tw / 2).toFixed(2) + 'px';
+        thumb.style.marginTop = (-th / 2).toFixed(2) + 'px';
+        // Same rule as Android: the centre is clamped so the capsule can never be cut.
+        const trackLeft = (VIEW_W - TRACK_W) / 2 + TRACK_SHIFT;
+        let cx = trackLeft + (51.05 / 160) * TRACK_W + posSpring.x * TRAVEL;
+        cx = Math.min(VIEW_W - tw / 2 - 0.5, Math.max(tw / 2 + 0.5, cx));
+        thumb.style.transform = `translateX(${(cx - VIEW_W / 2).toFixed(2)}px)`;
+        const glass = Math.min(1, Math.max(0, (1 - alphaSpring.x) / 0.9));
+        thumb.classList.toggle('is-glass', glass > 0.02);
+        thumb.style.backgroundColor = glass > 0.02
+          ? `rgba(255,255,255,${(alphaSpring.x * 0.95).toFixed(3)})` : '#fff';
+        const ct = Math.min(1, Math.max(0, colorSpring.x));
+        const lerp = (a, b) => Math.round(a + (b - a) * ct);
+        track.style.backgroundColor =
+          `rgba(${lerp(148,59)},${lerp(148,191)},${lerp(159,78)},${(0.46667 + (0.93333 - 0.46667) * ct).toFixed(4)})`;
+        const still = Math.abs(posSpring.x - posSpring.target) + Math.abs(alphaSpring.x - alphaSpring.target) +
+          Math.abs(scaleSpring.x - scaleSpring.target) + Math.abs(ratioSpring.x - ratioSpring.target) +
+          Math.abs(colorSpring.x - colorSpring.target);
+        if (still < 0.0006){
+          posSpring.x = posSpring.target; alphaSpring.x = alphaSpring.target;
+          scaleSpring.x = scaleSpring.target; ratioSpring.x = ratioSpring.target;
+          colorSpring.x = colorSpring.target;
+          raf = 0; last = 0;
+          return;
+        }
+        raf = requestAnimationFrame(paint);
+      };
+      const kick = () => { if (!raf) { last = 0; raf = requestAnimationFrame(paint); } };
+      const fire = (key) => {
+        save(); applyToggles(); vib(8, 'pop');
+        if (key === 'npOn') setTimeout(() => Clock.guard(), 40);
+        if (key === 'dndOn') Island.pulse(state.dndOn ? 'عدم الإزعاج مفعّل' : 'إيقاف عدم الإزعاج', state.dndOn ? '#a78bfa' : '#8e8e93', 1800);
+        if (key === 'depth') {
           if (state.depth && (!state.subject || state.subjectWallKey !== AIDepth.currentWallKey())) {
             AIDepth.extractForCurrentWall();
           } else {
             applyDepth();
           }
         }
+      };
+      const commit = (next) => {
+        if (next === !!state[k]) return;
+        state[k] = next;
+        b.setAttribute('aria-checked', String(next));
+        fire(k);
+        toggles();
+      };
+      const onDown = (x, y) => {
+        pressing = true; horizontal = false;
+        downX = x; downY = y;
+        dragPos = state[k] ? 1 : 0;
+        kick();
+      };
+      const onMove = (x, y) => {
+        if (!pressing) return false;
+        const dx = x - downX, dy = y - downY;
+        if (!horizontal && Math.abs(dy) > 6 && Math.abs(dy) > Math.abs(dx)){
+          pressing = false; dragPos = state[k] ? 1 : 0; kick();
+          return false;                    // vertical intent → let the sheet scroll
+        }
+        if (!horizontal && Math.abs(dx) > 6 && Math.abs(dx) > Math.abs(dy)) horizontal = true;
+        if (horizontal){
+          dragPos = rubber((state[k] ? 1 : 0) + dx / TRAVEL);
+          kick();
+        }
+        return true;
+      };
+      const onUp = (x) => {
+        const was = pressing;
+        pressing = false;
+        if (!was) { kick(); return; }
+        const dragged = horizontal && Math.abs(x - downX) > 4;
+        if (dragged) commit(dragPos > 0.5);
+        else commit(!state[k]);
+        kick();
+      };
+      b.addEventListener('pointerdown', (e) => {
+        b.setPointerCapture(e.pointerId);
+        onDown(e.clientX, e.clientY);
       });
+      b.addEventListener('pointermove', (e) => {
+        if (!onMove(e.clientX, e.clientY)) b.releasePointerCapture(e.pointerId);
+      });
+      b.addEventListener('pointerup', (e) => onUp(e.clientX));
+      b.addEventListener('pointercancel', () => { pressing = false; dragPos = state[k] ? 1 : 0; kick(); });
+      b.addEventListener('keydown', (e) => {
+        if (e.key === ' ' || e.key === 'Enter'){ e.preventDefault(); commit(!state[k]); kick(); }
+      });
+      paint();
     });
+
     $('pick-audio').addEventListener('click', () => $('f-audio').click());
     $('pick-art').addEventListener('click', () => $('f-art').click());
   }

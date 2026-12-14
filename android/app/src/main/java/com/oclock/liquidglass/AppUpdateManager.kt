@@ -287,6 +287,13 @@ class AppUpdateManager(private val activity: Activity,
             show("التحديث جاهز؛ أكّد التثبيت في نافذة أندرويد", "تثبيت", { installerOpened = false; verifyAndInstall() })
         } catch (_: Exception) { installerOpened = false; show("تعذّر فتح المثبّت", "إعادة المحاولة", { openInstaller() }) }
     }
+    /** Cancels any pending/stale update download, deletes the cached APK, and resets update-check cache. */
+    fun clearCachedUpdate() {
+        clearDownload()
+        installerOpened = false
+        onDownloadProgress(-1f)
+        prefs.edit().remove("available").remove("last_check").apply()
+    }
     private fun clearDownload() {
         val id = prefs.getLong("download_id", -1)
         if (id >= 0) try { downloads.remove(id) } catch (_: Exception) {}

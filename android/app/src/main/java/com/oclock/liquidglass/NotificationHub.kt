@@ -1,6 +1,8 @@
 package com.oclock.liquidglass
 
+import android.app.ActivityOptions
 import android.app.Notification
+import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.ComponentName
 import android.content.Context
@@ -16,6 +18,7 @@ import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
@@ -31,6 +34,7 @@ import kotlin.math.roundToInt
 class OClockNotificationListenerService : NotificationListenerService() {
     override fun onListenerConnected() {
         super.onListenerConnected()
+        connectedAtMs = System.currentTimeMillis()
         instanceRef = WeakReference(this)
         pushSnapshot()
     }
@@ -39,6 +43,7 @@ class OClockNotificationListenerService : NotificationListenerService() {
         super.onListenerDisconnected()
         if (instanceRef?.get() === this) instanceRef = null
         pendingIntents.clear()
+        IosNotificationBannerOverlay.hideAll(animated = false)
         mainHandler.post { listenerCallback?.onSystemChanged(emptyList(), null, null) }
     }
 
@@ -48,6 +53,24 @@ class OClockNotificationListenerService : NotificationListenerService() {
         if (shouldIgnore(sbn)) return
         val item = toLockNotification(sbn)
         sbn.notification.contentIntent?.let { pendingIntents[sbn.key] = it }
+        val importance = resolveImportance(sbn.key)
+        val ongoing = sbn.isOngoing || ((sbn.notification.flags and Notification.FLAG_ONGOING_EVENT) != 0)
+        if (!isAppForeground) {
+            val ctx = applicationContext
+            val showOverlay = IosNotificationBannerPolicy.shouldPresent(
+                enabled = IosNotificationBannerPolicy.isEnabled(ctx),
+                item = item,
+                selfPackage = ctx.packageName,
+                muted = IosNotificationBannerPolicy.isPackageMuted(ctx, item.packageName),
+                isOngoing = ongoing,
+                importance = importance,
+                nowMs = System.currentTimeMillis(),
+                listenerConnectedAtMs = connectedAtMs
+            )
+            if (showOverlay) {
+                IosNotificationBannerOverlay.show(ctx, item)
+            }
+        }
         mainHandler.post { listenerCallback?.onSystemPosted(item, buildSnapshot()) }
     }
 
@@ -55,7 +78,18 @@ class OClockNotificationListenerService : NotificationListenerService() {
         super.onNotificationRemoved(sbn)
         if (sbn == null) return
         pendingIntents.remove(sbn.key)
+        IosNotificationBannerOverlay.dismissIfShowing(sbn.key)
         mainHandler.post { listenerCallback?.onSystemRemoved(sbn.key, buildSnapshot()) }
+    }
+
+    private fun resolveImportance(key: String): Int {
+        return try {
+            val map = currentRanking ?: return NotificationManager.IMPORTANCE_DEFAULT
+            val rank = Ranking()
+            if (map.getRanking(key, rank)) rank.importance else NotificationManager.IMPORTANCE_DEFAULT
+        } catch (_: Throwable) {
+            NotificationManager.IMPORTANCE_DEFAULT
+        }
     }
 
     private fun shouldIgnore(sbn: StatusBarNotification): Boolean {
@@ -143,6 +177,10 @@ class OClockNotificationListenerService : NotificationListenerService() {
         private var instanceRef: WeakReference<OClockNotificationListenerService>? = null
         @Volatile
         var listenerCallback: SystemCallback? = null
+        @Volatile
+        var isAppForeground: Boolean = false
+        @Volatile
+        var connectedAtMs: Long = 0L
         private val pendingIntents = ConcurrentHashMap<String, PendingIntent>()
         private val labelCache = ConcurrentHashMap<String, String>()
 
@@ -167,6 +205,46 @@ class OClockNotificationListenerService : NotificationListenerService() {
         }
 
         fun getContentIntent(key: String): PendingIntent? = pendingIntents[key]
+
+        /**
+         * Launch the notification's contentIntent safely (including API 34+ background activity
+         * launch opt-in when tapped from a floating top banner over another app), falling back
+         * to the sender package's launcher intent when no PendingIntent is cached.
+         */
+        fun sendContentIntent(context: Context, key: String, fallbackPackage: String? = null): Boolean {
+            val pi = pendingIntents[key]
+            if (pi != null) {
+                try {
+                    if (Build.VERSION.SDK_INT >= 34) {
+                        val opts = ActivityOptions.makeBasic()
+                            .setPendingIntentBackgroundActivityStartMode(
+                                ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
+                            )
+                        pi.send(context, 0, null, null, null, null, opts.toBundle())
+                    } else {
+                        pi.send()
+                    }
+                    return true
+                } catch (_: Throwable) {}
+            }
+            if (!fallbackPackage.isNullOrBlank()) {
+                try {
+                    val launch = context.packageManager.getLaunchIntentForPackage(fallbackPackage)
+                    if (launch != null) {
+                        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        context.startActivity(launch)
+                        return true
+                    }
+                } catch (_: Throwable) {}
+            }
+            return false
+        }
+
+        fun hasAccess(context: Context): Boolean {
+            val flat = Settings.Secure.getString(context.contentResolver, "enabled_notification_listeners") ?: return false
+            val me = ComponentName(context, OClockNotificationListenerService::class.java)
+            return flat.contains(me.flattenToString()) || flat.contains(context.packageName)
+        }
 
         fun requestSync() {
             instanceRef?.get()?.pushSnapshot()
@@ -333,50 +411,8 @@ class NotificationHub(private val context: Context) : OClockNotificationListener
     fun getAppIcon(packageName: String, sizePx: Int): Bitmap {
         val key = "$packageName|$sizePx"
         iconCache.get(key)?.let { return it }
-        val bmp = decodePackageIcon(packageName, sizePx) ?: renderBrandedBadge(packageName, sizePx)
+        val bmp = loadPackageIcon(context, packageName, sizePx)
         iconCache.put(key, bmp)
-        return bmp
-    }
-
-    private fun decodePackageIcon(packageName: String, sizePx: Int): Bitmap? {
-        return try {
-            val d: Drawable = context.packageManager.getApplicationIcon(packageName)
-            val out = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
-            val c = Canvas(out)
-            d.setBounds(0, 0, sizePx, sizePx)
-            d.draw(c)
-            out
-        } catch (_: PackageManager.NameNotFoundException) {
-            null
-        } catch (_: Throwable) {
-            null
-        }
-    }
-
-    private fun renderBrandedBadge(pkg: String, sz: Int): Bitmap {
-        val bmp = Bitmap.createBitmap(sz, sz, Bitmap.Config.ARGB_8888)
-        val c = Canvas(bmp)
-        val p = Paint(Paint.ANTI_ALIAS_FLAG)
-        val (cTop, cBot, glyph) = when {
-            pkg.contains("snapchat") -> Triple(0xFFFFA8D8.toInt(), 0xFFF472B6.toInt(), "S")
-            pkg.contains("twitter") -> Triple(0xFF1E222B.toInt(), 0xFF0A0C10.toInt(), "𝕏")
-            pkg.contains("dialer") || pkg.contains("phone") -> Triple(0xFF93C5FD.toInt(), 0xFF34D399.toInt(), "✆")
-            pkg.contains("whatsapp") -> Triple(0xFF4ADE80.toInt(), 0xFF16A34A.toInt(), "W")
-            pkg.contains("telegram") -> Triple(0xFF38BDF8.toInt(), 0xFF0284C7.toInt(), "✈")
-            pkg.contains("instagram") -> Triple(0xFFF472B6.toInt(), 0xFFF59E0B.toInt(), "◎")
-            else -> Triple(0xFF60A5FA.toInt(), 0xFF2563EB.toInt(), pkg.substringAfterLast('.').take(1).uppercase())
-        }
-        p.shader = LinearGradient(0f, 0f, sz.toFloat(), sz.toFloat(), cTop, cBot, Shader.TileMode.CLAMP)
-        val rad = sz * 0.24f
-        c.drawRoundRect(RectF(0f, 0f, sz.toFloat(), sz.toFloat()), rad, rad, p)
-        p.shader = null
-        p.color = Color.WHITE
-        p.textAlign = Paint.Align.CENTER
-        p.typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-        p.textSize = sz * 0.50f
-        val fm = p.fontMetrics
-        val cy = sz * 0.5f - (fm.ascent + fm.descent) * 0.5f
-        c.drawText(glyph, sz * 0.5f, cy, p)
         return bmp
     }
 
@@ -419,6 +455,50 @@ class NotificationHub(private val context: Context) : OClockNotificationListener
     }
 
     companion object {
+        fun loadPackageIcon(context: Context, packageName: String, sizePx: Int): Bitmap {
+            val safeSz = max(16, sizePx)
+            val decoded = try {
+                val d: Drawable = context.packageManager.getApplicationIcon(packageName)
+                val out = Bitmap.createBitmap(safeSz, safeSz, Bitmap.Config.ARGB_8888)
+                val c = Canvas(out)
+                d.setBounds(0, 0, safeSz, safeSz)
+                d.draw(c)
+                out
+            } catch (_: PackageManager.NameNotFoundException) {
+                null
+            } catch (_: Throwable) {
+                null
+            }
+            return decoded ?: renderBrandedBadgeStatic(packageName, safeSz)
+        }
+
+        private fun renderBrandedBadgeStatic(pkg: String, sz: Int): Bitmap {
+            val bmp = Bitmap.createBitmap(sz, sz, Bitmap.Config.ARGB_8888)
+            val c = Canvas(bmp)
+            val p = Paint(Paint.ANTI_ALIAS_FLAG)
+            val (cTop, cBot, glyph) = when {
+                pkg.contains("snapchat") -> Triple(0xFFFFA8D8.toInt(), 0xFFF472B6.toInt(), "S")
+                pkg.contains("twitter") -> Triple(0xFF1E222B.toInt(), 0xFF0A0C10.toInt(), "𝕏")
+                pkg.contains("dialer") || pkg.contains("phone") -> Triple(0xFF93C5FD.toInt(), 0xFF34D399.toInt(), "✆")
+                pkg.contains("whatsapp") -> Triple(0xFF4ADE80.toInt(), 0xFF16A34A.toInt(), "W")
+                pkg.contains("telegram") -> Triple(0xFF38BDF8.toInt(), 0xFF0284C7.toInt(), "✈")
+                pkg.contains("instagram") -> Triple(0xFFF472B6.toInt(), 0xFFF59E0B.toInt(), "◎")
+                else -> Triple(0xFF60A5FA.toInt(), 0xFF2563EB.toInt(), pkg.substringAfterLast('.').take(1).uppercase())
+            }
+            p.shader = LinearGradient(0f, 0f, sz.toFloat(), sz.toFloat(), cTop, cBot, Shader.TileMode.CLAMP)
+            val rad = sz * 0.24f
+            c.drawRoundRect(RectF(0f, 0f, sz.toFloat(), sz.toFloat()), rad, rad, p)
+            p.shader = null
+            p.color = Color.WHITE
+            p.textAlign = Paint.Align.CENTER
+            p.typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            p.textSize = sz * 0.50f
+            val fm = p.fontMetrics
+            val cy = sz * 0.5f - (fm.ascent + fm.descent) * 0.5f
+            c.drawText(glyph, sz * 0.5f, cy, p)
+            return bmp
+        }
+
         fun formatRelativeTime(timestampMs: Long): String {
             val diffSec = max(0L, (System.currentTimeMillis() - timestampMs) / 1000L)
             return when {

@@ -1,0 +1,52 @@
+name: Publish direct test APK link
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - arena/d0b42c17-oclock-liquid-glass
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download APK artifact from PR #65 build
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/apk
+          # Run 49146922509 = PR #65 (v1.9.52, commit 0b2d59e) successful build
+          gh run download 49146922509 -n "OClock-PR-Test-APK-not-an-update" -D /tmp/apk --repo ujs3t/oclock-liquid-glass-
+          ls -lh /tmp/apk/
+          APK=$(find /tmp/apk -name '*.apk' | head -n 1)
+          test -n "$APK"
+          cp "$APK" OClock-v1.9.52-test.apk
+          sha256sum OClock-v1.9.52-test.apk | tee apk.sha256
+          SHA=$(cut -d' ' -f1 apk.sha256)
+          SIZE=$(stat -c%s OClock-v1.9.52-test.apk)
+          echo "SHA=$SHA" >> "$GITHUB_ENV"
+          echo "SIZE=$SIZE" >> "$GITHUB_ENV"
+
+      - name: Publish to test release (not update channel)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="test-v1.9.52-pr65"
+          TITLE="OClock v1.9.52 (test APK - direct download)"
+          NOTES="Direct test APK for v1.9.52 (PR #65, commit 0b2d59e0, source run 49146922509). This is NOT published to the in-app update channel (v1.4.0-debug/update.json is unchanged). The APK is signed with a disposable PR test signer, so it will NOT install as an in-place update over the official channel-signed release; uninstall the previous test build first if signatures differ. Direct download: https://github.com/ujs3t/oclock-liquid-glass-/releases/download/${TAG}/OClock-v1.9.52-test.apk SHA256: ${SHA} Size: ${SIZE} bytes"
+          if gh release view "$TAG" --repo ujs3t/oclock-liquid-glass- >/dev/null 2>&1; then
+            gh release upload "$TAG" OClock-v1.9.52-test.apk apk.sha256 --clobber --repo ujs3t/oclock-liquid-glass-
+            gh release edit "$TAG" --prerelease --title "$TITLE" --notes "$NOTES" --repo ujs3t/oclock-liquid-glass-
+          else
+            gh release create "$TAG" OClock-v1.9.52-test.apk apk.sha256 --prerelease --title "$TITLE" --notes "$NOTES" --target "${GITHUB_SHA}" --repo ujs3t/oclock-liquid-glass-
+          fi
+          echo "DIRECT_LINK=https://github.com/ujs3t/oclock-liquid-glass-/releases/download/${TAG}/OClock-v1.9.52-test.apk" >> "$GITHUB_ENV"
+          echo "Direct link: https://github.com/ujs3t/oclock-liquid-glass-/releases/download/${TAG}/OClock-v1.9.52-test.apk"

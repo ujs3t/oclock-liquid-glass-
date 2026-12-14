@@ -7,6 +7,8 @@ internal class HomeDragSession(layout: LauncherLayout, val id: String) {
     private var lastTarget: Pair<Int,Int>?=null
     private var beforeFolder: List<HomeItem>?=null
     var groupedFolderId: String?=null; private set
+    var groupedExisting: Boolean=false; private set
+    var groupedAppKey: String?=null; private set
     val draggedItem get()=current.find { it.id==id } ?: baseline.first { it.id==id }
     fun folderCandidate(page:Int,cell:Int): HomeItem? {
         val active=current.find { it.id==id && it.kind=="app" } ?: return null
@@ -19,18 +21,20 @@ internal class HomeDragSession(layout: LauncherLayout, val id: String) {
         val target=current.firstOrNull { it.id==targetId && it.id!=id } ?: return null
         val model=LauncherLayout(current.map { it.copy() }.toMutableList())
         val folderId=if(target.kind=="folder") target.id else newFolderId
+        val isExisting=target.kind=="folder"
         val grouped=when(target.kind) {
             "app" -> model.group(target.id,active.id,folderId) // Folder occupies the target, not the source.
             "folder" -> if(active.target in target.target.split('\n')) false else model.folder(target.target.split('\n')+active.target,target.id,target.page)
             else -> false
         }
         if(!grouped) return null
-        beforeFolder=current.map { it.copy() }; current=model.items.map { it.copy() }; groupedFolderId=folderId
+        beforeFolder=current.map { it.copy() }; current=model.items.map { it.copy() }
+        groupedFolderId=folderId; groupedExisting=isExisting; groupedAppKey=active.target
         return current.map { it.copy() }
     }
     fun clearFolderPreview(): List<HomeItem>? {
         val previous=beforeFolder ?: return null
-        current=previous; beforeFolder=null; groupedFolderId=null; lastTarget=null
+        current=previous; beforeFolder=null; groupedFolderId=null; groupedExisting=false; groupedAppKey=null; lastTarget=null
         return current.map { it.copy() }
     }
     fun preview(page:Int,cell:Int): List<HomeItem>? {

@@ -400,6 +400,7 @@ class PasscodeOverlayView(
         contentCol.scaleX = 1f
         contentCol.scaleY = 1f
         applyCascadeTransforms(0f, elastic = false)
+        for (btn in keypadButtons) btn.resetToRest()
         visibility = GONE
         onProgressChanged(0f)
         if (notify) onClosed()
@@ -427,6 +428,7 @@ class PasscodeOverlayView(
         hintLabel.visibility = if (pin == "000000") VISIBLE else GONE
         dotsView.configure(targetLen, 0, animateLast = false)
         updateDeleteVisibility(immediate = true)
+        for (btn in keypadButtons) btn.resetToRest()
     }
 
     fun openForSetup(initialLength: Int = 6) {
@@ -449,6 +451,7 @@ class PasscodeOverlayView(
         dotsView.configure(targetLen, 0, animateLast = false)
         updateDeleteVisibility(immediate = true)
         relayoutResponsive()
+        for (btn in keypadButtons) btn.resetToRest()
         openAnimated()
     }
 
@@ -673,6 +676,10 @@ class PasscodeOverlayView(
                     contentCol.scaleX = sc
                     contentCol.scaleY = sc
                     contentCol.translationY = -(1f - p) * 26f * dens
+                    // Let the host crossfade home in while the PIN exits. The
+                    // close used to keep MainActivity at progress=1 until the
+                    // final frame, which made the reveal feel like a second step.
+                    onProgressChanged(p)
                     invalidate()
                     invalidateAllKeys()
                 }
@@ -682,7 +689,7 @@ class PasscodeOverlayView(
                 override fun onAnimationEnd(animation: Animator) {
                     if (!cancelled && myGen == animGen) {
                         anim = null
-                        resetToClosedState(notify = false)
+                        resetToClosedState(notify = true)
                     }
                 }
             })
@@ -1092,6 +1099,7 @@ class PasscodeOverlayView(
         private var downX = 0f
         private var downY = 0f
         private val slop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
+        private var btnPtrId = MotionEvent.INVALID_POINTER_ID
 
         private val springFrame = object : Choreographer.FrameCallback {
             override fun doFrame(frameTimeNanos: Long) {
@@ -1146,15 +1154,34 @@ class PasscodeOverlayView(
             }
         }
 
-        override fun onDetachedFromWindow() {
+        fun resetToRest() {
             springRunning = false
             Choreographer.getInstance().removeFrameCallback(springFrame)
+            btnPtrId = MotionEvent.INVALID_POINTER_ID
+            scaleCur = 1f
+            scaleVel = 0f
+            scaleTarget = 1f
+            glowCur = 0f
+            glowVel = 0f
+            glowTarget = 0f
+            lastFrameNs = 0L
+            scaleX = 1f
+            scaleY = 1f
+            invalidate()
+        }
+
+        override fun onDetachedFromWindow() {
+            resetToRest()
             super.onDetachedFromWindow()
+        }
+
+        override fun onWindowVisibilityChanged(visibility: Int) {
+            super.onWindowVisibilityChanged(visibility)
+            if (visibility != VISIBLE) resetToRest()
         }
 
         init {
             setWillNotDraw(false)
-            var btnPtrId = MotionEvent.INVALID_POINTER_ID
             fun bRawX(ev: MotionEvent, idx: Int): Float = ev.getX(idx) + (ev.rawX - ev.x)
             fun bRawY(ev: MotionEvent, idx: Int): Float = ev.getY(idx) + (ev.rawY - ev.y)
             setOnTouchListener { _, ev ->

@@ -1895,8 +1895,7 @@ class NotificationShadeOverlayView(
             bodyText = TextView(context).apply {
                 setTextColor(uiDim)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.8f)
-                maxLines = 2
-                ellipsize = TextUtils.TruncateAt.END
+                NotificationBodyText.configure(this, NotificationBodyText.SHADE_LINES)
                 setShadowLayer(1.3f * dens, 0f, 0.65f * dens, Color.argb(88, 0, 0, 0))
             }
             meta.addView(titleText)
@@ -1931,6 +1930,9 @@ class NotificationShadeOverlayView(
 
         fun bind(data: LockNotification, hubRef: NotificationHub) {
             item = data
+            // A recycled card must never keep the previous notification's expanded body.
+            expanded = false
+            NotificationBodyText.setLines(bodyText, NotificationBodyText.SHADE_LINES)
             titleText.text = data.title
             bodyText.text = data.text
             timeText.text = NotificationHub.formatRelativeTime(data.timestampMs)
@@ -1959,7 +1961,22 @@ class NotificationShadeOverlayView(
             invalidate()
         }
 
-        fun cardHeightEstimate(): Float = if (height > 0) height.toFloat() else (68f * dens)
+        fun cardHeightEstimate(): Float {
+            val measured = height
+            if (measured > 0) {
+                // The expanded body adds whole lines on top of the measured resting card; the
+                // followers' gap wave must see the taller box before the relayout lands.
+                if (!expanded) return measured.toFloat()
+                val extra = NotificationBodyText.bodyLineHeightPx(bodyText) *
+                    (NotificationBodyText.SHADE_EXPANDED_LINES - NotificationBodyText.SHADE_LINES)
+                return measured.toFloat() + extra
+            }
+            // Never fall back to a flat 68dp box: a long body must reserve its real height
+            // while it is still unmeasured (first layout / follower gap wave).
+            val lineCount = bodyText.layout?.lineCount?.takeIf { it > 0 }
+                ?: NotificationBodyText.SHADE_LINES
+            return (46f + 16f * lineCount) * dens
+        }
 
         fun applyCompositeTransform(
             index: Int,
@@ -2228,7 +2245,11 @@ class NotificationShadeOverlayView(
                                 onCardTapped(cur)
                             } else {
                                 expanded = !expanded
-                                bodyText.maxLines = if (expanded) 6 else 2
+                                NotificationBodyText.setLines(bodyText, if (expanded) {
+                                    NotificationBodyText.SHADE_EXPANDED_LINES
+                                } else {
+                                    NotificationBodyText.SHADE_LINES
+                                })
                                 requestLayout()
                                 post { refreshGlass() }
                             }
@@ -2678,7 +2699,7 @@ class NotificationShadeOverlayView(
                 bodyTv = TextView(context).apply {
                     setTextColor(Color.argb(226, 255, 255, 255))
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f)
-                    maxLines = 10
+                    maxLines = NotificationBodyText.EXPANDED_CARD_LINES
                     ellipsize = TextUtils.TruncateAt.END
                 }
                 col.addView(topRow)

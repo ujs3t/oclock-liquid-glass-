@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">OClock زجاج</string>
+    <string name="system_ui_guard_desc">يسمح لـ OClock بإغلاق لوحة الإشعارات/الإعدادات السريعة الخاصة بالنظام عندما تكون الشاشة الرئيسية نشطة، حتى تبقى واجهة OClock هي الظاهرة فوق الجهاز.</string>
+</resources>

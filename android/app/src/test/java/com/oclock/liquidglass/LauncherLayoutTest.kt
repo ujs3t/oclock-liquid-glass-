@@ -15,6 +15,13 @@ class LauncherLayoutTest {
         assertTrue(layout.folder(listOf("a","c","d","e"),"f",0))
         assertEquals(4,layout.items.first { it.id=="f" }.target.split('\n').size)
         val check=layout.items.map { it.copy() }; assertFalse(layout.folder(listOf("a","b"),"w",0)); assertEquals(check,layout.items)
+        val pages=LauncherLayout(mutableListOf(app("a",0,0),app("b",2,4),app("other",0,1)))
+        assertTrue(pages.folder(listOf("a","b"),"f2",0))
+        val f2=pages.items.first { it.id=="f2" }
+        assertEquals(0,f2.page); assertEquals(setOf("a","b"),f2.target.split('\n').toSet())
+        assertTrue(pages.items.none { it.kind=="app" && it.target in setOf("a","b") })
+        assertEquals(0,f2.cell)
+        assertEquals(1,pages.items.first { it.id=="other" }.cell)
     }
     @Test fun swapsDockAndWorkspaceWithoutLosingEitherIcon() {
         val a = app("a", -1, 2); val b = app("b", 3, 7)

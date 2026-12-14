@@ -22,8 +22,14 @@ class UpdateGlassBanner(context: Context, backdrop: LiquidGlassShaders.BackdropS
     private val shell: View) : LinearLayout(context) {
     private val d = resources.displayMetrics.density
     private val ease = PathInterpolator(0.18f, 0.9f, 0.24f, 1f)
-    private val glass = LiquidGlassCardHelper(backdrop, perf, 26f, 12f, 8f, 1.36f, 0.14f,
-        innerShadow = 0.12f, useBlurredBackdrop = true)
+    private val glass = LiquidGlassCardHelper(
+        backdrop, perf, 26f, 12f, 8f, 1.36f, 0.14f,
+        innerShadow = 0.08f, useBlurredBackdrop = true,
+        clockInnerOp = ShortcutInnerLight.OPACITY,
+        clockInnerThick = ShortcutInnerLight.THICKNESS,
+        clockInnerAngleDeg = ShortcutInnerLight.ANGLE,
+        clockInnerFade = ShortcutInnerLight.FADE
+    )
     private val location = IntArray(2)
     private val rootLocation = IntArray(2)
     private val meter = DownloadOrbit(context)
@@ -49,8 +55,7 @@ class UpdateGlassBanner(context: Context, backdrop: LiquidGlassShaders.BackdropS
         setPadding((12f * d).roundToInt(), 0, (12f * d).roundToInt(), 0)
         background = GradientDrawable().apply {
             cornerRadius = 18f * d
-            setColor(0x2235bfff)
-            setStroke((d).roundToInt().coerceAtLeast(1), 0x336bd7ff)
+            setColor(0x2835bfff)
         }
     }
     private val dismiss = TextView(context).apply {

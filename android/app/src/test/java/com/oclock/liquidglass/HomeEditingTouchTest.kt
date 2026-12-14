@@ -41,6 +41,10 @@ class HomeEditingTouchTest {
         assertEquals(0,HomeInnerLight.alphaAt(100f,50f,100f,100f,22f,2f))
         assertTrue(HomeInnerLight.alphaAt(50f,2f,100f,100f,22f,2f)>0)
         assertEquals(0,HomeInnerLight.alphaAt(50f,50f,100f,100f,22f,2f))
+        assertTrue(HomeInnerLight.alphaAt(50f,2f,100f,100f,22f,2f)<=240)
+        // Same lock-screen optics now drives launcher glass: edge light is
+        // directional and bounded, never a hard perimeter.
+        assertTrue(ShortcutInnerLight.CRYSTAL_FILL>0f && ShortcutInnerLight.CRYSTAL_FILL<.2f)
         val ac=Robolectric.buildActivity(Activity::class.java).setup(); val activity=ac.get()
         val pager=HomeWorkspacePager(activity) {}; activity.setContentView(pager)
         repeat(3) { pager.addView(FrameLayout(activity)) }
@@ -52,6 +56,41 @@ class HomeEditingTouchTest {
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1))
             assertFalse(pager.isMoving); assertEquals(1,settled); assertSame(child,pager.getChildAt(1))
             pager.showPage(2); pager.stop(); assertFalse(pager.isMoving)
+        } finally { pager.stop(); ac.pause().stop().destroy() }
+    }
+    @Test fun pagerEdgeOverscrollCompressesAndSpringsBackInsteadOfSnapping() {
+        val ac=Robolectric.buildActivity(Activity::class.java).setup(); val activity=ac.get()
+        val pager=HomeWorkspacePager(activity) {}; activity.setContentView(pager)
+        repeat(2) { pager.addView(FrameLayout(activity)) }
+        pager.measure(View.MeasureSpec.makeMeasureSpec(400,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(600,View.MeasureSpec.EXACTLY))
+        pager.layout(0,0,400,600)
+        try {
+            // Jump to the last page (maxScroll = 400) and drag left past the end.
+            pager.showPage(1,false)
+            pager.scrollTo(490,0)
+            val lastPage=pager.getChildAt(1)
+            assertTrue("positive overscroll fraction past last page",pager.overscrollFraction>0.5f)
+            assertTrue("anisotropic compression squeezes X more than Y",lastPage.scaleX<lastPage.scaleY)
+            assertTrue("edge page tilts softly toward stopped edge",lastPage.rotationY<0f)
+
+            // Draw with active overscroll glow to verify dispatchDraw never throws.
+            val bmp=android.graphics.Bitmap.createBitmap(400,600,android.graphics.Bitmap.Config.ARGB_8888)
+            pager.draw(android.graphics.Canvas(bmp)); bmp.recycle()
+
+            // Release: frame 1 must NOT clamp immediately back to 400.
+            pager.showPage(1,true)
+            assertTrue(pager.isMoving)
+            pager.advanceSnapForTest(1f/60f)
+            assertTrue("frame 1 must stay in smooth rebound, got scrollX=${pager.scrollX}",pager.scrollX>420)
+            assertTrue(pager.isMoving)
+
+            // Settle cleanly back to the resting last page.
+            pager.advanceSnapForTest(1.0f)
+            assertFalse(pager.isMoving)
+            assertEquals(400,pager.scrollX)
+            assertEquals(0f,pager.overscrollFraction,1e-4f)
+            assertEquals(1f,lastPage.scaleX,1e-4f)
+            assertEquals(0f,lastPage.rotationY,1e-4f)
         } finally { pager.stop(); ac.pause().stop().destroy() }
     }
 }

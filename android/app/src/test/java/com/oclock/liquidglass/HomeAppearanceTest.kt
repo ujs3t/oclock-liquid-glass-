@@ -87,4 +87,50 @@ class HomeAppearanceTest {
         assertEquals(0,light(22f,0f)); assertEquals(0,light(78f,100f))
         assertEquals(0,light(50f,50f))
     }
+    @Test fun freeFormGlobalAndPerAppIconColorsPersistAndResolveCleanly() {
+        val ac=Robolectric.buildActivity(Activity::class.java).setup()
+        val activity=ac.get()
+        val repo=LauncherRepository(activity); repo.prefs.edit().clear().commit()
+        val first=LauncherController(activity) {}
+        var second: LauncherController?=null
+        try {
+            var liveEvents=0; first.onIconColorsChanged={ liveEvents++ }
+            val cyan=Color.parseColor("#38BDF8")
+            val navy=Color.parseColor("#0F172A")
+            val rose=Color.parseColor("#F43F5E")
+
+            first.setGlobalIconColors(cyan, navy, persist=true)
+            first.setAppIconColors("pkg.A/Main", rose, 0, persist=true)
+            assertTrue(liveEvents >= 2)
+            assertTrue(first.hasCustomIconColors())
+
+            val resolvedA=first.resolvedIconStyle("pkg.A/Main")
+            val resolvedB=first.resolvedIconStyle("pkg.B/Main")
+            assertEquals(rose, resolvedA.glyphColor)
+            assertEquals(navy, resolvedA.tileColor)
+            assertEquals(cyan, resolvedB.glyphColor)
+            assertEquals(navy, resolvedB.tileColor)
+            assertTrue(HomeIconTint.glyphFilterFor(resolvedA) is android.graphics.PorterDuffColorFilter)
+
+            // Original mode without custom tile uses luminance-preserving duotone filter.
+            val origTinted=HomeIconTint.resolve(HomeIconMode.ORIGINAL, cyan, 0, null)
+            assertFalse(origTinted.useMatteTile)
+            assertFalse(origTinted.useMonochromeGlyph)
+            assertTrue(HomeIconTint.glyphFilterFor(origTinted) is android.graphics.ColorMatrixColorFilter)
+            assertNull(HomeIconTint.glyphFilterFor(HomeIconTint.resolve(HomeIconMode.ORIGINAL, 0, 0, null)))
+
+            second=LauncherController(activity) {}
+            assertEquals(cyan, second.iconGlyphColor)
+            assertEquals(navy, second.iconTileColor)
+            assertEquals(rose, second.appIconOverride("pkg.A/Main").glyphColor)
+
+            second.clearAppIconColors("pkg.A/Main")
+            assertTrue(second.appIconOverride("pkg.A/Main").isEmpty)
+            second.resetAllIconColors()
+            assertFalse(second.hasCustomIconColors())
+        } finally {
+            first.close(); second?.close(); repo.prefs.edit().clear().commit()
+            ac.pause().stop().destroy()
+        }
+    }
 }
