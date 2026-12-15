@@ -1,3 +1,10 @@
+### 1.9.54 — uniform notification cards that stay clear of the flashlight and camera buttons
+
+- **Every lock-screen notification card has the same size.** Cards used to grow with their message (from one to five lines), so a long notification next to a short one produced an uneven, jumpy stack. Now every card is one fixed box — padding, one title line and five body lines — so the stack keeps the same rhythm whatever arrives.
+- **Long content keeps its beginning and ends with “…”**. Text is cut at the fifth line with an ellipsis instead of stretching the card; the line boxes are pinned (fallback script expansion off, explicit line advance) so Arabic text and emoji no longer make one card taller than its neighbours.
+- **The stack never covers the flashlight and camera shortcuts.** The lock-screen layout now reserves the real height of the collapsed deck — header, one full card and the peek strip of the cards behind it — above the bottom button row, and the clock and music player fit above that. Previously it reserved a much shorter minimum, so a tall card could be drawn over the two circles.
+- **Deck maths follow the fixed height.** The card height estimate, swipe/dismiss promotion and expanded-list spacing all read the same fixed box, so swiping and clearing between notifications stay steady.
+
 ### 1.9.53 — remove the lock-screen date and weather readout
 
 - **No date or weather line on the native lock screen.** The whole topline — date, weather, the 1.9.52 frosted window and its weather fetch — is removed from the Android app, along with the editor's weather toggle and the date/weather colour section.

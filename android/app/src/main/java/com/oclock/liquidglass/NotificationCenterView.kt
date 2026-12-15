@@ -2287,6 +2287,7 @@ class NotificationCenterView(
         private val timeText: TextView
 
         internal var item: LockNotification? = null
+        private var fixedCardHeight = 0
         private var uiInk = Color.WHITE
         private var uiDim = Color.argb(212, 255, 255, 255)
         private var glassBg = Color.argb(26, 18, 22, 30)
@@ -2346,7 +2347,10 @@ class NotificationCenterView(
             clipChildren = false
             clipToPadding = false
             cameraDistance = 11500f * dens
-            layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+            // Every lock-screen card has the same fixed height (title + LOCK_SCREEN_LINES body lines)
+            // so short and long notifications keep one uniform size and the stack never grows past
+            // the space reserved above the flashlight/camera shortcuts.
+            layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, fixedCardHeightPx()).apply {
                 bottomMargin = (8f * dens).roundToInt()
             }
             setPadding((13f * dens).roundToInt(), (11f * dens).roundToInt(), (14f * dens).roundToInt(), (11f * dens).roundToInt())
@@ -2399,21 +2403,44 @@ class NotificationCenterView(
             }
             titleText = TextView(context).apply {
                 setTextColor(uiInk)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, NotificationBodyText.LOCK_SCREEN_TITLE_SP)
                 typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
                 isSingleLine = true
                 ellipsize = TextUtils.TruncateAt.END
                 setShadowLayer(4.5f * dens, 0f, 1.0f * dens, Color.argb(128, 0, 0, 0))
+                // One fixed title line box: identical for every notification.
+                layoutParams = LinearLayout.LayoutParams(
+                    LayoutParams.MATCH_PARENT,
+                    NotificationBodyText.lockScreenLineBox(
+                        this, NotificationBodyText.LOCK_SCREEN_TITLE_LINE_SP, 1
+                    )
+                )
             }
             bodyText = TextView(context).apply {
                 setTextColor(uiDim)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, NotificationBodyText.LOCK_SCREEN_BODY_SP)
                 maxLines = NotificationBodyText.LOCK_SCREEN_LINES
                 ellipsize = TextUtils.TruncateAt.END
                 setShadowLayer(4.0f * dens, 0f, 0.9f * dens, Color.argb(118, 0, 0, 0))
+                // Fixed LOCK_SCREEN_LINES body box: short and long notifications are the same size,
+                // and anything longer stops at the last line with an ellipsis.
+                layoutParams = LinearLayout.LayoutParams(
+                    LayoutParams.MATCH_PARENT,
+                    NotificationBodyText.lockScreenLineBox(
+                        this, NotificationBodyText.LOCK_SCREEN_BODY_LINE_SP, NotificationBodyText.LOCK_SCREEN_LINES
+                    )
+                )
             }
             meta.addView(titleText)
             meta.addView(bodyText)
+
+            // Lock the card to the exact box sum of the views it actually holds, so the uniform
+            // height never depends on the text, script or emoji of a single notification.
+            val fixedBoxH = paddingTop + paddingBottom +
+                (titleText.layoutParams as LinearLayout.LayoutParams).height +
+                (bodyText.layoutParams as LinearLayout.LayoutParams).height
+            (layoutParams as LinearLayout.LayoutParams).height = fixedBoxH
+            fixedCardHeight = fixedBoxH
 
             timeText = TextView(context).apply {
                 setTextColor(Color.argb(185, 255, 255, 255))
@@ -2464,13 +2491,12 @@ class NotificationCenterView(
             invalidate()
         }
 
+        fun fixedCardHeightPx(): Int = NotificationBodyText.lockScreenCardHeightPx(resources)
+
         fun cardHeightEstimate(): Float {
             if (height > 0) return height.toFloat()
-            val lineCount = bodyText.layout?.lineCount?.takeIf { it > 0 }
-                ?: if (bodyText.text.isNullOrBlank()) 1 else
-                    minOf(NotificationBodyText.LOCK_SCREEN_LINES, maxOf(1, (bodyText.text.length / 28) + 1))
-            val bodyH = 16f * lineCount
-            return (46f + bodyH) * dens
+            // Every card is the same fixed height, so the estimate is exact before first layout too.
+            return fixedCardHeight.toFloat()
         }
 
         fun resetForReuse() {

@@ -1547,7 +1547,6 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         val expandedTop = (shellH * 0.35f).roundToInt().coerceIn(minExpandedTop, maxExpandedTop)
         val npBaseBottom = safeBottomPx + (94f * dens).roundToInt()
         val npH = npCard.height.takeIf { it > 0 } ?: (110f * dens).roundToInt()
-        val headerH = (40f * dens).roundToInt()
         val clockGap = (10f * dens).roundToInt()
         val cardGap = (8f * dens).roundToInt()
 
@@ -1588,15 +1587,14 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
                 }
             }
         } else {
-            val desiredListH = when {
-                visibleNotifCount <= 1 -> (78f * dens).roundToInt()
-                visibleNotifCount == 2 -> (96f * dens).roundToInt()
-                else -> (106f * dens).roundToInt()
-            }
-            val desiredTotalNotifH = headerH + desiredListH
-            val minTotalNotifH = headerH + (74f * dens).roundToInt()
-            val idealRestingTop = max(expandedTop, shortcutsTop - desiredTotalNotifH)
-            val maxRestingTop = max(expandedTop, shortcutsTop - minTotalNotifH)
+            // Every lock-screen card now has one fixed uniform height, so the collapsed deck
+            // (header + list padding + one full card + follower peek strip) is a known height.
+            // Reserve all of it above the flashlight/camera shortcuts so no notification, long or
+            // short, can ever be drawn over the two bottom buttons.
+            val stackHeight = NotificationBodyText.lockScreenStackHeightPx(resources, visibleNotifCount)
+            val stackClearance = (NotificationBodyText.LOCK_SCREEN_STACK_CLEARANCE_DP * dens).roundToInt()
+            val idealRestingTop = max(expandedTop, shortcutsTop - stackClearance - stackHeight)
+            val maxRestingTop = idealRestingTop
 
             val restingTop: Int
             if (cfg.music) {
@@ -2630,13 +2628,8 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         val cardGapPx = 8f * dens
         val items = if (::notificationCenter.isInitialized) notifHub.getItems() else emptyList()
         val showNotifs = ::notificationCenter.isInitialized && cfg.notifications && items.isNotEmpty()
-        val headerHPx = 40f * dens
-        val minListHPx = (when {
-            items.size <= 1 -> 74f
-            items.size == 2 -> 86f
-            else -> 92f
-        }) * dens
-        val notifNeedPx = if (showNotifs) (headerHPx + minListHPx) else 0f
+        // Reserve the full fixed-height lock-screen deck so the clock never collides with it.
+        val notifNeedPx = if (showNotifs) NotificationBodyText.lockScreenStackHeightPx(resources, items.size).toFloat() else 0f
         val shortcutsTopPx = shellHPx - (safeBottomPx + 84f * dens)
         val npActualHPx = (npCard.height.takeIf { it > 0 } ?: (110f * dens).roundToInt()).toFloat()
         val npBaseBotPx = shellHPx - (safeBottomPx + 94f * dens)

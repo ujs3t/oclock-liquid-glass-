@@ -52,4 +52,73 @@ class NotificationBodyTextTest {
         view.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
         assertTrue("unmeasured body still needs a usable line height", NotificationBodyText.bodyLineHeightPx(view) > 0f)
     }
+
+    @Test fun lockScreenCardHeightIsOneFixedBoxForEveryNotification() {
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        val metrics = activity.resources.displayMetrics
+        val padding = (NotificationBodyText.LOCK_SCREEN_CARD_PADDING_V_DP * metrics.density).roundToInt()
+        val titleBox = NotificationBodyText.lockScreenTitleBoxPx(activity.resources)
+        val bodyBox = NotificationBodyText.lockScreenBodyBoxPx(activity.resources)
+        val card = NotificationBodyText.lockScreenCardHeightPx(activity.resources)
+
+        assertTrue("title box must be positive", titleBox > 0)
+        assertTrue("body box must hold all lock-screen lines", bodyBox > titleBox)
+        // The card height depends only on the policy — never on the notification's text.
+        assertEquals(padding * 2 + titleBox + bodyBox, card)
+    }
+
+    @Test fun lockScreenLineBoxFixesLineAdvanceAndDropsFontPadding() {
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        val view = TextView(activity)
+        view.setTextSize(TypedValue.COMPLEX_UNIT_SP, NotificationBodyText.LOCK_SCREEN_BODY_SP)
+        NotificationBodyText.lockScreenLineBox(view, NotificationBodyText.LOCK_SCREEN_BODY_LINE_SP)
+
+        assertTrue("first line keeps its top headroom for tall Arabic marks", view.includeFontPadding)
+        assertFalse("fallback scripts must not stretch one line over the others", view.isFallbackLineSpacing)
+        assertEquals("line spacing multiplier stays 1 so lines stack exactly", 1f, view.lineSpacingMultiplier, 0.0001f)
+        val expectedAdvance = NotificationBodyText.lockScreenLinePx(
+            activity.resources, NotificationBodyText.LOCK_SCREEN_BODY_LINE_SP
+        ).toFloat()
+        val fm = view.paint.fontMetricsInt
+        val natural = (fm.descent - fm.ascent).toFloat()
+        assertEquals("explicit line spacing pins the line advance", expectedAdvance, natural + view.lineSpacingExtra, 0.01f)
+        val body = TextView(activity)
+        body.setTextSize(TypedValue.COMPLEX_UNIT_SP, NotificationBodyText.LOCK_SCREEN_BODY_SP)
+        assertEquals(
+            "the shared body box must equal the box a real card body reports",
+            NotificationBodyText.lockScreenBodyBoxPx(activity.resources),
+            NotificationBodyText.lockScreenLineBox(
+                body, NotificationBodyText.LOCK_SCREEN_BODY_LINE_SP, NotificationBodyText.LOCK_SCREEN_LINES
+            )
+        )
+    }
+
+    @Test fun lockScreenStackReservesHeaderCardAndFollowerPeek() {
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        val res = activity.resources
+        val dens = res.displayMetrics.density
+        val card = NotificationBodyText.lockScreenCardHeightPx(res)
+        val header = (NotificationBodyText.LOCK_SCREEN_HEADER_HEIGHT_DP * dens).roundToInt()
+        val listTop = (NotificationBodyText.LOCK_SCREEN_LIST_TOP_PAD_DP * dens).roundToInt()
+
+        assertEquals("one card needs no peek reserve", 0, NotificationBodyText.lockScreenPeekReservePx(res, 1))
+        assertTrue("two cards reserve the follower peek", NotificationBodyText.lockScreenPeekReservePx(res, 2) > 0)
+        assertTrue(
+            "more followers reserve at least as much",
+            NotificationBodyText.lockScreenPeekReservePx(res, 3) >= NotificationBodyText.lockScreenPeekReservePx(res, 2)
+        )
+        assertTrue(
+            "peek reserve is smaller than one card",
+            NotificationBodyText.lockScreenPeekReservePx(res, 3) < card
+        )
+        assertEquals(
+            "one notification: header + list padding + one fixed card",
+            header + listTop + card,
+            NotificationBodyText.lockScreenStackHeightPx(res, 1)
+        )
+        assertTrue(
+            "a three-notification stack reserves the follower peek",
+            NotificationBodyText.lockScreenStackHeightPx(res, 3) > header + listTop + card
+        )
+    }
 }
