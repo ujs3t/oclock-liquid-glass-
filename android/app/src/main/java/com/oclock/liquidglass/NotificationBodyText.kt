@@ -89,19 +89,23 @@ internal object NotificationBodyText {
     /**
      * Height a TextView reports for [lines] lines locked by [lockScreenLineBox]:
      * (lines - 1) × line advance plus the font's full top/bottom box (font padding stays on so
-     * tall Arabic marks keep their headroom). Every card uses this, so the box is exact.
+     * tall Arabic marks keep their headroom). The font box is never smaller than one line
+     * advance, which also keeps the box deterministic when metrics are unavailable.
      */
+    private fun lockedTextHeightPx(fm: Paint.FontMetricsInt, linePx: Int, lines: Int): Int =
+        (lines - 1) * linePx + max(fm.bottom - fm.top, linePx)
+
     private fun lockedTextHeightPx(
         resources: Resources,
         lineHeightSp: Float,
         textSizeSp: Float,
         bold: Boolean,
         lines: Int
-    ): Int {
-        val fm = fontMetricsFor(resources, textSizeSp, bold)
-        val linePx = lockScreenLinePx(resources, lineHeightSp)
-        return (lines - 1) * linePx + (fm.bottom - fm.top)
-    }
+    ): Int = lockedTextHeightPx(
+        fontMetricsFor(resources, textSizeSp, bold),
+        lockScreenLinePx(resources, lineHeightSp),
+        lines
+    )
 
     /** Fixed pixel height of the lock-screen card title box (one line). */
     fun lockScreenTitleBoxPx(resources: Resources): Int =
@@ -135,7 +139,7 @@ internal object NotificationBodyText {
         view.setIncludeFontPadding(true)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) view.setFallbackLineSpacing(false)
         view.setLineSpacing((linePx - natural).toFloat(), 1f)
-        return (lines - 1) * linePx + (fm.bottom - fm.top)
+        return lockedTextHeightPx(fm, linePx, lines)
     }
 
     /**
@@ -155,8 +159,10 @@ internal object NotificationBodyText {
         if (itemCount <= 1) return 0
         val dens = resources.displayMetrics.density
         val cardH = lockScreenCardHeightPx(resources).toFloat()
+        val visibleFollowers = minOf(itemCount - 1, LOCK_SCREEN_FOLLOWER_SLOTS.size)
         var reserve = 0f
-        for (slot in LOCK_SCREEN_FOLLOWER_SLOTS) {
+        for (i in 0 until visibleFollowers) {
+            val slot = LOCK_SCREEN_FOLLOWER_SLOTS[i]
             val bottom = slot[0] * dens + 0.35f * cardH + 0.65f * cardH * slot[1]
             reserve = max(reserve, bottom - cardH)
         }

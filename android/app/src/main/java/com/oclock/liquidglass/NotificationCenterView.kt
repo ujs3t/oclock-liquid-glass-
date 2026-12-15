@@ -2434,13 +2434,15 @@ class NotificationCenterView(
             meta.addView(titleText)
             meta.addView(bodyText)
 
-            // Lock the card to the exact box sum of the views it actually holds, so the uniform
-            // height never depends on the text, script or emoji of a single notification.
+            // Lock the card to the exact box sum of the views it actually holds (never less than
+            // the shared reserved height), so the uniform size never depends on the text, script
+            // or emoji of a single notification.
             val fixedBoxH = paddingTop + paddingBottom +
                 (titleText.layoutParams as LinearLayout.LayoutParams).height +
                 (bodyText.layoutParams as LinearLayout.LayoutParams).height
-            (layoutParams as LinearLayout.LayoutParams).height = fixedBoxH
-            fixedCardHeight = fixedBoxH
+            val uniformH = max(fixedBoxH, fixedCardHeightPx())
+            (layoutParams as LinearLayout.LayoutParams).height = uniformH
+            fixedCardHeight = uniformH
 
             timeText = TextView(context).apply {
                 setTextColor(Color.argb(185, 255, 255, 255))

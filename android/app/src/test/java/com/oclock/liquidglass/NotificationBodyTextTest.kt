@@ -1,6 +1,7 @@
 package com.oclock.liquidglass
 
 import android.app.Activity
+import android.os.Build
 import android.text.TextUtils
 import android.util.TypedValue
 import android.widget.TextView
@@ -12,6 +13,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import kotlin.math.roundToInt
 
 /** Locks the shared notification-body caps and the relayout contract they rely on. */
 @RunWith(RobolectricTestRunner::class)
@@ -71,10 +73,14 @@ class NotificationBodyTextTest {
         val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
         val view = TextView(activity)
         view.setTextSize(TypedValue.COMPLEX_UNIT_SP, NotificationBodyText.LOCK_SCREEN_BODY_SP)
-        NotificationBodyText.lockScreenLineBox(view, NotificationBodyText.LOCK_SCREEN_BODY_LINE_SP)
+        NotificationBodyText.lockScreenLineBox(
+            view, NotificationBodyText.LOCK_SCREEN_BODY_LINE_SP, NotificationBodyText.LOCK_SCREEN_LINES
+        )
 
         assertTrue("first line keeps its top headroom for tall Arabic marks", view.includeFontPadding)
-        assertFalse("fallback scripts must not stretch one line over the others", view.isFallbackLineSpacing)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            assertFalse("fallback scripts must not stretch one line over the others", view.isFallbackLineSpacing)
+        }
         assertEquals("line spacing multiplier stays 1 so lines stack exactly", 1f, view.lineSpacingMultiplier, 0.0001f)
         val expectedAdvance = NotificationBodyText.lockScreenLinePx(
             activity.resources, NotificationBodyText.LOCK_SCREEN_BODY_LINE_SP
