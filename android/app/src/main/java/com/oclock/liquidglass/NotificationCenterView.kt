@@ -2347,9 +2347,9 @@ class NotificationCenterView(
             clipChildren = false
             clipToPadding = false
             cameraDistance = 11500f * dens
-            // Every lock-screen card has the same fixed height (title + LOCK_SCREEN_LINES body lines)
-            // so short and long notifications keep one uniform size and the stack never grows past
-            // the space reserved above the flashlight/camera shortcuts.
+            // Every lock-screen card is the same compact fixed box (title + LOCK_SCREEN_LINES
+            // body lines), so the stack stays small and uniform whatever arrives and never grows
+            // past the space reserved above the flashlight/camera shortcuts.
             layoutParams = LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, fixedCardHeightPx()).apply {
                 bottomMargin = (8f * dens).roundToInt()
             }
@@ -2422,8 +2422,8 @@ class NotificationCenterView(
                 maxLines = NotificationBodyText.LOCK_SCREEN_LINES
                 ellipsize = TextUtils.TruncateAt.END
                 setShadowLayer(4.0f * dens, 0f, 0.9f * dens, Color.argb(118, 0, 0, 0))
-                // Fixed LOCK_SCREEN_LINES body box: short and long notifications are the same size,
-                // and anything longer stops at the last line with an ellipsis.
+                // Fixed compact LOCK_SCREEN_LINES body box: short and long notifications are the
+                // same small card, and anything longer stops at the last line with an ellipsis.
                 layoutParams = LinearLayout.LayoutParams(
                     LayoutParams.MATCH_PARENT,
                     NotificationBodyText.lockScreenLineBox(

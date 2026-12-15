@@ -1,3 +1,9 @@
+### 1.9.55 — a small, compact lock-screen notification card
+
+- **The lock-screen card is small again.** The fixed box from 1.9.54 always reserved five body lines, so a one-line notification filled the same ~130dp card — taller than the music player. Every card is now a compact box: one title line and **two** body lines (~79dp, smaller than the mini music player), so the stack stays slim like before.
+- **Long content is still cut, never stretched.** Anything past the second body line ends with an ellipsis, and the pinned line boxes (fallback line spacing off, explicit line advance) keep Arabic and emoji from resizing one card over its neighbours.
+- **Still uniform and still clear of the shortcuts.** Every card keeps the same compact height, and the lock-screen layout reserves the smaller stack the same way, so the deck stays above the flashlight/camera buttons and the clock and music player get the space back.
+
 ### 1.9.54 — uniform notification cards that stay clear of the flashlight and camera buttons
 
 - **Every lock-screen notification card has the same size.** Cards used to grow with their message (from one to five lines), so a long notification next to a short one produced an uneven, jumpy stack. Now every card is one fixed box — padding, one title line and five body lines — so the stack keeps the same rhythm whatever arrives.

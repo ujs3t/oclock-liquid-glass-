@@ -27,7 +27,8 @@ class NotificationBodyTextTest {
     @Test fun expandedCapsAlwaysExceedRestingCaps() {
         assertTrue("banner peek must reveal more than the resting banner", NotificationBodyText.BANNER_PEEK_LINES > NotificationBodyText.BANNER_LINES)
         assertTrue("shade tap-open must reveal more than the resting card", NotificationBodyText.SHADE_EXPANDED_LINES > NotificationBodyText.SHADE_LINES)
-        assertTrue("lock-screen card keeps the fuller multi-line body", NotificationBodyText.LOCK_SCREEN_LINES >= 4)
+        assertTrue("lock-screen card stays a compact glance (title + one or two body lines)", NotificationBodyText.LOCK_SCREEN_LINES in 1..2)
+        assertTrue("lock-screen card is smaller than the resting shade card", NotificationBodyText.LOCK_SCREEN_LINES < NotificationBodyText.SHADE_LINES)
         assertTrue("expanded glass modal is the roomiest surface", NotificationBodyText.EXPANDED_CARD_LINES >= NotificationBodyText.SHADE_EXPANDED_LINES)
     }
 
@@ -126,5 +127,21 @@ class NotificationBodyTextTest {
             "a three-notification stack reserves the follower peek",
             NotificationBodyText.lockScreenStackHeightPx(res, 3) > header + listTop + card
         )
+    }
+
+    @Test fun lockScreenCardStaysCompactLikeTheMusicPlayer() {
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        val res = activity.resources
+        val dens = res.displayMetrics.density
+        val cardDp = NotificationBodyText.lockScreenCardHeightPx(res) / dens
+        val titleBox = NotificationBodyText.lockScreenTitleBoxPx(res)
+        val bodyBox = NotificationBodyText.lockScreenBodyBoxPx(res)
+
+        assertEquals("the lock-screen card holds exactly two body lines", 2, NotificationBodyText.LOCK_SCREEN_LINES)
+        assertTrue("body box fits two lines", bodyBox > titleBox)
+        // Compact: no taller than the mini music player (~110dp) and far below the old
+        // five-line fixed box (~130dp), so long messages never inflate the card.
+        assertTrue("lock-screen card must stay compact (was ${cardDp}dp)", cardDp <= 84f)
+        assertTrue("lock-screen card still holds the icon and both text lines (was ${cardDp}dp)", cardDp >= 70f)
     }
 }

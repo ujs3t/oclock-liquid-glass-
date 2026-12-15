@@ -23,8 +23,15 @@ import kotlin.math.roundToInt
  * before the next transform pass reads the card geometry.
  */
 internal object NotificationBodyText {
-    /** Lock-screen stack card ([NotificationCenterView.NotificationCardRow]). */
-    const val LOCK_SCREEN_LINES = 5
+    /**
+     * Lock-screen stack card ([NotificationCenterView.NotificationCardRow]).
+     *
+     * Compact by design: the collapsed lock-screen card is a small notification glance —
+     * title plus two body lines — no matter how long the message is (the rest ends with an
+     * ellipsis), so the card stays about the size of the music player and never grows into
+     * the clock or the bottom shortcuts.
+     */
+    const val LOCK_SCREEN_LINES = 2
 
     /** Lock-screen card title size; shared with the fixed card box below. */
     const val LOCK_SCREEN_TITLE_SP = 14.5f
@@ -116,9 +123,9 @@ internal object NotificationBodyText {
         lockedTextHeightPx(resources, LOCK_SCREEN_BODY_LINE_SP, LOCK_SCREEN_BODY_SP, bold = false, lines = LOCK_SCREEN_LINES)
 
     /**
-     * Fixed height of every lock-screen stack card in pixels: padding plus the title and body
-     * boxes. Content never changes it — a one-line notification and a full message are the same
-     * size, and long content is cut at [LOCK_SCREEN_LINES] with an ellipsis.
+     * Fixed compact height of every lock-screen stack card in pixels: padding plus the title
+     * and body boxes. Content never changes it — a one-line notification and a long message
+     * are the same small card, and anything past the second line is cut with an ellipsis.
      */
     fun lockScreenCardHeightPx(resources: Resources): Int {
         val padding = (LOCK_SCREEN_CARD_PADDING_V_DP * resources.displayMetrics.density).roundToInt()
