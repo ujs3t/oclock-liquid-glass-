@@ -133,15 +133,33 @@ class NotificationBodyTextTest {
         val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
         val res = activity.resources
         val dens = res.displayMetrics.density
-        val cardDp = NotificationBodyText.lockScreenCardHeightPx(res) / dens
         val titleBox = NotificationBodyText.lockScreenTitleBoxPx(res)
         val bodyBox = NotificationBodyText.lockScreenBodyBoxPx(res)
+        val card = NotificationBodyText.lockScreenCardHeightPx(res)
+        val padding = (NotificationBodyText.LOCK_SCREEN_CARD_PADDING_V_DP * dens).roundToInt()
 
         assertEquals("the lock-screen card holds exactly two body lines", 2, NotificationBodyText.LOCK_SCREEN_LINES)
-        assertTrue("body box fits two lines", bodyBox > titleBox)
-        // Compact: no taller than the mini music player (~110dp) and far below the old
-        // five-line fixed box (~130dp), so long messages never inflate the card.
-        assertTrue("lock-screen card must stay compact (was ${cardDp}dp)", cardDp <= 84f)
-        assertTrue("lock-screen card still holds the icon and both text lines (was ${cardDp}dp)", cardDp >= 70f)
+        // Same view/metrics for both boxes, so the saving is exact regardless of font metrics:
+        // the compact body is three line advances shorter than the old 1.9.54 five-line box.
+        val view = TextView(activity)
+        view.setTextSize(TypedValue.COMPLEX_UNIT_SP, NotificationBodyText.LOCK_SCREEN_BODY_SP)
+        val fiveLineBox = NotificationBodyText.lockScreenLineBox(
+            view, NotificationBodyText.LOCK_SCREEN_BODY_LINE_SP, 5
+        )
+        val twoLineBox = NotificationBodyText.lockScreenLineBox(
+            view, NotificationBodyText.LOCK_SCREEN_BODY_LINE_SP, NotificationBodyText.LOCK_SCREEN_LINES
+        )
+        val lineAdvance = NotificationBodyText.lockScreenLinePx(res, NotificationBodyText.LOCK_SCREEN_BODY_LINE_SP)
+        assertEquals(
+            "the compact box saves exactly the three dropped body lines",
+            3 * lineAdvance,
+            fiveLineBox - twoLineBox
+        )
+        assertEquals("the shared body box is the compact two-line box", bodyBox, twoLineBox)
+        assertEquals(
+            "card height is padding + title box + compact body box",
+            padding * 2 + titleBox + bodyBox,
+            card
+        )
     }
 }

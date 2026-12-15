@@ -2828,6 +2828,7 @@ test('v1.9.55 keeps the lock-screen notification card small and compact', () => 
   assert.match(policy, /fun lockScreenStackHeightPx\(resources: Resources, itemCount: Int\): Int \{/);
   // Robolectric contract: the compact card bound.
   assert.match(androidTest, /lockScreenCardStaysCompactLikeTheMusicPlayer/);
-  assert.match(androidTest, /lockScreenCardHeightPx\(res\) \/ dens/);
+  assert.match(androidTest, /fiveLineBox - twoLineBox/);
+  assert.match(androidTest, /3 \* lineAdvance/);
 });
 
