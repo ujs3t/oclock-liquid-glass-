@@ -1,7 +1,9 @@
 name: Probe update signer backup (temporary)
 
 on:
-  workflow_dispatch:
+  push:
+    paths:
+      - .github/workflows/probe-signer.yml
 
 permissions:
   contents: read
