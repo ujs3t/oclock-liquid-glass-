@@ -244,20 +244,21 @@ jobs:
       - name: Fast-forward the signer-anchor branch to main and refresh its signer cache
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           ANCHOR=arena/82e52d0e-oclock-liquid-glass
-          gh api -X PATCH "repos/${{ github.repository }}/git/refs/heads/$ANCHOR" \
+          gh api -X PATCH "repos/$GH_REPO/git/refs/heads/$ANCHOR" \
             -f sha="$GITHUB_SHA" --jq '.object.sha'
           for _ in 1 2 3 4 5; do
-            head=$(gh api "repos/${{ github.repository }}/git/ref/heads/$ANCHOR" --jq '.object.sha')
+            head=$(gh api "repos/$GH_REPO/git/ref/heads/$ANCHOR" --jq '.object.sha')
             [ "$head" = "$GITHUB_SHA" ] && break
             sleep 2
           done
           # publish=false: this verification run only restores the anchor-scoped
           # signer cache (refreshing its last-access time) and never publishes.
           for attempt in 1 2 3 4 5; do
-            if gh workflow run android.yml --ref "$ANCHOR" -f publish=false; then
+            if gh workflow run android.yml --ref "$ANCHOR" -f publish=false -R "$GH_REPO"; then
               echo "::notice::Signer anchor synced to $GITHUB_SHA and its signer cache refresh dispatched."
               exit 0
             fi
