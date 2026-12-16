@@ -315,9 +315,10 @@ The web preview mirrors all three fixes (74×40 box, clamped thumb, glass only w
 
 # Android update channel
 
-The installable 1.4 channel is `v1.4.0-debug`. Its `update.json` is uploaded
-**after** the APK, with an increasing CI build code, APK SHA-256 and size.
-The old 1.3 download channel is retained for historical links, not used by 1.4 clients.
+The installable 1.4 channel is `v1.4.0-debug` — the only release of the project.
+Its `update.json` is uploaded **after** the APK, with an increasing CI build code,
+APK SHA-256 and size. The old 1.3 channel and the temporary `test-*` pre-releases
+were removed when the repository was consolidated on `main`.
 
 ## 1.9.10: responsive edit-mode gesture arbitration
 
@@ -422,6 +423,36 @@ Configure that secret only in GitHub settings, never in source or chat.
 If both cache and backup are missing once the channel exists, the workflow
 **fails instead of generating an incompatible new signer**. Release publication
 also rejects a changed signing certificate or an older build code.
+
+### Where the key lives today (signer anchor)
+
+The keystore cache `oclock-update-signer-v2` is scoped, by GitHub Actions, to the
+branch that saved it: `arena/82e52d0e-oclock-liquid-glass` (the **signer anchor**).
+A run can restore a cache only from its own ref or the default branch, and a
+`pull_request` run additionally from its **base** branch. Caches do not follow
+branch renames and a deleted branch's cache is not reachable from anywhere else.
+
+Therefore in `.github/workflows/android.yml`:
+
+- `OCLOCK_UPDATE_SIGNER_RUN` is true only for a push/dispatch on the anchor ref, or
+  a same-repository pull request whose **base** is the anchor ref.
+- Only that run restores `oclock-update-signer-v2`, may use the stable signer
+  (or seed a missing cache from `OCLOCK_UPDATE_KEYSTORE_B64`), and can save the
+  cache. Every other push/PR (including `main`) gets a **disposable** RSA-2048 test
+  key, builds as `OClock-Test-APK-not-an-update` (PR) / `OClock-Android-APK`
+  (anchor), never publishes and never touches the cache — so ordinary runs are
+  green verification builds instead of failing red.
+- Publishing the update channel is a deliberate **manual dispatch** of
+  `Build Android APK` on the signer-anchor branch (`workflow_dispatch`), never an
+  automatic push or pull request. It still refuses a changed certificate or a
+  non-increasing `versionCode`, and still uploads `update.json` after the APK.
+- The backup secret `OCLOCK_UPDATE_KEYSTORE_B64` is **not currently configured**
+  on the repository (verified by a probe workflow); the anchor-scoped cache is the
+  only copy of the update key in GitHub. Do not delete, rename or force-push the
+  anchor branch, and do not let its cache go unused for 7 days (GitHub evicts
+  unused cache entries), otherwise the update channel's key is lost. If the
+  secret is added in GitHub settings, a dispatch on the anchor re-seeds the cache
+  automatically.
 
 Changing keys cannot update existing Android installs transparently. Do not ask
 users to uninstall (and lose settings) as an automatic recovery strategy.
@@ -2015,7 +2046,9 @@ the widening were reverted immediately (`98a207a` is the branch tip) and the
 release PR was closed. The publish step still refuses a changed certificate or a
 non-increasing `versionCode`, and still uploads `update.json` after the APK.
 
-Consequence for day-to-day work: a normal push/PR build has no access to the
-update key and fails at `Prepare stable update signer` by design. Publication
-must go through a base-branch-scoped run like the one above, or the key must be
-provided as `OCLOCK_UPDATE_KEYSTORE_B64`.
+Consequence for day-to-day work (current model, see "Signing / maintenance"):
+the stable update key is reachable only from the signer-anchor branch
+`arena/82e52d0e-oclock-liquid-glass` or a same-repository pull request based on
+it; every other push/PR (including `main`) uses a disposable test signer and is
+never published. Publishing the update channel is a manual `workflow_dispatch`
+of `Build Android APK` on the anchor branch.

@@ -2140,21 +2140,22 @@ test('v1.8.8 fixes stuck drag alpha, settings header pill desync, immediate orig
   assert.ok(sectionCard.includes('backdrop.blurredShader'), 'SettingsGlassSectionCard draws shared pre-blurred backdrop');
 });
 
-test('PR validation cannot cache or publish its disposable signer over the stable update key', () => {
+test('only the signer-anchor ref may restore or cache the stable update key; every other run uses a disposable signer', () => {
   const workflow=readFileSync('.github/workflows/android.yml','utf8');
-  const restore=workflow.slice(workflow.indexOf('id: update-signing'),workflow.indexOf('- name: Prepare PR-only'));
-  const disposable=workflow.slice(workflow.indexOf('- name: Prepare PR-only'),workflow.indexOf('- name: Prepare stable'));
+  const restore=workflow.slice(workflow.indexOf('id: update-signing'),workflow.indexOf('- name: Prepare disposable'));
+  const disposable=workflow.slice(workflow.indexOf('- name: Prepare disposable'),workflow.indexOf('- name: Prepare stable'));
   const save=workflow.slice(workflow.indexOf('- uses: actions/cache/save'),workflow.indexOf('- name: Build installable'));
-  assert.match(restore,/if: github.event_name != 'pull_request'/);
-  assert.match(disposable,/if: github.event_name == 'pull_request'/);
+  assert.match(restore,/if: env\.OCLOCK_UPDATE_SIGNER_RUN == 'true'/);
+  assert.match(disposable,/if: env\.OCLOCK_UPDATE_SIGNER_RUN != 'true'/);
   assert.doesNotMatch(disposable,/SIGNING_BACKUP|cache\/save/);
-  assert.match(save,/if: github.event_name != 'pull_request'/);
+  assert.match(save,/if: env\.OCLOCK_UPDATE_SIGNER_RUN == 'true' && github\.event_name != 'pull_request' && steps\.update-signing\.outputs\.cache-hit != 'true'/);
   assert.match(workflow,/OClock-PR-Test-APK-not-an-update/);
   assert.match(workflow,/oclock-android-pr-\{0\}/);
-  assert.match(workflow,/if: github.event_name == 'push' \\|\\| github.event_name == 'workflow_dispatch' \\|\\| env\\.OCLOCK_LEGACY_SIGNER_PR == 'true'/);
-  // Only this exact same-repository signer-recovery PR may publish; forks stay isolated.
-  assert.ok(workflow.includes("OCLOCK_LEGACY_SIGNER_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository"));
-  assert.ok(workflow.includes("github.head_ref == 'arena/c68b29ae-oclock-liquid-glass'"));
+  // Publishing is a deliberate manual dispatch on the signer-anchor branch, never an ordinary push or PR.
+  assert.match(workflow,/if: env\.OCLOCK_UPDATE_SIGNER_RUN == 'true' && github\.event_name == 'workflow_dispatch'/);
+  // The stable signer is reachable only from the anchor ref (push/dispatch) or a same-repository PR based on it.
+  assert.ok(workflow.includes("OCLOCK_UPDATE_SIGNER_RUN: ${{ ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/arena/82e52d0e-oclock-liquid-glass') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.ref == 'arena/82e52d0e-oclock-liquid-glass') }}"));
+  assert.ok(workflow.includes("github.ref == 'refs/heads/arena/82e52d0e-oclock-liquid-glass'"));
   assert.ok(workflow.includes("github.event.pull_request.base.ref == 'arena/82e52d0e-oclock-liquid-glass'"));
 });
 
@@ -2762,9 +2763,10 @@ test('v1.9.53 removes the lock-screen date and weather readout and lets the cloc
   assert.match(main, /val clockNaturalTop = safeTopPx \+ \(\(28f \+ cfg\.clockY\) \* dens\)/);
   assert.match(main, /val stageTop = safeTopPx \+ 30f \* dens/);
   assert.match(main, /val minInkTopPx = safeTopPx \+ 30f \* dens/);
-  // Only the same-repo PR on this branch may use the stable update signer and publish.
+  // The stable update signer lives only on the signer-anchor branch; every other ref uses a disposable key.
   const workflow = readFileSync('.github/workflows/android.yml', 'utf8');
-  assert.ok(workflow.includes("github.head_ref == 'arena/e79f78e2-oclock-liquid-glass'"));
+  assert.ok(workflow.includes("github.ref == 'refs/heads/arena/82e52d0e-oclock-liquid-glass'"));
+  assert.ok(workflow.includes("github.event.pull_request.base.ref == 'arena/82e52d0e-oclock-liquid-glass'"));
 });
 
 

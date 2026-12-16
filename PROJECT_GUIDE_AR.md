@@ -1,7 +1,8 @@
 # OClock — Liquid Glass · شرح كامل للمشروع
 
-> وثيقة تحليل مبنية على قراءة فعلية لكل ملفات اللقطة الكاملة للمشروع (٥٫٦ ميجابايت، ٥١ ملف Kotlin، ٣٤ اختبار Node، محرّك C++، شادرات AGSL، وملف ويب واحد بحجم ٢٠١ كيلوبايت).
-> النتيجة العملية: `npm test` يعمل بالكامل **34/34 ناجح**.
+> وثيقة تحليل مبنية على قراءة فعلية لكل ملفات المشروع (٦٫٣ ميجابايت في `android/`، ٦٨ ملف Kotlin، ٨١ اختبار Node، محرّك C++، شادرات AGSL، وملف ويب مرجعي بحجم ٢٠١ كيلوبايت).
+> النتيجة العملية: `npm test` يعمل بالكامل **81/81 ناجح** (≈4 ثوانٍ).
+> **للوكلاء (AI agents): اقرأ [AGENTS.md](AGENTS.md) أولًا** — هذا الملف شرح معماري مفصّل، وAGENTS.md هو دليل العمل (أين تعدّل، الاختبارات، الإصدار).
 
 ---
 
@@ -9,7 +10,7 @@
 
 **تطبيق أندرويد أصلي (Kotlin) يحوّل شاشة قفل الهاتف إلى واجهة «Liquid Glass»**: ساعة زجاجية ضخمة بانكسار ضوئي حقيقي، خلفيات مولّدة برمجيًا، مركز تحكّم، مركز إشعارات، مشغّل موسيقى، و«لانشر» كامل للشاشة الرئيسية — كل ذلك دون أي WebView، ودون خادم، ودون حساب مستخدم.
 
-اسم الحزمة: `com.oclock.liquidglass` · الإصدار الحالي: **1.6.0** (`versionCode = 1000 + GITHUB_RUN_NUMBER`) · `minSdk 26` (أندرويد 8) · `compileSdk/targetSdk 35`.
+اسم الحزمة: `com.oclock.liquidglass` · الإصدار الحالي: **1.9.55** (`versionCode = 1000 + GITHUB_RUN_NUMBER`) · `minSdk 26` (أندرويد 8) · `compileSdk/targetSdk 35`.
 
 ---
 
@@ -19,11 +20,13 @@
 
 | المسار | الدور | الحجم |
 |---|---|---|
-| `android/` | **التطبيق الحقيقي** — Kotlin + C++ + AGSL، بلا WebView إطلاقًا | ٤٫٢ MB |
-| `web/` | النموذج الأصلي (HTML/JS واحد) — بقي كمرجع بصري ومواصفة حيّة تختبره الاختبارات | ٢٩٦ KB |
-| `scripts/` | ٤ ملفات اختبار Node + سكربت Playwright + مرجع C++ للاختبار | ١١٢ KB |
-| `docs/ANDROID_UPDATES.md` | سياسة قناة التحديث والتوقيع | ٣٦ KB |
-| `OClock_Liquid_Glass_Complete_Blueprint.md` | أرشيف «إعادة البناء» الكامل لنسخة 1.3.0 مع أكواد وملفات خطوط Base64 | ١ MB |
+| `android/` | **التطبيق الحقيقي** — Kotlin + C++ + AGSL، بلا WebView إطلاقًا | ٦٫٣ MB |
+| `web/` | النموذج الأصلي (HTML/JS واحد) — بقي كمرجع بصري ومواصفة حيّة تختبره الاختبارات | ٣٠٤ KB |
+| `scripts/` | اختبارات Node الثلاثة (٨١ اختبارًا) + `kotlin-guard.mjs` + سكربت Playwright + مرجع C++ للاختبار | ٢٣٢ KB |
+| `docs/ANDROID_UPDATES.md` | سجل الإصدارات الرسمي + سياسة قناة التحديث والتوقيع (أحدث `### X.Y.Z` = ملاحظات النشر) | ٢٥٢ KB |
+| `AGENTS.md` | دليل الوكلاء والمطوّرين: الخريطة، أين تعدّل، أوامر البناء والاختبار، خطوات الإصدار والتوقيع | ~14 KB |
+
+> أُزيلت الملفات القديمة عند توحيد المستودع على `main`: `OClock_Liquid_Glass_Complete_Blueprint.md` (أرشيف 1.3.0)، `docs/NOTIFICATION_AUDIT_1.9.51.md`، وسير العمل القديمة، وفروع `arena/*` القديمة، وإصدارات `test-*` و`v1.3.0-debug`. الإصدار العام الوحيد الآن هو `v1.4.0-debug`.
 
 العلاقة بينهما ليست «موقع + تغليف»: تطبيق الأندرويد **أُعيد كتابته بالكامل**، وشهادة ذلك اختبارٌ صريح في `scripts/app.test.mjs`:
 
@@ -41,39 +44,44 @@ assert.ok(!mainKt.includes('WebView'));
 ```
 android/app/src/main/
 ├── AndroidManifest.xml            أذونات + Activity واحدة + خدمة إشعارات + FileProvider
-├── assets/fonts/                 25 خط TTF مضمّن (2.3 MB) — بلا إنترنت
+├── assets/fonts/                 28 خط TTF مضمّن (3.0 MB) + تراخيص — بلا إنترنت
 ├── cpp/
-│   ├── glass_core.h               (225 سطر) SDF عبر EDT + انكسار Snell + ظل الحافة
-│   ├── glass_jni.cpp              (730 سطر) جسر JNI وأربع دوال حساب
+│   ├── glass_core.h               (148 سطر) SDF عبر EDT + انكسار Snell + ظل الحافة
+│   ├── glass_jni.cpp              (590 سطر) جسر JNI وأربع دوال حساب
 │   └── CMakeLists.txt
-├── java/com/oclock/liquidglass/   (37,111 سطر Kotlin في 51 ملفًا)
-│   ├── MainActivity.kt            3,979 — المنسّق: بناء الواجهة، السحب، الحالة، الإيماءات
+├── java/com/oclock/liquidglass/   (61,451 سطر Kotlin في 68 ملفًا)
+│   ├── LauncherHomeView.kt       11,268 — الشاشة الرئيسية (لانشر) — أكبر ملف في المشروع
+│   ├── MainActivity.kt            4,702 — المنسّق: بناء الواجهة، السحب، الحالة، الإيماءات
 │   ├── ControlCenterOverlayView   4,013 — مركز التحكم (شبكة ٤ أعمدة + تعديل مباشر)
-│   ├── EditorSheetView.kt         3,352 — لوحة التخصيص الكاملة (خط، حجم، لون، زجاج…)
-│   ├── NotificationShadeOverlay   2,906 — ستارة الإشعارات بفيزياء مطاطية
-│   ├── NotificationCenterView     2,635 — بطاقات القفل ثلاثية الأبعاد (deck)
+│   ├── EditorSheetView.kt         3,350 — لوحة التخصيص الكاملة (خط، حجم، لون، زجاج…)
+│   ├── NotificationShadeOverlay   2,927 — ستارة الإشعارات بفيزياء مطاطية
+│   ├── NotificationCenterView     2,757 — بطاقات القفل ثلاثية الأبعاد (deck)
+│   ├── IosNotificationBanner.kt   2,340 — بانر إشعار iOS أعلى الشاشة (سياسة + عرض)
 │   ├── MusicLibraryOverlayView    2,215 — مكتبة موسيقى الجهاز (زجاج + blur)
-│   ├── LiquidGlassViews.kt        2,077 — بطاقات/كبسولات زجاجية قابلة لإعادة الاستخدام
+│   ├── HomeMenuViews.kt           2,185 — أيقونات/قوائم SF-Symbol متجهة + كبسولات القائمة
 │   ├── ControlCenterExpandedModal 2,058
-│   ├── PasscodeOverlayView.kt     1,276 — قفل PIN مع cascade
+│   ├── LiquidGlassViews.kt        1,362 — بطاقات/كبسولات زجاجية قابلة لإعادة الاستخدام
+│   ├── ClockLayerView.kt          1,314 — طبقة الساعة وحوافها
+│   ├── PasscodeOverlayView.kt     1,303 — قفل PIN مع cascade
 │   ├── ControlCenterIcons.kt      1,141 — أيقونات متجهة مرسومة يدويًا
-│   ├── ClockLayerView.kt          1,036 — طبقة الساعة وحوافها
-│   ├── LauncherHomeView.kt          848 — الشاشة الرئيسية (لانشر)
+│   ├── LiquidGlassShaders.kt      1,131 — شادرات AGSL (GPU)
+│   ├── LauncherGlassViews.kt      1,075 — زجاج اللانشر (Dock/مجلدات/شرائح)
+│   ├── PerfMonitor.kt               981
+│   ├── ClockGlyphRenderer.kt        893 — رسم الأرقام من مسارات الخط
 │   ├── VolumeCapsuleView.kt         839
-│   ├── ClockGlyphRenderer.kt        822 — رسم الأرقام من مسارات الخط
 │   ├── ControlDeviceBridge.kt       799 — تحكم فعلي بالعتاد
 │   ├── ControlCenterModels.kt       758 — أنواع البلاطات + مُحلّل الشبكة
-│   ├── LiquidGlassShaders.kt        722 — شادرات AGSL (GPU)
+│   ├── HomeEditItemView.kt          735
+│   ├── HomeAppearance.kt            734 — مظهر أيقونات/ودجات المنزل
+│   ├── LauncherController.kt        728 — منطق اللانشر
+│   ├── HomeBuiltinView.kt           700
 │   ├── WallpaperThemeAI.kt          655 — استنباط لوحة ألوان من الخلفية
 │   ├── MediaController.kt           631 — MediaStore + تشغيل + أغلفة
-│   ├── DepthRevealOverlayView.kt    505 — تأثير «انفصال» الشخصية عن الخلفية
-│   ├── NotificationHub.kt           432
-│   ├── AppState.kt                  392 — نموذج الإعدادات + الحفظ
-│   ├── PerfMonitor.kt               355
-│   ├── AppUpdateManager.kt          296
-│   ├── AdaptiveTheme.kt / InkContrast.kt  104 + 48 — قرار لون الحبر
+│   ├── NotificationBodyText.kt      212 — سياسة نص/ارتفاع بطاقات الإشعارات (LOCK_SCREEN_LINES=2)
+│   ├── AppState.kt / UpdateGlassBanner.kt / NotificationHub.kt … إلخ (68 ملفًا كاملة)
+│   ├── AppUpdatePolicy.kt            20 — MANIFEST_URL وقائمة روابط APK المسموحة (حرجة)
 │   └── AIDepthManager.kt            149 — عزل الشخصية (ML Kit)
-└── test/java/…                    21 ملف اختبار وحدة (1,275 سطرًا)
+└── test/java/…                    30 ملف اختبار JUnit/Robolectric (236 @Test، 6,161 سطرًا)
 ```
 
 ---
@@ -155,7 +163,7 @@ if (sin2 <= 1) { fac = eta*nz - sqrt(1-sin2); disp = (-height/ty) * tx; }
 - لا يُستخدم `drawText` للشكل النهائي، بل **`paint.getTextPath()`** ⇒ مسار مغلق حقيقي لكل رقم، ثم يُملأ بتدرّج.
 - قياسات رقمية مسقوفة الارتفاع (`measureNumeralMetrics`) + تمدّد رأسي مستقل (`stretchDigitBitmap`) للحفاظ على سماكة العروض بدل تكبيرها.
 - `computeClockField()` يحسب حقل المسافة للساعة ككل (C++ أو Kotlin) — وهذا ما يجعل النقاط/النقطتين (`:`) تلمع بنفس زاوية الضوء.
-- ٢٥ خطًا مضمّنًا (Bebas, Oswald, Inter, SF Rounded, iOS Classic/Slab/Stencil/Rails/Heavy, Cyber, Mono, Retro, Editorial, Tech, Black, Poster, Bubble, Anton, Archivo Black, Alfa Slab, Bowlby, Rubik Mono, Russo…). خط `SF` يستخدم خط النظام.
+- ٢٨ خطًا مضمّنًا (Bebas, Oswald, Inter, SF Rounded, iOS Classic/Slab/Stencil/Rails/Heavy, Cyber, Mono, Retro, Editorial, Tech, Black, Poster, Bubble, Anton, Archivo Black, Alfa Slab, Bowlby, Rubik Mono, Russo, Amiri Bold, Amiri Quran, Aref Ruqaa, Light, Thin…). خط `SF` يستخدم خط النظام.
 
 ### ٦٫٢ الهندسة
 - `size`, `sx`, `sy` (تمدد رأسي حتى ~2.45× افتراضيًا)، `tracking`, `clockY`, `hour24`, `leadingZero`.
@@ -268,7 +276,7 @@ if (sin2 <= 1) { fac = eta*nz - sqrt(1-sin2); disp = (-height/ty) * tx; }
 - التنزيل عبر `DownloadManager` (يكمل بعد موت العملية)، مع شريط زجاجي يدعم الإلغاء/الإعادة.
 - التحقق قبل التثبيت: الحجم، **SHA-256**، اسم الحزمة، `versionCode` أعلى، **وشهادة التوقيع مطابقة للمثبّتة** — ثم `FileProvider` ضيّق النطاق.
 - لا تثبيت صامت ولا التفاف على إذن المستخدم (موثّق صراحة).
-- CI يحفظ مفتاح `.signing/debug.keystore` أو يستعيده من سرّ `OCLOCK_UPDATE_KEYSTORE_B64`؛ وإذا فُقد بعد إنشاء القناة **يفشل البناء** بدل توليد مفتاح غير متوافق (اختبار `PR validation cannot cache or publish its disposable signer`).
+- المفتاح `.signing/debug.keystore` يعيش فقط في ذاكرة GitHub Actions باسم `oclock-update-signer-v2` المرتبطة بفرع **مرساة التوقيع** `arena/82e52d0e-oclock-liquid-glass` (السر `OCLOCK_UPDATE_KEYSTORE_B64` غير مُعرَّف حاليًا). البناء على `main` أو أي فرع عادي يستخدم **مفتاحًا اختباريًا مؤقتًا** ولا ينشر؛ النشر يتم فقط بتشغيل يدوي (`workflow_dispatch`) على المرساة. إذا فُقد المفتاح بعد إنشاء القناة **يفشل البناء** بدل توليد مفتاح غير متوافق (اختبار `only the signer-anchor ref may restore or cache the stable update key; every other run uses a disposable signer`). التفاصيل في [AGENTS.md](AGENTS.md).
 
 ---
 
@@ -287,18 +295,18 @@ if (sin2 <= 1) { fac = eta*nz - sqrt(1-sin2); disp = (-height/ty) * tx; }
 
 | النوع | العدد | ما يفعله |
 |---|---|---|
-| Node (`scripts/*.test.mjs`) | **34** | تحليل ثابت + بايت-مقارنة رياضية + عقد معماري |
-| Kotlin (`test/`) | **21 ملف** | منطق: تخطيط اللانشر، فيزياء الستارة، PIN، تباين الحبر، تحجيم الساعة، زجاج المنزل |
+| Node (`scripts/*.test.mjs`) | **81** | تحليل ثابت + بايت-مقارنة رياضية + عقد معماري + عقود سير العمل |
+| Kotlin (`test/`) | **30 ملفًا / 236 @Test** | منطق: تخطيط اللانشر، فيزياء الستارة، PIN، تباين الحبر، تحجيم الساعة، زجاج المنزل، الإشعارات |
 | Playwright (`browser-check.mjs`) | ٤ مقاسات | تشغيل حقيقي: ثبات الأرقام عند دقيقة جديدة، عدم اختفاء الشادو الداخلي، حدود التحجيم، تنزيل تقرير الأداء |
 
 نتيجة تشغيل الآن:
 
 ```
 > npm test
-# tests 34   # pass 34   # fail 0     (≈2.5 ثانية)
+# tests 81   # pass 81   # fail 0     (≈4 ثوانٍ)
 ```
 
-سير عمل GitHub (`.github/workflows/android.yml`) ينفّذ بالترتيب: `npm ci && npm test` → Playwright → JDK 17 + Gradle 8.9 → `testDebugUnitTest assembleDebug lintDebug` → التحقق من توقيع/محاذاة/مانيفست الـAPK → نشر قناة التحديث.
+سير عمل GitHub (`.github/workflows/android.yml` — وهو الوحيد) ينفّذ بالترتيب: `npm ci && npm test` → Playwright → JDK 17 + Gradle 8.9 → توقيع (ثابت على مرساة التوقيع فقط، مؤقت للبقية) → `testDebugUnitTest assembleDebug lintDebug` → التحقق من توقيع/محاذاة/مانيفست الـAPK → رفع artifacts → نشر قناة التحديث (يدوي على المرساة فقط).
 
 ---
 
@@ -331,29 +339,33 @@ gradle :app:testDebugUnitTest :app:assembleDebug :app:lintDebug
 5. **بعض مفاتيح مركز التحكم** لا يمكن تبديلها برمجيًا في أندرويد الحديث، فتُفتح لوحة النظام بدلًا منها.
 
 ### ملاحظات تقنية لاحظتها أثناء القراءة (ليست أخطاء مؤكدة)
-- في `ControlGridSolver.defaultTiles(CLASSIC)` يوجد **عنصر CONNECTIVITY مكرّر مرتين بنفس الإحداثيات تمامًا** — يبدو أثر نسخ لصق؛ حله سطر واحد لكنه يستحق تأكيدًا.
+- ~~عنصر CONNECTIVITY مكرّر في defaultTiles(CLASSIC)~~ — تحقّقنا: لم يعد مكرّرًا (عنصر واحد CONNECTIVITY في القالب الكلاسيكي).
 - القيم الافتراضية تختلف بين النسختين: `size = 208f` في `LockConfig` مقابل `172` في `web/index.html` — مقصود على الأرجح (مقاسات dp مقابل px)، لكنه مصدر ارتباك عند المقارنة.
-- `app.test.mjs` (≈1,200 سطر) يعتمد كثيرًا على **مطابقة نصوص** داخل الملفات (`assert.ok(code.includes('...'))`)؛ فعال جدًا كـ«حرس معماري» لكنه هشّ أمام إعادة التسمية.
-- ملف `OClock_Liquid_Glass_Complete_Blueprint.md` يكرّر كود نسخة 1.3.0 كاملًا (~١ MB)؛ سيتقادم بصمت مع كل تعديل.
+- `app.test.mjs` (≈2,850 سطرًا) يعتمد كثيرًا على **مطابقة نصوص** داخل الملفات (`assert.ok(code.includes('...'))`)؛ فعال جدًا كـ«حرس معماري» لكنه هشّ أمام إعادة التسمية.
+- أُزيل أرشيف `OClock_Liquid_Glass_Complete_Blueprint.md` القديم (نسخة 1.3.0) عند توحيد المستودع على `main`.
 - المشروع لا يحتوي **Gradle Wrapper** (`gradlew`)، والبناء يعتمد على Gradle مثبّت خارجيًا — نقطة ضعف في قابلية التكرار.
 - `android/` و`web/` كلاهما يعرّف نفس المنطق؛ أي تعديل بصري يجب أن يمرّ عبر الاختبارات التي تربطهما.
 
 ---
 
-## ١٩. حالة الفرع الحالي — محدّثة
+## ١٩. حالة المستودع الحالية — محدّثة (توحيد على `main`)
 
-أُضيف الكود الكامل إلى الفرع `arena/72c39a79-oclock-liquid-glass` (كوميت الاستيراد)، ثم جاءت **إعادة هيكلة مشهد فتح القفل** في كوميت مستقل:
+كل الكود موجود الآن على الفرع الافتراضي **`main`** (أُزيلت الفروع القديمة والملفات القديمة). الاستثناء الوحيد:
 
-| ملف جديد | الدور |
+| الفرع | الدور |
 |---|---|
-| `UnlockPhysics.kt` | `UnlockSpring` + `UnlockFrame` + `UnlockMotion` + `HomeEntrance` — كل الرياضيات نقية وقابلة للاختبار |
-| `UnlockTransitionDriver.kt` | سائق `Choreographer` يربط السحب والإفلات والقفل بنابض واحد |
-| `UnlockPhysicsTest.kt` / `HomeEntranceTest.kt` | ١٥ حالة اختبار تغطي النهايات، الرتابة، تسليم السرعة، واستقلال النتيجة عن معدل الإطارات |
+| `main` | المشروع كاملًا: التطبيق + الاختبارات + الوثائق + سير عمل واحد |
+| `arena/82e52d0e-oclock-liquid-glass` | **مرساة التوقيع** — ذاكرة مفتاح التحديث `oclock-update-signer-v2` مرتبطة بهذا الاسم؛ لا يُحذف ولا يُعاد تسميته. النشر = `workflow_dispatch` يدوي عليه |
+| `arena/e79f78e2-oclock-liquid-glass` | فرع العمل التاريخي لهذه الجلسة (ليس مرساة؛ يمكن حذفه بعد الدمج) |
 
-الوثيقة المرفقة `docs/ANDROID_UPDATES.md` تحتوي قسم **1.6.0** بشرح كامل للتغيير.
+أُضيف في 1.5.x/1.6.0: `UnlockPhysics.kt` (`UnlockSpring` + `UnlockFrame` + `UnlockMotion` + `HomeEntrance`) و`UnlockTransitionDriver.kt` — فيزياء فتح القفل بنابض واحد. تفاصيل كل إصدار من 1.4.1 حتى 1.9.55 في `docs/ANDROID_UPDATES.md` (وأحدث قسم منه هو ملاحظات الإصدار المنشورة).
+
+> **للوكلاء:** راجع [AGENTS.md](AGENTS.md) لخطوات الإصدار (رفع `versionName` + قسم `### X.Y.Z` في `docs/ANDROID_UPDATES.md` + تحديث تأكيدات الإصدار في `scripts/app.test.mjs`) ولقواعد التوقيع والنشر.
 
 ---
 
 ## ٢٠. الخلاصة
 
 OClock ليس «واجهة جميلة»: هو **محرك بصري** بثلاثة تنفيذات متطابقة رياضياً (AGSL · C++/JNI · Web Worker)، ونظام ألوان يستنبط من الصورة قرارًا واحدًا ثابتًا، وشبكة لانشر بمُحلّل تعبئة حقيقي، وقناة تحديث موقّعة. أبرز ما يميّزه هندسيًا: أن كل ادّعاء بصري في الكود يقابله اختبار يثبته بايتًا ببايت أو بكسلًا ببكسل.
+
+للاستخدام العملي (أين تعدّل، كيف تبني وتختبر، كيف تُصدر تحديثًا): **[AGENTS.md](AGENTS.md)** · للتنزيل والبناء السريع: **[README.md](README.md)**.

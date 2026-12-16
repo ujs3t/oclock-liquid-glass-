@@ -15,9 +15,12 @@ jobs:
     runs-on: ubuntu-latest
     env:
       OCLOCK_DEBUG_KEYSTORE: ${{ github.workspace }}/.signing/debug.keystore
-      # Same-repository verification against the legacy signer scope. This
-      # preserves the update channel without moving the development branch.
-      OCLOCK_LEGACY_SIGNER_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (github.head_ref == 'arena/c68b29ae-oclock-liquid-glass' || github.head_ref == 'arena/59275b30-oclock-liquid-glass' || github.head_ref == 'arena/d9045192-oclock-liquid-glass' || github.head_ref == 'arena/e79f78e2-oclock-liquid-glass') && github.event.pull_request.base.ref == 'arena/82e52d0e-oclock-liquid-glass' }}
+      # The stable update signer exists only in the Actions cache scoped to the
+      # signer-anchor branch below. A run can restore that cache only from the
+      # anchor branch itself (push or manual dispatch) or from a same-repository
+      # pull request whose BASE is the anchor branch. Every other run signs with
+      # a disposable key, is never published, and can never overwrite the cache.
+      OCLOCK_UPDATE_SIGNER_RUN: ${{ ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/arena/82e52d0e-oclock-liquid-glass') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.ref == 'arena/82e52d0e-oclock-liquid-glass') }}
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
@@ -41,20 +44,20 @@ jobs:
       # ~/.config/.android, so caching ~/.android alone does not preserve its key.
       - uses: actions/cache/restore@v4
         id: update-signing
-        if: github.event_name != 'pull_request' || env.OCLOCK_LEGACY_SIGNER_PR == 'true'
+        if: env.OCLOCK_UPDATE_SIGNER_RUN == 'true'
         with:
           path: .signing/debug.keystore
           key: oclock-update-signer-v2
-      - name: Prepare PR-only disposable test signer
-        if: github.event_name == 'pull_request' && env.OCLOCK_LEGACY_SIGNER_PR != 'true'
+      - name: Prepare disposable test signer
+        if: env.OCLOCK_UPDATE_SIGNER_RUN != 'true'
         run: |
           set -euo pipefail
           mkdir -p .signing
           keytool -genkeypair -keystore "$OCLOCK_DEBUG_KEYSTORE" -storepass android -keypass android \
-            -alias AndroidDebugKey -dname "CN=OClock PR Test Only,O=CI,C=US" -keyalg RSA -keysize 2048 -validity 2
-          echo "::notice::PR APK uses a disposable test signer, is not an in-place update and is never published to the update channel."
+            -alias AndroidDebugKey -dname "CN=OClock Test Only,O=CI,C=US" -keyalg RSA -keysize 2048 -validity 2
+          echo "::notice::This APK uses a disposable test signer, is not an in-place update and is never published to the update channel."
       - name: Prepare stable update signer
-        if: github.event_name != 'pull_request' || env.OCLOCK_LEGACY_SIGNER_PR == 'true'
+        if: env.OCLOCK_UPDATE_SIGNER_RUN == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           SIGNING_BACKUP: ${{ secrets.OCLOCK_UPDATE_KEYSTORE_B64 }}
@@ -75,7 +78,7 @@ jobs:
               -alias AndroidDebugKey -dname "CN=Android Debug,O=Android,C=US" -keyalg RSA -keysize 2048 -validity 10000
           fi
       - uses: actions/cache/save@v4
-        if: github.event_name != 'pull_request' && steps.update-signing.outputs.cache-hit != 'true'
+        if: env.OCLOCK_UPDATE_SIGNER_RUN == 'true' && github.event_name != 'pull_request' && steps.update-signing.outputs.cache-hit != 'true'
         with:
           path: .signing/debug.keystore
           key: oclock-update-signer-v2
@@ -132,7 +135,7 @@ jobs:
           fi
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ github.event_name == 'pull_request' && 'OClock-PR-Test-APK-not-an-update' || 'OClock-Android-APK' }}
+          name: ${{ github.event_name == 'pull_request' && 'OClock-PR-Test-APK-not-an-update' || (env.OCLOCK_UPDATE_SIGNER_RUN == 'true' && 'OClock-Android-APK' || 'OClock-Test-APK-not-an-update') }}
           path: android/app/build/outputs/apk/debug/app-debug.apk
           retention-days: 30
       - uses: actions/upload-artifact@v4
@@ -141,10 +144,10 @@ jobs:
           name: Android-lint-report
           path: android/app/build/reports/lint-results-debug.html
       - name: Publish direct APK release link
-        # Normal PRs are verification-only. A same-repository verification PR
-        # explicitly tied to the legacy signer branch may publish because it
-        # restores the original update key; fork PRs can never take this path.
-        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch' || env.OCLOCK_LEGACY_SIGNER_PR == 'true'
+        # Publishing is a deliberate manual dispatch on the signer-anchor branch:
+        # only a run on that ref can restore the stable update signer cache, and
+        # ordinary pushes or pull requests never publish on their own.
+        if: env.OCLOCK_UPDATE_SIGNER_RUN == 'true' && github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
