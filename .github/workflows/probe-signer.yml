@@ -1,0 +1,21 @@
+name: Probe update signer backup (temporary)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check whether the signer backup secret is configured (never prints it)
+        env:
+          SIGNING_BACKUP: ${{ secrets.OCLOCK_UPDATE_KEYSTORE_B64 }}
+        run: |
+          if [ -n "${SIGNING_BACKUP:-}" ]; then
+            echo "SIGNER_BACKUP=set"
+          else
+            echo "SIGNER_BACKUP=missing"
+          fi
