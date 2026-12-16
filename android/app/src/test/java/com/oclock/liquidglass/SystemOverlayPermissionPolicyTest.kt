@@ -1,23 +1,21 @@
 package com.oclock.liquidglass
 
-import android.content.ComponentName
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SystemOverlayPermissionPolicyTest {
 
-    private val service = ComponentName(
-        "com.oclock.liquidglass",
-        "com.oclock.liquidglass.SystemUiGuardService"
-    )
+    private val servicePackage = "com.oclock.liquidglass"
+    private val serviceClass = "com.oclock.liquidglass.SystemUiGuardService"
 
     @Test
     fun enabledServiceMatchesFullFlattenedComponent() {
         assertTrue(
             SystemOverlayPermissionPolicy.containsEnabledComponent(
-                "com.example.reader/.ReaderService:${service.flattenToString()}",
-                service
+                "com.example.reader/.ReaderService:com.oclock.liquidglass/com.oclock.liquidglass.SystemUiGuardService",
+                servicePackage,
+                serviceClass
             )
         )
     }
@@ -27,19 +25,22 @@ class SystemOverlayPermissionPolicyTest {
         assertTrue(
             SystemOverlayPermissionPolicy.containsEnabledComponent(
                 "com.oclock.liquidglass/.SystemUiGuardService",
-                service
+                servicePackage,
+                serviceClass
             )
         )
     }
 
     @Test
-    fun missingOrDifferentAccessibilityServiceDoesNotGrantOverlayPermission() {
-        assertFalse(SystemOverlayPermissionPolicy.containsEnabledComponent(null, service))
-        assertFalse(SystemOverlayPermissionPolicy.containsEnabledComponent("", service))
+    fun missingMalformedOrDifferentAccessibilityServiceDoesNotGrantOverlayPermission() {
+        assertFalse(SystemOverlayPermissionPolicy.containsEnabledComponent(null, servicePackage, serviceClass))
+        assertFalse(SystemOverlayPermissionPolicy.containsEnabledComponent("", servicePackage, serviceClass))
+        assertFalse(SystemOverlayPermissionPolicy.containsEnabledComponent("com.oclock.liquidglass/", servicePackage, serviceClass))
         assertFalse(
             SystemOverlayPermissionPolicy.containsEnabledComponent(
                 "com.oclock.liquidglass/.OtherService",
-                service
+                servicePackage,
+                serviceClass
             )
         )
     }

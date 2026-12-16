@@ -1,14 +1,13 @@
 package com.oclock.liquidglass
 
 import android.Manifest
-import android.content.ComponentName
-import android.content.Context
 import android.app.NotificationManager
+import android.content.Context
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
 import androidx.core.content.ContextCompat
-import android.content.pm.PackageManager
 
 /** Read-only permission snapshot for the optional system status-bar / Control Center overlay. */
 internal data class SystemOverlayPermissionSnapshot(
@@ -43,7 +42,7 @@ internal object SystemOverlayPermissionPolicy {
             notificationPolicy = runCatching { notificationManager?.isNotificationPolicyAccessGranted == true }.getOrDefault(false),
             bluetoothConnect = Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
                 ContextCompat.checkSelfPermission(appContext, Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED,
-            postNotifications = Build.VERSION.SDK_INT < 33 ||
+            postNotifications = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
                 ContextCompat.checkSelfPermission(appContext, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED,
             batteryOptimizationIgnored = Build.VERSION.SDK_INT < Build.VERSION_CODES.M ||
                 runCatching { powerManager?.isIgnoringBatteryOptimizations(appContext.packageName) == true }.getOrDefault(false)
@@ -54,21 +53,31 @@ internal object SystemOverlayPermissionPolicy {
         runCatching { Settings.canDrawOverlays(context) }.getOrDefault(false)
 
     fun isSystemUiAccessibilityEnabled(context: Context): Boolean {
-        val component = ComponentName(context, SystemUiGuardService::class.java)
         val enabled = runCatching {
             Settings.Secure.getString(context.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
         }.getOrNull()
-        if (!containsEnabledComponent(enabled, component)) return false
+        if (!containsEnabledComponent(enabled, context.packageName, SystemUiGuardService::class.java.name)) return false
         return runCatching {
             Settings.Secure.getInt(context.contentResolver, Settings.Secure.ACCESSIBILITY_ENABLED, 0) == 1
         }.getOrDefault(false)
     }
 
-    internal fun containsEnabledComponent(enabledServices: String?, expected: ComponentName): Boolean {
+    /** Parses the flattened form used by ENABLED_ACCESSIBILITY_SERVICES without Android framework calls. */
+    internal fun containsEnabledComponent(
+        enabledServices: String?,
+        expectedPackage: String,
+        expectedClass: String
+    ): Boolean {
         if (enabledServices.isNullOrBlank()) return false
         return enabledServices.split(':').any { entry ->
-            val component = ComponentName.unflattenFromString(entry.trim())
-            component?.packageName == expected.packageName && component.className == expected.className
+            val flattened = entry.trim()
+            val separator = flattened.indexOf('/')
+            if (separator <= 0 || separator == flattened.lastIndex) return@any false
+
+            val packageName = flattened.substring(0, separator).trim()
+            val rawClassName = flattened.substring(separator + 1).trim()
+            val className = if (rawClassName.startsWith('.')) packageName + rawClassName else rawClassName
+            packageName == expectedPackage && className == expectedClass
         }
     }
 
