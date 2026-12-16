@@ -446,6 +446,10 @@ Therefore in `.github/workflows/android.yml`:
   `Build Android APK` on the signer-anchor branch (`workflow_dispatch`), never an
   automatic push or pull request. It still refuses a changed certificate or a
   non-increasing `versionCode`, and still uploads `update.json` after the APK.
+- On every green push to `main`, the `sync-signer-anchor` job fast-forwards the
+  signer-anchor branch to that same commit, so a manual dispatch on the anchor
+  always builds the latest `main` without a separate merge (pushes made with
+  `GITHUB_TOKEN` do not trigger another run).
 - The backup secret `OCLOCK_UPDATE_KEYSTORE_B64` is **not currently configured**
   on the repository (verified by a probe workflow); the anchor-scoped cache is the
   only copy of the update key in GitHub. Do not delete, rename or force-push the

@@ -222,3 +222,25 @@ jobs:
           fi
           # Manifest last: clients never see metadata before the verified APK is live.
           gh release upload v1.4.0-debug update.json --clobber
+
+  # Keep the signer-anchor branch on the exact green main commit so the manual
+  # dispatch on it (the only way to publish) always builds the latest code.
+  # Pushes made with GITHUB_TOKEN do not trigger another workflow run.
+  sync-signer-anchor:
+    needs: apk
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Fast-forward the signer-anchor branch to main
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if gh api -X PATCH "repos/${{ github.repository }}/git/refs/heads/arena/82e52d0e-oclock-liquid-glass" \
+               -f sha="$GITHUB_SHA" --jq '.object.sha'; then
+            echo "::notice::Signer anchor fast-forwarded to $GITHUB_SHA"
+          else
+            echo "::warning::Could not fast-forward the signer anchor to $GITHUB_SHA; sync it manually (see AGENTS.md)."
+          fi
