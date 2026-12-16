@@ -246,8 +246,21 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          gh api -X PATCH "repos/${{ github.repository }}/git/refs/heads/arena/82e52d0e-oclock-liquid-glass" \
+          ANCHOR=arena/82e52d0e-oclock-liquid-glass
+          gh api -X PATCH "repos/${{ github.repository }}/git/refs/heads/$ANCHOR" \
             -f sha="$GITHUB_SHA" --jq '.object.sha'
-          sleep 3
-          gh workflow run android.yml --ref arena/82e52d0e-oclock-liquid-glass -f publish=false
-          echo "::notice::Signer anchor synced to $GITHUB_SHA and its signer cache refresh dispatched."
+          for _ in 1 2 3 4 5; do
+            head=$(gh api "repos/${{ github.repository }}/git/ref/heads/$ANCHOR" --jq '.object.sha')
+            [ "$head" = "$GITHUB_SHA" ] && break
+            sleep 2
+          done
+          # publish=false: this verification run only restores the anchor-scoped
+          # signer cache (refreshing its last-access time) and never publishes.
+          for attempt in 1 2 3 4 5; do
+            if gh workflow run android.yml --ref "$ANCHOR" -f publish=false; then
+              echo "::notice::Signer anchor synced to $GITHUB_SHA and its signer cache refresh dispatched."
+              exit 0
+            fi
+            sleep 3
+          done
+          echo "::warning::Signer anchor was fast-forwarded to $GITHUB_SHA, but the cache-refresh dispatch failed; run Build Android APK manually on $ANCHOR with publish=false."
