@@ -134,6 +134,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
     private lateinit var volumeCapsule: VolumeCapsuleView
     private lateinit var controlCenterOverlay: ControlCenterOverlayView
     private lateinit var notifShadeOverlay: NotificationShadeOverlayView
+    private lateinit var overlayPermissionSetupView: OverlayPermissionSetupView
     private lateinit var eyeComfortOverlay: View
     private lateinit var toastView: TextView
 
@@ -489,6 +490,12 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         }
 
         buildUi()
+        overlayPermissionSetupView = OverlayPermissionSetupView(this)
+        phoneShell.addView(
+            overlayPermissionSetupView,
+            FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
+        )
+        homeView.onOpenOverlayPermissionSetup = { overlayPermissionSetupView.show() }
         setContentView(rootFrame)
         if (intent?.action == AppUpdateNotifications.ACTION_SHOW_UPDATE) {
             openUpdateFromNotification = true
@@ -3558,6 +3565,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
 
     private fun handleBackNavigation() {
         when {
+            ::overlayPermissionSetupView.isInitialized && overlayPermissionSetupView.visibility == View.VISIBLE -> overlayPermissionSetupView.close()
             ::controlCenterOverlay.isInitialized && controlCenterOverlay.handleBackPressed() -> {}
             ::notifShadeOverlay.isInitialized && notifShadeOverlay.handleBackPressed() -> {}
             musicLibraryOverlay.isOpen -> musicLibraryOverlay.close()
@@ -4396,6 +4404,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
 
     override fun onResume() {
         super.onResume()
+        if (::overlayPermissionSetupView.isInitialized) overlayPermissionSetupView.refreshPermissions()
         applyImmersiveMode()
         OClockNotificationListenerService.isAppForeground = true
         IosNotificationBannerOverlay.hideAll(animated = false)

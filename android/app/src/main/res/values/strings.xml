@@ -1,4 +1,8 @@
 <resources>
     <string name="app_name">OClock زجاج</string>
-    <string name="system_ui_guard_desc">يسمح لـ OClock بإغلاق لوحة الإشعارات/الإعدادات السريعة الخاصة بالنظام عندما تكون الشاشة الرئيسية نشطة، حتى تبقى واجهة OClock هي الظاهرة فوق الجهاز.</string>
+    <string name="system_ui_guard_desc">تُستخدم خدمة إمكانية الوصول لعرض شريط الحالة ومركز التحكم الخاص بـ OClock فوق التطبيقات بعد تفعيلك ذلك. لا تسترجع الخدمة محتوى النوافذ.</string>
+    <string name="system_overlay_channel_name">واجهة OClock فوق التطبيقات</string>
+    <string name="system_overlay_channel_description">إشعار منخفض الأهمية أثناء تشغيل شريط الحالة ومركز التحكم فوق التطبيقات.</string>
+    <string name="system_overlay_notification_title">واجهة OClock نشطة</string>
+    <string name="system_overlay_notification_text">شريط الحالة ومركز التحكم متاحان فوق التطبيقات.</string>
 </resources>
