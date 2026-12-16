@@ -92,7 +92,7 @@ gradle :app:testDebugUnitTest :app:assembleDebug :app:lintDebug
 4. شغّل `npm test` (81 اختبارًا يجب أن تبقى خضراء) ثم commit وادفع على فرعك وافتح PR إلى `main` (أو ادفع مباشرة إن كنت مسموحًا).
 5. **نشر قناة التحديث (Release)** — من **مرساة التوقيع** فقط:
    - دمج التغيير في `main` أولًا. كل push أخضر على `main` يشغّل وظيفة `sync-signer-anchor` التي **تقدّم مرساة التوقيع تلقائيًا** (fast-forward) إلى نفس كوميت `main` — فلا حاجة لدمج يدوي في المرساة.
-   - ثم تشغيل يدوي: Actions → **Build Android APK** → **Run workflow** على الفرع `arena/82e52d0e-oclock-liquid-glass` (بعد أن يصبح على كوميت `main` الأخضر).
+   - ثم تشغيل يدوي: Actions → **Build Android APK** → **Run workflow** على الفرع `arena/82e52d0e-oclock-liquid-glass` (بعد أن يصبح على كوميت `main` الأخضر). الخيار `publish` مفعّل افتراضيًا في التشغيل اليدوي؛ لإجراء تحقق موقّع فقط بدون نشر مرّر `publish=false` (أو افتح PR من نفس المستودع قاعدته المرساة).
    - يسجّل الدخول بمفتاح التحديث الثابت، يبني، ثم ينشر `OClock-Liquid-Glass-v1.4.0.apk` و`.zip` و`update.json` (أخيرًا) إلى `v1.4.0-debug` مع `--latest`. `versionCode = 1000 + GITHUB_RUN_NUMBER` (يزداد تلقائيًا).
    - للتحقق: `gh release view v1.4.0-debug --json name,assets` ثم `gh release download v1.4.0-debug -p update.json` (أو الـAPI asset).
 
@@ -108,7 +108,7 @@ gradle :app:testDebugUnitTest :app:assembleDebug :app:lintDebug
 - في `.github/workflows/android.yml` المتغيّر `OCLOCK_UPDATE_SIGNER_RUN` يكون true فقط لـ: push/workflow_dispatch على `refs/heads/arena/82e52d0e-oclock-liquid-glass`، أو pull_request من نفس المستودع **قاعدته** `arena/82e52d0e-oclock-liquid-glass`.
   - تلك فقط تستعيد المفتاح الثابت وتوقّع به (أو تزرع الذاكرة من السر) وقد تحفظ الذاكرة.
   - كل push/PR آخر (بما فيه `main` والفوركات) يستخدم **مفتاحًا اختباريًا مؤقتًا**، يُركَّب `OClock-Test-APK-not-an-update` (PR) أو `OClock-Android-APK` (المرساة)، ولا ينشر ولا يلمس الذاكرة ⇒ تشغيلات خضراء للتحقق فقط.
-- **النشر** = `workflow_dispatch` يدوي على المرساة فقط (لا push ولا PR ينشر تلقائيًا). وظيفة `sync-signer-anchor` في نفس سير العمل تقدّم المرساة تلقائيًا إلى آخر كوميت أخضر على `main` (والدفع بـ GITHUB_TOKEN لا يطلق تشغيلًا جديدًا). خطوة النشر ترفض شهادة توقيع مختلفة أو versionCode غير متزايد، وترفع `update.json` **بعد** الـAPK.
+- **النشر** = `workflow_dispatch` يدوي على المرساة بخيار `publish=true` (الافتراضي) فقط؛ لا push ولا PR ينشر تلقائيًا. وظيفة `sync-signer-anchor` (بعد كل push أخضر على `main`) تقدّم المرساة تلقائيًا إلى نفس الكوميت ثم تُطلق تشغيل تحقق على المرساة بـ `publish=false` — يستعيد ذاكرة المفتاح ويجدّد تاريخ استخدامها (GitHub يحذف ذاكرة لم تُستخدم 7 أيام) دون نشر. خطوة النشر ترفض شهادة توقيع مختلفة أو versionCode غير متزايد، وترفع `update.json` **بعد** الـAPK.
 - التطبيق على الهاتف يتحقق قبل التثبيت من: الحجم، SHA-256، اسم الحزمة، versionCode أعلى، **وتطابق شهادة التوقيع**؛ لا تثبيت صامت ولا التفاف على إذن المستخدم.
 
 ## 7) قائمة ممنوعات سريعة (Do NOT)

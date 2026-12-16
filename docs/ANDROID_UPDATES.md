@@ -443,13 +443,16 @@ Therefore in `.github/workflows/android.yml`:
   (anchor), never publishes and never touches the cache — so ordinary runs are
   green verification builds instead of failing red.
 - Publishing the update channel is a deliberate **manual dispatch** of
-  `Build Android APK` on the signer-anchor branch (`workflow_dispatch`), never an
+  `Build Android APK` on the signer-anchor branch with `publish=true` (the
+  default; pass `publish=false` for a signed verification-only run), never an
   automatic push or pull request. It still refuses a changed certificate or a
   non-increasing `versionCode`, and still uploads `update.json` after the APK.
 - On every green push to `main`, the `sync-signer-anchor` job fast-forwards the
-  signer-anchor branch to that same commit, so a manual dispatch on the anchor
-  always builds the latest `main` without a separate merge (pushes made with
-  `GITHUB_TOKEN` do not trigger another run).
+  signer-anchor branch to that same commit and dispatches a verification run on
+  it with `publish=false`. That run restores the anchor-scoped signer cache
+  (refreshing its last-access time so GitHub does not evict it after 7 idle days)
+  without publishing; pushes made with `GITHUB_TOKEN` do not trigger another run,
+  but `workflow_dispatch` does.
 - The backup secret `OCLOCK_UPDATE_KEYSTORE_B64` is **not currently configured**
   on the repository (verified by a probe workflow); the anchor-scoped cache is the
   only copy of the update key in GitHub. Do not delete, rename or force-push the

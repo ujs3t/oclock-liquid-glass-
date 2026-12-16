@@ -4,6 +4,11 @@ on:
     branches: ['main', 'arena/**']
   pull_request:
   workflow_dispatch:
+    inputs:
+      publish:
+        description: 'Publish this build to the v1.4.0-debug update channel (only honoured on the signer-anchor branch)'
+        type: boolean
+        default: true
 concurrency:
   # PR tests do not publish; they must not block or cancel the serialized update channel.
   group: ${{ github.event_name == 'pull_request' && format('oclock-android-pr-{0}', github.event.pull_request.number) || 'oclock-android-release' }}
@@ -147,7 +152,7 @@ jobs:
         # Publishing is a deliberate manual dispatch on the signer-anchor branch:
         # only a run on that ref can restore the stable update signer cache, and
         # ordinary pushes or pull requests never publish on their own.
-        if: env.OCLOCK_UPDATE_SIGNER_RUN == 'true' && github.event_name == 'workflow_dispatch'
+        if: env.OCLOCK_UPDATE_SIGNER_RUN == 'true' && github.event_name == 'workflow_dispatch' && inputs.publish == true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -223,24 +228,26 @@ jobs:
           # Manifest last: clients never see metadata before the verified APK is live.
           gh release upload v1.4.0-debug update.json --clobber
 
-  # Keep the signer-anchor branch on the exact green main commit so the manual
-  # dispatch on it (the only way to publish) always builds the latest code.
-  # Pushes made with GITHUB_TOKEN do not trigger another workflow run.
+  # Keep the signer-anchor branch on the exact green main commit and refresh its
+  # scoped update-signer cache (GitHub deletes unused cache entries after 7 days).
+  # A verification dispatch on the anchor restores the cache without publishing
+  # (publish=false). Pushes made with GITHUB_TOKEN do not trigger another run,
+  # but workflow_dispatch always does.
   sync-signer-anchor:
     needs: apk
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      actions: write
     steps:
-      - name: Fast-forward the signer-anchor branch to main
+      - name: Fast-forward the signer-anchor branch to main and refresh its signer cache
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          if gh api -X PATCH "repos/${{ github.repository }}/git/refs/heads/arena/82e52d0e-oclock-liquid-glass" \
-               -f sha="$GITHUB_SHA" --jq '.object.sha'; then
-            echo "::notice::Signer anchor fast-forwarded to $GITHUB_SHA"
-          else
-            echo "::warning::Could not fast-forward the signer anchor to $GITHUB_SHA; sync it manually (see AGENTS.md)."
-          fi
+          gh api -X PATCH "repos/${{ github.repository }}/git/refs/heads/arena/82e52d0e-oclock-liquid-glass" \
+            -f sha="$GITHUB_SHA" --jq '.object.sha'
+          sleep 3
+          gh workflow run android.yml --ref arena/82e52d0e-oclock-liquid-glass -f publish=false
+          echo "::notice::Signer anchor synced to $GITHUB_SHA and its signer cache refresh dispatched."
