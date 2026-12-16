@@ -1,3 +1,9 @@
+### 1.9.56 — reduce avoidable launcher work without changing visuals
+
+- **Lighter folder and menu backdrop capture.** Compact pixel buffers are reused, and the existing vibrancy calculation is fused into the final blur pass to avoid an extra full-image scan.
+- **Less repeated Spotlight layout work.** Reopening search with the same app catalog, query and icon style now preserves mounted rows instead of forcing a redundant rebind and layout pass.
+- **Visual settings are unchanged.** Blur radius, colors, dimensions, shaders and animation timing were not changed. Device-level before/after performance measurements are still pending.
+
 ### 1.9.55 — a small, compact lock-screen notification card
 
 - **The lock-screen card is small again.** The fixed box from 1.9.54 always reserved five body lines, so a one-line notification filled the same ~130dp card — taller than the music player. Every card is now a compact box: one title line and **two** body lines (~79dp, smaller than the mini music player), so the stack stays slim like before.
