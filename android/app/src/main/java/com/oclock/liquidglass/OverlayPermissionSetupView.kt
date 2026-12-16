@@ -148,8 +148,8 @@ class OverlayPermissionSetupView(
         addPermissionRow(
             list,
             title = "تعديل إعدادات النظام — السطوع",
-            detail = "يسمح لمنزلق السطوع بتغيير مستوى سطوع الجهاز، وليس نافذة OClock فقط.",
-            required = true,
+            detail = "اختياري لبلاطة السطوع: يسمح لها بتغيير مستوى سطوع الجهاز، وليس نافذة OClock فقط.",
+            required = false,
             granted = { it.writeSystemSettings },
             actionLabel = "السماح بتعديل إعدادات النظام",
             action = {
@@ -177,8 +177,8 @@ class OverlayPermissionSetupView(
         addPermissionRow(
             list,
             title = "إشعارات OClock",
-            detail = "تُستخدم لإظهار إشعار الخدمة الأمامية عند تفعيل التراكب.",
-            required = true,
+            detail = "مستحسنة لإظهار إشعار الخدمة الأمامية في درج الإشعارات عند تشغيل التراكب؛ سيظل Android يعرض الخدمة في مدير المهام إذا رفضت الإذن.",
+            required = false,
             granted = { it.postNotifications },
             actionLabel = "السماح بإشعارات التطبيق",
             action = { requestRuntimePermission(Manifest.permission.POST_NOTIFICATIONS, REQUEST_NOTIFICATIONS) }
@@ -244,14 +244,8 @@ class OverlayPermissionSetupView(
 
     fun refreshPermissions() {
         val snapshot = SystemOverlayPermissionPolicy.snapshot(context)
-        var requiredMissing = 0
-        var requiredTotal = 0
         rows.forEach { row ->
             val granted = row.granted(snapshot)
-            if (row.required) {
-                requiredTotal++
-                if (!granted) requiredMissing++
-            }
             row.statusView.text = when {
                 granted -> "مفعّل"
                 row.required -> "مطلوب"
@@ -267,14 +261,9 @@ class OverlayPermissionSetupView(
             row.actionView.visibility = if (granted) View.GONE else View.VISIBLE
         }
         summaryView.text = when {
-            snapshot.accessibilityOverlay -> "صلاحية التراكب فوق شريط النظام مفعّلة."
-            snapshot.drawOverlays -> "إذن التراكب العادي مفعّل؛ تغطية شريط Android تحتاج خدمة إمكانية الوصول."
-            else -> "المطلوب لإظهار واجهة OClock فوق التطبيقات: تفعيل خدمة إمكانية الوصول."
-        }
-        if (requiredMissing == 0) {
-            summaryView.text = "اكتملت الأذونات الأساسية ($requiredTotal/$requiredTotal). سيبدأ التراكب بعد تفعيله من OClock."
-        } else if (requiredMissing > 0) {
-            summaryView.text = "الأذونات الأساسية المتاحة: ${requiredTotal - requiredMissing}/$requiredTotal. أكمل الخطوات المطلوبة ثم عُد إلى هنا."
+            snapshot.accessibilityOverlay -> "إمكانية الوصول مفعّلة؛ تسمح بعرض التراكب فوق شريط النظام."
+            snapshot.drawOverlays -> "إذن الظهور العادي مفعّل، لكنه لا يغطي شريط Android. فعّل إمكانية الوصول للتغطية الكاملة."
+            else -> "للتغطية الكاملة لشريط النظام ومركز التحكم فوق التطبيقات، فعّل خدمة إمكانية الوصول."
         }
         errorView.visibility = View.GONE
     }
