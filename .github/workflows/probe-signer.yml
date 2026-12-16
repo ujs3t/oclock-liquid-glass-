@@ -17,7 +17,8 @@ jobs:
           SIGNING_BACKUP: ${{ secrets.OCLOCK_UPDATE_KEYSTORE_B64 }}
         run: |
           if [ -n "${SIGNING_BACKUP:-}" ]; then
-            echo "SIGNER_BACKUP=set"
+            echo "::notice title=SIGNER_BACKUP::set"
           else
-            echo "SIGNER_BACKUP=missing"
+            echo "::error title=SIGNER_BACKUP::missing"
+            exit 1
           fi
