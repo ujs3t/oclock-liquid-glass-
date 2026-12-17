@@ -26,9 +26,13 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 class MediaController(
-    private val context: Context,
-    private val onStateChanged: (TrackInfo, Bitmap?, Boolean, Double, Double) -> Unit
+    context: Context,
+    private val onStateChanged: (TrackInfo, Bitmap?, Boolean, Double, Double) -> Unit = { _, _, _, _, _ -> }
 ) {
+    private val context: Context = context.applicationContext
+    private val listenerLock = Any()
+    private val stateListeners = LinkedHashMap<Any, (TrackInfo, Bitmap?, Boolean, Double, Double) -> Unit>()
+    private val libraryListeners = LinkedHashMap<Any, (List<TrackInfo>) -> Unit>()
     private val deviceQueue = ArrayList<TrackInfo>()
     private val shuffleOrder = ArrayList<Int>()
     private var shufflePos = 0
@@ -109,6 +113,34 @@ class MediaController(
 
     fun setLibraryListener(cb: ((List<TrackInfo>) -> Unit)?) {
         onLibraryUpdated = cb
+    }
+
+    fun setLibraryListener(owner: Any, listener: (List<TrackInfo>) -> Unit) {
+        synchronized(listenerLock) { libraryListeners[owner] = listener }
+        if (deviceQueue.isNotEmpty()) {
+            try { listener(deviceQueue.toList()) } catch (_: Throwable) {}
+        }
+    }
+
+    fun removeLibraryListener(owner: Any) {
+        synchronized(listenerLock) { libraryListeners.remove(owner) }
+    }
+
+    private fun notifyLibraryUpdated(tracks: List<TrackInfo>) {
+        onLibraryUpdated?.invoke(tracks)
+        val listeners = synchronized(listenerLock) { libraryListeners.values.toList() }
+        listeners.forEach { listener ->
+            try { listener(tracks) } catch (_: Throwable) {}
+        }
+    }
+
+    fun setStateListener(owner: Any, listener: (TrackInfo, Bitmap?, Boolean, Double, Double) -> Unit) {
+        synchronized(listenerLock) { stateListeners[owner] = listener }
+        emit()
+    }
+
+    fun removeStateListener(owner: Any) {
+        synchronized(listenerLock) { stateListeners.remove(owner) }
     }
 
     fun setSheetOpen(open: Boolean) {
@@ -224,7 +256,7 @@ class MediaController(
                         emit()
                     }
                 }
-                onLibraryUpdated?.invoke(found)
+                notifyLibraryUpdated(found)
                 onDone?.invoke(found)
             }
         }
@@ -598,7 +630,14 @@ class MediaController(
     }
 
     fun emit() {
-        onStateChanged(currentTrack(), manualArtOverride ?: currentPosterArt, playing, posSec, currentDuration())
+        val track = currentTrack()
+        val art = manualArtOverride ?: currentPosterArt
+        val duration = currentDuration()
+        try { onStateChanged(track, art, playing, posSec, duration) } catch (_: Throwable) {}
+        val listeners = synchronized(listenerLock) { stateListeners.values.toList() }
+        listeners.forEach { listener ->
+            try { listener(track, art, playing, posSec, duration) } catch (_: Throwable) {}
+        }
     }
 
     private fun updateTicker() {

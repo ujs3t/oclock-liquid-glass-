@@ -1486,7 +1486,15 @@ class ControlCenterExpandedModal(
 
     private fun buildGenericDeviceDetail(type: ControlType, animateIcon: Boolean = false) {
         val spec = when (type) {
-            ControlType.WIFI -> QuadDetail(bridge.wifiStatusLabel(), bridge.isWifiEnabled(), if (bridge.isWifiEnabled()) "إيقاف Wi-Fi" else "تشغيل Wi-Fi", { bridge.toggleWifiOrPanel() }, { bridge.openWifiPanel() })
+            ControlType.WIFI -> QuadDetail(
+                bridge.wifiStatusLabel(),
+                bridge.isWifiEnabled(),
+                if (bridge.canToggleWifiDirectly()) {
+                    if (bridge.isWifiEnabled()) "إيقاف Wi-Fi" else "تشغيل Wi-Fi"
+                } else "فتح لوحة Wi-Fi",
+                { bridge.toggleWifiOrPanel() },
+                if (bridge.canToggleWifiDirectly()) ({ bridge.openWifiPanel() }) else null
+            )
             ControlType.BLUETOOTH -> QuadDetail(bridge.bluetoothStatusLabel(), bridge.isBluetoothEnabled(), if (bridge.isBluetoothEnabled()) "إيقاف البلوتوث" else "تشغيل البلوتوث", { bridge.toggleBluetoothOrSettings() }, { bridge.openBluetoothSettings() })
             ControlType.CELLULAR -> QuadDetail(bridge.cellularStatusLabel(), bridge.isCellularConnected(), if (bridge.isCellularConnected()) "إيقاف البيانات" else "تشغيل البيانات", { bridge.toggleCellular() }, { bridge.openCellularPanel() })
             ControlType.AIRPLANE -> QuadDetail(if (bridge.isAirplaneModeOn()) "وضع الطيران مفعّل" else "وضع الطيران متوقف", bridge.isAirplaneModeOn(), if (bridge.isAirplaneModeOn()) "إيقاف وضع الطيران" else "تشغيل وضع الطيران", { bridge.toggleAirplane() }, { bridge.openAirplaneSettings() })

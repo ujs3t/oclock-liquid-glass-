@@ -371,6 +371,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
     /** Host callbacks wired by MainActivity (nullable so standalone tests stay decoupled). */
     var onClearAppCache: (() -> Unit)? = null
     var onCheckForAppUpdate: (() -> Unit)? = null
+    var onOpenOverlayPermissionSetup: (() -> Unit)? = null
 
     /**
      * Rebuilds Home icon sprites, matte/glass caches, and grid/dock geometry cleanly after
@@ -3881,6 +3882,16 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         list.addView(settingsSectionHeader("النظام والأمان"))
         list.addView(SettingsGlassSectionCard(context,backdrop,perf,shell,padHdp=12f,padVdp=6f).apply {
             layoutDirection=LAYOUT_DIRECTION_RTL
+            addView(settingsActionRow(
+                MenuGlyph.SHIELD,
+                0xFF5EEAD4.toInt(),
+                "شريط الحالة ومركز التحكم",
+                SystemOverlayPermissionPolicy.summary(context)
+            ) {
+                closeGlassSheet(true)
+                onOpenOverlayPermissionSetup?.invoke()
+            })
+            addView(settingsHairline(indented=true))
             val bannerStatus=IosNotificationBannerPolicy.statusSummary(
                 context, OClockNotificationListenerService.hasAccess(context)
             )

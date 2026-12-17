@@ -2834,3 +2834,45 @@ test('v1.9.55 keeps the lock-screen notification card small and compact', () => 
   assert.match(androidTest, /3 \* lineAdvance/);
 });
 
+test('v1.9.56 wires the opt-in system overlay to shared state and gates its windows', () => {
+  const root = 'android/app/src/main/java/com/oclock/liquidglass/';
+  const controller = readFileSync(root + 'OverlayController.kt', 'utf8');
+  const host = readFileSync(root + 'OverlayWindowHost.kt', 'utf8');
+  const service = readFileSync(root + 'SystemOverlayService.kt', 'utf8');
+  const guard = readFileSync(root + 'SystemUiGuardService.kt', 'utf8');
+  const runtime = readFileSync(root + 'OverlayRuntimeState.kt', 'utf8');
+  const main = readFileSync(root + 'MainActivity.kt', 'utf8');
+  const manifest = readFileSync('android/app/src/main/AndroidManifest.xml', 'utf8');
+  const accessibility = readFileSync('android/app/src/main/res/xml/system_ui_guard_config.xml', 'utf8');
+
+  // Accessibility is preferred for status-bar coverage; draw-over-apps remains a limited fallback.
+  assert.match(host, /TYPE_ACCESSIBILITY_OVERLAY/);
+  assert.match(host, /TYPE_APPLICATION_OVERLAY/);
+  assert.match(host, /if \(!permissions\.drawOverlays\) return null/);
+  assert.match(manifest, /android:name="\.SystemOverlayService"[\s\S]*?android:foregroundServiceType="specialUse"/);
+  assert.match(manifest, /android:permission="android\.permission\.BIND_ACCESSIBILITY_SERVICE"/);
+  assert.match(accessibility, /android:canRetrieveWindowContent="false"/);
+  assert.ok(!guard.includes('getRootInActiveWindow'));
+
+  // The FGS is permission-gated, owns the controller, and the Activity's lifecycle drives hiding.
+  assert.match(service, /if \(!permissions\.accessibilityOverlay && !permissions\.drawOverlays\)/);
+  assert.match(service, /overlayController \?: OverlayController\(this\)/);
+  assert.match(service, /onAppForegroundChanged\(foreground: Boolean\)/);
+  const foreground = controller.match(/fun setAppForeground\(foreground: Boolean\) \{[\s\S]*?\n    \}/)?.[0] ?? '';
+  assert.match(foreground, /if \(foreground\)[\s\S]*?removeAllWindows\(\)/);
+  assert.match(controller, /if \(appForeground \|\| foreignWindowSuppressed\) return false/);
+  assert.match(controller, /interactive && !locked/);
+
+  // Shared wallpaper/config/device state, plus the exact left-control-center/right-notifications gesture.
+  assert.match(controller, /OverlayRuntimeState\.lockConfig\(store\)/);
+  assert.match(controller, /OverlayRuntimeState\.controlCenterConfig\(store\)/);
+  assert.match(controller, /runtimeState = OverlayRuntimeState\.controlBridgeState/);
+  assert.match(main, /OverlayRuntimeState\.lockConfig\(store\)/);
+  assert.match(runtime, /object MediaControllerPool/);
+  assert.match(runtime, /object NotificationHubPool/);
+  assert.match(controller, /val dx = event\.getX\(index\) - downLocalX/);
+  assert.match(controller, /if \(downX < resources\.displayMetrics\.widthPixels \* 0\.5f\)[\s\S]*?OverlayPanelKind\.CONTROL_CENTER[\s\S]*?OverlayPanelKind\.NOTIFICATIONS/);
+  assert.match(controller, /Intent\.ACTION_CONFIGURATION_CHANGED -> onConfigurationChanged\(\)/);
+  assert.match(controller, /fun release\(\) \{[\s\S]*?velocityTracker\.recycle\(\)/);
+});
+
