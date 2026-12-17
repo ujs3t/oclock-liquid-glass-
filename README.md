@@ -5,7 +5,7 @@
 | | |
 |---|---|
 | الحزمة | `com.oclock.liquidglass` |
-| الإصدار | **1.9.55** (`versionCode = 1000 + GITHUB_RUN_NUMBER`) |
+| إصدار الشيفرة | **1.9.58** (`versionCode = 1000 + GITHUB_RUN_NUMBER`) |
 | الأندرويد | `minSdk 26` (أندرويد 8) · `compileSdk / targetSdk 35` |
 | الترخيص/النوع | توزيع تجريبي (قناة تحديث ذاتي موقّعة بمفتاح debug) |
 
@@ -22,10 +22,10 @@
 ## 🗂️ بنية المستودع
 
 ```
-android/                 تطبيق الأندرويد الحقيقي (Kotlin + C++/NDK + AGSL) — 68 ملف Kotlin
+android/                 تطبيق الأندرويد الحقيقي (Kotlin + C++/NDK + AGSL) — 77 ملف Kotlin
 web/                     النموذج المرجعي (HTML/JS) — مصدر الحقيقة للسلوك والرياضيات، تختبره الاختبارات
-scripts/                 اختبارات Node (81 اختبارًا) + فحص Kotlin البنيوي + اختبار Playwright + مرجع C++
-docs/ANDROID_UPDATES.md  سجل التحديثات الرسمي (أحدث قسم ### = ملاحظات الإصدار المنشورة)
+scripts/                 اختبارات Node (84 اختبارًا) + فحص Kotlin البنيوي + اختبار Playwright + مرجع C++
+docs/ANDROID_UPDATES.md  سجل التحديثات الرسمي (أحدث قسم ### = ملاحظات الإصدار الجاري إعدادها)
 AGENTS.md                دليل الوكلاء (AI) والمطوّرين: الخريطة، أين تعدّل، أوامر الاختبار، خطوات الإصدار
 .github/workflows/       android.yml — بناء واختبار وتوقيع ونشر APK
 ```
@@ -37,7 +37,7 @@ AGENTS.md                دليل الوكلاء (AI) والمطوّرين: ال
 
 ```sh
 npm ci                 # تثبيت أدوات الاختبار (Node 22)
-npm test               # kotlin-guard + 81 اختبار Node (≈4 ثوانٍ)
+npm test               # kotlin-guard + 84 اختبار Node (≈2.5 ثانية)
 npm run dev            # معاينة ويب مرجعية على http://localhost:5173 (ليست التطبيق)
 ```
 
