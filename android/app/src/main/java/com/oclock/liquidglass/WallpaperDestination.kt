@@ -9,6 +9,9 @@ data class WallpaperDestinationPlan(
     val preserveSharedHome: Boolean,
     val shareAfter: Boolean
 ) {
+    /** The Android Recents background uses the system home wallpaper, so mirror explicit Home/Both choices there too. */
+    val mirrorToAndroidHome: Boolean get() = changeHome
+
     fun applyTo(cfg: LockConfig, wallId: String) {
         if (preserveSharedHome) {
             cfg.homeWall = cfg.wall

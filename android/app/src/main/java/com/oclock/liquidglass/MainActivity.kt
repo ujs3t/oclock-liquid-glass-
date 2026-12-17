@@ -2,6 +2,7 @@ package com.oclock.liquidglass
 
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
+import android.app.WallpaperManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -91,6 +92,8 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val bgExecutor = Executors.newCachedThreadPool()
+    /** Serialize Android system-wallpaper writes so the newest accepted Home choice wins. */
+    private val wallpaperSyncExecutor = Executors.newSingleThreadExecutor()
 
     private lateinit var store: StateStore
     private lateinit var homeController: LauncherController
@@ -3939,6 +3942,12 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         }
     }
 
+    /** Update Android's real launcher wallpaper too, keeping Recents behind OClock's selected Home image. */
+    private fun syncAndroidHomeWallpaper(bitmap: Bitmap): Boolean = runCatching {
+        WallpaperManager.getInstance(applicationContext)
+            .setBitmap(bitmap, null, true, WallpaperManager.FLAG_SYSTEM)
+    }.isSuccess
+
     private fun applyWallpaperChoice(destination: WallpaperDestination, wallId: String, bmp: Bitmap) {
         if (wallpaperChoiceSaving) return
         wallpaperChoiceSaving = true
@@ -3987,6 +3996,19 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
                             prevColorsOverride = prevColors, prevConfigOverride = prevCfg)
                     }
                 } else applyHomeWallpaper()
+                if (plan.mirrorToAndroidHome) {
+                    // The app's Home surface and Android's overview/Recents background are separate
+                    // renderers. Mirror explicit Home/Both choices to the system wallpaper as well.
+                    runCatching {
+                        wallpaperSyncExecutor.execute {
+                            if (!syncAndroidHomeWallpaper(bmp)) {
+                                mainHandler.post {
+                                    if (!isDestroyed) showToast("تم حفظ الخلفية داخل OClock لكن تعذّرت مزامنة خلفية الهاتف")
+                                }
+                            }
+                        }
+                    }
+                }
                 editorSheet.syncFromConfig()
                 showToast("تم تعيين الخلفية ✓")
             }
@@ -4704,6 +4726,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         if (::phoneShell.isInitialized) (phoneShell as? UnlockSwipeShell)?.releaseBannerSceneNode()
         perf.shutdown()
         bgExecutor.shutdownNow()
+        wallpaperSyncExecutor.shutdown()
     }
 
     override fun onTrimMemory(level: Int) {

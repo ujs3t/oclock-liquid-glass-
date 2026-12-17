@@ -58,6 +58,34 @@ class HomePolishContractTest {
             assertEquals(2,deltas)
         } finally { ac.pause().stop().destroy() }
     }
+    @Test fun longPressAndReturnKeepSelectedLastWorkspacePage() = fixture { home, controller, apps, traverse ->
+        controller.layout.items.clear()
+        controller.layout.items.add(HomeItem("first", "app", apps[0].key, page = 0))
+        controller.layout.items.add(HomeItem("last", "app", apps[1].key, page = 2))
+        method("rebuild").invoke(home)
+        traverse()
+        val pager = home.getChildAt(0) as HomeWorkspacePager
+        assertEquals(3, pager.childCount)
+        pager.showPage(2, animated = false)
+        assertEquals(2 * pager.width, pager.scrollX)
+
+        val longPress = LauncherHomeView::class.java.declaredMethods
+            .first { it.name.startsWith("handleEmptySpaceLongPress") && it.parameterCount == 0 }
+            .apply { isAccessible = true }
+        longPress.invoke(home)
+        assertTrue("a long press should enter Home edit mode", field("editing").getBoolean(home))
+        assertEquals("edit mode must stay on the page where the gesture began", 2, pager.currentPage)
+        assertTrue("Back exits edit mode", home.goHome())
+        assertFalse(field("editing").getBoolean(home))
+        assertEquals("exiting edit mode must keep the selected page", 2, pager.currentPage)
+        assertFalse("idle Back must not reset a later page to page zero", home.goHome())
+        assertEquals(2, pager.currentPage)
+
+        home.resetHome() // Android can redeliver ACTION_MAIN/CATEGORY_HOME on return.
+        assertEquals("returning to the launcher must retain its selected workspace page", 2, pager.currentPage)
+        assertEquals(2 * pager.width, pager.scrollX)
+    }
+
     @Test fun prepareUnlockRevealPrewarmsWithLayoutAndRetriesOnlyOnceWithoutIt() {
         val ac=Robolectric.buildActivity(Activity::class.java).setup(); val activity=ac.get()
         activity.getSharedPreferences("glass_home_v1",0).edit().clear().commit()

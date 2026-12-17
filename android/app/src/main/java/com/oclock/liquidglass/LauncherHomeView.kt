@@ -1168,7 +1168,10 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         }
     }
     fun resetHome() {
-        closeGlassSheet(); cancelPendingDrawerSearch(); closeAppDrawer(false); cancelPullSearch(); closeSearch(); if (editing) setEditing(false); pager.showPage(0)
+        closeGlassSheet(); cancelPendingDrawerSearch(); closeAppDrawer(false); cancelPullSearch(); closeSearch(); if (editing) setEditing(false)
+        // Android may re-deliver ACTION_MAIN/CATEGORY_HOME when returning to this launcher.
+        // Settle the selected page instead of unexpectedly rewinding a user on the last page.
+        pager.showPage(pager.currentPage, animated = false)
     }
     fun goHome(): Boolean {
         if (pendingDrawerSearch != null) { cancelPendingDrawerSearch(); return true }
@@ -1181,7 +1184,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         }
         if (searchOverlay != null) { closeSearch(); return true }
         if (editing) { setEditing(false); return true }
-        if (pager.currentPage != 0) { pager.showPage(0); return true }
+        // The selected workspace page is state, not a Back-stack entry; keep it until the user swipes.
         return false
     }
     /** Mirror the pager's edge overscroll on the page dots so the last page feels alive. */

@@ -1,3 +1,9 @@
+### 1.9.57 — sync launcher wallpaper and keep the selected Home page
+
+- **One wallpaper across OClock Home and Android Recents.** Saving a wallpaper for the Home screen (or Both) now also updates Android's system home wallpaper, so the launcher and the background behind the overview cards no longer show different images. Lock-only choices keep the Home wallpaper unchanged.
+- **The last app page stays selected.** Long-pressing empty workspace, leaving edit mode, and returning through Android's Home intent no longer silently jump back to page one.
+- **System wallpaper writes are serialized off the UI thread.** A failed Android wallpaper update reports the problem while preserving the wallpaper already saved inside OClock.
+
 ### 1.9.56 — reduce avoidable launcher work without changing visuals
 
 - **Lighter folder and menu backdrop capture.** Compact pixel buffers are reused, and the existing vibrancy calculation is fused into the final blur pass to avoid an extra full-image scan.
