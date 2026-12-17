@@ -91,9 +91,8 @@ class ControlDeviceBridge internal constructor(
     var eyeComfortOn: Boolean
         get() = runtimeState.eyeComfortOn
         private set(value) { runtimeState.eyeComfortOn = value }
-    var eyeComfortStrength: Float
+    val eyeComfortStrength: Float
         get() = runtimeState.eyeComfortStrength
-        private set(value) { runtimeState.eyeComfortStrength = value }
     var keepScreenOn: Boolean
         get() = runtimeState.keepScreenOn
         private set(value) { runtimeState.keepScreenOn = value }
@@ -732,7 +731,7 @@ class ControlDeviceBridge internal constructor(
     }
 
     fun setEyeComfortStrength(strength01: Float) {
-        eyeComfortStrength = strength01.coerceIn(0.12f, 0.85f)
+        runtimeState.eyeComfortStrength = strength01.coerceIn(0.12f, 0.85f)
         if (!eyeComfortOn) eyeComfortOn = true
         onApplyNightShift(true, eyeComfortStrength)
     }
