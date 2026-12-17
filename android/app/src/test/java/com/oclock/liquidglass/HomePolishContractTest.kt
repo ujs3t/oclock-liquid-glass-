@@ -67,7 +67,7 @@ class HomePolishContractTest {
         val pager = home.getChildAt(0) as HomeWorkspacePager
         assertEquals(3, pager.childCount)
         pager.showPage(2, animated = false)
-        assertEquals(800, pager.scrollX)
+        assertEquals(2 * pager.width, pager.scrollX)
 
         method("handleEmptySpaceLongPress").invoke(home)
         assertTrue("a long press should enter Home edit mode", field("editing").getBoolean(home))
@@ -80,7 +80,7 @@ class HomePolishContractTest {
 
         home.resetHome() // Android can redeliver ACTION_MAIN/CATEGORY_HOME on return.
         assertEquals("returning to the launcher must retain its selected workspace page", 2, pager.currentPage)
-        assertEquals(800, pager.scrollX)
+        assertEquals(2 * pager.width, pager.scrollX)
     }
 
     @Test fun prepareUnlockRevealPrewarmsWithLayoutAndRetriesOnlyOnceWithoutIt() {
