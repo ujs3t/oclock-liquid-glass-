@@ -1,3 +1,10 @@
+### 1.9.58 — keep OClock panels available and add Spotlight math / native Recents
+
+- **Spotlight shows arithmetic results inline.** Safe, bounded evaluation supports `+`, `−`, `×`, `÷`, parentheses, Arabic/Persian digits and optional `=`; for example, `5+5` immediately displays `10`. A typed right-hand side is accepted only when it matches the result.
+- **OClock overlays are no longer hidden just because another app is fullscreen.** The Accessibility guard classifies protected settings, keyguard and overview windows rather than treating every fullscreen app (such as a video app) as a reason to remove OClock's windows. Recognized native Quick Settings/notification-shade windows are best-effort replaced with the matching OClock panel. Android may still hide overlays over protected or secure surfaces; this remains permission- and device-dependent.
+- **A deliberate bottom-edge swipe opens Android's native Recents when the OClock Accessibility service is enabled.** This uses the OS overview cards and its temporary task snapshots instead of capturing or repeatedly redrawing other apps inside OClock; if the global action is unavailable, the existing app drawer is the fallback.
+- **The implementation avoids a custom task-preview renderer.** Android remains responsible for task visibility, protected content and cached previews, reducing duplicate rendering and memory work when returning to Home. Device-level behavior still needs verification on supported Android/OEM builds.
+
 ### 1.9.57 — sync launcher wallpaper and keep the selected Home page
 
 - **One wallpaper across OClock Home and Android Recents.** Saving a wallpaper for the Home screen (or Both) now also updates Android's system home wallpaper, so the launcher and the background behind the overview cards no longer show different images. Lock-only choices keep the Home wallpaper unchanged.

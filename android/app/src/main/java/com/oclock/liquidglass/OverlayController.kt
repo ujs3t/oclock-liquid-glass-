@@ -34,8 +34,6 @@ import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToInt
 
-private enum class OverlayPanelKind { CONTROL_CENTER, NOTIFICATIONS }
-
 /** Owns OClock's three window roles and reuses the existing Liquid Glass panel views. */
 internal class OverlayController(private val service: SystemOverlayService) {
     private val context: Context = service.applicationContext
@@ -159,9 +157,9 @@ internal class OverlayController(private val service: SystemOverlayService) {
         if (!destroyed && started) refreshWindowAvailability()
     }
 
-    fun setForeignWindowSuppressed(fullscreen: Boolean) {
-        if (destroyed || foreignWindowSuppressed == fullscreen) return
-        foreignWindowSuppressed = fullscreen
+    fun setForeignWindowSuppressed(suppressed: Boolean) {
+        if (destroyed || foreignWindowSuppressed == suppressed) return
+        foreignWindowSuppressed = suppressed
         refreshWindowAvailability()
     }
 
@@ -408,6 +406,21 @@ internal class OverlayController(private val service: SystemOverlayService) {
         if (!shouldShowSystemWindows() || destroyed || backend == null) return
         if (activePanel == kind && panelIsOpen(kind)) {
             closePanelAnimated(kind)
+            return
+        }
+        if (!showPanelWindow(kind)) return
+        onSystemPanelOpened()
+        when (kind) {
+            OverlayPanelKind.CONTROL_CENTER -> controlCenterView?.openAnimated()
+            OverlayPanelKind.NOTIFICATIONS -> notificationShadeView?.openAnimated()
+        }
+    }
+
+    /** Replaces a native SystemUI shade opened over another app with the matching OClock panel. */
+    fun showPanelFromSystemUi(kind: OverlayPanelKind) {
+        if (!shouldShowSystemWindows() || destroyed || backend == null) return
+        if (activePanel == kind && panelIsOpen(kind)) {
+            SystemUiGuardService.dismissNotificationShade()
             return
         }
         if (!showPanelWindow(kind)) return

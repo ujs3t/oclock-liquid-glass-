@@ -1,7 +1,7 @@
 # OClock — Liquid Glass · شرح كامل للمشروع
 
-> وثيقة تحليل مبنية على قراءة فعلية لكل ملفات المشروع (٦٫٣ ميجابايت في `android/`، ٦٨ ملف Kotlin، ٨١ اختبار Node، محرّك C++، شادرات AGSL، وملف ويب مرجعي بحجم ٢٠١ كيلوبايت).
-> النتيجة العملية: `npm test` يعمل بالكامل **81/81 ناجح** (≈4 ثوانٍ).
+> وثيقة تحليل مبنية على قراءة فعلية لكل ملفات المشروع (٦٫٥ ميجابايت في `android/`، ٧٧ ملف Kotlin، ٨٤ اختبار Node، محرّك C++، شادرات AGSL، وملف ويب مرجعي بحجم ٣٠٤ كيلوبايت).
+> النتيجة العملية: `npm test` يعمل بالكامل **84/84 ناجح** (≈٢٫٥ ثانية).
 > **للوكلاء (AI agents): اقرأ [AGENTS.md](AGENTS.md) أولًا** — هذا الملف شرح معماري مفصّل، وAGENTS.md هو دليل العمل (أين تعدّل، الاختبارات، الإصدار).
 
 ---
@@ -10,7 +10,7 @@
 
 **تطبيق أندرويد أصلي (Kotlin) يحوّل شاشة قفل الهاتف إلى واجهة «Liquid Glass»**: ساعة زجاجية ضخمة بانكسار ضوئي حقيقي، خلفيات مولّدة برمجيًا، مركز تحكّم، مركز إشعارات، مشغّل موسيقى، و«لانشر» كامل للشاشة الرئيسية — كل ذلك دون أي WebView، ودون خادم، ودون حساب مستخدم.
 
-اسم الحزمة: `com.oclock.liquidglass` · الإصدار الحالي: **1.9.55** (`versionCode = 1000 + GITHUB_RUN_NUMBER`) · `minSdk 26` (أندرويد 8) · `compileSdk/targetSdk 35`.
+اسم الحزمة: `com.oclock.liquidglass` · إصدار الشيفرة الحالي: **1.9.58** (`versionCode = 1000 + GITHUB_RUN_NUMBER`) · `minSdk 26` (أندرويد 8) · `compileSdk/targetSdk 35`.
 
 ---
 
@@ -20,10 +20,10 @@
 
 | المسار | الدور | الحجم |
 |---|---|---|
-| `android/` | **التطبيق الحقيقي** — Kotlin + C++ + AGSL، بلا WebView إطلاقًا | ٦٫٣ MB |
+| `android/` | **التطبيق الحقيقي** — Kotlin + C++ + AGSL، بلا WebView إطلاقًا | ٦٫٥ MB |
 | `web/` | النموذج الأصلي (HTML/JS واحد) — بقي كمرجع بصري ومواصفة حيّة تختبره الاختبارات | ٣٠٤ KB |
-| `scripts/` | اختبارات Node الثلاثة (٨١ اختبارًا) + `kotlin-guard.mjs` + سكربت Playwright + مرجع C++ للاختبار | ٢٣٢ KB |
-| `docs/ANDROID_UPDATES.md` | سجل الإصدارات الرسمي + سياسة قناة التحديث والتوقيع (أحدث `### X.Y.Z` = ملاحظات النشر) | ٢٥٢ KB |
+| `scripts/` | اختبارات Node الثلاثة (٨٤ اختبارًا) + `kotlin-guard.mjs` + سكربت Playwright + مرجع C++ للاختبار | ٢٤٠ KB |
+| `docs/ANDROID_UPDATES.md` | سجل الإصدارات الرسمي + سياسة قناة التحديث والتوقيع (أحدث `### X.Y.Z` = ملاحظات الإصدار الجاري إعدادها) | ٢٥٦ KB |
 | `AGENTS.md` | دليل الوكلاء والمطوّرين: الخريطة، أين تعدّل، أوامر البناء والاختبار، خطوات الإصدار والتوقيع | ~14 KB |
 
 > أُزيلت الملفات القديمة عند توحيد المستودع على `main`: `OClock_Liquid_Glass_Complete_Blueprint.md` (أرشيف 1.3.0)، `docs/NOTIFICATION_AUDIT_1.9.51.md`، وسير العمل القديمة، وفروع `arena/*` القديمة، وإصدارات `test-*` و`v1.3.0-debug`. الإصدار العام الوحيد الآن هو `v1.4.0-debug`.
@@ -49,7 +49,7 @@ android/app/src/main/
 │   ├── glass_core.h               (148 سطر) SDF عبر EDT + انكسار Snell + ظل الحافة
 │   ├── glass_jni.cpp              (590 سطر) جسر JNI وأربع دوال حساب
 │   └── CMakeLists.txt
-├── java/com/oclock/liquidglass/   (61,451 سطر Kotlin في 68 ملفًا)
+├── java/com/oclock/liquidglass/   (64,242 سطر Kotlin في 77 ملفًا)
 │   ├── LauncherHomeView.kt       11,268 — الشاشة الرئيسية (لانشر) — أكبر ملف في المشروع
 │   ├── MainActivity.kt            4,702 — المنسّق: بناء الواجهة، السحب، الحالة، الإيماءات
 │   ├── ControlCenterOverlayView   4,013 — مركز التحكم (شبكة ٤ أعمدة + تعديل مباشر)
@@ -78,10 +78,10 @@ android/app/src/main/
 │   ├── WallpaperThemeAI.kt          655 — استنباط لوحة ألوان من الخلفية
 │   ├── MediaController.kt           631 — MediaStore + تشغيل + أغلفة
 │   ├── NotificationBodyText.kt      212 — سياسة نص/ارتفاع بطاقات الإشعارات (LOCK_SCREEN_LINES=2)
-│   ├── AppState.kt / UpdateGlassBanner.kt / NotificationHub.kt … إلخ (68 ملفًا كاملة)
+│   ├── AppState.kt / UpdateGlassBanner.kt / NotificationHub.kt … إلخ (77 ملفًا كاملة)
 │   ├── AppUpdatePolicy.kt            20 — MANIFEST_URL وقائمة روابط APK المسموحة (حرجة)
 │   └── AIDepthManager.kt            149 — عزل الشخصية (ML Kit)
-└── test/java/…                    30 ملف اختبار JUnit/Robolectric (236 @Test، 6,161 سطرًا)
+└── test/java/…                    34 ملف اختبار JUnit/Robolectric (249 @Test، 6,346 سطرًا)
 ```
 
 ---
@@ -295,15 +295,15 @@ if (sin2 <= 1) { fac = eta*nz - sqrt(1-sin2); disp = (-height/ty) * tx; }
 
 | النوع | العدد | ما يفعله |
 |---|---|---|
-| Node (`scripts/*.test.mjs`) | **81** | تحليل ثابت + بايت-مقارنة رياضية + عقد معماري + عقود سير العمل |
-| Kotlin (`test/`) | **30 ملفًا / 236 @Test** | منطق: تخطيط اللانشر، فيزياء الستارة، PIN، تباين الحبر، تحجيم الساعة، زجاج المنزل، الإشعارات |
+| Node (`scripts/*.test.mjs`) | **84** | تحليل ثابت + بايت-مقارنة رياضية + عقد معماري + عقود سير العمل |
+| Kotlin (`test/`) | **34 ملفًا / 249 @Test** | منطق: تخطيط اللانشر، فيزياء الستارة، PIN، تباين الحبر، تحجيم الساعة، زجاج المنزل، الإشعارات |
 | Playwright (`browser-check.mjs`) | ٤ مقاسات | تشغيل حقيقي: ثبات الأرقام عند دقيقة جديدة، عدم اختفاء الشادو الداخلي، حدود التحجيم، تنزيل تقرير الأداء |
 
 نتيجة تشغيل الآن:
 
 ```
 > npm test
-# tests 81   # pass 81   # fail 0     (≈4 ثوانٍ)
+# tests 84   # pass 84   # fail 0     (≈2.5 ثانية)
 ```
 
 سير عمل GitHub (`.github/workflows/android.yml` — وهو الوحيد) ينفّذ بالترتيب: `npm ci && npm test` → Playwright → JDK 17 + Gradle 8.9 → توقيع (ثابت على مرساة التوقيع فقط، مؤقت للبقية) → `testDebugUnitTest assembleDebug lintDebug` → التحقق من توقيع/محاذاة/مانيفست الـAPK → رفع artifacts → نشر قناة التحديث (يدوي على المرساة فقط).
@@ -341,7 +341,7 @@ gradle :app:testDebugUnitTest :app:assembleDebug :app:lintDebug
 ### ملاحظات تقنية لاحظتها أثناء القراءة (ليست أخطاء مؤكدة)
 - ~~عنصر CONNECTIVITY مكرّر في defaultTiles(CLASSIC)~~ — تحقّقنا: لم يعد مكرّرًا (عنصر واحد CONNECTIVITY في القالب الكلاسيكي).
 - القيم الافتراضية تختلف بين النسختين: `size = 208f` في `LockConfig` مقابل `172` في `web/index.html` — مقصود على الأرجح (مقاسات dp مقابل px)، لكنه مصدر ارتباك عند المقارنة.
-- `app.test.mjs` (≈2,850 سطرًا) يعتمد كثيرًا على **مطابقة نصوص** داخل الملفات (`assert.ok(code.includes('...'))`)؛ فعال جدًا كـ«حرس معماري» لكنه هشّ أمام إعادة التسمية.
+- `app.test.mjs` (≈2,940 سطرًا) يعتمد كثيرًا على **مطابقة نصوص** داخل الملفات (`assert.ok(code.includes('...'))`)؛ فعال جدًا كـ«حرس معماري» لكنه هشّ أمام إعادة التسمية.
 - أُزيل أرشيف `OClock_Liquid_Glass_Complete_Blueprint.md` القديم (نسخة 1.3.0) عند توحيد المستودع على `main`.
 - المشروع لا يحتوي **Gradle Wrapper** (`gradlew`)، والبناء يعتمد على Gradle مثبّت خارجيًا — نقطة ضعف في قابلية التكرار.
 - `android/` و`web/` كلاهما يعرّف نفس المنطق؛ أي تعديل بصري يجب أن يمرّ عبر الاختبارات التي تربطهما.
@@ -358,7 +358,7 @@ gradle :app:testDebugUnitTest :app:assembleDebug :app:lintDebug
 | `arena/82e52d0e-oclock-liquid-glass` | **مرساة التوقيع** — ذاكرة مفتاح التحديث `oclock-update-signer-v2` مرتبطة بهذا الاسم؛ لا يُحذف ولا يُعاد تسميته. النشر = `workflow_dispatch` يدوي عليه |
 | `arena/e79f78e2-oclock-liquid-glass` | فرع العمل التاريخي لهذه الجلسة (ليس مرساة؛ يمكن حذفه بعد الدمج) |
 
-أُضيف في 1.5.x/1.6.0: `UnlockPhysics.kt` (`UnlockSpring` + `UnlockFrame` + `UnlockMotion` + `HomeEntrance`) و`UnlockTransitionDriver.kt` — فيزياء فتح القفل بنابض واحد. تفاصيل كل إصدار من 1.4.1 حتى 1.9.55 في `docs/ANDROID_UPDATES.md` (وأحدث قسم منه هو ملاحظات الإصدار المنشورة).
+أُضيف في 1.5.x/1.6.0: `UnlockPhysics.kt` (`UnlockSpring` + `UnlockFrame` + `UnlockMotion` + `HomeEntrance`) و`UnlockTransitionDriver.kt` — فيزياء فتح القفل بنابض واحد. تفاصيل الإصدارات من 1.4.1 حتى 1.9.58 في `docs/ANDROID_UPDATES.md`؛ أحدث قسم هو ملاحظات إصدار الشيفرة الجاري إعدادها، ويقرأه سير النشر عند إصدار الحزمة.
 
 > **للوكلاء:** راجع [AGENTS.md](AGENTS.md) لخطوات الإصدار (رفع `versionName` + قسم `### X.Y.Z` في `docs/ANDROID_UPDATES.md` + تحديث تأكيدات الإصدار في `scripts/app.test.mjs`) ولقواعد التوقيع والنشر.
 

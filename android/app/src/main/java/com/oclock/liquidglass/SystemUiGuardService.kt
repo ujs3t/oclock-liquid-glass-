@@ -11,11 +11,12 @@ import android.view.accessibility.AccessibilityEvent
 import java.lang.ref.WeakReference
 
 /**
- * Best-effort guard: when OClock is the foreground launcher, collapse the system
- * notification shade / quick settings so the app's own overlays remain the only panels.
+ * Best-effort bridge for OClock's opt-in system overlays and Android's native overview.
+ * It keeps ordinary fullscreen apps from suppressing OClock windows and, when Android exposes
+ * recognizable SystemUI window metadata, replaces the native shade with the matching OClock panel.
  *
- * The user must enable this service manually in Android Accessibility settings.
- * It never requests or retrieves window content.
+ * The user must enable this service manually in Android Accessibility settings. It reads only
+ * package/class metadata and never requests or retrieves another app's window content.
  */
 class SystemUiGuardService : AccessibilityService() {
 
@@ -34,28 +35,21 @@ class SystemUiGuardService : AccessibilityService() {
         if (event == null) return
         if (event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
         val pkg = event.packageName?.toString() ?: return
+        val cls = event.className?.toString().orEmpty()
         val overlayWasActive = SystemOverlayService.isOverlayActive
-        if (pkg == packageName) {
-            SystemOverlayService.onForeignWindowSuppressionChanged(false)
-        } else if (pkg != "com.android.systemui") {
-            val settingsFlow = pkg == "com.android.settings" ||
-                pkg == "com.android.permissioncontroller" ||
-                pkg == "com.google.android.permissioncontroller"
-            SystemOverlayService.onForeignWindowSuppressionChanged(settingsFlow || event.isFullScreen)
-        }
+        SystemOverlayService.onForeignWindowSuppressionChanged(
+            SystemUiWindowPolicy.shouldSuppressOverlay(pkg, cls, packageName)
+        )
         if (pkg != "com.android.systemui") return
         if (!OClockNotificationListenerService.isAppForeground && !overlayWasActive) return
-        val cls = event.className?.toString().orEmpty().lowercase()
-        if (cls.isBlank()) return
-        // Only collapse clear shade / quick-settings panel surfaces.
-        val isShadePanel = cls.contains("notificationshade") ||
-            cls.contains("notificationpanel") ||
-            cls.contains("notificationstackscroll") ||
-            cls.contains("quicksettings") ||
-            cls.contains("quicksettingspanel") ||
-            cls.contains("qsfragment") ||
-            cls.contains("shadewindow")
-        if (isShadePanel) dismissNotificationShade()
+        if (!SystemUiWindowPolicy.isRecognizedSystemPanel(pkg, cls)) return
+
+        // When another app is foreground, replace Android's shade / QS with OClock's existing panel.
+        val panel = SystemUiWindowPolicy.panelForSystemUiWindow(pkg, cls)
+        if (panel != null && !OClockNotificationListenerService.isAppForeground && overlayWasActive) {
+            SystemOverlayService.onSystemPanelRequested(panel)
+        }
+        dismissNotificationShade()
     }
 
     override fun onInterrupt() {}
@@ -71,8 +65,23 @@ class SystemUiGuardService : AccessibilityService() {
         @Volatile private var instanceRef: WeakReference<SystemUiGuardService>? = null
         @Volatile private var lastShadeDismissAtMs = 0L
 
+        val isConnected: Boolean get() = instanceRef?.get() != null
+
         fun overlayWindowManager(): WindowManager? =
             instanceRef?.get()?.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
+
+        fun showRecentApps(): Boolean {
+            val service = instanceRef?.get() ?: return false
+            val opened = try {
+                service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_RECENTS)
+            } catch (_: Throwable) {
+                false
+            }
+            if (opened && SystemOverlayService.isRunning) {
+                SystemOverlayService.onForeignWindowSuppressionChanged(true)
+            }
+            return opened
+        }
 
         fun dismissNotificationShade() {
             val service = instanceRef?.get() ?: return

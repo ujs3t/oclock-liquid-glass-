@@ -181,10 +181,20 @@ class SystemOverlayService : Service() {
             if (Looper.myLooper() == Looper.getMainLooper()) update.run() else service.mainHandler.post(update)
         }
 
-        fun onForeignWindowSuppressionChanged(fullscreen: Boolean) {
-            foreignWindowSuppressed = fullscreen
+        fun onForeignWindowSuppressionChanged(suppressed: Boolean) {
+            foreignWindowSuppressed = suppressed
             val service = instanceRef?.get() ?: return
-            val update = Runnable { service.overlayController?.setForeignWindowSuppressed(fullscreen) }
+            val update = Runnable { service.overlayController?.setForeignWindowSuppressed(suppressed) }
+            if (Looper.myLooper() == Looper.getMainLooper()) update.run() else service.mainHandler.post(update)
+        }
+
+        internal fun onSystemPanelRequested(kind: OverlayPanelKind) {
+            val service = instanceRef?.get() ?: return
+            val update = Runnable {
+                if (service.hasVisibleOverlayWindows()) {
+                    service.overlayController?.showPanelFromSystemUi(kind)
+                }
+            }
             if (Looper.myLooper() == Looper.getMainLooper()) update.run() else service.mainHandler.post(update)
         }
 

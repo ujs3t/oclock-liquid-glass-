@@ -685,6 +685,13 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
     }
     private var pendingDrawerSearch: Runnable? = null
     private val drawerGesture = HomeAppDrawerGesture(ViewConfiguration.get(context).scaledTouchSlop.toFloat(), dp(220).toFloat())
+    private val recentsGesture = HomeRecentsGesture(
+        slopPx = ViewConfiguration.get(context).scaledTouchSlop.toFloat(),
+        minimumTravelPx = dp(72).toFloat()
+    )
+    private var recentsSequence = false
+    private var recentsOwnsTouch = false
+    private var recentsTouchId = MotionEvent.INVALID_POINTER_ID
     private var drawerTouchId = MotionEvent.INVALID_POINTER_ID
     private var drawerOwnsTouch = false
     private var drawerVelocity: VelocityTracker? = null
@@ -1162,6 +1169,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             rebuild(); post(tick); syncJiggleState(animateStop = false); syncPerfHomeContext(); updatePerfUi(perf.snapshot()); scheduleSpritePrewarm(); scheduleDrawerWarmup()
         } else {
             resetOutsidePagerTouch()
+            cancelHomeRecentsGesture()
             removeCallbacks(warmDrawerTask); warmAppDrawer = null
             controller.setVisible(false)
             HomeEditItemView.interactiveBakeLimit = HomeEditItemView.MAX_SPRITE_BAKES_PER_FRAME; stopJiggleLoop(animateReset = false); releaseBannerBlurBuffers(); cancelPendingDrawerSearch(); closeAppDrawer(false); closeGlassSheet(); cancelMenuSprings(); cancelSearchSprings(); cancelPendingSearchWork(); cancelPullSearch(); restoreWorkspaceVisibilityAfterSearch(); cachedSpotlight = null; finishDrag(false); finishWidgetResize(false); cancelDropSprings(); pendingAbsorbSlot=null; resizeSpring?.cancel(); resizeSpring=null; reflowMotion.finish(); dragGhostMotion.finish(); cancelReveal(); closeSearch(); setSearchPullDepth(0f,false); removeCallbacks(edgeScroll); edgeDirection = 0; dragId = null; dragMovedFromOrigin = false; dragStartedOutsideEdit = false; dragOriginSlot = null; dragGrabOffset = null; setFolderDropTarget(null); pager.stop(); perfRecChip.visibility = GONE; syncPerfHomeContext()
@@ -8649,6 +8657,57 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                 LinearLayout.LayoutParams(-1, LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(10) }
             )
 
+            val calculatorExpression = TextView(context).apply {
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                typeface = tfSearchMedium
+                setTextColor(Color.argb(178, 255, 255, 255))
+                maxLines = 1
+                isSingleLine = true
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                textDirection = TEXT_DIRECTION_LTR
+            }
+            val calculatorValue = TextView(context).apply {
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 26f)
+                typeface = tfSearchBold
+                setTextColor(Color.WHITE)
+                maxLines = 1
+                isSingleLine = true
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                textDirection = TEXT_DIRECTION_LTR
+            }
+            val calculatorResultCard = LinearLayout(context).apply {
+                tag = "searchCalculatorResult"
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                layoutDirection = LAYOUT_DIRECTION_RTL
+                background = frostedCardBg(radiusDp = 24f, topAlpha = 68, botAlpha = 42, rimAlpha = 92)
+                setPadding(dp(16), dp(13), dp(16), dp(13))
+                isClickable = true
+                visibility = GONE
+                addView(
+                    LinearLayout(context).apply {
+                        orientation = LinearLayout.VERTICAL
+                        layoutDirection = LAYOUT_DIRECTION_LTR
+                        gravity = Gravity.CENTER_VERTICAL
+                        addView(calculatorExpression, LinearLayout.LayoutParams(-1, LayoutParams.WRAP_CONTENT))
+                        addView(calculatorValue, LinearLayout.LayoutParams(-1, LayoutParams.WRAP_CONTENT).apply { topMargin = dp(2) })
+                    },
+                    LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
+                )
+                addView(TextView(context).apply {
+                    text = "="
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 24f)
+                    typeface = tfSearchBold
+                    setTextColor(Color.argb(190, 255, 255, 255))
+                    gravity = Gravity.CENTER
+                    textDirection = TEXT_DIRECTION_LTR
+                }, LinearLayout.LayoutParams(dp(42), dp(42)).apply { marginStart = dp(12) })
+            }
+            scrollInner.addView(
+                calculatorResultCard,
+                LinearLayout.LayoutParams(-1, LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(12) }
+            )
+
             val suggestionRows = Array(2) {
                 LinearLayout(context).apply {
                     orientation = LinearLayout.HORIZONTAL
@@ -9046,6 +9105,17 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             fun applyResults(query: String, animateChrome: Boolean) {
                 val key = searchKey(query)
                 val hasQuery = key.isNotEmpty()
+                val calculation = if (hasQuery) SearchCalculator.evaluate(query) else null
+                if (calculation != null) {
+                    val expressionLabel = calculation.expression
+                    val description = "نتيجة الحساب: $expressionLabel = ${calculation.result}"
+                    if (calculatorExpression.text.toString() != expressionLabel) calculatorExpression.text = expressionLabel
+                    if (calculatorValue.text.toString() != calculation.result) calculatorValue.text = calculation.result
+                    if (calculatorResultCard.contentDescription != description) calculatorResultCard.contentDescription = description
+                    if (calculatorResultCard.visibility != VISIBLE) calculatorResultCard.visibility = VISIBLE
+                } else if (calculatorResultCard.visibility != GONE) {
+                    calculatorResultCard.visibility = GONE
+                }
                 if (hasQuery != clearShown) {
                     clearShown = hasQuery
                     clearBtn.animate().cancel()
@@ -9109,6 +9179,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                 val nextHeaderText = when {
                     !hasQuery -> "التطبيقات • ${filtered.size}"
                     filtered.isNotEmpty() -> "أفضل نتيجة • ${filtered.size}"
+                    calculation != null -> "نتيجة الحساب"
                     else -> "نتائج البحث • 0"
                 }
                 if (countHeader.text.toString() != nextHeaderText) {
@@ -9120,6 +9191,12 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                     sectionDivider.visibility = GONE
                     resultsCard.visibility = GONE
                     resultsCard.setData(emptyList(), query, hasQuery, currentSearchStyleSig(), 0, scroll.height)
+                    if (calculation != null) {
+                        emptyCard.animate().cancel()
+                        emptyCard.visibility = GONE
+                        emptyCard.alpha = 0f
+                        return
+                    }
                     emptyText.text = if (hasQuery) "لا توجد نتائج لـ «${query.trim()}»" else "لا توجد تطبيقات متاحة حاليًا"
                     emptyClearBtn.visibility = if (hasQuery) VISIBLE else GONE
                     if (emptyCard.visibility != VISIBLE) {
@@ -9159,17 +9236,23 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             }
 
             input.setOnEditorActionListener { _, _, _ ->
-                val key = searchKey(input.text?.toString().orEmpty())
-                val firstMatch = if (key.isEmpty()) null else {
-                    val idx = ensureIndex()
-                    idx.firstOrNull { it.labelKey.startsWith(key) }?.app
-                        ?: idx.firstOrNull { it.labelKey.contains(key) || it.pkgKey.contains(key) }?.app
-                }
-                if (firstMatch != null) {
-                    launchApp(firstMatch.key)
-                    closeSearch(animated = true)
+                if (SearchCalculator.evaluate(input.text?.toString().orEmpty()) != null) {
+                    (context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager)
+                        ?.hideSoftInputFromWindow(input.windowToken, 0)
                     true
-                } else false
+                } else {
+                    val key = searchKey(input.text?.toString().orEmpty())
+                    val firstMatch = if (key.isEmpty()) null else {
+                        val idx = ensureIndex()
+                        idx.firstOrNull { it.labelKey.startsWith(key) }?.app
+                            ?: idx.firstOrNull { it.labelKey.contains(key) || it.pkgKey.contains(key) }?.app
+                    }
+                    if (firstMatch != null) {
+                        launchApp(firstMatch.key)
+                        closeSearch(animated = true)
+                        true
+                    } else false
+                }
             }
             input.addTextChangedListener(object : TextWatcher {
                 override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
@@ -9726,6 +9809,111 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             scheduleDrawerWarmup()
         }
     }
+    private fun cancelHomeRecentsGesture() {
+        recentsGesture.cancel()
+        recentsSequence = false
+        recentsOwnsTouch = false
+        recentsTouchId = MotionEvent.INVALID_POINTER_ID
+    }
+
+    /** Hands a deliberate bottom-edge swipe to Android's native overview when Accessibility is enabled. */
+    private fun handleHomeRecentsGesture(event: MotionEvent): Boolean {
+        if (recentsOwnsTouch) {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_UP -> {
+                    val pointer = event.findPointerIndex(recentsTouchId).let { if (it >= 0) it else 0 }
+                    val shouldOpen = recentsGesture.release(event.getX(pointer), event.getY(pointer))
+                    recentsOwnsTouch = false
+                    recentsSequence = false
+                    recentsTouchId = MotionEvent.INVALID_POINTER_ID
+                    parent?.requestDisallowInterceptTouchEvent(false)
+                    if (shouldOpen && !SystemUiGuardService.showRecentApps()) {
+                        openAppDrawer().settleOpen(0f)
+                    }
+                    return true
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    cancelHomeRecentsGesture()
+                    parent?.requestDisallowInterceptTouchEvent(false)
+                    return true
+                }
+                MotionEvent.ACTION_POINTER_DOWN -> {
+                    recentsGesture.cancel()
+                    return true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val pointer = event.findPointerIndex(recentsTouchId)
+                    if (pointer >= 0) recentsGesture.move(event.getX(pointer), event.getY(pointer))
+                    return true
+                }
+                else -> return true
+            }
+        }
+
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                recentsTouchId = event.getPointerId(event.actionIndex)
+                val eligible = pullSearchEligible() &&
+                    SystemUiGuardService.isConnected &&
+                    activeFolderItemDrag == null &&
+                    !isPointOnFolderTile(event.x, event.y)
+                val edgeBand = maxOf(bottomSafe, dp(24)).toFloat()
+                recentsSequence = recentsGesture.down(
+                    x = event.x,
+                    y = event.y,
+                    width = width,
+                    height = height,
+                    edgeBandPx = edgeBand,
+                    enabled = eligible
+                )
+                if (!recentsSequence) recentsTouchId = MotionEvent.INVALID_POINTER_ID
+                return false
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (!recentsSequence) return false
+                val pointer = event.findPointerIndex(recentsTouchId)
+                if (pointer < 0 || !recentsGesture.move(event.getX(pointer), event.getY(pointer))) return false
+
+                // A child may have received ACTION_DOWN; cancel it exactly once before overview owns the stream.
+                recentsOwnsTouch = true
+                resetOutsidePagerTouch()
+                drawerGesture.cancel()
+                drawerTouchId = MotionEvent.INVALID_POINTER_ID
+                drawerVelocity?.recycle()
+                drawerVelocity = null
+                cancelPullSearch()
+                val cancel = MotionEvent.obtain(event).apply { action = MotionEvent.ACTION_CANCEL }
+                super.dispatchTouchEvent(cancel)
+                cancel.recycle()
+                parent?.requestDisallowInterceptTouchEvent(true)
+                return true
+            }
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                if (!recentsSequence) return false
+                recentsGesture.cancel()
+                recentsSequence = false
+                recentsTouchId = MotionEvent.INVALID_POINTER_ID
+                return false
+            }
+            MotionEvent.ACTION_UP -> {
+                if (!recentsSequence) return false
+                val pointer = event.findPointerIndex(recentsTouchId).let { if (it >= 0) it else 0 }
+                recentsGesture.release(event.getX(pointer), event.getY(pointer))
+                recentsSequence = false
+                recentsTouchId = MotionEvent.INVALID_POINTER_ID
+                return false
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                if (!recentsSequence) return false
+                recentsGesture.cancel()
+                recentsSequence = false
+                recentsTouchId = MotionEvent.INVALID_POINTER_ID
+                return false
+            }
+        }
+        return false
+    }
+
     private fun handleDrawerGesture(event: MotionEvent): Boolean {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
@@ -10936,6 +11124,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         super.dispatchTouchEvent(cancel); cancel.recycle()
         drawerGesture.cancel(); drawerTouchId = MotionEvent.INVALID_POINTER_ID
         drawerVelocity?.recycle(); drawerVelocity = null
+        cancelHomeRecentsGesture()
         cancelPullSearch()
         forwardOutsidePagerEvent(down)
         forwardOutsidePagerEvent(event)
@@ -10984,7 +11173,8 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                 drawerGesture.state == HomeAppDrawerGesture.State.IDLE) drawerOwnsTouch = false
             return true
         }
-        if (appDrawer == null && handleDrawerGesture(event) && drawerGesture.state == HomeAppDrawerGesture.State.DRAGGING) {
+        if (handleHomeRecentsGesture(event)) return true
+        if (appDrawer == null && !recentsSequence && handleDrawerGesture(event) && drawerGesture.state == HomeAppDrawerGesture.State.DRAGGING) {
             resetOutsidePagerTouch()
             drawerOwnsTouch = true
             cancelPullSearch()
@@ -11020,9 +11210,9 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         if (claimOutsidePagerSwipe(event)) return true
         return super.dispatchTouchEvent(event)
     }
-    fun close() { resetOutsidePagerTouch(); removeCallbacks(warmDrawerTask); warmAppDrawer = null; controller.onWidgetAdded = {}; cancelPendingDrawerSearch(); closeAppDrawer(false); clearFolderDissolveGhosts(); cancelFolderItemDrag(); closeGlassSheet(); cancelPullSearch(); finishWidgetResize(false); resizeSpring?.cancel(); resizeSpring=null; finishDrag(false); reflowMotion.finish(); setActive(false); removeCallbacks(settled); removeCallbacks(tick); removeCallbacks(edgeScroll); pager.stop() }
+    fun close() { resetOutsidePagerTouch(); cancelHomeRecentsGesture(); removeCallbacks(warmDrawerTask); warmAppDrawer = null; controller.onWidgetAdded = {}; cancelPendingDrawerSearch(); closeAppDrawer(false); clearFolderDissolveGhosts(); cancelFolderItemDrag(); closeGlassSheet(); cancelPullSearch(); finishWidgetResize(false); resizeSpring?.cancel(); resizeSpring=null; finishDrag(false); reflowMotion.finish(); setActive(false); removeCallbacks(settled); removeCallbacks(tick); removeCallbacks(edgeScroll); pager.stop() }
     init { rebuild() }
-    override fun onDetachedFromWindow() { resetOutsidePagerTouch(); removeCallbacks(warmDrawerTask); warmAppDrawer = null; cancelPendingDrawerSearch(); closeAppDrawer(false); stopJiggleLoop(animateReset = false); clearFolderDissolveGhosts(); removeCallbacks(deferredWidgetListen); idlePrewarmPosted = false; releaseBannerBlurBuffers(); resetMenuAnchorTransform(); cancelFolderItemDrag(); closeGlassSheet(); cancelPullSearch(); finishDrag(false); finishWidgetResize(false); resizeSpring?.cancel(); resizeSpring=null; reflowMotion.finish(); removeCallbacks(settled); cancelReveal(); removeCallbacks(tick); removeCallbacks(edgeScroll); pager.stop(); super.onDetachedFromWindow() }
+    override fun onDetachedFromWindow() { resetOutsidePagerTouch(); cancelHomeRecentsGesture(); removeCallbacks(warmDrawerTask); warmAppDrawer = null; cancelPendingDrawerSearch(); closeAppDrawer(false); stopJiggleLoop(animateReset = false); clearFolderDissolveGhosts(); removeCallbacks(deferredWidgetListen); idlePrewarmPosted = false; releaseBannerBlurBuffers(); resetMenuAnchorTransform(); cancelFolderItemDrag(); closeGlassSheet(); cancelPullSearch(); finishDrag(false); finishWidgetResize(false); resizeSpring?.cancel(); resizeSpring=null; reflowMotion.finish(); removeCallbacks(settled); cancelReveal(); removeCallbacks(tick); removeCallbacks(edgeScroll); pager.stop(); super.onDetachedFromWindow() }
 }
 
 /**
