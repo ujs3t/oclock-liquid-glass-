@@ -1,0 +1,1082 @@
+package com.oclock.liquidglass
+
+import android.app.KeyguardManager
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.graphics.Color
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.os.BatteryManager
+import android.os.PowerManager
+import android.os.Handler
+import android.os.Looper
+import android.provider.MediaStore
+import android.view.Gravity
+import android.view.HapticFeedbackConstants
+import android.view.MotionEvent
+import android.view.VelocityTracker
+import android.view.View
+import android.view.ViewConfiguration
+import android.view.WindowManager
+import android.widget.FrameLayout
+import android.widget.Toast
+import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import java.util.IdentityHashMap
+import java.util.concurrent.Executors
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.roundToInt
+
+private enum class OverlayPanelKind { CONTROL_CENTER, NOTIFICATIONS }
+
+/** Owns OClock's three window roles and reuses the existing Liquid Glass panel views. */
+internal class OverlayController(private val service: SystemOverlayService) {
+    private val context: Context = service.applicationContext
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val powerManager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+    private val keyguardManager = context.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+    private val backdrop = OverlayRuntimeState.backdrop
+    private val store = StateStore(context)
+    private val lockConfig = OverlayRuntimeState.lockConfig(store)
+    private val controlCenterConfig = OverlayRuntimeState.controlCenterConfig(store)
+    private val adaptiveTheme = AdaptiveTheme()
+    private val perf = PerfMonitor(context)
+    private val backdropExecutor = Executors.newSingleThreadExecutor()
+    private val attachedHosts = IdentityHashMap<View, OverlayWindowHost>()
+
+    private var backend: OverlayWindowHost? = null
+    private var started = false
+    private var destroyed = false
+    private var appForeground = OClockNotificationListenerService.isAppForeground
+    private var foreignWindowSuppressed = SystemOverlayService.isForeignWindowSuppressed
+    private var activePanel: OverlayPanelKind? = null
+    private var suppressCloseCallback = false
+    private var panelWindowAdded = false
+    private var statusWindowAdded = false
+    private var triggerStripWindowAdded = false
+    private var eyeComfortWindowAdded = false
+    private var backdropLoadToken = 0
+    private var sourceBackdropLoadToken: Int? = null
+    private var pendingBlurKey: String? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private var overlayBrightness = OverlayRuntimeState.controlBridgeState.sessionBrightness01
+
+    val hasVisibleOverlayWindows: Boolean
+        get() = !destroyed && !appForeground && (statusWindowAdded || triggerStripWindowAdded || panelWindowAdded)
+
+    private var statusBar: StatusBarView? = null
+    private var triggerStrip: TriggerStrip? = null
+    private var panelHost: FrameLayout? = null
+    private var controlCenterView: ControlCenterOverlayView? = null
+    private var notificationShadeView: NotificationShadeOverlayView? = null
+    private var eyeComfortView: View? = null
+
+    private lateinit var bridge: ControlDeviceBridge
+    private lateinit var media: MediaController
+    private lateinit var notificationHub: NotificationHub
+
+    private val batteryReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent != null) updateBatteryStatus(intent)
+        }
+    }
+
+    private val systemStateReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                Intent.ACTION_SCREEN_OFF, Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT ->
+                    refreshWindowAvailability()
+                Intent.ACTION_CONFIGURATION_CHANGED -> onConfigurationChanged()
+            }
+            updateNetworkStatus()
+            refreshControlCenterTiles()
+        }
+    }
+
+    init {
+        bridge = ControlDeviceBridge(
+            activity = null,
+            context = context,
+            getCfg = { lockConfig },
+            saveCfg = { store.save(lockConfig) },
+            getFlashOn = { OverlayRuntimeState.flashOn },
+            applyTorchExternal = { enabled -> setTorch(enabled) },
+            onNotifyTorchLevelChanged = { refreshControlCenterTiles() },
+            onApplyDndState = { enabled ->
+                lockConfig.dnd = enabled
+                store.save(lockConfig)
+                refreshStatusBarTheme()
+                refreshControlCenterTiles()
+            },
+            onApplyNightShift = { enabled, strength -> applyEyeComfort(enabled, strength) },
+            onOpenCamera = { openCamera() },
+            onOpenMusicLibrary = { launchMainActivity(MainActivity.ACTION_OVERLAY_OPEN_MUSIC_LIBRARY) },
+            onOpenLockCustomizer = { launchMainActivity(MainActivity.ACTION_OVERLAY_OPEN_LOCK_CUSTOMIZER) },
+            onLockDeviceScreen = { launchMainActivity(MainActivity.ACTION_OVERLAY_LOCK_SCREEN) },
+            onPulseIsland = { message, _ -> showToast(message) },
+            onShowToast = { message -> showToast(message) },
+            onApplyOverlayWindowBrightness = { value -> applyWindowBrightness(value) },
+            onApplyKeepScreenOn = { enabled -> applyKeepScreenOn(enabled) },
+            runtimeState = OverlayRuntimeState.controlBridgeState
+        )
+        media = MediaControllerPool.acquire(context, this) { track, art, playing, position, duration ->
+            if (!appForeground && activePanel == OverlayPanelKind.CONTROL_CENTER) {
+                controlCenterView?.syncMediaState(track, art, playing, position, duration)
+            }
+        }
+        notificationHub = NotificationHubPool.acquire(context, this)
+    }
+
+    fun start() {
+        if (started || destroyed) return
+        started = true
+        registerSystemReceivers()
+        bridge.applySessionWindowSettings()
+        refreshWindowAvailability()
+        if (!appForeground) prepareBackdrop()
+    }
+
+    fun setAppForeground(foreground: Boolean) {
+        if (destroyed || appForeground == foreground) return
+        appForeground = foreground
+        if (foreground) {
+            closeActivePanelImmediately()
+            removeAllWindows()
+        } else {
+            bridge.applySessionWindowSettings()
+            refreshWindowAvailability()
+        }
+    }
+
+    fun onOverlayHostAvailabilityChanged() {
+        if (!destroyed && started) refreshWindowAvailability()
+    }
+
+    fun setForeignWindowSuppressed(fullscreen: Boolean) {
+        if (destroyed || foreignWindowSuppressed == fullscreen) return
+        foreignWindowSuppressed = fullscreen
+        refreshWindowAvailability()
+    }
+
+    fun onConfigurationChanged() {
+        if (destroyed || !started) return
+        refreshWindowAvailability()
+        panelHost?.let(::postApplyPanelInsets)
+    }
+
+    fun refreshWindowAvailability() {
+        if (destroyed || !started) return
+        val selected = OverlayWindowHost.resolve(context)
+        val current = backend
+        val changed = if (current == null) selected != null else !current.matches(selected)
+        if (changed) {
+            closeActivePanelImmediately()
+            removeAllWindows()
+            backend = selected
+        }
+        if (!shouldShowSystemWindows() || selected == null) {
+            closeActivePanelImmediately()
+            removeAllWindows()
+            return
+        }
+
+        prepareBackdrop()
+        ensureStatusBarViews()
+        if (bridge.eyeComfortOn) ensureEyeComfortWindow() else removeEyeComfortWindow()
+        ensureStatusBarWindow()
+        ensureTriggerStripWindow()
+    }
+
+    private fun shouldShowSystemWindows(): Boolean {
+        if (appForeground || foreignWindowSuppressed) return false
+        val interactive = runCatching { powerManager?.isInteractive ?: true }.getOrDefault(true)
+        val locked = runCatching { keyguardManager?.isKeyguardLocked == true }.getOrDefault(false)
+        return interactive && !locked
+    }
+
+    private fun ensureStatusBarViews() {
+        if (triggerStrip != null) return
+        val status = StatusBarView(service).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                dp(30f)
+            )
+            setOnControlCenterTrigger { openPanel(OverlayPanelKind.CONTROL_CENTER) }
+            setOnNotificationShadeTrigger { openPanel(OverlayPanelKind.NOTIFICATIONS) }
+        }
+        val strip = TriggerStrip(
+            context = service,
+            statusBar = status,
+            onSwipeStart = { kind, progress -> beginPanelGesture(kind, progress) },
+            onSwipeProgress = { kind, progress -> updatePanelGesture(kind, progress) },
+            onSwipeEnd = { kind, velocity, distance, cancelled ->
+                finishPanelGesture(kind, velocity, distance, cancelled)
+            }
+        )
+        statusBar = status
+        triggerStrip = strip
+        refreshStatusBarFromSystem()
+    }
+
+    private fun ensureStatusBarWindow(): Boolean {
+        val view = statusBar ?: return false
+        if (statusWindowAdded) return true
+        statusWindowAdded = addWindow(view, makeStatusBarParams(touchable = false))
+        return statusWindowAdded
+    }
+
+    private fun ensureTriggerStripWindow(): Boolean {
+        val view = triggerStrip ?: return false
+        if (triggerStripWindowAdded) return true
+        triggerStripWindowAdded = addWindow(view, makeStatusBarParams(touchable = true))
+        return triggerStripWindowAdded
+    }
+
+    private fun makeStatusBarParams(touchable: Boolean): WindowManager.LayoutParams =
+        makeWindowParams(
+            width = WindowManager.LayoutParams.MATCH_PARENT,
+            height = dp(30f),
+            touchable = touchable
+        ).apply {
+            if (backend?.isAccessibility != true) y = systemStatusBarHeightPx()
+        }
+
+    private fun ensureEyeComfortWindow(): Boolean {
+        val currentBackend = backend ?: return false
+        if (!bridge.eyeComfortOn) return false
+        val view = eyeComfortView ?: View(service).apply {
+            isClickable = false
+            isFocusable = false
+            setBackgroundColor(Color.TRANSPARENT)
+        }.also { eyeComfortView = it }
+        val strength = bridge.eyeComfortStrength.coerceIn(0f, 1f)
+        val alpha = (strength * 86f).roundToInt().coerceIn(8, 96)
+        view.setBackgroundColor(Color.argb(alpha, 255, 162, 46))
+        if (eyeComfortWindowAdded) return true
+        val params = makeWindowParams(
+            width = WindowManager.LayoutParams.MATCH_PARENT,
+            height = WindowManager.LayoutParams.MATCH_PARENT,
+            touchable = false
+        )
+        eyeComfortWindowAdded = addWindow(view, params, currentBackend)
+        return eyeComfortWindowAdded
+    }
+
+    private fun removeEyeComfortWindow() {
+        eyeComfortView?.let(::removeWindow)
+        eyeComfortWindowAdded = false
+    }
+
+    private fun ensurePanelViews() {
+        if (panelHost != null) return
+        val host = FrameLayout(service).apply {
+            clipChildren = false
+            clipToPadding = false
+            isClickable = true
+            isFocusable = false
+            setBackgroundColor(Color.TRANSPARENT)
+        }
+        val control = ControlCenterOverlayView(
+            context = service,
+            backdrop = backdrop,
+            perf = perf,
+            bridge = bridge,
+            media = media,
+            ccConfig = controlCenterConfig,
+            onSaveConfig = { store.saveControlCenterConfig(controlCenterConfig) },
+            onProgressChanged = { /* The service window has no Activity scene to transform. */ },
+            onClosed = { onPanelClosed(OverlayPanelKind.CONTROL_CENTER) },
+            onHaptic = { kind -> performOverlayHaptic(kind) }
+        ).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        }
+        val shade = NotificationShadeOverlayView(
+            context = service,
+            backdrop = backdrop,
+            perf = perf,
+            hub = notificationHub
+        ).apply {
+            onProgressChanged = { /* The service window has no Activity scene to transform. */ }
+            onClosed = { onPanelClosed(OverlayPanelKind.NOTIFICATIONS) }
+            onDismissNotification = { id -> notificationHub.dismiss(id) }
+            onClearAll = { notificationHub.clearAll() }
+            onMuteApp = { item -> notificationHub.muteApp(item.packageName) }
+            onUnmuteAllApps = { notificationHub.unmuteAllApps() }
+            onCardTapped = { item ->
+                if (OClockNotificationListenerService.sendContentIntent(service, item.id, item.packageName)) {
+                    closePanelAnimated(OverlayPanelKind.NOTIFICATIONS)
+                }
+            }
+            onRequestAccess = { notificationHub.openNotificationSettings() }
+            onHaptic = { kind -> performOverlayHaptic(kind) }
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        }
+        control.visibility = View.GONE
+        shade.visibility = View.GONE
+        host.addView(control)
+        host.addView(shade)
+        ViewCompat.setOnApplyWindowInsetsListener(host) { _, insets ->
+            val cutout = insets.getInsets(WindowInsetsCompat.Type.displayCutout())
+            val navigation = insets.getInsets(WindowInsetsCompat.Type.navigationBars())
+            val top = max(cutout.top, dp(4f))
+            val bottom = max(navigation.bottom, navigationBarHeightPx())
+            control.applySafeInsets(top, bottom)
+            shade.applySafeInsets(top, bottom)
+            insets
+        }
+
+        controlCenterView = control
+        notificationShadeView = shade
+        panelHost = host
+        control.applyWallpaperPalette(backdrop.wallBitmap)
+        shade.applyWallpaperPalette(backdrop.wallBitmap)
+        val palette = adaptiveColors()
+        shade.applyTheme(palette.uiInk, palette.uiDim, palette.glassBg)
+        shade.setNotifications(notificationHub.getItems(), null, null)
+        notificationHub.setListener(this, object : NotificationHub.Listener {
+            override fun onNotificationsUpdated(
+                items: List<LockNotification>,
+                added: LockNotification?,
+                removedId: String?
+            ) {
+                if (!appForeground && activePanel == OverlayPanelKind.NOTIFICATIONS) {
+                    notificationShadeView?.setNotifications(items, added, removedId)
+                }
+            }
+        })
+        media.emit()
+        postApplyPanelInsets(host)
+    }
+
+    private fun postApplyPanelInsets(host: View) {
+        host.post {
+            if (!destroyed && host.isAttachedToWindow) ViewCompat.requestApplyInsets(host)
+        }
+    }
+
+    private fun beginPanelGesture(kind: OverlayPanelKind, progress: Float): Boolean {
+        if (!shouldShowSystemWindows() || destroyed || backend == null) return false
+        if (!showPanelWindow(kind)) return false
+        onSystemPanelOpened()
+        setPanelInteractiveProgress(kind, progress)
+        return true
+    }
+
+    private fun updatePanelGesture(kind: OverlayPanelKind, progress: Float) {
+        if (activePanel != kind || appForeground) return
+        setPanelInteractiveProgress(kind, progress)
+    }
+
+    private fun finishPanelGesture(kind: OverlayPanelKind, velocity: Float, distance: Float, cancelled: Boolean) {
+        if (activePanel != kind) return
+        when (kind) {
+            OverlayPanelKind.CONTROL_CENTER -> controlCenterView?.let { view ->
+                if (cancelled) view.closeAnimated() else view.settleInteractive(velocity, distance)
+            }
+            OverlayPanelKind.NOTIFICATIONS -> notificationShadeView?.let { view ->
+                if (cancelled) view.closeAnimated() else view.settleInteractive(velocity, distance)
+            }
+        }
+    }
+
+    private fun setPanelInteractiveProgress(kind: OverlayPanelKind, progress: Float) {
+        when (kind) {
+            OverlayPanelKind.CONTROL_CENTER -> controlCenterView?.setInteractiveProgress(progress)
+            OverlayPanelKind.NOTIFICATIONS -> notificationShadeView?.setInteractiveProgress(progress)
+        }
+    }
+
+    private fun panelIsOpen(kind: OverlayPanelKind): Boolean = when (kind) {
+        OverlayPanelKind.CONTROL_CENTER -> controlCenterView?.isOpen == true
+        OverlayPanelKind.NOTIFICATIONS -> notificationShadeView?.isOpen == true
+    }
+
+    private fun openPanel(kind: OverlayPanelKind) {
+        if (!shouldShowSystemWindows() || destroyed || backend == null) return
+        if (activePanel == kind && panelIsOpen(kind)) {
+            closePanelAnimated(kind)
+            return
+        }
+        if (!showPanelWindow(kind)) return
+        onSystemPanelOpened()
+        when (kind) {
+            OverlayPanelKind.CONTROL_CENTER -> controlCenterView?.openAnimated()
+            OverlayPanelKind.NOTIFICATIONS -> notificationShadeView?.openAnimated()
+        }
+    }
+
+    private fun showPanelWindow(kind: OverlayPanelKind): Boolean {
+        ensurePanelViews()
+        if (panelWindowAdded && activePanel != kind) closeActivePanelImmediately()
+        val host = panelHost ?: return false
+        if (!panelWindowAdded) {
+            val params = makeWindowParams(
+                width = WindowManager.LayoutParams.MATCH_PARENT,
+                height = WindowManager.LayoutParams.MATCH_PARENT,
+                touchable = true
+            )
+            panelWindowAdded = addWindow(host, params)
+            if (!panelWindowAdded) {
+                activePanel = null
+                showToast("تعذّر إضافة نافذة مركز التحكم. راجع أذونات التراكب.")
+                return false
+            }
+        }
+        activePanel = kind
+        // Leave the selected View GONE until its public open/interactive method prepares the session.
+        controlCenterView?.visibility = View.GONE
+        notificationShadeView?.visibility = View.GONE
+        media.setVisible(true)
+        media.emit()
+        if (kind == OverlayPanelKind.NOTIFICATIONS) {
+            notificationShadeView?.setNotifications(notificationHub.getItems(), null, null)
+            notificationShadeView?.refreshAccessBadge()
+        }
+        return true
+    }
+
+    private fun closePanelAnimated(kind: OverlayPanelKind) {
+        if (activePanel != kind) return
+        when (kind) {
+            OverlayPanelKind.CONTROL_CENTER -> controlCenterView?.closeAnimated()
+            OverlayPanelKind.NOTIFICATIONS -> notificationShadeView?.closeAnimated()
+        }
+    }
+
+    private fun closeActivePanelImmediately() {
+        val kind = activePanel
+        if (kind != null) {
+            suppressCloseCallback = true
+            try {
+                when (kind) {
+                    OverlayPanelKind.CONTROL_CENTER -> controlCenterView?.closeImmediate()
+                    OverlayPanelKind.NOTIFICATIONS -> notificationShadeView?.closeImmediate()
+                }
+            } catch (_: Throwable) {
+            } finally {
+                suppressCloseCallback = false
+            }
+        }
+        activePanel = null
+        removePanelWindow()
+        if (!appForeground) media.setVisible(false)
+    }
+
+    private fun onPanelClosed(kind: OverlayPanelKind) {
+        if (suppressCloseCallback || activePanel != kind) return
+        activePanel = null
+        removePanelWindow()
+        if (!appForeground) media.setVisible(false)
+    }
+
+    private fun onSystemPanelOpened() {
+        SystemUiGuardService.dismissNotificationShade()
+    }
+
+    private fun makeWindowParams(width: Int, height: Int, touchable: Boolean): WindowManager.LayoutParams {
+        val currentBackend = backend ?: throw IllegalStateException("Overlay permission backend is unavailable")
+        var flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+            WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
+        if (!touchable) flags = flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        if (bridge.keepScreenOn) flags = flags or WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+        return currentBackend.layoutParams(width, height, flags).apply {
+            gravity = Gravity.TOP or Gravity.START
+            softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING
+            screenBrightness = overlayBrightness ?: WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+        }
+    }
+
+    private fun addWindow(
+        view: View,
+        params: WindowManager.LayoutParams,
+        targetBackend: OverlayWindowHost? = backend
+    ): Boolean {
+        val selected = targetBackend ?: return false
+        if (!selected.add(view, params)) return false
+        attachedHosts[view] = selected
+        return true
+    }
+
+    private fun removeWindow(view: View) {
+        attachedHosts.remove(view)?.remove(view)
+    }
+
+    private fun removePanelWindow() {
+        panelHost?.let(::removeWindow)
+        panelWindowAdded = false
+    }
+
+    private fun removeStatusBarWindow() {
+        triggerStrip?.let(::removeWindow)
+        statusBar?.let(::removeWindow)
+        statusWindowAdded = false
+        triggerStripWindowAdded = false
+    }
+
+    private fun removeAllWindows() {
+        removePanelWindow()
+        removeStatusBarWindow()
+        removeEyeComfortWindow()
+    }
+
+    private fun applyWindowBrightness(value: Float) {
+        overlayBrightness = if (value == WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE) null else value
+        updateAttachedWindowParams { params ->
+            params.screenBrightness = value
+        }
+    }
+
+    private fun applyKeepScreenOn(enabled: Boolean) {
+        updateAttachedWindowParams { params ->
+            if (enabled) params.flags = params.flags or WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+            else params.flags = params.flags and WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON.inv()
+        }
+    }
+
+    private fun updateAttachedWindowParams(update: (WindowManager.LayoutParams) -> Unit) {
+        val views = listOfNotNull(statusBar, triggerStrip, panelHost, eyeComfortView)
+        views.forEach { view ->
+            val host = attachedHosts[view] ?: return@forEach
+            val params = view.layoutParams as? WindowManager.LayoutParams ?: return@forEach
+            try {
+                update(params)
+                host.update(view, params)
+            } catch (_: Throwable) {}
+        }
+    }
+
+    private fun applyEyeComfort(enabled: Boolean, strength: Float) {
+        if (destroyed) return
+        if (!enabled || strength <= 0.01f) {
+            removeEyeComfortWindow()
+            return
+        }
+        // Slider updates only repaint the existing filter; do not detach the active panel mid-gesture.
+        if (eyeComfortWindowAdded) {
+            ensureEyeComfortWindow()
+            return
+        }
+
+        val oldPanelAdded = panelWindowAdded
+        val oldStatusAdded = statusWindowAdded
+        val oldTriggerAdded = triggerStripWindowAdded
+        // Add the filter beneath both interactive windows, preserving the current visual stack.
+        if (oldPanelAdded) removePanelWindow()
+        if (oldStatusAdded || oldTriggerAdded) removeStatusBarWindow()
+        ensureEyeComfortWindow()
+        if (shouldShowSystemWindows() && backend != null) {
+            if (oldStatusAdded || oldTriggerAdded || triggerStrip != null) {
+                ensureStatusBarWindow()
+                ensureTriggerStripWindow()
+            }
+            if (oldPanelAdded && activePanel != null) {
+                panelWindowAdded = addWindow(panelHost ?: return, makeWindowParams(
+                    WindowManager.LayoutParams.MATCH_PARENT,
+                    WindowManager.LayoutParams.MATCH_PARENT,
+                    touchable = true
+                ))
+            }
+        }
+    }
+
+    private fun setTorch(enabled: Boolean) {
+        OverlayRuntimeState.flashOn = enabled
+        val cameraManager = context.getSystemService(Context.CAMERA_SERVICE) as? CameraManager
+        try {
+            val manager = cameraManager
+            if (manager != null) {
+                for (cameraId in manager.cameraIdList) {
+                    val hasFlash = manager.getCameraCharacteristics(cameraId)
+                        .get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+                    if (hasFlash) {
+                        manager.setTorchMode(cameraId, enabled)
+                        break
+                    }
+                }
+            }
+        } catch (_: Throwable) {}
+        refreshControlCenterTiles()
+    }
+
+    private fun openCamera() {
+        val actions = arrayOf(
+            MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA,
+            MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA_SECURE,
+            MediaStore.ACTION_IMAGE_CAPTURE
+        )
+        for (action in actions) {
+            try {
+                context.startActivity(Intent(action).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                return
+            } catch (_: Throwable) {}
+        }
+        showToast("لم يتم العثور على تطبيق الكاميرا في الهاتف")
+    }
+
+    private fun launchMainActivity(action: String) {
+        try {
+            val intent = Intent(context, MainActivity::class.java).apply {
+                this.action = action
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            }
+            context.startActivity(intent)
+        } catch (_: Throwable) {
+            showToast("تعذّر فتح واجهة OClock")
+        }
+    }
+
+    private fun showToast(message: String) {
+        if (message.isBlank()) return
+        mainHandler.post {
+            if (!destroyed) Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun performOverlayHaptic(kind: String) {
+        val view = panelHost ?: triggerStrip ?: return
+        val feedback = when (kind) {
+            "heavy" -> HapticFeedbackConstants.LONG_PRESS
+            "pop" -> HapticFeedbackConstants.KEYBOARD_TAP
+            else -> HapticFeedbackConstants.VIRTUAL_KEY
+        }
+        try { view.performHapticFeedback(feedback) } catch (_: Throwable) {}
+    }
+
+    private fun refreshStatusBarFromSystem() {
+        val view = statusBar ?: return
+        val batteryIntent = try {
+            service.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        } catch (_: Throwable) { null }
+        if (batteryIntent != null) updateBatteryStatus(batteryIntent)
+        updateNetworkStatus()
+        refreshStatusBarTheme()
+        if (!statusWindowAdded) view.invalidate()
+    }
+
+    private fun updateBatteryStatus(intent: Intent) {
+        val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+        val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100)
+        val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, BatteryManager.BATTERY_STATUS_UNKNOWN)
+        if (level < 0 || scale <= 0) return
+        val percent = ((level * 100f) / scale).roundToInt().coerceIn(1, 100)
+        val charging = status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL
+        statusBar?.updateBattery(percent, charging)
+    }
+
+    private fun updateNetworkStatus() {
+        val view = statusBar ?: return
+        val manager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        val caps = try { manager?.getNetworkCapabilities(manager.activeNetwork) } catch (_: Throwable) { null }
+        when {
+            caps == null -> view.updateNetwork("غير متصل", wifi = false, offline = true)
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> view.updateNetwork("Wi-Fi", wifi = true, offline = false)
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> view.updateNetwork("5G", wifi = false, offline = false)
+            else -> view.updateNetwork("متصل", wifi = false, offline = false)
+        }
+    }
+
+    private fun refreshStatusBarTheme() {
+        val status = statusBar ?: return
+        val colors = adaptiveColors()
+        status.applyTheme(colors.uiInk, lockConfig.dnd)
+    }
+
+    private fun refreshControlCenterTiles() {
+        if (!appForeground && activePanel == OverlayPanelKind.CONTROL_CENTER) {
+            controlCenterView?.refreshTileStates()
+        }
+    }
+
+    private fun adaptiveColors(): AdaptiveColors {
+        val wall = backdrop.wallBitmap?.takeIf { !it.isRecycled }
+            ?: WallpaperEngine.makeInstantBackdropPlaceholder(lockConfig.wall)
+        val key = if (lockConfig.wall == "custom") "custom:${wall.generationId}" else lockConfig.wall
+        return adaptiveTheme.sample(key, wall, lockConfig)
+    }
+
+    private fun prepareBackdrop() {
+        if (destroyed || appForeground) return
+        val width = max(1, service.resources.displayMetrics.widthPixels)
+        val height = max(1, service.resources.displayMetrics.heightPixels)
+        val currentWall = backdrop.wallBitmap?.takeIf { !it.isRecycled }
+        if (currentWall != null) {
+            val subject = if (lockConfig.depth && lockConfig.hasCustomSubject) {
+                store.peekCachedCustomSubject()?.takeIf { !it.isRecycled }
+            } else null
+            backdrop.updateWallAndSubject(currentWall, subject, lockConfig.depth && subject != null, width, height, 1f)
+            val depthEnabled = lockConfig.depth && subject != null
+            val cachedBlur = LiquidGlassShaders.peekSoftBlurredBackdrop(currentWall, subject, depthEnabled, width, height)
+            if (cachedBlur != null) {
+                backdrop.updateBlurredBackdrop(cachedBlur, width, height, 1f)
+            } else if (sourceBackdropLoadToken == null) {
+                requestBackdropBlur(currentWall, subject, depthEnabled, width, height)
+            }
+            refreshOverlayBackdropViews(currentWall)
+            return
+        }
+
+        val placeholder = WallpaperEngine.makeInstantBackdropPlaceholder(lockConfig.wall)
+        backdrop.updateWallAndSubject(placeholder, null, false, width, height, 1f)
+        backdrop.updateBlurredBackdrop(placeholder, width, height, 1f)
+        refreshOverlayBackdropViews(placeholder)
+        val token = ++backdropLoadToken
+        sourceBackdropLoadToken = token
+        pendingBlurKey = null
+        val configSnapshot = lockConfig.copy()
+        backdropExecutor.execute {
+            val loaded = try {
+                val customWall = if (configSnapshot.hasCustomWall) store.loadCustomWall() else null
+                val customSubject = if (configSnapshot.hasCustomSubject) store.loadCustomSubject() else null
+                val wall = WallpaperEngine.getWallpaper(configSnapshot.wall, customWall)
+                val depthEnabled = configSnapshot.depth && customSubject != null
+                val blur = LiquidGlassShaders.createSoftBlurredBackdrop(
+                    wall, customSubject, depthEnabled, width, height
+                )
+                Triple(wall, customSubject, blur)
+            } catch (_: Throwable) {
+                null
+            }
+            mainHandler.post {
+                if (sourceBackdropLoadToken == token) sourceBackdropLoadToken = null
+                if (destroyed || token != backdropLoadToken || backdrop.wallBitmap !== placeholder) return@post
+                val (wall, customSubject, blur) = loaded ?: return@post
+                val depthEnabled = configSnapshot.depth && customSubject != null
+                val currentWidth = max(1, service.resources.displayMetrics.widthPixels)
+                val currentHeight = max(1, service.resources.displayMetrics.heightPixels)
+                backdrop.updateWallAndSubject(wall, customSubject, depthEnabled, currentWidth, currentHeight, 1f)
+                backdrop.updateBlurredBackdrop(blur, width, height, 1f)
+                refreshOverlayBackdropViews(wall)
+                if (!appForeground && (width != currentWidth || height != currentHeight)) prepareBackdrop()
+            }
+        }
+    }
+
+    private fun requestBackdropBlur(
+        wall: android.graphics.Bitmap,
+        subject: android.graphics.Bitmap?,
+        depthEnabled: Boolean,
+        width: Int,
+        height: Int
+    ) {
+        val key = listOf(
+            System.identityHashCode(wall), wall.generationId,
+            subject?.generationId ?: -1, depthEnabled, width, height
+        ).joinToString(":")
+        if (pendingBlurKey == key) return
+        pendingBlurKey = key
+        val token = ++backdropLoadToken
+        backdropExecutor.execute {
+            val blur = try {
+                LiquidGlassShaders.createSoftBlurredBackdrop(wall, subject, depthEnabled, width, height)
+            } catch (_: Throwable) {
+                null
+            }
+            mainHandler.post {
+                if (pendingBlurKey == key) pendingBlurKey = null
+                if (destroyed || token != backdropLoadToken || backdrop.wallBitmap !== wall || blur == null) return@post
+                backdrop.updateBlurredBackdrop(blur, width, height, 1f)
+                refreshOverlayBackdropViews(wall)
+            }
+        }
+    }
+
+    private fun refreshOverlayBackdropViews(wall: android.graphics.Bitmap) {
+        if (destroyed) return
+        controlCenterView?.applyWallpaperPalette(wall)
+        notificationShadeView?.applyWallpaperPalette(wall)
+        val colors = adaptiveColors()
+        notificationShadeView?.applyTheme(colors.uiInk, colors.uiDim, colors.glassBg)
+        statusBar?.applyTheme(colors.uiInk, lockConfig.dnd)
+        controlCenterView?.refreshGlass()
+        notificationShadeView?.refreshGlass()
+    }
+
+    private fun registerSystemReceivers() {
+        try {
+            ContextCompat.registerReceiver(
+                service,
+                batteryReceiver,
+                IntentFilter(Intent.ACTION_BATTERY_CHANGED),
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )?.let(::updateBatteryStatus)
+        } catch (_: Throwable) {}
+        try {
+            ContextCompat.registerReceiver(
+                service,
+                systemStateReceiver,
+                IntentFilter().apply {
+                    addAction(Intent.ACTION_AIRPLANE_MODE_CHANGED)
+                    addAction("android.net.wifi.WIFI_STATE_CHANGED")
+                    addAction(Intent.ACTION_SCREEN_OFF)
+                    addAction(Intent.ACTION_SCREEN_ON)
+                    addAction(Intent.ACTION_USER_PRESENT)
+                    addAction(Intent.ACTION_CONFIGURATION_CHANGED)
+                },
+                ContextCompat.RECEIVER_EXPORTED
+            )
+        } catch (_: Throwable) {}
+        try {
+            val connectivity = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            val callback = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    mainHandler.post {
+                        bridge.clearNetworkOverridesOnExternalChange()
+                        updateNetworkStatus()
+                        refreshControlCenterTiles()
+                    }
+                }
+                override fun onLost(network: Network) {
+                    mainHandler.post {
+                        bridge.clearNetworkOverridesOnExternalChange()
+                        updateNetworkStatus()
+                        refreshControlCenterTiles()
+                    }
+                }
+                override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                    mainHandler.post {
+                        updateNetworkStatus()
+                        refreshControlCenterTiles()
+                    }
+                }
+            }
+            connectivity?.registerDefaultNetworkCallback(callback)
+            networkCallback = callback
+        } catch (_: Throwable) {}
+    }
+
+    private fun unregisterSystemReceivers() {
+        try { service.unregisterReceiver(batteryReceiver) } catch (_: Throwable) {}
+        try { service.unregisterReceiver(systemStateReceiver) } catch (_: Throwable) {}
+        try {
+            val connectivity = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            networkCallback?.let { connectivity?.unregisterNetworkCallback(it) }
+        } catch (_: Throwable) {}
+        networkCallback = null
+    }
+
+    private fun systemStatusBarHeightPx(): Int {
+        val id = context.resources.getIdentifier("status_bar_height", "dimen", "android")
+        return if (id != 0) runCatching { context.resources.getDimensionPixelSize(id) }.getOrDefault(dp(24f)) else dp(24f)
+    }
+
+    private fun navigationBarHeightPx(): Int {
+        val id = context.resources.getIdentifier("navigation_bar_height", "dimen", "android")
+        return if (id != 0) runCatching { context.resources.getDimensionPixelSize(id) }.getOrDefault(dp(14f)) else dp(14f)
+    }
+
+    private fun dp(value: Float): Int = (value * service.resources.displayMetrics.density).roundToInt()
+
+    fun shutdown() {
+        if (destroyed) return
+        destroyed = true
+        backdropLoadToken++
+        closeActivePanelImmediately()
+        removeAllWindows()
+        unregisterSystemReceivers()
+        bridge.setTimerTickListener(null)
+        bridge.shutdown()
+        perf.shutdown()
+        backdropExecutor.shutdownNow()
+        if (!OClockNotificationListenerService.isAppForeground) media.setVisible(false)
+        MediaControllerPool.release(this, media)
+        NotificationHubPool.release(this, notificationHub)
+        triggerStrip?.release()
+        panelHost = null
+        controlCenterView = null
+        notificationShadeView = null
+        triggerStrip = null
+        statusBar = null
+        eyeComfortView = null
+    }
+
+}
+
+/** Independent touch-only window aligned over the non-touchable StatusBarView window. */
+@Suppress("ClickableViewAccessibility")
+private class TriggerStrip(
+    context: Context,
+    private val statusBar: StatusBarView,
+    private val onSwipeStart: (OverlayPanelKind, Float) -> Boolean,
+    private val onSwipeProgress: (OverlayPanelKind, Float) -> Unit,
+    private val onSwipeEnd: (OverlayPanelKind, Float, Float, Boolean) -> Unit
+) : FrameLayout(context) {
+    private val density = resources.displayMetrics.density
+    private val slop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
+    private var tracking = false
+    private var intercepted = false
+    private var forwardingTouches = false
+    private var horizontalGesture = false
+    private var gestureSuppressed = false
+    private var activePointerId = MotionEvent.INVALID_POINTER_ID
+    private var downX = 0f
+    private var downLocalX = 0f
+    private var downY = 0f
+    private var activeKind: OverlayPanelKind? = null
+    private val velocityTracker = VelocityTracker.obtain()
+
+    init {
+        isClickable = true
+        isFocusable = false
+        clipChildren = false
+        clipToPadding = false
+        setBackgroundColor(Color.TRANSPARENT)
+        layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, (30f * density).roundToInt())
+    }
+
+    override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                clearVelocityTracker()
+                activePointerId = event.getPointerId(0)
+                downX = event.rawX
+                downLocalX = event.x
+                downY = event.rawY
+                tracking = true
+                intercepted = false
+                horizontalGesture = false
+                gestureSuppressed = false
+                activeKind = null
+                return false
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (!tracking) return intercepted
+                if (intercepted) return true
+                if (horizontalGesture || gestureSuppressed) return false
+                val index = event.findPointerIndex(activePointerId)
+                if (index < 0) return false
+                val dx = event.getX(index) - downLocalX
+                val dy = event.rawY - downY
+                if (abs(dx) > slop && abs(dx) > abs(dy) * 1.05f) {
+                    horizontalGesture = true
+                    return false
+                }
+                if (dy > slop * 0.85f && dy > abs(dx) * 1.05f) {
+                    val panel = if (downX < resources.displayMetrics.widthPixels * 0.5f) {
+                        OverlayPanelKind.CONTROL_CENTER
+                    } else {
+                        OverlayPanelKind.NOTIFICATIONS
+                    }
+                    val travel = max(200f * density, resources.displayMetrics.heightPixels * 0.34f)
+                    val initialProgress = ((dy - slop * 0.35f) / travel).coerceIn(0.01f, 1.04f)
+                    cancelForwardedStatusTouch(event)
+                    forwardingTouches = false
+                    if (onSwipeStart(panel, initialProgress)) {
+                        activeKind = panel
+                        intercepted = true
+                        return true
+                    }
+                    gestureSuppressed = true
+                }
+            }
+            MotionEvent.ACTION_POINTER_UP -> {
+                if (event.getPointerId(event.actionIndex) == activePointerId && intercepted) return true
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                // Let onTouchEvent forward the terminal event to StatusBarView before releasing state.
+                return intercepted
+            }
+        }
+        return intercepted
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (!tracking && !intercepted) return false
+        velocityTracker.addMovement(event)
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                forwardingTouches = true
+                forwardTouchToStatusBar(event)
+                return true
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val kind = activeKind
+                if (intercepted && kind != null) {
+                    val dy = event.rawY - downY
+                    val travel = max(200f * density, resources.displayMetrics.heightPixels * 0.34f)
+                    val progress = ((dy - slop * 0.35f) / travel).coerceIn(0f, 1.04f)
+                    onSwipeProgress(kind, progress)
+                } else if (forwardingTouches) {
+                    forwardTouchToStatusBar(event)
+                }
+                return true
+            }
+            MotionEvent.ACTION_POINTER_UP -> {
+                if (event.getPointerId(event.actionIndex) == activePointerId) {
+                    activeKind?.let { onSwipeEnd(it, 0f, 0f, true) }
+                    cancelForwardedStatusTouch(event)
+                    clearGestureState()
+                } else if (!intercepted && forwardingTouches) {
+                    forwardTouchToStatusBar(event)
+                }
+                return true
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                val kind = activeKind
+                if (kind != null && intercepted) {
+                    velocityTracker.computeCurrentVelocity(1000)
+                    val velocity = velocityTracker.yVelocity
+                    val distance = max(0f, event.rawY - downY)
+                    onSwipeEnd(kind, velocity, distance, event.actionMasked == MotionEvent.ACTION_CANCEL)
+                } else if (forwardingTouches) {
+                    forwardTouchToStatusBar(event)
+                }
+                clearGestureState()
+                return true
+            }
+        }
+        return intercepted || forwardingTouches
+    }
+
+    private fun forwardTouchToStatusBar(event: MotionEvent) {
+        // Both top windows share the same screen origin; dispatch synchronously without cloning.
+        try { statusBar.dispatchTouchEvent(event) } catch (_: Throwable) {}
+    }
+
+    private fun cancelForwardedStatusTouch(event: MotionEvent) {
+        if (!forwardingTouches) return
+        val originalAction = event.action
+        try {
+            event.action = MotionEvent.ACTION_CANCEL
+            statusBar.dispatchTouchEvent(event)
+        } catch (_: Throwable) {
+        } finally {
+            event.action = originalAction
+        }
+    }
+
+    private fun clearGestureState() {
+        tracking = false
+        intercepted = false
+        forwardingTouches = false
+        horizontalGesture = false
+        gestureSuppressed = false
+        activeKind = null
+        activePointerId = MotionEvent.INVALID_POINTER_ID
+        clearVelocityTracker()
+    }
+
+    private fun clearVelocityTracker() {
+        velocityTracker.clear()
+    }
+
+    fun release() {
+        clearGestureState()
+        velocityTracker.recycle()
+    }
+}

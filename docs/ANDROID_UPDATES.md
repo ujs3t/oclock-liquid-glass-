@@ -1,3 +1,16 @@
+### 1.9.57 — sync launcher wallpaper and keep the selected Home page
+
+- **One wallpaper across OClock Home and Android Recents.** Saving a wallpaper for the Home screen (or Both) now also updates Android's system home wallpaper, so the launcher and the background behind the overview cards no longer show different images. Lock-only choices keep the Home wallpaper unchanged.
+- **The last app page stays selected.** Long-pressing empty workspace, leaving edit mode, and returning through Android's Home intent no longer silently jump back to page one.
+- **System wallpaper writes are serialized off the UI thread.** A failed Android wallpaper update reports the problem while preserving the wallpaper already saved inside OClock.
+
+### 1.9.56 — reduce avoidable launcher work without changing visuals
+
+- **Lighter folder and menu backdrop capture.** Compact pixel buffers are reused, and the existing vibrancy calculation is fused into the final blur pass to avoid an extra full-image scan.
+- **Less repeated Spotlight layout work.** Reopening search with the same app catalog, query and icon style now preserves mounted rows instead of forcing a redundant rebind and layout pass.
+- **Optional system overlay service.** OClock can host the existing status bar, Control Center and notification shade in real system windows while another launcher/app is visible; the accessibility-window backend is preferred, and ordinary draw-over-apps permission is a limited fallback. The overlay is hidden while OClock is foreground, the screen is locked/off, or a foreign fullscreen window is detected. Device-level behavior is still awaiting Android build and device verification.
+- **Visual settings are unchanged.** Existing panel artwork, blur radius, colors, dimensions, shaders and animation timing were not changed. Device-level before/after performance measurements are still pending.
+
 ### 1.9.55 — a small, compact lock-screen notification card
 
 - **The lock-screen card is small again.** The fixed box from 1.9.54 always reserved five body lines, so a one-line notification filled the same ~130dp card — taller than the music player. Every card is now a compact box: one title line and **two** body lines (~79dp, smaller than the mini music player), so the stack stays slim like before.

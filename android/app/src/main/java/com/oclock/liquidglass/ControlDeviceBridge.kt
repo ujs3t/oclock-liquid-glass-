@@ -41,8 +41,9 @@ import kotlin.math.roundToInt
  * Real Android hardware & system bridge for Control Center tiles and expanded cards.
  * Uses coalescing single-thread background executors for brightness & volume writes so UI stays at 60/120 FPS.
  */
-class ControlDeviceBridge(
-    private val activity: Activity,
+class ControlDeviceBridge internal constructor(
+    private val activity: Activity?,
+    context: Context = requireNotNull(activity) { "An Activity or explicit Context is required" },
     private val getCfg: () -> LockConfig,
     private val saveCfg: () -> Unit,
     private val getFlashOn: () -> Boolean,
@@ -55,9 +56,12 @@ class ControlDeviceBridge(
     private val onOpenLockCustomizer: () -> Unit,
     private val onLockDeviceScreen: () -> Unit,
     private val onPulseIsland: (String, Int) -> Unit,
-    private val onShowToast: (String) -> Unit
+    private val onShowToast: (String) -> Unit,
+    private val onApplyOverlayWindowBrightness: ((Float) -> Unit)? = null,
+    private val onApplyKeepScreenOn: ((Boolean) -> Unit)? = null,
+    private val runtimeState: ControlBridgeRuntimeState = ControlBridgeRuntimeState()
 ) {
-    private val context: Context = activity
+    private val context: Context = context.applicationContext
     private val handler = Handler(Looper.getMainLooper())
     private val ioExecutor = Executors.newSingleThreadExecutor()
 
@@ -72,32 +76,48 @@ class ControlDeviceBridge(
     // Brightness coalescing queue
     private val pendingBrightness = AtomicInteger(-1)
     private val brightnessFlushScheduled = AtomicBoolean(false)
-    private var sessionBrightness01: Float? = null
+    private var sessionBrightness01: Float?
+        get() = runtimeState.sessionBrightness01
+        set(value) { runtimeState.sessionBrightness01 = value }
 
     // Volume coalescing queues per stream
     private val pendingMediaVol = AtomicInteger(-1)
     private val mediaVolScheduled = AtomicBoolean(false)
 
-    // Torch multi-level state (1..4)
-    var torchLevel: Int = 3
-        private set
+    // Device/session state shared with the Activity bridge while the overlay service is active.
+    var torchLevel: Int
+        get() = runtimeState.torchLevel
+        private set(value) { runtimeState.torchLevel = value }
+    var eyeComfortOn: Boolean
+        get() = runtimeState.eyeComfortOn
+        private set(value) { runtimeState.eyeComfortOn = value }
+    val eyeComfortStrength: Float
+        get() = runtimeState.eyeComfortStrength
+    var keepScreenOn: Boolean
+        get() = runtimeState.keepScreenOn
+        private set(value) { runtimeState.keepScreenOn = value }
 
-    // Night Shift / Eye Comfort filter state + Keep Screen On
-    var eyeComfortOn: Boolean = false
-        private set
-    var eyeComfortStrength: Float = 0.42f
-        private set
-    var keepScreenOn: Boolean = false
-        private set
-
-    // Interactive toggle fallbacks when Android OS forbids non-system direct writes
-    private var airplaneOverride: Boolean? = null
-    private var wifiOverride: Boolean? = null
-    private var bluetoothOverride: Boolean? = null
-    private var cellularOverride: Boolean? = null
-    private var hotspotOverride: Boolean = false
-    private var locationOverride: Boolean? = null
-    private var darkModeOverride: Boolean? = null
+    private var airplaneOverride: Boolean?
+        get() = runtimeState.airplaneOverride
+        set(value) { runtimeState.airplaneOverride = value }
+    private var wifiOverride: Boolean?
+        get() = runtimeState.wifiOverride
+        set(value) { runtimeState.wifiOverride = value }
+    private var bluetoothOverride: Boolean?
+        get() = runtimeState.bluetoothOverride
+        set(value) { runtimeState.bluetoothOverride = value }
+    private var cellularOverride: Boolean?
+        get() = runtimeState.cellularOverride
+        set(value) { runtimeState.cellularOverride = value }
+    private var hotspotOverride: Boolean
+        get() = runtimeState.hotspotOverride
+        set(value) { runtimeState.hotspotOverride = value }
+    private var locationOverride: Boolean?
+        get() = runtimeState.locationOverride
+        set(value) { runtimeState.locationOverride = value }
+    private var darkModeOverride: Boolean?
+        get() = runtimeState.darkModeOverride
+        set(value) { runtimeState.darkModeOverride = value }
 
     fun clearNetworkOverridesOnExternalChange() {
         wifiOverride = null
@@ -105,13 +125,18 @@ class ControlDeviceBridge(
     }
 
     // Real Countdown Timer state
-    var timerTotalSec: Int = 300
-        private set
-    var timerRemainingSec: Int = 300
-        private set
-    var timerRunning: Boolean = false
-        private set
-    private var timerEndUptimeMs: Long = 0L
+    var timerTotalSec: Int
+        get() = runtimeState.timerTotalSec
+        private set(value) { runtimeState.timerTotalSec = value }
+    var timerRemainingSec: Int
+        get() = runtimeState.timerRemainingSec
+        private set(value) { runtimeState.timerRemainingSec = value }
+    var timerRunning: Boolean
+        get() = runtimeState.timerRunning
+        private set(value) { runtimeState.timerRunning = value }
+    private var timerEndUptimeMs: Long
+        get() = runtimeState.timerEndUptimeMs
+        set(value) { runtimeState.timerEndUptimeMs = value }
     private var onTimerTick: (() -> Unit)? = null
 
     private val timerTicker = object : Runnable {
@@ -141,13 +166,40 @@ class ControlDeviceBridge(
     // ──────────────── Brightness ────────────────
     fun canWriteSystemSettings(): Boolean = Settings.System.canWrite(context)
 
+    private fun applyWindowBrightness(value: Float) {
+        val window = activity?.window
+        if (window != null) {
+            try {
+                val lp = window.attributes
+                lp.screenBrightness = value
+                window.attributes = lp
+                return
+            } catch (_: Throwable) {}
+        }
+        try { onApplyOverlayWindowBrightness?.invoke(value) } catch (_: Throwable) {}
+    }
+
+    /** Reapply temporary Activity/overlay-window settings when ownership moves between the two hosts. */
+    fun applySessionWindowSettings() {
+        sessionBrightness01?.let(::applyWindowBrightness)
+        val window = activity?.window
+        if (window != null) {
+            try {
+                if (keepScreenOn) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            } catch (_: Throwable) {}
+        } else {
+            try { onApplyKeepScreenOn?.invoke(keepScreenOn) } catch (_: Throwable) {}
+        }
+    }
+
     fun readBrightness01(): Float {
         sessionBrightness01?.let { return it }
         return try {
             val sysVal = Settings.System.getInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS, 140)
             (sysVal / 255f).coerceIn(0.03f, 1f)
         } catch (_: Throwable) {
-            val attr = activity.window.attributes.screenBrightness
+            val attr = activity?.window?.attributes?.screenBrightness ?: WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
             if (attr > 0f) attr.coerceIn(0.03f, 1f) else 0.56f
         }
     }
@@ -159,11 +211,7 @@ class ControlDeviceBridge(
             else -> frac.coerceIn(0.02f, 1f)
         }
         sessionBrightness01 = snapped
-        try {
-            val lp = activity.window.attributes
-            lp.screenBrightness = snapped
-            activity.window.attributes = lp
-        } catch (_: Throwable) {}
+        applyWindowBrightness(snapped)
 
         if (canWriteSystemSettings()) {
             val raw = if (snapped >= 0.995f) 255 else (snapped * 255f).roundToInt().coerceIn(4, 255)
@@ -234,9 +282,7 @@ class ControlDeviceBridge(
             )
             if (next) {
                 sessionBrightness01 = null
-                val lp = activity.window.attributes
-                lp.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
-                activity.window.attributes = lp
+                applyWindowBrightness(WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE)
             }
         } catch (_: Throwable) {}
         return next
@@ -248,7 +294,7 @@ class ControlDeviceBridge(
                 Settings.ACTION_MANAGE_WRITE_SETTINGS,
                 Uri.parse("package:${context.packageName}")
             )
-            activity.startActivity(intent)
+            launchActivity(intent)
             onShowToast("فعّل إذن تعديل إعدادات النظام للسطوع والتدوير")
         } catch (_: Throwable) {
             safeStartSettings(Settings.ACTION_DISPLAY_SETTINGS)
@@ -510,21 +556,24 @@ class ControlDeviceBridge(
         else -> "متوقف"
     }
 
+    fun canToggleWifiDirectly(): Boolean = Build.VERSION.SDK_INT < 29 && wifiManager != null
+
     fun toggleWifiOrPanel() {
-        if (Build.VERSION.SDK_INT < 29 && wifiManager != null) {
-            try {
-                @Suppress("DEPRECATION")
-                val next = !wifiManager.isWifiEnabled
-                @Suppress("DEPRECATION")
-                wifiManager.isWifiEnabled = next
-                wifiOverride = null
-                onPulseIsland(if (next) "Wi-Fi مفعّل" else "Wi-Fi متوقف", 0xFF0A84FF.toInt())
-                return
-            } catch (_: Throwable) {}
+        if (Build.VERSION.SDK_INT >= 29 || wifiManager == null) {
+            wifiOverride = null
+            openWifiPanel()
+            return
         }
-        val next = !isWifiEnabled()
-        wifiOverride = next
-        onPulseIsland(if (next) "Wi-Fi مفعّل" else "Wi-Fi متوقف", 0xFF0A84FF.toInt())
+        try {
+            @Suppress("DEPRECATION")
+            val next = !wifiManager.isWifiEnabled
+            @Suppress("DEPRECATION")
+            wifiManager.isWifiEnabled = next
+            wifiOverride = null
+            onPulseIsland(if (next) "Wi-Fi مفعّل" else "Wi-Fi متوقف", 0xFF0A84FF.toInt())
+        } catch (_: Throwable) {
+            openWifiPanel()
+        }
     }
 
     fun openWifiPanel() {
@@ -586,7 +635,7 @@ class ControlDeviceBridge(
                 "com.android.settings",
                 "com.android.settings.TetherSettings"
             )
-            activity.startActivity(tetherIntent)
+            launchActivity(tetherIntent)
             return
         } catch (_: Throwable) {}
         safeStartSettings(Settings.ACTION_WIRELESS_SETTINGS)
@@ -682,7 +731,7 @@ class ControlDeviceBridge(
     }
 
     fun setEyeComfortStrength(strength01: Float) {
-        eyeComfortStrength = strength01.coerceIn(0.12f, 0.85f)
+        runtimeState.eyeComfortStrength = strength01.coerceIn(0.12f, 0.85f)
         if (!eyeComfortOn) eyeComfortOn = true
         onApplyNightShift(true, eyeComfortStrength)
     }
@@ -693,13 +742,18 @@ class ControlDeviceBridge(
 
     fun toggleKeepScreenOn(): Boolean {
         keepScreenOn = !keepScreenOn
-        try {
-            if (keepScreenOn) {
-                activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-            } else {
-                activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-            }
-        } catch (_: Throwable) {}
+        val window = activity?.window
+        if (window != null) {
+            try {
+                if (keepScreenOn) {
+                    window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                } else {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                }
+            } catch (_: Throwable) {}
+        } else {
+            try { onApplyKeepScreenOn?.invoke(keepScreenOn) } catch (_: Throwable) {}
+        }
         onShowToast(if (keepScreenOn) "الشاشة ستبقى مضاءة" else "تم إلغاء الإبقاء مضاءة")
         return keepScreenOn
     }
@@ -768,7 +822,7 @@ class ControlDeviceBridge(
     fun openSystemAlarms() {
         try {
             val intent = Intent(AlarmClock.ACTION_SHOW_ALARMS)
-            activity.startActivity(intent)
+            launchActivity(intent)
         } catch (_: Throwable) {
             onShowToast("تطبيق المنبّه غير متاح")
         }
@@ -777,15 +831,24 @@ class ControlDeviceBridge(
     fun openSystemCalculator(): Boolean {
         try {
             val intent = Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_CALCULATOR)
-            activity.startActivity(intent)
+            launchActivity(intent)
             return true
         } catch (_: Throwable) {}
         return false
     }
 
+    private fun launchActivity(intent: Intent) {
+        if (activity != null) {
+            activity.startActivity(intent)
+        } else {
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(intent)
+        }
+    }
+
     private fun safeStartSettings(action: String): Boolean {
         return try {
-            activity.startActivity(Intent(action))
+            launchActivity(Intent(action))
             true
         } catch (_: Throwable) {
             false

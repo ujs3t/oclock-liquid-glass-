@@ -68,6 +68,12 @@ class WallpaperDestinationTest {
         assertFalse(cfg.hasCustomSubject)
     }
 
+    @Test fun onlyChoicesThatChangeHomeAreMirroredToAndroidSystemWallpaper() {
+        assertFalse(WallpaperDestinationPlan.forChoice(WallpaperDestination.LOCK, true).mirrorToAndroidHome)
+        assertTrue(WallpaperDestinationPlan.forChoice(WallpaperDestination.HOME, true).mirrorToAndroidHome)
+        assertTrue(WallpaperDestinationPlan.forChoice(WallpaperDestination.BOTH, false).mirrorToAndroidHome)
+    }
+
     @Test fun stagedImageDoesNotReplaceLivePhotoUntilCommitted() {
         val context = RuntimeEnvironment.getApplication()
         StateStore.clearRamCaches()

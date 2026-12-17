@@ -70,6 +70,10 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
     private var bannerWallKey: String = ""
     private var bannerPixels: IntArray? = null
     private var bannerScratch: IntArray? = null
+    // Reused compact CPU buffers for the synchronous folder/menu backdrop snapshot.
+    // Every capture fully overwrites the active pixel range before using these arrays.
+    private var folderBlurPixels: IntArray? = null
+    private var folderBlurScratch: IntArray? = null
     private val bannerFilterPaint = Paint(Paint.FILTER_BITMAP_FLAG)
     private val bannerWallMatrix = Matrix()
     /** Reusable lookup map + precomputed per-item oscillation table for zero-alloc edit-mode jiggle. */
@@ -367,6 +371,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
     /** Host callbacks wired by MainActivity (nullable so standalone tests stay decoupled). */
     var onClearAppCache: (() -> Unit)? = null
     var onCheckForAppUpdate: (() -> Unit)? = null
+    var onOpenOverlayPermissionSetup: (() -> Unit)? = null
 
     /**
      * Rebuilds Home icon sprites, matte/glass caches, and grid/dock geometry cleanly after
@@ -1163,7 +1168,10 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         }
     }
     fun resetHome() {
-        closeGlassSheet(); cancelPendingDrawerSearch(); closeAppDrawer(false); cancelPullSearch(); closeSearch(); if (editing) setEditing(false); pager.showPage(0)
+        closeGlassSheet(); cancelPendingDrawerSearch(); closeAppDrawer(false); cancelPullSearch(); closeSearch(); if (editing) setEditing(false)
+        // Android may re-deliver ACTION_MAIN/CATEGORY_HOME when returning to this launcher.
+        // Settle the selected page instead of unexpectedly rewinding a user on the last page.
+        pager.showPage(pager.currentPage, animated = false)
     }
     fun goHome(): Boolean {
         if (pendingDrawerSearch != null) { cancelPendingDrawerSearch(); return true }
@@ -1176,7 +1184,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         }
         if (searchOverlay != null) { closeSearch(); return true }
         if (editing) { setEditing(false); return true }
-        if (pager.currentPage != 0) { pager.showPage(0); return true }
+        // The selected workspace page is state, not a Back-stack entry; keep it until the user swipes.
         return false
     }
     /** Mirror the pager's edge overscroll on the page dots so the last page feels alive. */
@@ -3877,6 +3885,16 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         list.addView(settingsSectionHeader("النظام والأمان"))
         list.addView(SettingsGlassSectionCard(context,backdrop,perf,shell,padHdp=12f,padVdp=6f).apply {
             layoutDirection=LAYOUT_DIRECTION_RTL
+            addView(settingsActionRow(
+                MenuGlyph.SHIELD,
+                0xFF5EEAD4.toInt(),
+                "شريط الحالة ومركز التحكم",
+                SystemOverlayPermissionPolicy.summary(context)
+            ) {
+                closeGlassSheet(true)
+                onOpenOverlayPermissionSetup?.invoke()
+            })
+            addView(settingsHairline(indented=true))
             val bannerStatus=IosNotificationBannerPolicy.statusSummary(
                 context, OClockNotificationListenerService.hasAccess(context)
             )
@@ -5307,33 +5325,40 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                             c.restore()
                         }
                     }
-                    listOf(dock,dots,tools,searchButton).forEach { child ->
-                        if(child.visibility==VISIBLE && child.width>0 && child.height>0 && child.alpha>0.01f) {
-                            runCatching {
-                                c.save()
-                                c.translate(child.left.toFloat(),child.top.toFloat())
-                                child.draw(c)
-                                c.restore()
-                            }
-                        }
-                    }
+                    drawFolderSnapshotChild(c, dock)
+                    drawFolderSnapshotChild(c, dots)
+                    drawFolderSnapshotChild(c, tools)
+                    drawFolderSnapshotChild(c, searchButton)
                 } finally {
                     HomeGlassFrame.fastBlurSnapshotMode = prevFastSnap
                     c.restore()
                 }
-                val pixels=IntArray(bw*bh)
-                val scratch=IntArray(bw*bh)
+                val pixelCount=bw*bh
+                val pixels=folderBlurPixels?.takeIf { it.size==pixelCount }
+                    ?: IntArray(pixelCount).also { folderBlurPixels=it }
+                val scratch=folderBlurScratch?.takeIf { it.size==pixelCount }
+                    ?: IntArray(pixelCount).also { folderBlurScratch=it }
                 bmp.getPixels(pixels,0,bw,0,0,bw,bh)
-                // 2-pass separable box blur at compact 144px snapshot size.
+                // 2-pass separable box blur at compact 144px snapshot size; fuse the
+                // unchanged vibrancy transform into the final vertical pass to avoid a full extra pixel scan.
                 val rad=minOf(3,maxOf(2,(minOf(bw,bh)*0.018f).roundToInt()))
-                repeat(2) { boxBlurPass(pixels,scratch,bw,bh,rad) }
-                boostSaturationInPlace(pixels,1.18f)
+                repeat(2) { boxBlurPass(pixels,scratch,bw,bh,rad, if(it==1) 1.18f else null) }
                 bmp.setPixels(pixels,0,bw,0,0,bw,bh)
                 perf.recordWork("home.blurBackdrop", (android.os.SystemClock.elapsedRealtimeNanos() - t0) / 1_000_000.0)
                 bmp
             }.getOrNull()
         } finally {
             if(hiddenAnchor!=null && prevAnchorVis!=null) hiddenAnchor.visibility=prevAnchorVis
+        }
+    }
+    /** Draw one small foreground item into the folder snapshot without allocating a temporary child list. */
+    private fun drawFolderSnapshotChild(canvas: Canvas, child: View) {
+        if(child.visibility!=VISIBLE || child.width<=0 || child.height<=0 || child.alpha<=0.01f) return
+        runCatching {
+            canvas.save()
+            canvas.translate(child.left.toFloat(),child.top.toFloat())
+            child.draw(canvas)
+            canvas.restore()
         }
     }
     /**
@@ -8256,6 +8281,12 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             scrollY: Int,
             viewportH: Int
         ) {
+            if (newItems === items && newQuery == query && newHasQuery == hasQuery && newStyleSig == styleSig) {
+                // Opening the cached Spotlight sheet often submits the exact same data again.
+                // Keep the mounted rows intact and only reconcile the viewport if it actually moved.
+                syncViewport(scrollY, viewportH)
+                return
+            }
             val prevTotalH = cachedTotalH
             items = newItems
             query = newQuery
@@ -11198,9 +11229,10 @@ internal fun boostSaturationInPlace(pixels: IntArray, sat: Float) {
 }
 
 /** Fast O(w*h) separable sliding-window box blur pass (horizontal + vertical, clamped edges). */
-internal fun boxBlurPass(src: IntArray, dst: IntArray, w: Int, h: Int, radius: Int) {
+internal fun boxBlurPass(src: IntArray, dst: IntArray, w: Int, h: Int, radius: Int, saturation: Float? = null) {
     if(w<=0 || h<=0 || radius<=0 || src.size<w*h || dst.size<w*h) return
     val span=radius*2+1
+    val saturationScale=saturation?.let { (it*256f).roundToInt() }
     for(y in 0 until h) {
         val row=y*w
         var rSum=0; var gSum=0; var bSum=0
@@ -11228,7 +11260,19 @@ internal fun boxBlurPass(src: IntArray, dst: IntArray, w: Int, h: Int, radius: I
             bSum+=c and 0xff
         }
         for(y in 0 until h) {
-            src[y*w+x]=(0xff shl 24) or ((rSum/span) shl 16) or ((gSum/span) shl 8) or (bSum/span)
+            val index=y*w+x
+            val r=rSum/span
+            val g=gSum/span
+            val b=bSum/span
+            if(saturationScale==null) {
+                src[index]=(0xff shl 24) or (r shl 16) or (g shl 8) or b
+            } else {
+                val luma=(r*54+g*183+b*19) ushr 8
+                val nr=(luma+(((r-luma)*saturationScale) shr 8)).coerceIn(0,255)
+                val ng=(luma+(((g-luma)*saturationScale) shr 8)).coerceIn(0,255)
+                val nb=(luma+(((b-luma)*saturationScale) shr 8)).coerceIn(0,255)
+                src[index]=(0xff shl 24) or (nr shl 16) or (ng shl 8) or nb
+            }
             val addC=dst[(y+radius+1).coerceIn(0,h-1)*w+x]
             val subC=dst[(y-radius).coerceIn(0,h-1)*w+x]
             rSum+=((addC ushr 16) and 0xff)-((subC ushr 16) and 0xff)

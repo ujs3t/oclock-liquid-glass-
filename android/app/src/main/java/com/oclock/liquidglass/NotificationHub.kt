@@ -262,7 +262,9 @@ class NotificationHub(private val context: Context) : OClockNotificationListener
     private val iconCache = LruCache<String, Bitmap>(48)
     private val items = ArrayList<LockNotification>()
     private val sampleSeq = AtomicInteger(100)
+    private val listenerLock = Any()
     private var listener: Listener? = null
+    private val ownerListeners = LinkedHashMap<Any, Listener>()
     private var usingSamples = false
 
     private val sampleTemplates = listOf(
@@ -284,7 +286,27 @@ class NotificationHub(private val context: Context) : OClockNotificationListener
     }
 
     fun setListener(l: Listener?) {
-        listener = l
+        synchronized(listenerLock) { listener = l }
+    }
+
+    fun setListener(owner: Any, l: Listener) {
+        synchronized(listenerLock) { ownerListeners[owner] = l }
+        try { l.onNotificationsUpdated(getItems(), null, null) } catch (_: Throwable) {}
+    }
+
+    fun removeListener(owner: Any) {
+        synchronized(listenerLock) { ownerListeners.remove(owner) }
+    }
+
+    private fun notifyListeners(items: List<LockNotification>, added: LockNotification?, removedId: String?) {
+        val callbacks = ArrayList<Listener>()
+        synchronized(listenerLock) {
+            listener?.let { callbacks.add(it) }
+            callbacks.addAll(ownerListeners.values)
+        }
+        callbacks.forEach { callback ->
+            try { callback.onNotificationsUpdated(items, added, removedId) } catch (_: Throwable) {}
+        }
     }
 
     fun getItems(): List<LockNotification> = ArrayList(items)
@@ -323,7 +345,7 @@ class NotificationHub(private val context: Context) : OClockNotificationListener
             LockNotification("sample_6", "com.instagram.android", "Instagram", "Instagram", "أعجب بمنشورك وعلّق عليه", now - 5 * 3_600_000L, 2, 0xFFE1306C.toInt(), false, true)
         )
         items.addAll(raw.filter { !mutedPackages.contains(it.packageName) })
-        listener?.onNotificationsUpdated(getItems(), null, null)
+        notifyListeners(getItems(), null, null)
     }
 
     fun isAppMuted(packageName: String): Boolean = mutedPackages.contains(packageName)
@@ -342,7 +364,7 @@ class NotificationHub(private val context: Context) : OClockNotificationListener
         }
         items.removeAll { it.packageName == packageName }
         val singleRemovedId = if (matching.size == 1) matching[0].id else null
-        listener?.onNotificationsUpdated(getItems(), null, singleRemovedId)
+        notifyListeners(getItems(), null, singleRemovedId)
     }
 
     fun unmuteAllApps() {
@@ -375,7 +397,7 @@ class NotificationHub(private val context: Context) : OClockNotificationListener
             isDismissible = true
         )
         items.add(0, item)
-        listener?.onNotificationsUpdated(getItems(), item, null)
+        notifyListeners(getItems(), item, null)
     }
 
     fun dismiss(id: String) {
@@ -385,7 +407,7 @@ class NotificationHub(private val context: Context) : OClockNotificationListener
         if (removed.isSystem) {
             OClockNotificationListenerService.cancelById(id)
         }
-        listener?.onNotificationsUpdated(getItems(), null, id)
+        notifyListeners(getItems(), null, id)
     }
 
     fun clearAll() {
@@ -394,7 +416,7 @@ class NotificationHub(private val context: Context) : OClockNotificationListener
         if (hadSystem) {
             OClockNotificationListenerService.cancelAllSystem()
         }
-        listener?.onNotificationsUpdated(getItems(), null, null)
+        notifyListeners(getItems(), null, null)
     }
 
     fun openNotification(item: LockNotification): Boolean {
@@ -430,7 +452,7 @@ class NotificationHub(private val context: Context) : OClockNotificationListener
         items.clear()
         items.addAll(all.filter { !mutedPackages.contains(it.packageName) })
         val validPosted = posted?.takeIf { !mutedPackages.contains(it.packageName) }
-        listener?.onNotificationsUpdated(getItems(), validPosted, removedId)
+        notifyListeners(getItems(), validPosted, removedId)
     }
 
     override fun onSystemPosted(item: LockNotification, all: List<LockNotification>) {
@@ -438,14 +460,14 @@ class NotificationHub(private val context: Context) : OClockNotificationListener
         items.clear()
         items.addAll(all.filter { !mutedPackages.contains(it.packageName) })
         val validPosted = item.takeIf { !mutedPackages.contains(it.packageName) }
-        listener?.onNotificationsUpdated(getItems(), validPosted, null)
+        notifyListeners(getItems(), validPosted, null)
     }
 
     override fun onSystemRemoved(id: String, all: List<LockNotification>) {
         usingSamples = false
         items.clear()
         items.addAll(all.filter { !mutedPackages.contains(it.packageName) })
-        listener?.onNotificationsUpdated(getItems(), null, id)
+        notifyListeners(getItems(), null, id)
     }
 
     fun shutdown() {
