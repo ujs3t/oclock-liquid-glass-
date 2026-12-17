@@ -84,6 +84,9 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         private const val REQ_AUDIO = 103
         private const val REQ_ART = 104
         private const val REQ_MEDIA_PERM = 202
+        const val ACTION_OVERLAY_OPEN_MUSIC_LIBRARY = "com.oclock.liquidglass.action.OPEN_MUSIC_LIBRARY"
+        const val ACTION_OVERLAY_OPEN_LOCK_CUSTOMIZER = "com.oclock.liquidglass.action.OPEN_LOCK_CUSTOMIZER"
+        const val ACTION_OVERLAY_LOCK_SCREEN = "com.oclock.liquidglass.action.LOCK_SCREEN"
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -97,7 +100,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
     private lateinit var glyphRenderer: ClockGlyphRenderer
     private lateinit var adaptive: AdaptiveTheme
     private lateinit var aiDepth: AIDepthManager
-    private val backdrop = LiquidGlassShaders.BackdropState()
+    private val backdrop = OverlayRuntimeState.backdrop
     private val homeBackdrop = LiquidGlassShaders.BackdropState()
     private lateinit var homeWallView: ImageView
     private var homeWallRenderToken = 0
@@ -286,7 +289,9 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
             }
         }
     }
-    private var flashOn = false
+    private var flashOn: Boolean
+        get() = OverlayRuntimeState.flashOn
+        set(value) { OverlayRuntimeState.flashOn = value }
     private var flashBurstTimer: Runnable? = null
     private var toastTimer: Runnable? = null
     private var geometryDebounce: Runnable? = null
@@ -353,6 +358,20 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         appUpdates.check(manual = true)
     }
 
+    private fun consumeOverlayActivityAction(action: String?) {
+        when (action) {
+            ACTION_OVERLAY_OPEN_MUSIC_LIBRARY -> {
+                if (::musicLibraryOverlay.isInitialized && !musicLibraryOverlay.isOpen) musicLibraryOverlay.open()
+            }
+            ACTION_OVERLAY_OPEN_LOCK_CUSTOMIZER -> {
+                if (::editorSheet.isInitialized) openWallpaperCustomizer()
+            }
+            ACTION_OVERLAY_LOCK_SCREEN -> {
+                if (::cfg.isInitialized && isUnlocked) setUnlocked(false)
+            }
+        }
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
@@ -371,6 +390,16 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
             openUpdateFromNotification = true
             intent.action = null
             if (lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) consumeUpdateNotificationIntent()
+        }
+        val overlayAction = intent.action
+        if (overlayAction == ACTION_OVERLAY_OPEN_MUSIC_LIBRARY ||
+            overlayAction == ACTION_OVERLAY_OPEN_LOCK_CUSTOMIZER ||
+            overlayAction == ACTION_OVERLAY_LOCK_SCREEN
+        ) {
+            intent.action = null
+            if (::phoneShell.isInitialized) {
+                phoneShell.post { if (!isDestroyed) consumeOverlayActivityAction(overlayAction) }
+            }
         }
     }
 
@@ -432,14 +461,14 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         pendingWallpaperUri = savedInstanceState?.getString("pending_wallpaper_uri")
         pendingWallpaperPreset = savedInstanceState?.getString("pending_wallpaper_preset")
         store = StateStore(this)
-        cfg = store.load()
-        controlCenterConfig = store.loadControlCenterConfig()
+        cfg = OverlayRuntimeState.lockConfig(store)
+        controlCenterConfig = OverlayRuntimeState.controlCenterConfig(store)
 
         perf = PerfMonitor(this)
         glyphRenderer = ClockGlyphRenderer(this)
         adaptive = AdaptiveTheme()
         aiDepth = AIDepthManager(this)
-        notifHub = NotificationHub(this)
+        notifHub = NotificationHubPool.acquire(this, this)
         controlBridge = ControlDeviceBridge(
             activity = this,
             getCfg = { cfg },
@@ -466,10 +495,11 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
             onOpenLockCustomizer = { openWallpaperCustomizer() },
             onLockDeviceScreen = { setUnlocked(false) },
             onPulseIsland = { _, _ -> },
-            onShowToast = { msg -> showToast(msg) }
+            onShowToast = { msg -> showToast(msg) },
+            runtimeState = OverlayRuntimeState.controlBridgeState
         )
 
-        media = MediaController(this) { track, art, playing, pos, dur ->
+        media = MediaControllerPool.acquire(this, this) { track, art, playing, pos, dur ->
             if (::npCard.isInitialized) {
                 npCard.setTrack(track, art)
                 npCard.setPlaying(playing)
@@ -483,7 +513,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
             }
             if (::homeView.isInitialized) homeView.refreshMedia()
         }
-        media.setLibraryListener { tracks ->
+        media.setLibraryListener(this) { tracks ->
             if (::musicLibraryOverlay.isInitialized && musicLibraryOverlay.isOpen) {
                 musicLibraryOverlay.syncTracks(tracks)
             }
@@ -502,7 +532,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
             intent.action = null
         }
 
-        notifHub.setListener(object : NotificationHub.Listener {
+        notifHub.setListener(this, object : NotificationHub.Listener {
             override fun onNotificationsUpdated(items: List<LockNotification>, added: LockNotification?, removedId: String?) {
                 if (::notifShadeOverlay.isInitialized) {
                     notifShadeOverlay.setNotifications(items, added, removedId)
@@ -676,6 +706,14 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
                 homeView.prewarmSpritesIdle()
             }
         }, 460L)
+        val initialOverlayAction = intent?.action
+        if (initialOverlayAction == ACTION_OVERLAY_OPEN_MUSIC_LIBRARY ||
+            initialOverlayAction == ACTION_OVERLAY_OPEN_LOCK_CUSTOMIZER ||
+            initialOverlayAction == ACTION_OVERLAY_LOCK_SCREEN
+        ) {
+            intent.action = null
+            phoneShell.post { if (!isDestroyed) consumeOverlayActivityAction(initialOverlayAction) }
+        }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -4407,6 +4445,16 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         if (::overlayPermissionSetupView.isInitialized) overlayPermissionSetupView.refreshPermissions()
         applyImmersiveMode()
         OClockNotificationListenerService.isAppForeground = true
+        SystemOverlayService.onAppForegroundChanged(true)
+        SystemOverlayService.refreshPermissionState(this)
+        if (::controlBridge.isInitialized) controlBridge.applySessionWindowSettings()
+        if (::shLeft.isInitialized) shLeft.isActive = flashOn
+        if (::statusBar.isInitialized && ::cfg.isInitialized) {
+            statusBar.applyTheme(currentColors?.uiInk ?: Color.WHITE, cfg.dnd)
+        }
+        if (::eyeComfortOverlay.isInitialized && ::controlBridge.isInitialized) {
+            updateEyeComfortOverlay(controlBridge.eyeComfortOn, controlBridge.eyeComfortStrength)
+        }
         IosNotificationBannerOverlay.hideAll(animated = false)
         if (::homeView.isInitialized) homeView.setActive(isUnlocked)
         if (!isUnlocked && !unlockDriver.isDragging && (unlockDriver.isRunning || unlockedFrac > 0.005f)) {
@@ -4601,6 +4649,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
     override fun onPause() {
         super.onPause()
         OClockNotificationListenerService.isAppForeground = false
+        SystemOverlayService.onAppForegroundChanged(false)
         if (::iosNotifBanner.isInitialized) iosNotifBanner.dismiss(animated = false)
         mainHandler.removeCallbacks(launcherIntro)
         updatePermissionRequest?.let { mainHandler.removeCallbacks(it) }
@@ -4649,8 +4698,8 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         if (::controlBridge.isInitialized) controlBridge.shutdown()
         if (::controlCenterConfig.isInitialized) store.saveControlCenterConfig(controlCenterConfig)
         clockView.shutdown()
-        media.shutdown()
-        notifHub.shutdown()
+        MediaControllerPool.release(this, media)
+        NotificationHubPool.release(this, notifHub)
         aiDepth.shutdown()
         if (::phoneShell.isInitialized) (phoneShell as? UnlockSwipeShell)?.releaseBannerSceneNode()
         perf.shutdown()

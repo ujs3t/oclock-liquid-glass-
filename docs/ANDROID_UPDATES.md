@@ -2,7 +2,8 @@
 
 - **Lighter folder and menu backdrop capture.** Compact pixel buffers are reused, and the existing vibrancy calculation is fused into the final blur pass to avoid an extra full-image scan.
 - **Less repeated Spotlight layout work.** Reopening search with the same app catalog, query and icon style now preserves mounted rows instead of forcing a redundant rebind and layout pass.
-- **Visual settings are unchanged.** Blur radius, colors, dimensions, shaders and animation timing were not changed. Device-level before/after performance measurements are still pending.
+- **Optional system overlay service.** OClock can host the existing status bar, Control Center and notification shade in real system windows while another launcher/app is visible; the accessibility-window backend is preferred, and ordinary draw-over-apps permission is a limited fallback. The overlay is hidden while OClock is foreground, the screen is locked/off, or a foreign fullscreen window is detected. Device-level behavior is still awaiting Android build and device verification.
+- **Visual settings are unchanged.** Existing panel artwork, blur radius, colors, dimensions, shaders and animation timing were not changed. Device-level before/after performance measurements are still pending.
 
 ### 1.9.55 — a small, compact lock-screen notification card
 

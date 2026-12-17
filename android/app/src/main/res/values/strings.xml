@@ -5,4 +5,5 @@
     <string name="system_overlay_channel_description">إشعار منخفض الأهمية أثناء تشغيل شريط الحالة ومركز التحكم فوق التطبيقات.</string>
     <string name="system_overlay_notification_title">واجهة OClock نشطة</string>
     <string name="system_overlay_notification_text">شريط الحالة ومركز التحكم متاحان فوق التطبيقات.</string>
+    <string name="system_overlay_notification_stop">إيقاف التراكب</string>
 </resources>

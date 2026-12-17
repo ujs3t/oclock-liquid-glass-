@@ -35,7 +35,9 @@ class OverlayPermissionSetupView(
 
     private val rows = ArrayList<PermissionRow>()
     private val summaryView: TextView
-    private val errorView: TextView
+    private val serviceStatusView: TextView
+    private val serviceActionView: TextView
+    private lateinit var errorView: TextView
 
     private data class PermissionRow(
         val title: String,
@@ -216,6 +218,60 @@ class OverlayPermissionSetupView(
             bottomMargin = dp(5f)
         })
 
+        val serviceCard = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            setPadding(dp(12f), dp(10f), dp(12f), dp(10f))
+            background = roundedBackground(0x1A5EA5FF, 0x315EA5FF, 15f)
+        }
+        val serviceHeader = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+        }
+        val serviceTitle = TextView(context).apply {
+            text = "تشغيل واجهة النظام"
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+        }
+        serviceHeader.addView(serviceTitle, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+        serviceStatusView = TextView(context).apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+        }
+        serviceHeader.addView(serviceStatusView, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
+        serviceCard.addView(serviceHeader)
+        serviceCard.addView(TextView(context).apply {
+            text = "شغّل الخدمة بعد منح أحد إذني التراكب. تتوقف من هذا الزر أو من إشعار OClock المستمر."
+            setTextColor(Color.argb(190, 255, 255, 255))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            setLineSpacing(dp(1.5f).toFloat(), 1f)
+            setPadding(0, dp(4f), 0, 0)
+        }, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        serviceActionView = actionChip("", isPrimary = true).apply {
+            setOnClickListener {
+                errorView.visibility = View.GONE
+                if (SystemOverlayService.isRunning) {
+                    SystemOverlayService.stop(context)
+                    postDelayed({ refreshPermissions() }, 300L)
+                } else if (!SystemOverlayService.start(context)) {
+                    errorView.text = "امنح إذن الظهور فوق التطبيقات أو فعّل خدمة إمكانية الوصول أولاً."
+                    errorView.visibility = View.VISIBLE
+                } else {
+                    postDelayed({ refreshPermissions() }, 300L)
+                    postDelayed({ refreshPermissions() }, 900L)
+                }
+            }
+        }
+        serviceCard.addView(serviceActionView, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, dp(37f)).apply {
+            topMargin = dp(8f)
+        })
+        list.addView(serviceCard, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(6f)
+            bottomMargin = dp(5f)
+        })
+
         errorView = TextView(context).apply {
             setTextColor(0xFFFFB4AB.toInt())
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
@@ -260,9 +316,28 @@ class OverlayPermissionSetupView(
             )
             row.actionView.visibility = if (granted) View.GONE else View.VISIBLE
         }
+        val serviceActive = SystemOverlayService.isRunning
+        val permissionReady = snapshot.accessibilityOverlay || snapshot.drawOverlays
+        serviceStatusView.text = when {
+            serviceActive && snapshot.accessibilityOverlay -> "يعمل · تغطية كاملة"
+            serviceActive && snapshot.drawOverlays -> "يعمل · تراكب محدود"
+            serviceActive -> "الخدمة تعمل؛ الإذن غير متاح"
+            permissionReady -> "جاهز للتشغيل"
+            else -> "الإذن مطلوب"
+        }
+        serviceStatusView.setTextColor(
+            if (serviceActive) 0xFF70E0A0.toInt()
+            else if (permissionReady) 0xFFB9D9FF.toInt()
+            else 0xFFFFC66E.toInt()
+        )
+        serviceActionView.text = if (serviceActive) "إيقاف التراكب" else "تشغيل التراكب"
+        serviceActionView.isEnabled = serviceActive || permissionReady
+        serviceActionView.alpha = if (serviceActionView.isEnabled) 1f else 0.52f
         summaryView.text = when {
-            snapshot.accessibilityOverlay -> "إمكانية الوصول مفعّلة؛ تسمح بعرض التراكب فوق شريط النظام."
-            snapshot.drawOverlays -> "إذن الظهور العادي مفعّل، لكنه لا يغطي شريط Android. فعّل إمكانية الوصول للتغطية الكاملة."
+            serviceActive && snapshot.accessibilityOverlay -> "الخدمة تعمل. يغطي تراكب OClock شريط النظام، ويُخفى تلقائياً أثناء ظهور OClock نفسه."
+            serviceActive && snapshot.drawOverlays -> "الخدمة تعمل بوضع محدود؛ إذن الظهور العادي لا يغطي شريط Android. فعّل إمكانية الوصول للتغطية الكاملة."
+            snapshot.accessibilityOverlay -> "إمكانية الوصول مفعّلة؛ ابدأ الخدمة من الزر أدناه لتفعيل التراكب فوق شريط النظام."
+            snapshot.drawOverlays -> "إذن الظهور العادي مفعّل، لكنه لا يغطي شريط Android. فعّل إمكانية الوصول للتغطية الكاملة أو شغّل الوضع المحدود."
             else -> "للتغطية الكاملة لشريط النظام ومركز التحكم فوق التطبيقات، فعّل خدمة إمكانية الوصول."
         }
         errorView.visibility = View.GONE

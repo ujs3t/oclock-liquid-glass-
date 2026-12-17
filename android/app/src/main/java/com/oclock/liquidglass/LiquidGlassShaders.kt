@@ -579,6 +579,7 @@ object LiquidGlassShaders {
     }
 
     private val blurCacheLock = Any()
+    private val blurGenerationLock = Any()
     private var cachedBlurKey: String = ""
     private var cachedBlurBmp: Bitmap? = null
 
@@ -625,11 +626,11 @@ object LiquidGlassShaders {
         depthEnabled: Boolean,
         screenW: Int,
         screenH: Int
-    ): Bitmap {
+    ): Bitmap = synchronized(blurGenerationLock) outer@{
         val key = blurCacheKeyFor(wall, subject, depthEnabled, screenW, screenH)
         synchronized(blurCacheLock) {
             if (cachedBlurKey == key) {
-                cachedBlurBmp?.takeIf { !it.isRecycled }?.let { return it }
+                cachedBlurBmp?.takeIf { !it.isRecycled }?.let { return@outer it }
             }
         }
         val safeW = max(1, screenW)
@@ -708,7 +709,7 @@ object LiquidGlassShaders {
             cachedBlurKey = key
             cachedBlurBmp = bmp
         }
-        return bmp
+        bmp
     }
 
     private val COS_55 = cos(Math.toRadians(55.0)).toFloat()
