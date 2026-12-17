@@ -69,7 +69,10 @@ class HomePolishContractTest {
         pager.showPage(2, animated = false)
         assertEquals(2 * pager.width, pager.scrollX)
 
-        method("handleEmptySpaceLongPress").invoke(home)
+        val longPress = LauncherHomeView::class.java.declaredMethods
+            .first { it.name.startsWith("handleEmptySpaceLongPress") && it.parameterCount == 0 }
+            .apply { isAccessible = true }
+        longPress.invoke(home)
         assertTrue("a long press should enter Home edit mode", field("editing").getBoolean(home))
         assertEquals("edit mode must stay on the page where the gesture began", 2, pager.currentPage)
         assertTrue("Back exits edit mode", home.goHome())
