@@ -1,0 +1,255 @@
+== gfx-01.txt
+Stats since: 61204469688ns
+Total frames rendered: 1
+Janky frames: 1 (100.00%)
+Janky frames (legacy): 1 (100.00%)
+50th percentile: 300ms
+90th percentile: 300ms
+95th percentile: 300ms
+99th percentile: 300ms
+Number Missed Vsync: 0
+Number High input latency: 0
+Number Slow UI thread: 0
+Number Slow issue draw commands: 1
+50th gpu percentile: 4950ms
+90th gpu percentile: 4950ms
+95th gpu percentile: 4950ms
+99th gpu percentile: 4950ms
+== gfx-02.txt
+Stats since: 70279852466ns
+Total frames rendered: 6
+Janky frames: 6 (100.00%)
+Janky frames (legacy): 6 (100.00%)
+50th percentile: 500ms
+90th percentile: 2450ms
+95th percentile: 2450ms
+99th percentile: 2450ms
+Number Missed Vsync: 4
+Number High input latency: 0
+Number Slow UI thread: 4
+Number Slow issue draw commands: 6
+50th gpu percentile: 4950ms
+90th gpu percentile: 4950ms
+95th gpu percentile: 4950ms
+99th gpu percentile: 4950ms
+== gfx-03.txt
+Stats since: 75529758315ns
+Total frames rendered: 48
+Janky frames: 48 (100.00%)
+Janky frames (legacy): 48 (100.00%)
+50th percentile: 300ms
+90th percentile: 350ms
+95th percentile: 400ms
+99th percentile: 450ms
+Number Missed Vsync: 40
+Number High input latency: 0
+Number Slow UI thread: 28
+Number Slow issue draw commands: 48
+50th gpu percentile: 4950ms
+90th gpu percentile: 4950ms
+95th gpu percentile: 4950ms
+99th gpu percentile: 4950ms
+== gfx-04.txt
+Stats since: 87208872185ns
+Total frames rendered: 1
+Janky frames: 1 (100.00%)
+Janky frames (legacy): 1 (100.00%)
+50th percentile: 133ms
+90th percentile: 133ms
+95th percentile: 133ms
+99th percentile: 133ms
+Number Missed Vsync: 0
+Number High input latency: 0
+Number Slow UI thread: 0
+Number Slow issue draw commands: 1
+50th gpu percentile: 4950ms
+90th gpu percentile: 4950ms
+95th gpu percentile: 4950ms
+99th gpu percentile: 4950ms
+== gfx-05.txt
+Stats since: 90573898313ns
+Total frames rendered: 1
+Janky frames: 1 (100.00%)
+Janky frames (legacy): 1 (100.00%)
+50th percentile: 150ms
+90th percentile: 150ms
+95th percentile: 150ms
+99th percentile: 150ms
+Number Missed Vsync: 0
+Number High input latency: 0
+Number Slow UI thread: 0
+Number Slow issue draw commands: 1
+50th gpu percentile: 4950ms
+90th gpu percentile: 4950ms
+95th gpu percentile: 4950ms
+99th gpu percentile: 4950ms
+== gfx-06.txt
+Stats since: 98100798933ns
+Total frames rendered: 1
+Janky frames: 1 (100.00%)
+Janky frames (legacy): 1 (100.00%)
+50th percentile: 150ms
+90th percentile: 150ms
+95th percentile: 150ms
+99th percentile: 150ms
+Number Missed Vsync: 0
+Number High input latency: 0
+Number Slow UI thread: 0
+Number Slow issue draw commands: 1
+50th gpu percentile: 4950ms
+90th gpu percentile: 4950ms
+95th gpu percentile: 4950ms
+99th gpu percentile: 4950ms
+== gfx-07.txt
+Stats since: 103300563213ns
+Total frames rendered: 12
+Janky frames: 12 (100.00%)
+Janky frames (legacy): 12 (100.00%)
+50th percentile: 450ms
+90th percentile: 600ms
+95th percentile: 650ms
+99th percentile: 650ms
+Number Missed Vsync: 9
+Number High input latency: 0
+Number Slow UI thread: 8
+Number Slow issue draw commands: 12
+50th gpu percentile: 4950ms
+90th gpu percentile: 4950ms
+95th gpu percentile: 4950ms
+99th gpu percentile: 4950ms
+== gfx-08.txt
+Stats since: 109279540495ns
+Total frames rendered: 13
+Janky frames: 13 (100.00%)
+Janky frames (legacy): 13 (100.00%)
+50th percentile: 750ms
+90th percentile: 2600ms
+95th percentile: 2950ms
+99th percentile: 2950ms
+Number Missed Vsync: 11
+Number High input latency: 0
+Number Slow UI thread: 11
+Number Slow issue draw commands: 13
+50th gpu percentile: 4950ms
+90th gpu percentile: 4950ms
+95th gpu percentile: 4950ms
+99th gpu percentile: 4950ms
+== gfx-09.txt
+Stats since: 121262340958ns
+Total frames rendered: 13
+Janky frames: 13 (100.00%)
+Janky frames (legacy): 13 (100.00%)
+50th percentile: 550ms
+90th percentile: 1150ms
+95th percentile: 1250ms
+99th percentile: 1250ms
+Number Missed Vsync: 12
+Number High input latency: 0
+Number Slow UI thread: 6
+Number Slow issue draw commands: 13
+50th gpu percentile: 4950ms
+90th gpu percentile: 4950ms
+95th gpu percentile: 4950ms
+99th gpu percentile: 4950ms
+== gfx-10.txt
+Stats since: 129532160249ns
+Total frames rendered: 0
+Janky frames: 0 (0.00%)
+Janky frames (legacy): 0 (0.00%)
+50th percentile: 4950ms
+90th percentile: 4950ms
+95th percentile: 4950ms
+99th percentile: 4950ms
+Number Missed Vsync: 0
+Number High input latency: 0
+Number Slow UI thread: 0
+Number Slow issue draw commands: 0
+50th gpu percentile: 4950ms
+90th gpu percentile: 4950ms
+95th gpu percentile: 4950ms
+99th gpu percentile: 4950ms
+== gfx-11.txt
+Stats since: 139514376207ns
+Total frames rendered: 9
+Janky frames: 9 (100.00%)
+Janky frames (legacy): 9 (100.00%)
+50th percentile: 450ms
+90th percentile: 1300ms
+95th percentile: 1300ms
+99th percentile: 1300ms
+Number Missed Vsync: 2
+Number High input latency: 0
+Number Slow UI thread: 4
+Number Slow issue draw commands: 9
+50th gpu percentile: 4950ms
+90th gpu percentile: 4950ms
+95th gpu percentile: 4950ms
+99th gpu percentile: 4950ms
+== gfx-12.txt
+Stats since: 145735588229ns
+Total frames rendered: 1
+Janky frames: 1 (100.00%)
+Janky frames (legacy): 1 (100.00%)
+50th percentile: 350ms
+90th percentile: 350ms
+95th percentile: 350ms
+99th percentile: 350ms
+Number Missed Vsync: 0
+Number High input latency: 0
+Number Slow UI thread: 0
+Number Slow issue draw commands: 1
+50th gpu percentile: 4950ms
+90th gpu percentile: 4950ms
+95th gpu percentile: 4950ms
+99th gpu percentile: 4950ms
+== gfx-13.txt
+Stats since: 149332126553ns
+Total frames rendered: 0
+Janky frames: 0 (0.00%)
+Janky frames (legacy): 0 (0.00%)
+50th percentile: 4950ms
+90th percentile: 4950ms
+95th percentile: 4950ms
+99th percentile: 4950ms
+Number Missed Vsync: 0
+Number High input latency: 0
+Number Slow UI thread: 0
+Number Slow issue draw commands: 0
+50th gpu percentile: 4950ms
+90th gpu percentile: 4950ms
+95th gpu percentile: 4950ms
+99th gpu percentile: 4950ms
+== gfx-14.txt
+Stats since: 155354590928ns
+Total frames rendered: 5
+Janky frames: 4 (80.00%)
+Janky frames (legacy): 5 (100.00%)
+50th percentile: 1200ms
+90th percentile: 3450ms
+95th percentile: 3450ms
+99th percentile: 3450ms
+Number Missed Vsync: 2
+Number High input latency: 1
+Number Slow UI thread: 4
+Number Slow issue draw commands: 4
+50th gpu percentile: 4950ms
+90th gpu percentile: 4950ms
+95th gpu percentile: 4950ms
+99th gpu percentile: 4950ms
+== gfx-15.txt
+Stats since: 166992567003ns
+Total frames rendered: 248
+Janky frames: 248 (100.00%)
+Janky frames (legacy): 248 (100.00%)
+50th percentile: 300ms
+90th percentile: 550ms
+95th percentile: 650ms
+99th percentile: 700ms
+Number Missed Vsync: 221
+Number High input latency: 0
+Number Slow UI thread: 164
+Number Slow issue draw commands: 248
+50th gpu percentile: 4950ms
+90th gpu percentile: 4950ms
+95th gpu percentile: 4950ms
+99th gpu percentile: 4950ms

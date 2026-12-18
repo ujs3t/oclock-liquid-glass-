@@ -1,0 +1,27 @@
+--------- beginning of kernel
+12-18 16:08:46.593     0     0 E kvm_intel: VMX not supported by CPU 1
+12-18 16:08:46.594     0     0 E kvm_amd : SVM not supported by CPU 1
+12-18 16:08:48.861     0     0 E init    : Failed to copy /avb into /metadata/gsi/dsu/avb/: No such file or directory
+12-18 16:08:49.875     0     0 E init    : [libfs_avb] Device path not found: /dev/block/by-name/system
+12-18 16:08:50.880     0     0 E init    : [libfs_avb] Device path not found: /dev/block/by-name/system
+12-18 16:08:50.889     0     0 E erofs   : (device dm-5): erofs_read_superblock: cannot find valid erofs superblock
+12-18 16:08:50.899     0     0 E erofs   : (device dm-4): erofs_read_superblock: cannot find valid erofs superblock
+12-18 16:08:50.907     0     0 E erofs   : (device dm-3): erofs_read_superblock: cannot find valid erofs superblock
+12-18 16:08:50.917     0     0 E erofs   : (device dm-2): erofs_read_superblock: cannot find valid erofs superblock
+12-18 16:08:51.051     0     0 E init    : Do not have permissions to set 'persist.sys.usb.config' to '' in property file '/vendor/build.prop': SELinux permission check failed
+12-18 16:08:51.317     0     0 E cutils-trace: Error opening trace file: No such file or directory (2)
+12-18 16:08:51.834     0     0 E cutils-trace: Error opening trace file: Permission denied (13)
+12-18 16:08:51.892     0     0 E selinux : SELinux:  setxattr failed: /cache:  Read-only file system
+12-18 16:08:52.147     0     0 E dlkm_loader: LoadWithAliases was unable to load vkms, tried: vkms
+12-18 16:08:52.178     0     0 E vold    : keystore2 Keystore generateKey returned service specific error: -67
+12-18 16:08:52.497     0     0 E vold    : Error getting bootctrl v1.0 module.
+12-18 16:08:52.514     0     0 E init    : Unable to set property 'ro.boottime.init.fsck.data' from uid:0 gid:0 pid:165: Read-only property was already set
+12-18 16:08:52.523     0     0 E init    : Unable to set property 'ro.boottime.init.mount.data' from uid:0 gid:0 pid:165: Read-only property was already set
+12-18 16:08:52.560     0     0 E vold    : keystore2 Keystore generateKey returned service specific error: -67
+12-18 16:08:52.615     0     0 E vold    : keystore2 Keystore earlyBootEnded returned service specific error: -68
+12-18 16:08:52.624     0     0 E init    : Could not load single persistent property file, trying legacy directory: Unable to read persistent property file: open() failed: No such file or directory
+12-18 16:08:52.636     0     0 E logd    : Cannot read /data/misc/logd/event-log-tags
+12-18 16:08:52.639     0     0 E logd    : FrameworkListener: read() failed (Connection reset by peer)
+12-18 16:08:54.234     0     0 E vold    : keystore2 Keystore generateKey returned service specific error: -67
+12-18 16:08:54.565     0     0 E libprocessgroup: Failed to write 1 to /sys/fs/cgroup/uid_0/pid_336/cgroup.kill: No such file or directory
+12-18 16:08:54.568     0     0 E libprocessgroup: Failed to open /sys/fs/cgroup/uid_0/pid_336/cgrou

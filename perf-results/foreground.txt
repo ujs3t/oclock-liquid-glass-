@@ -1,0 +1,1 @@
+      topResumedActivity=ActivityRecord{6973df9 u0 com.oclock.liquidglass/.MainActivity t9}
