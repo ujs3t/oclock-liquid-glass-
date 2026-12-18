@@ -127,14 +127,20 @@ main() {
   log "device ${W}x${H}, sdk $(adbs getprop ro.build.version.sdk)"
   adb install -r "$APK" | tee "$OUT/raw/install.txt"
   adbs pm grant "$PKG" android.permission.POST_NOTIFICATIONS 2>/dev/null || true
-  # Make OClock the home launcher (best effort; API 29+)
+  # Make OClock the HOME app: set the role, then disable other HOME launchers so
+  # every HOME press lands in OClock (otherwise scenarios drive the stock launcher).
   adbs cmd role add-role-holder android.app.role.HOME "$PKG" 2>/dev/null || true
+  for other in com.google.android.apps.nexuslauncher com.android.launcher3 com.sec.android.app.launcher; do
+    adbs pm disable-user --user 0 "$other" >/dev/null 2>&1 || true
+  done
   adbs am force-stop "$PKG"
   # Cold start timing
   adbs am start -W -n "$ACT" > "$OUT/raw/cold-start.txt"
   log "cold start: $(grep -E 'TotalTime' "$OUT/raw/cold-start.txt" | tr -d '\r')"
   sleep 8
   adbs input keyevent KEYCODE_HOME; sleep 3
+  adbs dumpsys activity activities | grep -E "topResumedActivity|mResumedActivity" | head -3 > "$OUT/raw/foreground.txt"
+  if grep -q "$PKG" "$OUT/raw/foreground.txt"; then log "OClock is in foreground"; else log "WARNING: OClock is NOT in foreground"; fi
   shot "00-home"
 
   run 01 "home idle 6s" s_idle

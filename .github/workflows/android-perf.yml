@@ -72,6 +72,7 @@ jobs:
           cp perf-out/scenarios.jsonl perf-results/ 2>/dev/null || true
           cp perf-out/raw/cold-start.txt perf-results/ 2>/dev/null || true
           cp perf-out/raw/install.txt perf-results/ 2>/dev/null || true
+          cp perf-out/raw/foreground.txt perf-results/ 2>/dev/null || true
           wc -l < perf-out/raw/crash-anr.txt > perf-results/crash-anr-lines.txt 2>/dev/null || echo 'n/a' > perf-results/crash-anr-lines.txt
           head -c 6000 perf-out/raw/crash-anr.txt > perf-results/crash-excerpt.txt 2>/dev/null || true
           head -c 3000 perf-out/raw/logcat-errors.txt > perf-results/logcat-errors-excerpt.txt 2>/dev/null || true
