@@ -1,7 +1,8 @@
 name: Emuly bridge
-# Drives the Emuly phone from CI. The runner has open internet (Emuly API), and
-# commands/results travel over git branches because the preview proxy blocks the
-# runner: commands in bridge-cmd.json on the session branch, results on emuly-out.
+# Drives Emuly/TestMu devices from CI. The runner has open internet; commands and
+# results travel over git branches because the preview proxy blocks the runner:
+# commands in bridge-cmd.json on the session branch, results on emuly-out.
+# Secrets (keys, tokens, code verifiers) never leave the runner.
 on:
   workflow_dispatch:
   push:
@@ -23,7 +24,7 @@ jobs:
       - name: Git transport bridge
         run: |
           python3 - <<'EOFBRIDGE'
-          import base64, json, os, re, shutil, subprocess, time, traceback, urllib.error, urllib.request, uuid
+          import base64, hashlib, json, os, re, shutil, subprocess, time, traceback, urllib.error, urllib.parse, urllib.request, uuid
 
           BASE = "https://emuly.xyz"
           REPO = os.environ["GITHUB_REPOSITORY"]
@@ -32,9 +33,12 @@ jobs:
           PHONE = os.environ["PHONE_ID"]
           GIT_URL = "https://x-access-token:" + os.environ["GITHUB_TOKEN"] + "@github.com/" + REPO + ".git"
           WORK, OUTW = "/tmp/x", "/tmp/out"
+          EMBODY_DIR = os.path.expanduser("~/.config/embody")
+          os.makedirs(EMBODY_DIR, mode=0o700, exist_ok=True)
+          EMBODY = {"client_id": None, "verifier": None, "state": None, "token": None, "session": None, "rpc_id": 0}
 
           def scrub(s):
-              return re.sub(r"emuly_sc_[A-Za-z0-9_\-]+|\"key\"\\s*:\\s*\"[^\"]*\"", "<redacted>", str(s))[:400]
+              return re.sub(r"emuly_sc_[A-Za-z0-9_\-]+", "<redacted>", str(s))[:400]
 
           def notice(msg):
               print("::notice::" + scrub(msg), flush=True)
@@ -51,7 +55,7 @@ jobs:
               run(["git", "init", "-q"], cwd=w)
               run(["git", "remote", "add", "origin", GIT_URL], cwd=w)
 
-          # 1) Exchange the setup code once. Never print the key.
+          # Emuly key: best effort. Failure is not fatal (Embody needs no key).
           KEY = None
           try:
               req = urllib.request.Request(
@@ -63,30 +67,20 @@ jobs:
               with urllib.request.urlopen(req, timeout=30) as r:
                   body = json.loads(r.read())
               KEY = body.get("key") or None
-              if KEY:
-                  print("::add-mask::" + KEY)
-                  os.makedirs(os.path.expanduser("~/.config/emuly"), mode=0o700, exist_ok=True)
-                  kp = os.path.expanduser("~/.config/emuly/key")
-                  with open(kp, "w") as f:
-                      f.write(KEY)
-                  os.chmod(kp, 0o600)
-                  notice("exchange ok expires=" + str(body.get("expires_at")))
-              else:
-                  err("exchange returned no key; keys=" + ",".join(sorted(body.keys())) + " code may be used or expired")
-                  raise SystemExit(1)
-          except SystemExit:
-              raise
-          except urllib.error.HTTPError as e:
-              err("exchange http=" + str(e.code) + " body=" + scrub(e.read()))
-              raise SystemExit(1)
           except Exception as e:
-              err("exchange error " + scrub(traceback.format_exc()))
-              raise SystemExit(1)
-
-          HDR = {"Authorization": "Bearer " + KEY, "X-Emuly-Skill": "fb478492907b"}
+              notice("emuly key unavailable: " + scrub(str(e)))
+          if KEY:
+              print("::add-mask::" + KEY)
+              kp = os.path.expanduser("~/.config/emuly/key")
+              with open(kp, "w") as f:
+                  f.write(KEY)
+              os.chmod(kp, 0o600)
+              notice("emuly key ready")
 
           def emuly(path, data=None, raw=False, timeout=120):
-              h = dict(HDR)
+              if not KEY:
+                  return {"ok": False, "error": "no emuly key"} if not raw else b""
+              h = {"Authorization": "Bearer " + KEY, "X-Emuly-Skill": "fb478492907b"}
               body = None
               if data is not None:
                   body = json.dumps(data).encode()
@@ -96,6 +90,131 @@ jobs:
               with urllib.request.urlopen(req, timeout=timeout) as r:
                   b = r.read()
                   return b if raw else json.loads(b or b"{}")
+
+          def http(url, data=None, headers=None, method=None, form=False, timeout=60):
+              h = dict(headers or {})
+              body = None
+              if data is not None:
+                  if form:
+                      body = urllib.parse.urlencode(data).encode()
+                      h.setdefault("Content-Type", "application/x-www-form-urlencoded")
+                  else:
+                      body = json.dumps(data).encode()
+                      h.setdefault("Content-Type", "application/json")
+              req = urllib.request.Request(url, data=body, headers=h, method=method or ("POST" if body else "GET"))
+              try:
+                  with urllib.request.urlopen(req, timeout=timeout) as r:
+                      return r.status, dict(r.headers), r.read()
+              except urllib.error.HTTPError as e:
+                  return e.code, dict(e.headers), e.read()
+
+          # ---- TestMu Embody (OAuth + MCP). Secrets stay on this runner. ----
+          def embody_token():
+              return EMBODY["token"]
+
+          def embody_mcp(method, params, notify=False):
+              url = "https://embody-mcp.lambdatest.com/mcp"
+              EMBODY["rpc_id"] += 1
+              payload = {"jsonrpc": "2.0", "method": method, "params": params or {}}
+              if not notify:
+                  payload["id"] = EMBODY["rpc_id"]
+              h = {"Accept": "application/json, text/event-stream"}
+              if embody_token():
+                  h["Authorization"] = "Bearer " + embody_token()
+              if EMBODY["session"]:
+                  h["Mcp-Session-Id"] = EMBODY["session"]
+              st, hdrs, raw = http(url, payload, h, timeout=120)
+              sid = hdrs.get("Mcp-Session-Id") or hdrs.get("mcp-session-id")
+              if sid:
+                  EMBODY["session"] = sid
+              text = raw.decode(errors="replace")
+              if "text/event-stream" in (hdrs.get("Content-Type") or hdrs.get("content-type") or ""):
+                  for line in text.splitlines():
+                      if line.startswith("data:"):
+                          try:
+                              text = line[5:].strip()
+                          except Exception:
+                              pass
+              try:
+                  return st, json.loads(text or "{}")
+              except Exception:
+                  return st, {"raw": text[:400]}
+
+          def embody_call(name, args):
+              if not embody_token():
+                  return {"ok": False, "error": "not signed in"}
+              st, resp = embody_mcp("tools/call", {"name": name, "arguments": args or {}})
+              res = resp.get("result", resp)
+              out = {"ok": "error" not in resp and st < 400, "data": []}
+              for item in (res.get("content") or []):
+                  if item.get("type") == "image":
+                      fn = "img-" + uuid.uuid4().hex[:8] + ".png"
+                      with open(os.path.join(OUTW, "results", fn), "wb") as f:
+                          f.write(base64.b64decode(item.get("data", "")))
+                      out["data"].append({"png": fn})
+                  else:
+                      out["data"].append(item.get("text", item))
+              if res.get("isError"):
+                  out["ok"] = False
+              return out
+
+          def embody_rpc(params_cmd):
+              act = params_cmd.get("rpc", "tools/call")
+              if act == "initialize":
+                  st, resp = embody_mcp("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
+                                                       "clientInfo": {"name": "arena-bridge", "version": "1.0"}})
+                  embody_mcp("notifications/initialized", {}, notify=True)
+                  return {"ok": st < 400, "data": resp}
+              if act == "tools/list":
+                  st, resp = embody_mcp("tools/list", {})
+                  names = [t.get("name") for t in resp.get("result", {}).get("tools", [])]
+                  return {"ok": st < 400, "data": names}
+              return embody_call(params_cmd.get("tool", "lease_get"), params_cmd.get("args", {}))
+
+          def embody_auth_start():
+              st, hdrs, raw = http("https://auth.lambdatest.com/oauth2/register", {
+                  "token_endpoint_auth_method": "none",
+                  "grant_types": ["authorization_code", "refresh_token"],
+                  "client_name": "arena agent (cloud)",
+                  "redirect_uri": "https://embody.lambdatest.com/auth/code",
+              })
+              reg = json.loads(raw or b"{}")
+              cid = reg.get("client_id")
+              if not cid:
+                  return {"ok": False, "data": {"step": "register", "http": st, "body": scrub(raw)[:300]}}
+              EMBODY["client_id"] = cid
+              EMBODY["verifier"] = uuid.uuid4().hex + uuid.uuid4().hex
+              EMBODY["state"] = uuid.uuid4().hex
+              chal = base64.urlsafe_b64encode(hashlib.sha256(EMBODY["verifier"].encode()).digest()).rstrip(b"=").decode()
+              q = urllib.parse.urlencode({
+                  "response_type": "code", "client_id": cid,
+                  "redirect_uri": "https://embody.lambdatest.com/auth/code",
+                  "code_challenge": chal, "code_challenge_method": "S256",
+                  "state": EMBODY["state"],
+                  "resource": "https://embody-mcp.lambdatest.com/mcp",
+              })
+              return {"ok": True, "data": {"authorize_url": "https://auth.lambdatest.com/oauth2/authorize?" + q, "state": EMBODY["state"]}}
+
+          def embody_auth_finish(cmd):
+              st, hdrs, raw = http("https://auth.lambdatest.com/oauth2/token", {
+                  "grant_type": "authorization_code", "code": cmd.get("code", ""),
+                  "client_id": EMBODY["client_id"], "code_verifier": EMBODY["verifier"],
+                  "redirect_uri": "https://embody.lambdatest.com/auth/code",
+              }, form=True)
+              tok = json.loads(raw or b"{}")
+              access = tok.get("access_token")
+              if not access:
+                  return {"ok": False, "data": {"step": "token", "http": st, "body": scrub(raw)[:300]}}
+              print("::add-mask::" + access)
+              if tok.get("refresh_token"):
+                  print("::add-mask::" + tok["refresh_token"])
+              EMBODY["token"] = access
+              EMBODY["refresh"] = tok.get("refresh_token")
+              tp = os.path.join(EMBODY_DIR, "token")
+              with open(tp, "w") as f:
+                  f.write(access)
+              os.chmod(tp, 0o600)
+              return {"ok": True, "data": {"expires_in": tok.get("expires_in"), "token_type": tok.get("token_type")}}
 
           def run_cmd(cmd):
               act = cmd.get("action")
@@ -121,8 +240,7 @@ jobs:
                   return {"ok": True, "data": emuly("/v1/phones/" + PHONE + "/apps/open",
                                                    {"packageId": cmd["packageId"]})}
               if act == "install":
-                  env = dict(os.environ, GH_TOKEN=os.environ.get("GITHUB_TOKEN", ""),
-                             GH_REPO=REPO)
+                  env = dict(os.environ, GH_TOKEN=os.environ.get("GITHUB_TOKEN", ""), GH_REPO=REPO)
                   run(["gh", "run", "download", str(cmd["run_id"]), "-n",
                        cmd.get("artifact", "OClock-Test-APK-not-an-update"), "-D", "/tmp/apkdl"],
                       check=True, timeout=300)
@@ -131,6 +249,12 @@ jobs:
                   run(["curl", "-fsSL", BASE + "/v1/cli", "--create-dirs", "-o", cli], check=True, timeout=120)
                   out = run(["node", cli, "install", PHONE, apk], timeout=600)
                   return {"ok": out.returncode == 0, "data": {"stdout": scrub(out.stdout)[-1200:], "stderr": scrub(out.stderr)[-800:]}}
+              if act == "embody_auth_start":
+                  return embody_auth_start()
+              if act == "embody_auth_finish":
+                  return embody_auth_finish(cmd)
+              if act == "embody_rpc":
+                  return embody_rpc(cmd)
               return {"ok": False, "data": "unknown action " + str(act)}
 
           def push_results(results_id):
