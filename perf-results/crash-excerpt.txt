@@ -1,0 +1,2 @@
+12-18 15:24:36.894   556   679 I WindowManager: ANR in ActivityRecord{1d2b4d u0 com.google.android.apps.nexuslauncher/.NexusLauncherActivity t7}.  Reason: Input dispatching timed out (Application does not have a focused window).
+12-18 15:24:37.612   556  2254 E ActivityManager: ANR in com.google.android.apps.nexuslauncher (com.google.android.apps.nexuslauncher/.NexusLauncherActivity)

@@ -1,150 +1,150 @@
 == mem-01-before.txt
-  Native Heap    41922    41852        0        0    45884    56556    48917     3271
-           Java Heap:    23304                          52208
-         Native Heap:    41852                          45884
-           TOTAL PSS:   110103            TOTAL RSS:   249752      TOTAL SWAP (KB):        0
+  Native Heap    42971    42912        0        0    46908    57804    52016     1461
+           Java Heap:    24492                          53408
+         Native Heap:    42912                          46908
+           TOTAL PSS:   109813            TOTAL RSS:   254992      TOTAL SWAP (KB):        0
 == mem-01.txt
-  Native Heap    91210    91152        0        0    95180   110724    99932     3499
-           Java Heap:    35264                          64224
-         Native Heap:    91152                          95180
-           TOTAL PSS:   176048            TOTAL RSS:   338568      TOTAL SWAP (KB):        0
+  Native Heap    78300    78248        0        0    82220    96788    88647     2693
+           Java Heap:    34556                          63528
+         Native Heap:    78248                          82220
+           TOTAL PSS:   178297            TOTAL RSS:   348896      TOTAL SWAP (KB):        0
 == mem-02-before.txt
-  Native Heap    49619    49560        0        0    53588    66972    56154     5661
-           Java Heap:    20080                          49040
-         Native Heap:    49560                          53588
-           TOTAL PSS:   113199            TOTAL RSS:   243324      TOTAL SWAP (KB):        0
+  Native Heap    81984    81932        0        0    85904   100940    90386     4812
+           Java Heap:    21356                          50328
+         Native Heap:    81932                          85904
+           TOTAL PSS:   148119            TOTAL RSS:   281552      TOTAL SWAP (KB):        0
 == mem-02.txt
-  Native Heap    48538    48484        0        0    52512    66788    54608     7045
-           Java Heap:    19160                          48108
-         Native Heap:    48484                          52512
-           TOTAL PSS:   107686            TOTAL RSS:   243040      TOTAL SWAP (KB):        0
+  Native Heap    52920    52868        0        0    56840    68916    59773     4428
+           Java Heap:    18920                          47880
+         Native Heap:    52868                          56840
+           TOTAL PSS:   118642            TOTAL RSS:   255688      TOTAL SWAP (KB):        0
 == mem-03-before.txt
-  Native Heap    48582    48528        0        0    52556    66788    54757     6896
-           Java Heap:    19276                          48220
-         Native Heap:    48528                          52556
-           TOTAL PSS:   108620            TOTAL RSS:   244928      TOTAL SWAP (KB):        0
+  Native Heap    52924    52872        0        0    56844    68916    59770     4431
+           Java Heap:    18744                          47704
+         Native Heap:    52872                          56844
+           TOTAL PSS:   118452            TOTAL RSS:   255780      TOTAL SWAP (KB):        0
 == mem-03.txt
-  Native Heap    49753    49700        0        0    53728    67464    56351     6110
-           Java Heap:    19132                          48076
-         Native Heap:    49700                          53728
-           TOTAL PSS:   109045            TOTAL RSS:   245528      TOTAL SWAP (KB):        0
+  Native Heap    54131    54080        0        0    58052    70104    61253     3908
+           Java Heap:    18876                          47836
+         Native Heap:    54080                          58052
+           TOTAL PSS:   112683            TOTAL RSS:   250072      TOTAL SWAP (KB):        0
 == mem-04-before.txt
-  Native Heap    49933    49880        0        0    53908    67464    56294     6168
-           Java Heap:    18964                          47908
-         Native Heap:    49880                          53908
-           TOTAL PSS:   108908            TOTAL RSS:   245412      TOTAL SWAP (KB):        0
+  Native Heap    54131    54080        0        0    58052    70104    61251     3911
+           Java Heap:    18724                          47684
+         Native Heap:    54080                          58052
+           TOTAL PSS:   112510            TOTAL RSS:   249924      TOTAL SWAP (KB):        0
 == mem-04.txt
-  Native Heap    49933    49880        0        0    53908    67464    56296     6165
-           Java Heap:    19032                          47976
-         Native Heap:    49880                          53908
-           TOTAL PSS:   108990            TOTAL RSS:   245480      TOTAL SWAP (KB):        0
+  Native Heap    54143    54092        0        0    58064    70104    61252     3939
+           Java Heap:    18812                          47772
+         Native Heap:    54092                          58064
+           TOTAL PSS:   112599            TOTAL RSS:   250028      TOTAL SWAP (KB):        0
 == mem-05-before.txt
-  Native Heap    49933    49880        0        0    53908    67464    56294     6167
-           Java Heap:    18948                          47892
-         Native Heap:    49880                          53908
-           TOTAL PSS:   108858            TOTAL RSS:   245392      TOTAL SWAP (KB):        0
+  Native Heap    54143    54092        0        0    58064    70104    61250     3941
+           Java Heap:    18728                          47688
+         Native Heap:    54092                          58064
+           TOTAL PSS:   112460            TOTAL RSS:   249940      TOTAL SWAP (KB):        0
 == mem-05.txt
-  Native Heap    65174    65128        0        0    69156    82344    71228     6033
-           Java Heap:    21896                          50840
-         Native Heap:    65128                          69156
-           TOTAL PSS:   127012            TOTAL RSS:   263720      TOTAL SWAP (KB):        0
+  Native Heap    54143    54092        0        0    58064    70104    61253     3939
+           Java Heap:    18880                          47840
+         Native Heap:    54092                          58064
+           TOTAL PSS:   112592            TOTAL RSS:   250036      TOTAL SWAP (KB):        0
 == mem-06-before.txt
-  Native Heap    54818    54772        0        0    58800    72572    61433     6112
-           Java Heap:    18952                          47896
-         Native Heap:    54772                          58800
-           TOTAL PSS:   113707            TOTAL RSS:   250416      TOTAL SWAP (KB):        0
+  Native Heap    54152    54100        0        0    58072    70104    61251     3940
+           Java Heap:    18744                          47704
+         Native Heap:    54100                          58072
+           TOTAL PSS:   112527            TOTAL RSS:   249904      TOTAL SWAP (KB):        0
 == mem-06.txt
-  Native Heap    54818    54772        0        0    58800    72572    61442     6134
-           Java Heap:    19044                          47988
-         Native Heap:    54772                          58800
-           TOTAL PSS:   113833            TOTAL RSS:   250584      TOTAL SWAP (KB):        0
+  Native Heap    69691    69640        0        0    73612    84976    76160     3823
+           Java Heap:    21608                          50568
+         Native Heap:    69640                          73612
+           TOTAL PSS:   130927            TOTAL RSS:   268384      TOTAL SWAP (KB):        0
 == mem-07-before.txt
-  Native Heap    54818    54772        0        0    58800    72572    61435     6141
-           Java Heap:    18936                          47880
-         Native Heap:    54772                          58800
-           TOTAL PSS:   113706            TOTAL RSS:   250484      TOTAL SWAP (KB):        0
+  Native Heap    59187    59136        0        0    63108    75204    66372     3895
+           Java Heap:    18756                          47716
+         Native Heap:    59136                          63108
+           TOTAL PSS:   117536            TOTAL RSS:   255068      TOTAL SWAP (KB):        0
 == mem-07.txt
-  Native Heap    55066    55020        0        0    59048    72828    61511     6170
-           Java Heap:    19144                          48088
-         Native Heap:    55020                          59048
-           TOTAL PSS:   114384            TOTAL RSS:   251324      TOTAL SWAP (KB):        0
+  Native Heap    59587    59536        0        0    63508    75204    66370     4031
+           Java Heap:    18920                          47880
+         Native Heap:    59536                          63508
+           TOTAL PSS:   118127            TOTAL RSS:   255696      TOTAL SWAP (KB):        0
 == mem-08-before.txt
-  Native Heap    55066    55020        0        0    59048    72828    61498     6183
-           Java Heap:    18944                          47888
-         Native Heap:    55020                          59048
-           TOTAL PSS:   114132            TOTAL RSS:   251112      TOTAL SWAP (KB):        0
+  Native Heap    59587    59536        0        0    63508    75204    66364     4036
+           Java Heap:    18740                          47700
+         Native Heap:    59536                          63508
+           TOTAL PSS:   117943            TOTAL RSS:   255512      TOTAL SWAP (KB):        0
 == mem-08.txt
-  Native Heap    59118    59072        0        0    63100    75692    66701     4298
-           Java Heap:    19464                          48408
-         Native Heap:    59072                          63100
-           TOTAL PSS:   118701            TOTAL RSS:   255776      TOTAL SWAP (KB):        0
+  Native Heap    63607    63556        0        0    67528    79616    71488     2585
+           Java Heap:    19304                          48264
+         Native Heap:    63556                          67528
+           TOTAL PSS:   121731            TOTAL RSS:   260036      TOTAL SWAP (KB):        0
 == mem-09-before.txt
-  Native Heap    59270    59224        0        0    63252    75692    65895     5165
-           Java Heap:    19016                          47960
-         Native Heap:    59224                          63252
-           TOTAL PSS:   118404            TOTAL RSS:   255488      TOTAL SWAP (KB):        0
+  Native Heap    63551    63500        0        0    67472    79616    70634     3532
+           Java Heap:    18796                          47756
+         Native Heap:    63500                          67472
+           TOTAL PSS:   121163            TOTAL RSS:   259468      TOTAL SWAP (KB):        0
 == mem-09.txt
-  Native Heap    59796    59744        0        0    63772    76088    66846     4702
-           Java Heap:    19216                          48156
-         Native Heap:    59744                          63772
-           TOTAL PSS:   119101            TOTAL RSS:   256572      TOTAL SWAP (KB):        0
+  Native Heap    64007    63956        0        0    67928    79616    71436     3076
+           Java Heap:    18960                          47916
+         Native Heap:    63956                          67928
+           TOTAL PSS:   121797            TOTAL RSS:   260340      TOTAL SWAP (KB):        0
 == mem-10-before.txt
-  Native Heap    59812    59760        0        0    63788    76088    66863     4714
-           Java Heap:    19020                          47960
-         Native Heap:    59760                          63788
-           TOTAL PSS:   118917            TOTAL RSS:   256404      TOTAL SWAP (KB):        0
+  Native Heap    64047    63996        0        0    67968    79616    71450     3070
+           Java Heap:    18788                          47744
+         Native Heap:    63996                          67968
+           TOTAL PSS:   121501            TOTAL RSS:   260228      TOTAL SWAP (KB):        0
 == mem-10.txt
-  Native Heap    59812    59760        0        0    63788    76088    66870     4707
-           Java Heap:    19096                          48036
-         Native Heap:    59760                          63788
-           TOTAL PSS:   118296            TOTAL RSS:   256480      TOTAL SWAP (KB):        0
+  Native Heap    64051    64000        0        0    67972    79616    71451     3074
+           Java Heap:    18852                          47808
+         Native Heap:    64000                          67972
+           TOTAL PSS:   121571            TOTAL RSS:   260300      TOTAL SWAP (KB):        0
 == mem-11-before.txt
-  Native Heap    59992    59940        0        0    63968    76344    67050     4710
-           Java Heap:    19084                          48024
-         Native Heap:    59940                          63968
-           TOTAL PSS:   118508            TOTAL RSS:   256768      TOTAL SWAP (KB):        0
+  Native Heap    64379    64328        0        0    68300    79872    71622     3062
+           Java Heap:    18868                          47824
+         Native Heap:    64328                          68300
+           TOTAL PSS:   121961            TOTAL RSS:   260712      TOTAL SWAP (KB):        0
 == mem-11.txt
-  Native Heap    59844    59792        0        0    63820    76344    66642     5176
-           Java Heap:    19312                          48252
-         Native Heap:    59792                          63820
-           TOTAL PSS:   118712            TOTAL RSS:   257252      TOTAL SWAP (KB):        0
+  Native Heap    64211    64160        0        0    68132    79872    71197     3497
+           Java Heap:    19076                          48032
+         Native Heap:    64160                          68132
+           TOTAL PSS:   122116            TOTAL RSS:   261152      TOTAL SWAP (KB):        0
 == mem-12-before.txt
-  Native Heap    59844    59792        0        0    63820    76344    66615     5203
-           Java Heap:    19012                          47952
-         Native Heap:    59792                          63820
-           TOTAL PSS:   118406            TOTAL RSS:   256948      TOTAL SWAP (KB):        0
+  Native Heap    64219    64168        0        0    68140    79872    71171     3523
+           Java Heap:    18788                          47744
+         Native Heap:    64168                          68140
+           TOTAL PSS:   121832            TOTAL RSS:   260868      TOTAL SWAP (KB):        0
 == mem-12.txt
-  Native Heap    59844    59792        0        0    63820    76344    66611     5206
-           Java Heap:    19108                          48048
-         Native Heap:    59792                          63820
-           TOTAL PSS:   118514            TOTAL RSS:   257060      TOTAL SWAP (KB):        0
+  Native Heap    64223    64172        0        0    68144    79872    71169     3525
+           Java Heap:    18888                          47844
+         Native Heap:    64172                          68144
+           TOTAL PSS:   121948            TOTAL RSS:   260996      TOTAL SWAP (KB):        0
 == mem-13-before.txt
-  Native Heap    59844    59792        0        0    63820    76344    66609     5209
-           Java Heap:    19000                          47940
-         Native Heap:    59792                          63820
-           TOTAL PSS:   118402            TOTAL RSS:   256956      TOTAL SWAP (KB):        0
+  Native Heap    64223    64172        0        0    68144    79872    71167     3527
+           Java Heap:    18776                          47732
+         Native Heap:    64172                          68144
+           TOTAL PSS:   121832            TOTAL RSS:   260880      TOTAL SWAP (KB):        0
 == mem-13.txt
-  Native Heap    75428    75376        0        0    79404    89504    79726     4950
-           Java Heap:    21992                          50932
-         Native Heap:    75376                          79404
-           TOTAL PSS:   137441            TOTAL RSS:   276528      TOTAL SWAP (KB):        0
+  Native Heap    82015    81964        0        0    85936    95264    86739     3293
+           Java Heap:    21872                          50828
+         Native Heap:    81964                          85936
+           TOTAL PSS:   143227            TOTAL RSS:   282920      TOTAL SWAP (KB):        0
 == mem-14-before.txt
-  Native Heap    64952    64900        0        0    68928    81668    71824     5072
-           Java Heap:    19032                          47972
-         Native Heap:    64900                          68928
-           TOTAL PSS:   124001            TOTAL RSS:   263092      TOTAL SWAP (KB):        0
+  Native Heap    69151    69100        0        0    73072    84948    76390     3397
+           Java Heap:    18812                          47768
+         Native Heap:    69100                          73072
+           TOTAL PSS:   127299            TOTAL RSS:   266996      TOTAL SWAP (KB):        0
 == mem-14.txt
-  Native Heap    68800    68748        0        0    72776    84868    76584     3751
-           Java Heap:    25280                          54220
-         Native Heap:    68748                          72776
-           TOTAL PSS:   134241            TOTAL RSS:   273260      TOTAL SWAP (KB):        0
+  Native Heap    73111    73060        0        0    77028    88416    81074     2454
+           Java Heap:    24888                          53844
+         Native Heap:    73060                          77028
+           TOTAL PSS:   137529            TOTAL RSS:   277324      TOTAL SWAP (KB):        0
 == mem-15-before.txt
-  Native Heap    68308    68256        0        0    72284    84456    74554     5426
-           Java Heap:    19264                          48204
-         Native Heap:    68256                          72284
-           TOTAL PSS:   127733            TOTAL RSS:   266760      TOTAL SWAP (KB):        0
+  Native Heap    72751    72700        0        0    76668    88144    79251     4043
+           Java Heap:    19068                          48024
+         Native Heap:    72700                          76668
+           TOTAL PSS:   131349            TOTAL RSS:   271144      TOTAL SWAP (KB):        0
 == mem-15.txt
-  Native Heap    79300    79248        0        0    83276    94924    85209     5280
-           Java Heap:    22724                          51652
-         Native Heap:    79248                          83276
-           TOTAL PSS:   142332            TOTAL RSS:   281548      TOTAL SWAP (KB):        0
+  Native Heap    82535    82484        0        0    86452    97752    88970     4245
+           Java Heap:    22340                          51284
+         Native Heap:    82484                          86452
+           TOTAL PSS:   144555            TOTAL RSS:   284548      TOTAL SWAP (KB):        0
