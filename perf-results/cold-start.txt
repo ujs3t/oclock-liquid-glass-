@@ -1,0 +1,7 @@
+Starting: Intent { cmp=com.oclock.liquidglass/.MainActivity }
+Status: ok
+LaunchState: COLD
+Activity: com.oclock.liquidglass/.MainActivity
+TotalTime: 5387
+WaitTime: 5392
+Complete
