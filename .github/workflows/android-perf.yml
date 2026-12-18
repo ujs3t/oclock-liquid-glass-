@@ -8,7 +8,7 @@ on:
     branches: ['arena/8aa0290d-oclock-liquid-glass']
     paths: ['scripts/android-perf/**', '.github/workflows/android-perf.yml', 'android/**']
 permissions:
-  contents: read
+  contents: write  # only to commit the small perf-results/ text summary back to this branch
 concurrency:
   group: android-perf-${{ github.ref }}
   cancel-in-progress: true
@@ -64,6 +64,29 @@ jobs:
               f = lambda k: '-' if r.get(k) is None else r[k]
               print(f"| {r.get('scenario')} | {f('totalFrames')} | {f('jankPct')} | {f('p50ms')} | {f('p90ms')} | {f('p95ms')} | {f('p99ms')} | {f('missedVsync')} | {f('slowUiThread')} | {f('totalPssMB')} |")
           PY
+      - name: Commit small text results to this branch
+        if: always() && github.ref == 'refs/heads/arena/8aa0290d-oclock-liquid-glass'
+        run: |
+          set -uo pipefail
+          mkdir -p perf-results
+          cp perf-out/scenarios.jsonl perf-results/ 2>/dev/null || true
+          cp perf-out/raw/cold-start.txt perf-results/ 2>/dev/null || true
+          cp perf-out/raw/install.txt perf-results/ 2>/dev/null || true
+          wc -l < perf-out/raw/crash-anr.txt > perf-results/crash-anr-lines.txt 2>/dev/null || echo 'n/a' > perf-results/crash-anr-lines.txt
+          for f in perf-out/raw/gfx-*.txt; do
+            [ -f "$f" ] || continue
+            echo "== $(basename "$f")"
+            grep -E 'Total frames rendered|Janky frames|percentile|Number (Missed Vsync|Slow UI|Slow issue|High input)|Stats since' "$f"
+          done > perf-results/gfx-excerpts.txt 2>/dev/null || true
+          for f in perf-out/raw/mem-*.txt; do
+            [ -f "$f" ] || continue
+            echo "== $(basename "$f")"; grep -E 'TOTAL PSS|Native Heap|Java Heap' "$f" | head -4
+          done > perf-results/mem-excerpts.txt 2>/dev/null || true
+          git config user.name 'arena-perf-bot'
+          git config user.email 'perf-bot@users.noreply.github.com'
+          git add perf-results
+          git diff --cached --quiet || git commit -m "perf: on-device results [skip ci]"
+          git push origin HEAD:"$GITHUB_REF_NAME" || echo '::warning::push of perf-results failed'
       - uses: actions/upload-artifact@v4
         if: always()
         with:
