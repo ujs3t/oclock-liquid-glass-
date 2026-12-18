@@ -2,6 +2,7 @@ name: Build Android APK
 on:
   push:
     branches: ['main', 'arena/**']
+    paths-ignore: ['bridge-cmd.json']
   pull_request:
   workflow_dispatch:
     inputs:

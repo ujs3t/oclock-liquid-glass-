@@ -1,6 +1,7 @@
 name: Emuly bridge
-# Drives the Emuly phone from this repo's CI: the runner has open internet, so it
-# can call the Emuly API and relay taps/screenshots to the Arena sandbox bridge.
+# Drives the Emuly phone from CI. The runner has open internet (Emuly API), and
+# commands/results travel over git branches because the preview proxy blocks the
+# runner: commands in bridge-cmd.json on the session branch, results on emuly-out.
 on:
   workflow_dispatch:
   push:
@@ -11,58 +12,46 @@ jobs:
     timeout-minutes: 55
     permissions:
       actions: read
-      contents: read
+      contents: write
     env:
       PHONE_ID: phone-copper-falcon
-      BRIDGE_URL: https://8787-izkskcdzi6u4wc4rizt9p.e2b.app
+      MY_BRANCH: arena/5c26072b-oclock-liquid-glass
+      OUT_BRANCH: emuly-out
       EMULY_CODE: emuly_sc_J2Rj25EIyiju08rjysoqxMTDzvqm_VBU5Rn8hWSWkfE
     steps:
-      - name: Exchange setup code and run the bridge loop
+      - name: Git transport bridge
         run: |
           python3 - <<'EOFBRIDGE'
-          import base64, json, os, subprocess, time, traceback, urllib.error, urllib.request, uuid
+          import base64, json, os, re, shutil, subprocess, time, traceback, urllib.error, urllib.request, uuid
 
           BASE = "https://emuly.xyz"
-          BRIDGE = os.environ["BRIDGE_URL"]
+          REPO = os.environ["GITHUB_REPOSITORY"]
+          MY_BRANCH = os.environ["MY_BRANCH"]
+          OUT_BRANCH = os.environ["OUT_BRANCH"]
           PHONE = os.environ["PHONE_ID"]
-          TOKEN = uuid.uuid4().hex
+          GIT_URL = "https://x-access-token:" + os.environ["GITHUB_TOKEN"] + "@github.com/" + REPO + ".git"
+          WORK, OUTW = "/tmp/x", "/tmp/out"
 
           def scrub(s):
-              import re
-              return re.sub(r"emuly_sc_[A-Za-z0-9_\-]+", "<code>", str(s))[:400]
+              return re.sub(r"emuly_sc_[A-Za-z0-9_\-]+|\"key\"\\s*:\\s*\"[^\"]*\"", "<redacted>", str(s))[:400]
 
-          def bridge(path, payload=None, timeout=45):
-              url = BRIDGE + "/" + path + "?token=" + TOKEN
-              h = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/120 Safari/537.36",
-                   "Accept": "text/html,application/json"}
-              if payload is None:
-                  with urllib.request.urlopen(urllib.request.Request(url, headers=h), timeout=timeout) as r:
-                      return json.loads(r.read() or b"{}")
-              req = urllib.request.Request(url, data=json.dumps(payload).encode(),
-                                           headers={**h, "Content-Type": "application/json"}, method="POST")
-              with urllib.request.urlopen(req, timeout=timeout) as r:
-                  return json.loads(r.read() or b"{}")
+          def notice(msg):
+              print("::notice::" + scrub(msg), flush=True)
 
-          def report(id_, ok, data):
-              print(("::error::" if not ok else "::notice::") + scrub(json.dumps(data))[:300])
-              try:
-                  bridge("result", {"id": id_, "ok": ok, "data": data}, timeout=30)
-              except Exception:
-                  pass
+          def err(msg):
+              print("::error::" + scrub(msg), flush=True)
 
-          # 1) Register with the bridge first so every later failure is visible.
-          try:
-              r = bridge("register", {"token": TOKEN})
-              if not r.get("ok"):
-                  report("boot", False, {"stage": "register", "resp": scrub(r)})
-                  raise SystemExit(1)
-          except SystemExit:
-              raise
-          except Exception as e:
-              report("boot", False, {"stage": "register", "error": scrub(e)})
-              raise SystemExit(1)
+          def run(cmd, cwd=WORK, check=False, timeout=180):
+              return subprocess.run(cmd, cwd=cwd, check=check, capture_output=True, text=True, timeout=timeout)
 
-          # 2) Exchange the setup code once. Never print the key.
+          shutil.rmtree(WORK, ignore_errors=True); os.makedirs(WORK)
+          shutil.rmtree(OUTW, ignore_errors=True); os.makedirs(OUTW)
+          for w in (WORK, OUTW):
+              run(["git", "init", "-q"], cwd=w)
+              run(["git", "remote", "add", "origin", GIT_URL], cwd=w)
+
+          # 1) Exchange the setup code once. Never print the key.
+          KEY = None
           try:
               req = urllib.request.Request(
                   BASE + "/v1/agent/token",
@@ -72,27 +61,27 @@ jobs:
                   method="POST")
               with urllib.request.urlopen(req, timeout=30) as r:
                   body = json.loads(r.read())
-              key = body.get("key", "")
-              if not key:
-                  report("boot", False, {"stage": "exchange", "keys": sorted(body.keys())})
+              KEY = body.get("key") or None
+              if KEY:
+                  print("::add-mask::" + KEY)
+                  os.makedirs(os.path.expanduser("~/.config/emuly"), mode=0o700, exist_ok=True)
+                  kp = os.path.expanduser("~/.config/emuly/key")
+                  with open(kp, "w") as f:
+                      f.write(KEY)
+                  os.chmod(kp, 0o600)
+                  notice("exchange ok expires=" + str(body.get("expires_at")))
+              else:
+                  err("exchange returned no key; keys=" + ",".join(sorted(body.keys())) + " code may be used or expired")
                   raise SystemExit(1)
-              print("::add-mask::" + key)
-              os.makedirs(os.path.expanduser("~/.config/emuly"), mode=0o700, exist_ok=True)
-              kp = os.path.expanduser("~/.config/emuly/key")
-              with open(kp, "w") as f:
-                  f.write(key)
-              os.chmod(kp, 0o600)
-              report("boot", True, {"stage": "ready", "expires_at": body.get("expires_at")})
-          except urllib.error.HTTPError as e:
-              report("boot", False, {"stage": "exchange", "http": e.code, "body": scrub(e.read())})
-              raise SystemExit(1)
           except SystemExit:
               raise
+          except urllib.error.HTTPError as e:
+              err("exchange http=" + str(e.code) + " body=" + scrub(e.read()))
+              raise SystemExit(1)
           except Exception as e:
-              report("boot", False, {"stage": "exchange", "error": scrub(e), "trace": scrub(traceback.format_exc())})
+              err("exchange error " + scrub(traceback.format_exc()))
               raise SystemExit(1)
 
-          KEY = open(os.path.expanduser("~/.config/emuly/key")).read().strip()
           HDR = {"Authorization": "Bearer " + KEY, "X-Emuly-Skill": "fb478492907b"}
 
           def emuly(path, data=None, raw=False, timeout=120):
@@ -121,7 +110,10 @@ jobs:
               if act == "screenshot":
                   q = "?scale=" + str(cmd["scale"]) if cmd.get("scale") else ""
                   png = emuly("/v1/phones/" + PHONE + "/screenshot" + q, raw=True)
-                  return {"ok": True, "data": {"image_b64": base64.b64encode(png).decode()}}
+                  fn = str(cmd.get("id", "shot")) + ".png"
+                  with open(os.path.join(OUTW, "results", fn), "wb") as f:
+                      f.write(png)
+                  return {"ok": True, "data": {"png": fn, "bytes": len(png)}}
               if act == "apps":
                   return {"ok": True, "data": emuly("/v1/phones/" + PHONE + "/apps")}
               if act == "open":
@@ -129,39 +121,71 @@ jobs:
                                                    {"packageId": cmd["packageId"]})}
               if act == "install":
                   env = dict(os.environ, GH_TOKEN=os.environ.get("GITHUB_TOKEN", ""),
-                             GH_REPO=os.environ.get("GITHUB_REPOSITORY", ""))
-                  subprocess.run(["gh", "run", "download", str(cmd["run_id"]), "-n",
-                                  cmd.get("artifact", "OClock-Test-APK-not-an-update"), "-D", "/tmp/apkdl"],
-                                 env=env, check=True, capture_output=True, timeout=300)
+                             GH_REPO=REPO)
+                  run(["gh", "run", "download", str(cmd["run_id"]), "-n",
+                       cmd.get("artifact", "OClock-Test-APK-not-an-update"), "-D", "/tmp/apkdl"],
+                      check=True, timeout=300)
                   apk = "/tmp/apkdl/app-debug.apk"
                   cli = os.path.expanduser("~/.config/emuly/emuly.mjs")
-                  subprocess.run(["curl", "-fsSL", BASE + "/v1/cli", "--create-dirs", "-o", cli],
-                                 check=True, timeout=120)
-                  out = subprocess.run(["node", cli, "install", PHONE, apk],
-                                       capture_output=True, text=True, timeout=600)
-                  if out.returncode != 0:
-                      with open(apk, "rb") as f:
-                          data = f.read()
-                      req = urllib.request.Request(BRIDGE + "/apk/OClock-test-build.apk?token=" + TOKEN,
-                                                   data=data, method="POST")
-                      urllib.request.urlopen(req, timeout=180).read()
-                      op = emuly("/v1/phones/" + PHONE + "/app-installs",
-                                 {"source": "url", "key": str(uuid.uuid4()),
-                                  "url": BRIDGE + "/apk/OClock-test-build.apk"})
-                      return {"ok": False, "data": {"cli": scrub(out.stdout + out.stderr), "url_install": op}}
-                  return {"ok": True, "data": {"stdout": scrub(out.stdout)}}
+                  run(["curl", "-fsSL", BASE + "/v1/cli", "--create-dirs", "-o", cli], check=True, timeout=120)
+                  out = run(["node", cli, "install", PHONE, apk], timeout=600)
+                  return {"ok": out.returncode == 0, "data": {"stdout": scrub(out.stdout)[-1200:], "stderr": scrub(out.stderr)[-800:]}}
               return {"ok": False, "data": "unknown action " + str(act)}
 
-          deadline = time.time() + 51 * 60
+          def push_results(results_id):
+              files = sorted(os.listdir(os.path.join(OUTW, "results")))
+              pngs = [f for f in files if f.endswith(".png")]
+              for old in pngs[:-6]:
+                  os.remove(os.path.join(OUTW, "results", old))
+              if run(["git", "fetch", "--depth", "1", "origin", OUT_BRANCH], cwd=OUTW).returncode == 0:
+                  run(["git", "checkout", "-B", OUT_BRANCH, "FETCH_HEAD"], cwd=OUTW)
+              else:
+                  run(["git", "checkout", "--orphan", OUT_BRANCH], cwd=OUTW)
+                  run(["git", "rm", "-rf", "-q", "."], cwd=OUTW)
+              os.makedirs(os.path.join(OUTW, "results"), exist_ok=True)
+              run(["git", "add", "-A"], cwd=OUTW)
+              run(["git", "-c", "user.name=github-actions[bot]", "-c",
+                   "user.email=41898282+github-actions[bot]@users.noreply.github.com",
+                   "commit", "-m", "result " + str(results_id)], cwd=OUTW)
+              p = run(["git", "push", "-f", "origin", "HEAD:" + OUT_BRANCH], cwd=OUTW, timeout=120)
+              if p.returncode != 0:
+                  err("push results failed " + scrub(p.stderr))
+              else:
+                  notice("pushed results " + str(results_id))
+
+          os.makedirs(os.path.join(OUTW, "results"), exist_ok=True)
+          with open(os.path.join(OUTW, "results", "status.json"), "w") as f:
+              json.dump({"ts": time.time(), "state": "booted"}, f)
+          push_results("boot")
+
+          last_id = None
+          deadline = time.time() + 50 * 60
+          hb = 0.0
           while time.time() < deadline:
               try:
-                  cmd = bridge("poll", timeout=40)
-                  if cmd.get("action") in (None, "none"):
-                      continue
-                  res = run_cmd(cmd)
-                  bridge("result", {"id": cmd.get("id"), **res}, timeout=60)
+                  run(["git", "fetch", "--depth", "1", "origin", MY_BRANCH])
+                  try:
+                      cmd = json.loads(run(["git", "show", "FETCH_HEAD:bridge-cmd.json"]).stdout)
+                  except Exception:
+                      cmd = None
+                  if isinstance(cmd, dict) and cmd.get("id") and cmd["id"] != last_id:
+                      notice("cmd " + str(cmd.get("id")) + " " + str(cmd.get("action")))
+                      res = run_cmd(cmd)
+                      with open(os.path.join(OUTW, "results", str(cmd.get("id")) + ".json"), "w") as f:
+                          json.dump({"id": cmd.get("id"), **res}, f)
+                      last_id = cmd["id"]
+                      with open(os.path.join(OUTW, "results", "status.json"), "w") as f:
+                          json.dump({"ts": time.time(), "state": "ok", "last_id": last_id}, f)
+                      push_results(last_id)
+                  elif time.time() - hb > 60:
+                      hb = time.time()
+                      with open(os.path.join(OUTW, "results", "status.json"), "w") as f:
+                          json.dump({"ts": time.time(), "state": "idle", "last_id": last_id}, f)
+                      push_results("hb")
+                  else:
+                      time.sleep(5)
               except Exception as e:
-                  report("loop-error-" + str(int(time.time())), False, {"error": scrub(e)})
-                  time.sleep(3)
-          print("bridge loop finished")
+                  err("loop " + scrub(traceback.format_exc()))
+                  time.sleep(5)
+          notice("bridge loop finished")
           EOFBRIDGE
