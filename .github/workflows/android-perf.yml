@@ -34,6 +34,7 @@ jobs:
         working-directory: android
         run: gradle --no-daemon :app:assembleDebug
       - name: Run on-device scenarios
+        timeout-minutes: 35
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 35

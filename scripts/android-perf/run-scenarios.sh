@@ -14,7 +14,7 @@ RESULTS="$OUT/scenarios.jsonl"
 W=0; H=0
 
 log() { echo "[perf] $*"; }
-adbs() { adb shell "$@" 2>/dev/null | tr -d '\r'; }
+adbs() { timeout 45 adb shell "$@" 2>/dev/null | tr -d '\r'; }  # every adb call is bounded
 
 size() {
   read -r W H < <(adbs wm size | sed -n 's/.*: *\([0-9]*\)x\([0-9]*\).*/\1 \2/p' | tail -1)
@@ -125,14 +125,12 @@ s_stress_cycles(){ for _ in $(seq 1 25); do swipe $((W/2)) $((H-120)) $((W/2)) $
 main() {
   size
   log "device ${W}x${H}, sdk $(adbs getprop ro.build.version.sdk)"
-  adb install -r "$APK" | tee "$OUT/raw/install.txt"
+  timeout 240 adb install -r "$APK" | tee "$OUT/raw/install.txt"
   adbs pm grant "$PKG" android.permission.POST_NOTIFICATIONS 2>/dev/null || true
   # Make OClock the HOME app: set the role, then disable other HOME launchers so
   # every HOME press lands in OClock (otherwise scenarios drive the stock launcher).
-  adbs cmd role add-role-holder android.app.role.HOME "$PKG" 2>/dev/null || true
-  for other in com.google.android.apps.nexuslauncher com.android.launcher3 com.sec.android.app.launcher; do
-    adbs pm disable-user --user 0 "$other" >/dev/null 2>&1 || true
-  done
+  adbs cmd package set-home-activity "$ACT" >/dev/null 2>&1 || true
+  adbs cmd role add-role-holder android.app.role.HOME "$PKG" >/dev/null 2>&1 || true
   adbs am force-stop "$PKG"
   # Cold start timing
   adbs am start -W -n "$ACT" > "$OUT/raw/cold-start.txt"
