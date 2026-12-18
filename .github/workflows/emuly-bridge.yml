@@ -159,6 +159,7 @@ jobs:
                   "token_endpoint_auth_method": "none",
                   "grant_types": ["authorization_code", "refresh_token"],
                   "client_name": "arena agent (cloud)",
+                  "redirect_uris": ["https://embody.lambdatest.com/auth/code"],
                   "redirect_uri": "https://embody.lambdatest.com/auth/code",
               })
               reg = json.loads(raw or b"{}")
