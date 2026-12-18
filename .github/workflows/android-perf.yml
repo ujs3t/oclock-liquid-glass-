@@ -68,7 +68,9 @@ jobs:
         if: always() && github.ref == 'refs/heads/arena/8aa0290d-oclock-liquid-glass'
         run: |
           set -uo pipefail
-          mkdir -p perf-results
+          rm -rf perf-results && mkdir -p perf-results
+          echo "run=$GITHUB_RUN_ID sha=$GITHUB_SHA at=$(date -u +%FT%TZ)" > perf-results/run-info.txt
+          (cd perf-out 2>/dev/null && find . -type f | sort) > perf-results/perf-out-listing.txt 2>/dev/null || true
           cp perf-out/scenarios.jsonl perf-results/ 2>/dev/null || true
           cp perf-out/raw/cold-start.txt perf-results/ 2>/dev/null || true
           cp perf-out/raw/install.txt perf-results/ 2>/dev/null || true
