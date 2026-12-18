@@ -160,7 +160,7 @@ main() {
   # Pull the in-app PerfMonitor reports if the app wrote any
   adb pull "/sdcard/Android/data/$PKG/files/Download/OClock" "$OUT/app-reports" >/dev/null 2>&1 || true
   adbs logcat -d -s PerfMonitor:I *:E > "$OUT/raw/logcat-errors.txt" 2>/dev/null || true
-  adb logcat -d | grep -i -E "FATAL|ANR in|StrictMode" > "$OUT/raw/crash-anr.txt" 2>/dev/null || true
+  adb logcat -d 2>/dev/null | grep -E "FATAL EXCEPTION|ANR in|am_crash|am_anr|Process com\.oclock|com\.oclock\.liquidglass.*(Exception|Error)" > "$OUT/raw/crash-anr.txt" || true
   wc -l "$OUT/raw/crash-anr.txt" | awk '{print "crash/ANR lines: "$1}'
 }
 main "$@"
