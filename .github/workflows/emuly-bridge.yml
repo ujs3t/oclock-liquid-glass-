@@ -33,11 +33,13 @@ jobs:
 
           def bridge(path, payload=None, timeout=45):
               url = BRIDGE + "/" + path + "?token=" + TOKEN
+              h = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/120 Safari/537.36",
+                   "Accept": "text/html,application/json"}
               if payload is None:
-                  with urllib.request.urlopen(url, timeout=timeout) as r:
+                  with urllib.request.urlopen(urllib.request.Request(url, headers=h), timeout=timeout) as r:
                       return json.loads(r.read() or b"{}")
               req = urllib.request.Request(url, data=json.dumps(payload).encode(),
-                                           headers={"Content-Type": "application/json"}, method="POST")
+                                           headers={**h, "Content-Type": "application/json"}, method="POST")
               with urllib.request.urlopen(req, timeout=timeout) as r:
                   return json.loads(r.read() or b"{}")
 
@@ -50,7 +52,12 @@ jobs:
 
           # 1) Register with the bridge first so every later failure is visible.
           try:
-              bridge("register", {"token": TOKEN})
+              r = bridge("register", {"token": TOKEN})
+              if not r.get("ok"):
+                  report("boot", False, {"stage": "register", "resp": scrub(r)})
+                  raise SystemExit(1)
+          except SystemExit:
+              raise
           except Exception as e:
               report("boot", False, {"stage": "register", "error": scrub(e)})
               raise SystemExit(1)
