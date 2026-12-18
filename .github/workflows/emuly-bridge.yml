@@ -24,7 +24,8 @@ jobs:
       - name: Git transport bridge
         run: |
           python3 - <<'EOFBRIDGE'
-          import base64, hashlib, json, os, re, shutil, subprocess, time, traceback, urllib.error, urllib.parse, urllib.request, uuid
+          import base64, hashlib, json, os, re, shutil, socket, subprocess, time, traceback, urllib.error, urllib.parse, urllib.request, uuid
+          socket.setdefaulttimeout(45)
 
           BASE = "https://emuly.xyz"
           REPO = os.environ["GITHUB_REPOSITORY"]
@@ -47,7 +48,8 @@ jobs:
               print("::error::" + scrub(msg), flush=True)
 
           def run(cmd, cwd=WORK, check=False, timeout=180):
-              return subprocess.run(cmd, cwd=cwd, check=check, capture_output=True, text=True, timeout=timeout)
+              return subprocess.run(cmd, cwd=cwd, check=check, capture_output=True, text=True,
+                                   timeout=timeout, stdin=subprocess.DEVNULL)
 
           shutil.rmtree(WORK, ignore_errors=True); os.makedirs(WORK)
           shutil.rmtree(OUTW, ignore_errors=True); os.makedirs(OUTW)
@@ -57,25 +59,6 @@ jobs:
 
           # Emuly key: best effort. Failure is not fatal (Embody needs no key).
           KEY = None
-          try:
-              req = urllib.request.Request(
-                  BASE + "/v1/agent/token",
-                  data=json.dumps({"code": os.environ["EMULY_CODE"],
-                                   "name": "arena bridge on GitHub Actions"}).encode(),
-                  headers={"Content-Type": "application/json", "X-Emuly-Skill": "fb478492907b"},
-                  method="POST")
-              with urllib.request.urlopen(req, timeout=30) as r:
-                  body = json.loads(r.read())
-              KEY = body.get("key") or None
-          except Exception as e:
-              notice("emuly key unavailable: " + scrub(str(e)))
-          if KEY:
-              print("::add-mask::" + KEY)
-              kp = os.path.expanduser("~/.config/emuly/key")
-              with open(kp, "w") as f:
-                  f.write(KEY)
-              os.chmod(kp, 0o600)
-              notice("emuly key ready")
 
           def emuly(path, data=None, raw=False, timeout=120):
               if not KEY:
@@ -280,7 +263,31 @@ jobs:
 
           os.makedirs(os.path.join(OUTW, "results"), exist_ok=True)
           with open(os.path.join(OUTW, "results", "status.json"), "w") as f:
-              json.dump({"ts": time.time(), "state": "booted"}, f)
+              json.dump({"ts": time.time(), "state": "boot-start"}, f)
+          push_results("boot-start")
+
+          try:
+              req = urllib.request.Request(
+                  BASE + "/v1/agent/token",
+                  data=json.dumps({"code": os.environ["EMULY_CODE"],
+                                   "name": "arena bridge on GitHub Actions"}).encode(),
+                  headers={"Content-Type": "application/json", "X-Emuly-Skill": "fb478492907b"},
+                  method="POST")
+              with urllib.request.urlopen(req, timeout=30) as r:
+                  body = json.loads(r.read())
+              KEY = body.get("key") or None
+          except Exception as e:
+              notice("emuly key unavailable: " + scrub(str(e)))
+          if KEY:
+              print("::add-mask::" + KEY)
+              kp = os.path.expanduser("~/.config/emuly/key")
+              with open(kp, "w") as f:
+                  f.write(KEY)
+              os.chmod(kp, 0o600)
+              notice("emuly key ready")
+
+          with open(os.path.join(OUTW, "results", "status.json"), "w") as f:
+              json.dump({"ts": time.time(), "state": "booted", "emuly_key": bool(KEY)}, f)
           push_results("boot")
 
           last_id = None
