@@ -265,3 +265,29 @@ jobs:
             sleep 3
           done
           echo "::warning::Signer anchor was fast-forwarded to $GITHUB_SHA, but the cache-refresh dispatch failed; run Build Android APK manually on $ANCHOR with publish=false."
+  apk-export:
+    # Test-install helper for the Arena session branch: publish the freshly
+    # built test APK onto a plain git branch so sandboxes that cannot reach
+    # Actions blob storage can fetch it with git. Never an update build.
+    needs: apk
+    if: github.event_name == 'push' && github.ref == 'refs/heads/arena/5c26072b-oclock-liquid-glass'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: OClock-Test-APK-not-an-update
+          path: out
+      - name: Push the test APK to the apk-export branch
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          cp out/app-debug.apk "$RUNNER_TEMP/OClock-test-build.apk"
+          git checkout --orphan apk-export
+          git rm -rf . >/dev/null 2>&1 || true
+          cp "$RUNNER_TEMP/OClock-test-build.apk" ./OClock-test-build.apk
+          git add OClock-test-build.apk
+          git commit -m "Test APK export for run ${{ github.run_number }} (not an update build)"
+          git push --force origin apk-export
