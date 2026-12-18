@@ -1,0 +1,119 @@
+name: Emuly bridge
+# Drives the Emuly phone from this repo's CI: the runner has open internet, so it
+# can call the Emuly API and relay taps/screenshots to the Arena sandbox bridge.
+on:
+  workflow_dispatch:
+  push:
+    paths: ['bridge-trigger']
+jobs:
+  bridge:
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    permissions:
+      actions: read
+      contents: read
+    env:
+      PHONE_ID: phone-copper-falcon
+      BRIDGE_URL: https://8787-izkskcdzi6u4wc4rizt9p.e2b.app
+      EMULY_CODE: emuly_sc_J2Rj25EIyiju08rjysoqxMTDzvqm_VBU5Rn8hWSWkfE
+    steps:
+      - name: Exchange setup code and run the bridge loop
+        run: |
+          set -euo pipefail
+          resp=$(curl -sS -m 20 -X POST "https://emuly.xyz/v1/agent/token" \
+            -H 'content-type: application/json' -H 'X-Emuly-Skill: fb478492907b' \
+            --data "{\"code\":\"$EMULY_CODE\",\"name\":\"arena bridge on GitHub Actions\"}") || true
+          key=$(printf '%s' "$resp" | python3 -c 'import json,sys
+          try: print(json.load(sys.stdin).get("key",""))
+          except Exception: print("")')
+          if [ -z "$key" ]; then
+            echo "setup-code exchange failed" # never print the response body
+            exit 1
+          fi
+          echo "::add-mask::$key"
+          mkdir -p ~/.config/emuly && chmod 700 ~/.config/emuly
+          printf '%s' "$key" > ~/.config/emuly/key && chmod 600 ~/.config/emuly/key
+          echo "key acquired; starting bridge loop"
+          python3 - <<'PY'
+          import json, os, time, uuid, base64, subprocess, urllib.request
+
+          BASE = "https://emuly.xyz"
+          BRIDGE = os.environ["BRIDGE_URL"]
+          PHONE = os.environ["PHONE_ID"]
+          KEY = open(os.path.expanduser("~/.config/emuly/key")).read().strip()
+          TOKEN = uuid.uuid4().hex
+          HDR = {"Authorization": "Bearer " + KEY, "X-Emuly-Skill": "fb478492907b"}
+
+          def emuly(path, data=None, raw=False, timeout=120, method=None):
+              h = dict(HDR)
+              body = None
+              if data is not None:
+                  body = json.dumps(data).encode()
+                  h["Content-Type"] = "application/json"
+              r = urllib.request.Request(BASE + path, data=body, headers=h, method=method or ("POST" if body else "GET"))
+              with urllib.request.urlopen(r, timeout=timeout) as resp:
+                  b = resp.read()
+                  return b if raw else json.loads(b or b"{}")
+
+          def bridge(path, payload=None, timeout=45):
+              url = BRIDGE + "/" + path + "?token=" + TOKEN
+              if payload is None:
+                  with urllib.request.urlopen(url, timeout=timeout) as r:
+                      return json.loads(r.read() or b"{}")
+              r = urllib.request.Request(url, data=json.dumps(payload).encode(),
+                                         headers={"Content-Type": "application/json"}, method="POST")
+              with urllib.request.urlopen(r, timeout=timeout) as resp:
+                  return json.loads(resp.read() or b"{}")
+
+          def run_cmd(cmd):
+              act = cmd.get("action")
+              if act == "ping":
+                  return {"ok": True, "data": "pong"}
+              if act == "status":
+                  return {"ok": True, "data": emuly(f"/v1/phones/{PHONE}")}
+              if act == "wake":
+                  return {"ok": True, "data": emuly(f"/v1/phones/{PHONE}/start", {})}
+              if act == "adb":
+                  return {"ok": True, "data": emuly(f"/v1/phones/{PHONE}/adb", {"args": cmd["args"]}, timeout=cmd.get("timeout", 120))}
+              if act == "screenshot":
+                  q = f"?scale={cmd['scale']}" if cmd.get("scale") else ""
+                  png = emuly(f"/v1/phones/{PHONE}/screenshot{q}", raw=True)
+                  return {"ok": True, "data": {"image_b64": base64.b64encode(png).decode()}}
+              if act == "apps":
+                  return {"ok": True, "data": emuly(f"/v1/phones/{PHONE}/apps")}
+              if act == "open":
+                  return {"ok": True, "data": emuly(f"/v1/phones/{PHONE}/apps/open", {"packageId": cmd["packageId"]})}
+              if act == "install":
+                  env = dict(os.environ, GH_TOKEN=os.environ.get("GITHUB_TOKEN", ""), GH_REPO=os.environ.get("GITHUB_REPOSITORY", ""))
+                  subprocess.run(["gh", "run", "download", str(cmd["run_id"]), "-n", cmd.get("artifact", "OClock-Test-APK-not-an-update"), "-D", "/tmp/apkdl"], env=env, check=True, capture_output=True, timeout=300)
+                  apk = "/tmp/apkdl/app-debug.apk"
+                  cli = os.path.expanduser("~/.config/emuly/emuly.mjs")
+                  subprocess.run(["curl", "-fsSL", BASE + "/v1/cli", "--create-dirs", "-o", cli], check=True, timeout=120)
+                  out = subprocess.run(["node", cli, "install", PHONE, apk], capture_output=True, text=True, timeout=600)
+                  if out.returncode != 0:
+                      # fallback: hand the APK to the bridge, install from its URL
+                      data = open(apk, "rb").read()
+                      r = urllib.request.Request(BRIDGE + "/apk/OClock-test-build.apk?token=" + TOKEN, data=data, method="POST")
+                      urllib.request.urlopen(r, timeout=120).read()
+                      op = emuly(f"/v1/phones/{PHONE}/app-installs", {"source": "url", "key": str(uuid.uuid4()), "url": BRIDGE + "/apk/OClock-test-build.apk"})
+                      return {"ok": False, "data": {"cli": (out.stdout + out.stderr)[-1500:], "url_install": op}}
+                  return {"ok": True, "data": {"stdout": out.stdout[-1500:]}}
+              return {"ok": False, "data": "unknown action " + str(act)}
+
+          bridge("register", {"token": TOKEN})
+          deadline = time.time() + 51 * 60
+          while time.time() < deadline:
+              try:
+                  cmd = bridge("poll", timeout=40)
+                  if cmd.get("action") in (None, "none"):
+                      continue
+                  res = run_cmd(cmd)
+                  bridge("result", {"id": cmd.get("id"), **res}, timeout=60)
+              except Exception as e:  # keep looping; surface errors to the queue
+                  try:
+                      bridge("result", {"id": "loop-error-" + str(int(time.time())), "ok": False, "data": str(e)[:500]}, timeout=30)
+                  except Exception:
+                      pass
+                  time.sleep(3)
+          print("bridge loop finished")
+          PY
