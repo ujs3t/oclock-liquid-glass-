@@ -19,88 +19,132 @@ jobs:
     steps:
       - name: Exchange setup code and run the bridge loop
         run: |
-          set -euo pipefail
-          resp=$(curl -sS -m 20 -X POST "https://emuly.xyz/v1/agent/token" \
-            -H 'content-type: application/json' -H 'X-Emuly-Skill: fb478492907b' \
-            --data "{\"code\":\"$EMULY_CODE\",\"name\":\"arena bridge on GitHub Actions\"}") || true
-          key=$(printf '%s' "$resp" | python3 -c 'import json,sys
-          try: print(json.load(sys.stdin).get("key",""))
-          except Exception: print("")')
-          if [ -z "$key" ]; then
-            echo "setup-code exchange failed" # never print the response body
-            exit 1
-          fi
-          echo "::add-mask::$key"
-          mkdir -p ~/.config/emuly && chmod 700 ~/.config/emuly
-          printf '%s' "$key" > ~/.config/emuly/key && chmod 600 ~/.config/emuly/key
-          echo "key acquired; starting bridge loop"
-          python3 - <<'PY'
-          import json, os, time, uuid, base64, subprocess, urllib.request
+          python3 - <<'EOFBRIDGE'
+          import base64, json, os, subprocess, time, traceback, urllib.error, urllib.request, uuid
 
           BASE = "https://emuly.xyz"
           BRIDGE = os.environ["BRIDGE_URL"]
           PHONE = os.environ["PHONE_ID"]
-          KEY = open(os.path.expanduser("~/.config/emuly/key")).read().strip()
           TOKEN = uuid.uuid4().hex
-          HDR = {"Authorization": "Bearer " + KEY, "X-Emuly-Skill": "fb478492907b"}
 
-          def emuly(path, data=None, raw=False, timeout=120, method=None):
-              h = dict(HDR)
-              body = None
-              if data is not None:
-                  body = json.dumps(data).encode()
-                  h["Content-Type"] = "application/json"
-              r = urllib.request.Request(BASE + path, data=body, headers=h, method=method or ("POST" if body else "GET"))
-              with urllib.request.urlopen(r, timeout=timeout) as resp:
-                  b = resp.read()
-                  return b if raw else json.loads(b or b"{}")
+          def scrub(s):
+              import re
+              return re.sub(r"emuly_sc_[A-Za-z0-9_\-]+", "<code>", str(s))[:400]
 
           def bridge(path, payload=None, timeout=45):
               url = BRIDGE + "/" + path + "?token=" + TOKEN
               if payload is None:
                   with urllib.request.urlopen(url, timeout=timeout) as r:
                       return json.loads(r.read() or b"{}")
-              r = urllib.request.Request(url, data=json.dumps(payload).encode(),
-                                         headers={"Content-Type": "application/json"}, method="POST")
-              with urllib.request.urlopen(r, timeout=timeout) as resp:
-                  return json.loads(resp.read() or b"{}")
+              req = urllib.request.Request(url, data=json.dumps(payload).encode(),
+                                           headers={"Content-Type": "application/json"}, method="POST")
+              with urllib.request.urlopen(req, timeout=timeout) as r:
+                  return json.loads(r.read() or b"{}")
+
+          def report(id_, ok, data):
+              print(("::error::" if not ok else "::notice::") + scrub(json.dumps(data))[:300])
+              try:
+                  bridge("result", {"id": id_, "ok": ok, "data": data}, timeout=30)
+              except Exception:
+                  pass
+
+          # 1) Register with the bridge first so every later failure is visible.
+          try:
+              bridge("register", {"token": TOKEN})
+          except Exception as e:
+              report("boot", False, {"stage": "register", "error": scrub(e)})
+              raise SystemExit(1)
+
+          # 2) Exchange the setup code once. Never print the key.
+          try:
+              req = urllib.request.Request(
+                  BASE + "/v1/agent/token",
+                  data=json.dumps({"code": os.environ["EMULY_CODE"],
+                                   "name": "arena bridge on GitHub Actions"}).encode(),
+                  headers={"Content-Type": "application/json", "X-Emuly-Skill": "fb478492907b"},
+                  method="POST")
+              with urllib.request.urlopen(req, timeout=30) as r:
+                  body = json.loads(r.read())
+              key = body.get("key", "")
+              if not key:
+                  report("boot", False, {"stage": "exchange", "keys": sorted(body.keys())})
+                  raise SystemExit(1)
+              print("::add-mask::" + key)
+              os.makedirs(os.path.expanduser("~/.config/emuly"), mode=0o700, exist_ok=True)
+              kp = os.path.expanduser("~/.config/emuly/key")
+              with open(kp, "w") as f:
+                  f.write(key)
+              os.chmod(kp, 0o600)
+              report("boot", True, {"stage": "ready", "expires_at": body.get("expires_at")})
+          except urllib.error.HTTPError as e:
+              report("boot", False, {"stage": "exchange", "http": e.code, "body": scrub(e.read())})
+              raise SystemExit(1)
+          except SystemExit:
+              raise
+          except Exception as e:
+              report("boot", False, {"stage": "exchange", "error": scrub(e), "trace": scrub(traceback.format_exc())})
+              raise SystemExit(1)
+
+          KEY = open(os.path.expanduser("~/.config/emuly/key")).read().strip()
+          HDR = {"Authorization": "Bearer " + KEY, "X-Emuly-Skill": "fb478492907b"}
+
+          def emuly(path, data=None, raw=False, timeout=120):
+              h = dict(HDR)
+              body = None
+              if data is not None:
+                  body = json.dumps(data).encode()
+                  h["Content-Type"] = "application/json"
+              req = urllib.request.Request(BASE + path, data=body, headers=h,
+                                           method="POST" if body else "GET")
+              with urllib.request.urlopen(req, timeout=timeout) as r:
+                  b = r.read()
+                  return b if raw else json.loads(b or b"{}")
 
           def run_cmd(cmd):
               act = cmd.get("action")
               if act == "ping":
                   return {"ok": True, "data": "pong"}
               if act == "status":
-                  return {"ok": True, "data": emuly(f"/v1/phones/{PHONE}")}
+                  return {"ok": True, "data": emuly("/v1/phones/" + PHONE)}
               if act == "wake":
-                  return {"ok": True, "data": emuly(f"/v1/phones/{PHONE}/start", {})}
+                  return {"ok": True, "data": emuly("/v1/phones/" + PHONE + "/start", {})}
               if act == "adb":
-                  return {"ok": True, "data": emuly(f"/v1/phones/{PHONE}/adb", {"args": cmd["args"]}, timeout=cmd.get("timeout", 120))}
+                  return {"ok": True, "data": emuly("/v1/phones/" + PHONE + "/adb",
+                                                   {"args": cmd["args"]}, timeout=cmd.get("timeout", 120))}
               if act == "screenshot":
-                  q = f"?scale={cmd['scale']}" if cmd.get("scale") else ""
-                  png = emuly(f"/v1/phones/{PHONE}/screenshot{q}", raw=True)
+                  q = "?scale=" + str(cmd["scale"]) if cmd.get("scale") else ""
+                  png = emuly("/v1/phones/" + PHONE + "/screenshot" + q, raw=True)
                   return {"ok": True, "data": {"image_b64": base64.b64encode(png).decode()}}
               if act == "apps":
-                  return {"ok": True, "data": emuly(f"/v1/phones/{PHONE}/apps")}
+                  return {"ok": True, "data": emuly("/v1/phones/" + PHONE + "/apps")}
               if act == "open":
-                  return {"ok": True, "data": emuly(f"/v1/phones/{PHONE}/apps/open", {"packageId": cmd["packageId"]})}
+                  return {"ok": True, "data": emuly("/v1/phones/" + PHONE + "/apps/open",
+                                                   {"packageId": cmd["packageId"]})}
               if act == "install":
-                  env = dict(os.environ, GH_TOKEN=os.environ.get("GITHUB_TOKEN", ""), GH_REPO=os.environ.get("GITHUB_REPOSITORY", ""))
-                  subprocess.run(["gh", "run", "download", str(cmd["run_id"]), "-n", cmd.get("artifact", "OClock-Test-APK-not-an-update"), "-D", "/tmp/apkdl"], env=env, check=True, capture_output=True, timeout=300)
+                  env = dict(os.environ, GH_TOKEN=os.environ.get("GITHUB_TOKEN", ""),
+                             GH_REPO=os.environ.get("GITHUB_REPOSITORY", ""))
+                  subprocess.run(["gh", "run", "download", str(cmd["run_id"]), "-n",
+                                  cmd.get("artifact", "OClock-Test-APK-not-an-update"), "-D", "/tmp/apkdl"],
+                                 env=env, check=True, capture_output=True, timeout=300)
                   apk = "/tmp/apkdl/app-debug.apk"
                   cli = os.path.expanduser("~/.config/emuly/emuly.mjs")
-                  subprocess.run(["curl", "-fsSL", BASE + "/v1/cli", "--create-dirs", "-o", cli], check=True, timeout=120)
-                  out = subprocess.run(["node", cli, "install", PHONE, apk], capture_output=True, text=True, timeout=600)
+                  subprocess.run(["curl", "-fsSL", BASE + "/v1/cli", "--create-dirs", "-o", cli],
+                                 check=True, timeout=120)
+                  out = subprocess.run(["node", cli, "install", PHONE, apk],
+                                       capture_output=True, text=True, timeout=600)
                   if out.returncode != 0:
-                      # fallback: hand the APK to the bridge, install from its URL
-                      data = open(apk, "rb").read()
-                      r = urllib.request.Request(BRIDGE + "/apk/OClock-test-build.apk?token=" + TOKEN, data=data, method="POST")
-                      urllib.request.urlopen(r, timeout=120).read()
-                      op = emuly(f"/v1/phones/{PHONE}/app-installs", {"source": "url", "key": str(uuid.uuid4()), "url": BRIDGE + "/apk/OClock-test-build.apk"})
-                      return {"ok": False, "data": {"cli": (out.stdout + out.stderr)[-1500:], "url_install": op}}
-                  return {"ok": True, "data": {"stdout": out.stdout[-1500:]}}
+                      with open(apk, "rb") as f:
+                          data = f.read()
+                      req = urllib.request.Request(BRIDGE + "/apk/OClock-test-build.apk?token=" + TOKEN,
+                                                   data=data, method="POST")
+                      urllib.request.urlopen(req, timeout=180).read()
+                      op = emuly("/v1/phones/" + PHONE + "/app-installs",
+                                 {"source": "url", "key": str(uuid.uuid4()),
+                                  "url": BRIDGE + "/apk/OClock-test-build.apk"})
+                      return {"ok": False, "data": {"cli": scrub(out.stdout + out.stderr), "url_install": op}}
+                  return {"ok": True, "data": {"stdout": scrub(out.stdout)}}
               return {"ok": False, "data": "unknown action " + str(act)}
 
-          bridge("register", {"token": TOKEN})
           deadline = time.time() + 51 * 60
           while time.time() < deadline:
               try:
@@ -109,11 +153,8 @@ jobs:
                       continue
                   res = run_cmd(cmd)
                   bridge("result", {"id": cmd.get("id"), **res}, timeout=60)
-              except Exception as e:  # keep looping; surface errors to the queue
-                  try:
-                      bridge("result", {"id": "loop-error-" + str(int(time.time())), "ok": False, "data": str(e)[:500]}, timeout=30)
-                  except Exception:
-                      pass
+              except Exception as e:
+                  report("loop-error-" + str(int(time.time())), False, {"error": scrub(e)})
                   time.sleep(3)
           print("bridge loop finished")
-          PY
+          EOFBRIDGE
