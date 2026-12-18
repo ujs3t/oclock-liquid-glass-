@@ -18,6 +18,7 @@ jobs:
       MY_BRANCH: arena/5c26072b-oclock-liquid-glass
       OUT_BRANCH: emuly-out
       EMULY_CODE: emuly_sc_J2Rj25EIyiju08rjysoqxMTDzvqm_VBU5Rn8hWSWkfE
+      GITHUB_TOKEN: ${{ github.token }}
     steps:
       - name: Git transport bridge
         run: |
