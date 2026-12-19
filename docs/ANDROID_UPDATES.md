@@ -1,3 +1,8 @@
+### 1.9.62 — improve OEM SystemUI panel detection
+
+- Accessibility window changes now get a chance to identify and replace recognized SystemUI panels, not only activity/window-state changes.
+- Added Transsion/XOS package and compact Quick Panel naming variants to the best-effort classifier. This does not guarantee that XOS exposes the required events or permits dismissal of its native shade; verify on the target Infinix device.
+
 ### 1.9.61 — center the launcher status bar in the device status area
 
 - **Position using physical screen coordinates.** Some OEMs keep an inset above the Activity even when immersive flags are set. OClock now offsets its status bar by the actual screen position of its shell and uses a compact 24dp band with a small inner offset, avoiding both the too-low and too-high placement.

@@ -33,14 +33,18 @@ class SystemUiGuardService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
-        if (event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
+        if (event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
+            event.eventType != AccessibilityEvent.TYPE_WINDOWS_CHANGED
+        ) return
         val pkg = event.packageName?.toString() ?: return
         val cls = event.className?.toString().orEmpty()
         val overlayWasActive = SystemOverlayService.isOverlayActive
-        SystemOverlayService.onForeignWindowSuppressionChanged(
-            SystemUiWindowPolicy.shouldSuppressOverlay(pkg, cls, packageName)
-        )
-        if (pkg != "com.android.systemui") return
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            SystemOverlayService.onForeignWindowSuppressionChanged(
+                SystemUiWindowPolicy.shouldSuppressOverlay(pkg, cls, packageName)
+            )
+        }
+        if (!SystemUiWindowPolicy.isSystemUiPackage(pkg)) return
         if (!OClockNotificationListenerService.isAppForeground && !overlayWasActive) return
         if (!SystemUiWindowPolicy.isRecognizedSystemPanel(pkg, cls)) return
 
