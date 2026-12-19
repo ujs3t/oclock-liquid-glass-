@@ -1091,7 +1091,9 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         phoneShell.addView(passcodeOverlay)
 
         statusBar = StatusBarView(this).apply {
-            layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, (30f * dens).roundToInt(), Gravity.TOP)
+            // Match Android's compact status-bar band; the parent can begin below the native
+            // inset on OEM builds, so positionLauncherStatusBarAtScreenTop() corrects it in screen space.
+            layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, (24f * dens).roundToInt(), Gravity.TOP)
             setOnControlCenterTrigger { openControlCenter() }
             setOnNotificationShadeTrigger { openNotificationShade() }
         }
@@ -1449,6 +1451,21 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         )
     }
 
+    private fun positionLauncherStatusBarAtScreenTop() {
+        if (!::statusBar.isInitialized || !::phoneShell.isInitialized) return
+        phoneShell.post {
+            if (isDestroyed || !::statusBar.isInitialized) return@post
+            val parentLocation = IntArray(2)
+            phoneShell.getLocationOnScreen(parentLocation)
+            val params = statusBar.layoutParams as? FrameLayout.LayoutParams ?: return@post
+            val desiredTop = -parentLocation[1] + (2f * resources.displayMetrics.density).roundToInt()
+            if (params.topMargin != desiredTop) {
+                params.topMargin = desiredTop
+                statusBar.layoutParams = params
+            }
+        }
+    }
+
     private fun layoutScreenPositions(animatedLayout: Boolean = false) {
         val dens = resources.displayMetrics.density
         val isShortLandscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE &&
@@ -1480,10 +1497,9 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         if (::iosNotifBanner.isInitialized) {
             iosNotifBanner.applyTopInset(safeTopPx)
         }
-        // The launcher status bar replaces Android's status bar, so anchor it at the actual
-        // top of the window. safeTopPx is reserved for content below the status-bar band;
-        // applying it here pushed OClock's bar underneath the OEM status bar on cutout/inset devices.
-        (statusBar.layoutParams as FrameLayout.LayoutParams).topMargin = 0
+        // safeTopPx is reserved for lock-screen content. Correct the status-bar position in
+        // screen coordinates because some OEMs inset the Activity content even in immersive mode.
+        positionLauncherStatusBarAtScreenTop()
 
         (clockContainer.layoutParams as FrameLayout.LayoutParams).topMargin =
             safeTopPx + ((if (isShortLandscape) 20f else 28f) + cfg.clockY).let { (it * dens).roundToInt() }

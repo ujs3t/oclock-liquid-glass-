@@ -1,3 +1,8 @@
+### 1.9.61 — center the launcher status bar in the device status area
+
+- **Position using physical screen coordinates.** Some OEMs keep an inset above the Activity even when immersive flags are set. OClock now offsets its status bar by the actual screen position of its shell and uses a compact 24dp band with a small inner offset, avoiding both the too-low and too-high placement.
+- **Control Center/system-bar interception remains permission- and OEM-dependent.** Android does not let ordinary apps disable the privileged system shade on every device; for full status-bar coverage, enable OClock's Accessibility service and start the system overlay service in the app's overlay settings.
+
 ### 1.9.60 — align OClock status bar with the top edge
 
 - **Fix the launcher status bar position.** The display-cutout safe inset is for lock-screen content, not the status-bar replacement. OClock now anchors its own status bar at the top of the window so it occupies the native status-bar band instead of appearing below it.
