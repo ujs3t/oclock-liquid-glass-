@@ -1,3 +1,8 @@
+### 1.9.60 — align OClock status bar with the top edge
+
+- **Fix the launcher status bar position.** The display-cutout safe inset is for lock-screen content, not the status-bar replacement. OClock now anchors its own status bar at the top of the window so it occupies the native status-bar band instead of appearing below it.
+- **Keep immersive mode and OEM panel handling from 1.9.59.** System-bar suppression remains device-dependent; Android/OEM builds can still expose transient system bars or restrict accessibility interception.
+
 ### 1.9.59 — keep Android system bars and panels out of OClock
 
 - **Immersive mode is re-applied after focus transitions settle.** Some OEM builds restore Android's status/navigation bars after launcher focus changes; OClock now retries immersive mode through the transition so its own status bar remains the one visible over the launcher.

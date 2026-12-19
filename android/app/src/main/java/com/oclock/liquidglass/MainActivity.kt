@@ -1480,7 +1480,10 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         if (::iosNotifBanner.isInitialized) {
             iosNotifBanner.applyTopInset(safeTopPx)
         }
-        (statusBar.layoutParams as FrameLayout.LayoutParams).topMargin = safeTopPx + (2f * dens).roundToInt()
+        // The launcher status bar replaces Android's status bar, so anchor it at the actual
+        // top of the window. safeTopPx is reserved for content below the status-bar band;
+        // applying it here pushed OClock's bar underneath the OEM status bar on cutout/inset devices.
+        (statusBar.layoutParams as FrameLayout.LayoutParams).topMargin = 0
 
         (clockContainer.layoutParams as FrameLayout.LayoutParams).topMargin =
             safeTopPx + ((if (isShortLandscape) 20f else 28f) + cfg.clockY).let { (it * dens).roundToInt() }
