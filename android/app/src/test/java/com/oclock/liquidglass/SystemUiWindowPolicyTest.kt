@@ -33,6 +33,14 @@ class SystemUiWindowPolicyTest {
             OverlayPanelKind.NOTIFICATIONS,
             SystemUiWindowPolicy.panelForSystemUiWindow("com.android.systemui", "NotificationShadeWindowView")
         )
+        assertEquals(
+            OverlayPanelKind.CONTROL_CENTER,
+            SystemUiWindowPolicy.panelForSystemUiWindow("com.android.systemui", "MiuiControlCenter")
+        )
+        assertEquals(
+            OverlayPanelKind.NOTIFICATIONS,
+            SystemUiWindowPolicy.panelForSystemUiWindow("com.android.systemui", "Notification_PanelView")
+        )
         assertNull(SystemUiWindowPolicy.panelForSystemUiWindow("com.example.app", "QuickSettingsPanel"))
         assertTrue(SystemUiWindowPolicy.isRecognizedSystemPanel("com.android.systemui", "NotificationPanel"))
     }
