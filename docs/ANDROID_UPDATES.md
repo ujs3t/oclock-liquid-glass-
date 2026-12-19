@@ -1,3 +1,8 @@
+### 1.9.59 — keep Android system bars and panels out of OClock
+
+- **Immersive mode is re-applied after focus transitions settle.** Some OEM builds restore Android's status/navigation bars after launcher focus changes; OClock now retries immersive mode through the transition so its own status bar remains the one visible over the launcher.
+- **Broader SystemUI panel detection.** The opt-in Accessibility guard now listens for window-list changes and recognizes additional OEM Control Center/shade class naming patterns, then maps recognized panels to OClock's Control Center or notification shade. This remains best-effort: Android/OEMs can restrict accessibility events, and the service must be enabled by the user.
+
 ### 1.9.58 — keep OClock panels available and add Spotlight math / native Recents
 
 - **Spotlight shows arithmetic results inline.** Safe, bounded evaluation supports `+`, `−`, `×`, `÷`, parentheses, Arabic/Persian digits and optional `=`; for example, `5+5` immediately displays `10`. A typed right-hand side is accepted only when it matches the result.

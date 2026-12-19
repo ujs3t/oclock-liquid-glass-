@@ -48,10 +48,14 @@ internal object SystemUiWindowPolicy {
         if (packageName != "com.android.systemui") return null
         val cls = className.lowercase(Locale.ROOT)
         return when {
-            cls.contains("quicksettings") || cls.contains("qsfragment") || cls.contains("qscontainer") ->
+            cls.contains("quicksettings") || cls.contains("quick_settings") ||
+                cls.contains("controlcenter") || cls.contains("control_center") ||
+                cls.contains("qsfragment") || cls.contains("qscontainer") || cls.contains("qs_panel") ->
                 OverlayPanelKind.CONTROL_CENTER
-            cls.contains("notificationshade") || cls.contains("notificationpanel") ||
-                cls.contains("notificationstackscroll") || cls.contains("shadewindow") ->
+            cls.contains("notificationshade") || cls.contains("notification_shade") ||
+                cls.contains("notificationpanel") || cls.contains("notification_panel") ||
+                cls.contains("notificationstackscroll") || cls.contains("shadewindow") ||
+                cls.contains("shade_window") || cls.contains("panelview") ->
                 OverlayPanelKind.NOTIFICATIONS
             else -> null
         }

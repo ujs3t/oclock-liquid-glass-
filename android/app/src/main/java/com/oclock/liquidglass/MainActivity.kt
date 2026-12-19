@@ -4527,8 +4527,12 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) {
             applyImmersiveMode()
-            window.decorView.post { if (!isDestroyed) applyImmersiveMode() }
-            window.decorView.postDelayed({ if (!isDestroyed) applyImmersiveMode() }, 350L)
+            // OEM SystemUI (notably MIUI) can restore its status/navigation bars after focus
+            // changes. Re-assert immersive mode after the transition settles as well.
+            window.decorView.post { if (!isDestroyed && window.decorView.hasWindowFocus()) applyImmersiveMode() }
+            window.decorView.postDelayed({ if (!isDestroyed && window.decorView.hasWindowFocus()) applyImmersiveMode() }, 250L)
+            window.decorView.postDelayed({ if (!isDestroyed && window.decorView.hasWindowFocus()) applyImmersiveMode() }, 800L)
+            window.decorView.postDelayed({ if (!isDestroyed && window.decorView.hasWindowFocus()) applyImmersiveMode() }, 1600L)
         } else {
             collapseSystemPanels()
         }
