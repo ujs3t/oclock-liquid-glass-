@@ -1420,6 +1420,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
             val sysChanged = !hasInitialLayout || newTop != safeTopPx || newBottom != safeBottomPx
             safeTopPx = newTop
             safeBottomPx = newBottom
+            syncLauncherStatusBarVisibility(insets)
             if (sysChanged) {
                 layoutScreenPositions()
             }
@@ -1449,6 +1450,13 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
                 }
             }
         )
+    }
+
+    /** Never stack OClock's imitation icons on top of OEM bars when immersive mode is rejected. */
+    private fun syncLauncherStatusBarVisibility(insets: WindowInsetsCompat) {
+        if (!::statusBar.isInitialized) return
+        val systemStatusBarVisible = insets.isVisible(WindowInsetsCompat.Type.statusBars())
+        statusBar.visibility = if (systemStatusBarVisible) View.GONE else View.VISIBLE
     }
 
     private fun positionLauncherStatusBarAtScreenTop() {

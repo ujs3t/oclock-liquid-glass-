@@ -1,3 +1,8 @@
+### 1.9.63 — avoid stacking OClock icons over visible OEM status bars
+
+- OClock's launcher status row now hides while Android reports the native status bar visible, then returns after immersive mode hides it. This avoids drawing two competing icon rows during transient/system-bar visibility changes.
+- Android/XOS may refuse immersive requests or continue showing native shade/notifications; this change avoids a duplicate overlay rather than claiming privileged control over system UI. Please verify behavior on the target Infinix device.
+
 ### 1.9.62 — improve OEM SystemUI panel detection
 
 - Accessibility window changes now get a chance to identify and replace recognized SystemUI panels, not only activity/window-state changes.
