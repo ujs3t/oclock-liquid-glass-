@@ -41,7 +41,8 @@ class VolumeCapsuleView(
     context: Context,
     private val backdrop: LiquidGlassShaders.BackdropState,
     private val perf: PerfMonitor,
-    private val onHaptic: (String) -> Unit
+    private val onHaptic: (String) -> Unit,
+    private val onHidden: () -> Unit = {}
 ) : View(context) {
 
     private enum class DragAxis { NONE, VERTICAL, HORIZONTAL_DISMISS }
@@ -134,6 +135,7 @@ class VolumeCapsuleView(
 
     // Reusable Paints & Paths (zero per-frame allocations in onDraw)
     private val pillPath = Path()
+    private val screenLocation = IntArray(2)
     private val pillRect = RectF()
     private val fillRect = RectF()
     private val speakerPath = Path()
@@ -441,6 +443,7 @@ class VolumeCapsuleView(
                     swipeX = 0f
                     targetSwipeX = 0f
                     visibility = GONE
+                    onHidden()
                 } else {
                     invalidate()
                 }
@@ -705,6 +708,7 @@ class VolumeCapsuleView(
         val glassTint = if (isLightWall) Color.argb(26, 212, 224, 242) else Color.argb(20, 255, 255, 255)
         val bezelPx = min(22f * dens, curW * 0.48f)
         val thickPx = min(14f * dens, curW * 0.38f)
+        getLocationOnScreen(screenLocation)
         glassHelper.drawRect(
             view = this,
             canvas = canvas,
@@ -714,8 +718,8 @@ class VolumeCapsuleView(
             localW = curW,
             localH = curH,
             radiusPx = curR,
-            originX = x + pillLeft,
-            originY = y + pillTop,
+            originX = screenLocation[0] + pillLeft,
+            originY = screenLocation[1] + pillTop,
             bezelPxOverride = bezelPx,
             thickPxOverride = thickPx,
             crystalBlurOverride = 0.46f

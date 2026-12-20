@@ -188,6 +188,11 @@ class SystemOverlayService : Service() {
             if (Looper.myLooper() == Looper.getMainLooper()) update.run() else service.mainHandler.post(update)
         }
 
+        internal fun onForeignVolumeKey(direction: Int): Boolean {
+            val service = instanceRef?.get() ?: return false
+            return service.overlayController?.onForeignVolumeKey(direction) == true
+        }
+
         internal fun onSystemPanelRequested(kind: OverlayPanelKind) {
             val service = instanceRef?.get() ?: return
             val update = Runnable {
