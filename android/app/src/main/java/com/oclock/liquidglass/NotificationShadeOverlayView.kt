@@ -81,6 +81,7 @@ class NotificationShadeOverlayView(
     private var modalOnlyMode = false
     private var hardwareCardsActive = false
     private var cachedHasAccess = true
+    private var liveAppBackdrop = false
     private var lastMutedCount = -1
     private var lastTimeStr = ""
     private var lastAmPmStr = ""
@@ -237,7 +238,7 @@ class NotificationShadeOverlayView(
             override fun hasOverlappingRendering(): Boolean = false
             override fun onDraw(canvas: Canvas) {
                 if (width <= 0 || height <= 0) return
-                val blurBmp = backdrop.blurredBitmap
+                val blurBmp = if (liveAppBackdrop) null else backdrop.blurredBitmap
                 if (blurBmp != null && !blurBmp.isRecycled) {
                     val bw = max(1f, blurBmp.width.toFloat())
                     val bh = max(1f, blurBmp.height.toFloat())
@@ -249,7 +250,7 @@ class NotificationShadeOverlayView(
                     canvas.drawBitmap(blurBmp, wallMatrix, bgPaint)
                     bgPaint.alpha = 255
                 }
-                val scrimA = if (palette.isLightWall) 118 else 104
+                val scrimA = if (liveAppBackdrop) 32 else if (palette.isLightWall) 118 else 104
                 scrimPaint.color = Color.argb(
                     scrimA,
                     Color.red(palette.scrimColor),
@@ -474,6 +475,12 @@ class NotificationShadeOverlayView(
         expandedModal.applyPalette(palette)
         backdropScrimView.invalidate()
         refreshGlass()
+    }
+
+    fun setLiveAppBackdrop(enabled: Boolean) {
+        if (liveAppBackdrop == enabled) return
+        liveAppBackdrop = enabled
+        backdropScrimView.invalidate()
     }
 
     fun applyTheme(ink: Int, dim: Int, gBg: Int) {

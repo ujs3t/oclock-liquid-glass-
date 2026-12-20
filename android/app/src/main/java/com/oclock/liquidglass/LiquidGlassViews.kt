@@ -215,6 +215,7 @@ class StatusBarView(context: Context) : FrameLayout(context) {
     private val notifGrabberPill: View
 
     private var uiInk = Color.WHITE
+    private var forceWhiteInk = false
     private var batteryLevel = 92
     private var isCharging = false
     private var netLabel = "5G"
@@ -402,25 +403,37 @@ class StatusBarView(context: Context) : FrameLayout(context) {
         (rightCluster.parent as? View)?.setOnClickListener { onTrigger() }
     }
 
+    fun setForceWhiteInk(force: Boolean) {
+        forceWhiteInk = force
+        if (force) applyTheme(Color.WHITE, dndIcon.visibility == VISIBLE)
+    }
+
     fun applyTheme(ink: Int, dndOn: Boolean) {
-        uiInk = ink
-        netText.setTextColor(ink)
-        batPct.setTextColor(ink)
-        timeText.setTextColor(ink)
+        uiInk = if (forceWhiteInk) Color.WHITE else ink
+        val resolvedInk = uiInk
+        netText.setTextColor(resolvedInk)
+        batPct.setTextColor(resolvedInk)
+        timeText.setTextColor(resolvedInk)
         dndIcon.visibility = if (dndOn) VISIBLE else GONE
-        dndIcon.setColorFilter(ink)
-        val pillColor = Color.argb(122, Color.red(ink), Color.green(ink), Color.blue(ink))
+        dndIcon.setColorFilter(resolvedInk)
+        val pillColor = Color.argb(122, Color.red(resolvedInk), Color.green(resolvedInk), Color.blue(resolvedInk))
         (ccGrabberPill.background as? GradientDrawable)?.setColor(pillColor)
         (notifGrabberPill.background as? GradientDrawable)?.setColor(pillColor)
         (batShell.background as? GradientDrawable)?.setStroke(
             (1.3f * dens).roundToInt(),
-            Color.argb(140, Color.red(ink), Color.green(ink), Color.blue(ink))
+            Color.argb(140, Color.red(resolvedInk), Color.green(resolvedInk), Color.blue(resolvedInk))
         )
-        (batTip.background as? GradientDrawable)?.setColor(Color.argb(140, Color.red(ink), Color.green(ink), Color.blue(ink)))
+        (batTip.background as? GradientDrawable)?.setColor(Color.argb(140, Color.red(resolvedInk), Color.green(resolvedInk), Color.blue(resolvedInk)))
         updateBattery(batteryLevel, isCharging)
         sigBars.invalidate()
         wifiIcon.invalidate()
         WallpaperInk.applyTextTree(this)
+        if (forceWhiteInk) {
+            netText.setTextColor(Color.WHITE)
+            batPct.setTextColor(Color.WHITE)
+            timeText.setTextColor(Color.WHITE)
+            dndIcon.setColorFilter(Color.WHITE)
+        }
     }
 
     fun updateNetwork(label: String, wifi: Boolean, offline: Boolean) {
@@ -439,6 +452,7 @@ class StatusBarView(context: Context) : FrameLayout(context) {
         batPct.text = "$batteryLevel%"
         batFill.scaleX = batteryLevel / 100f
         val fillCol = when {
+            forceWhiteInk -> Color.WHITE
             charging -> 0xFF30D158.toInt()
             batteryLevel <= 20 -> 0xFFFF453A.toInt()
             else -> uiInk

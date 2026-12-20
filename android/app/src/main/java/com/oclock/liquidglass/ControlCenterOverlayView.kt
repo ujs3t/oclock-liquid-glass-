@@ -110,6 +110,7 @@ class ControlCenterOverlayView(
     private var lastJiggleNs = 0L
 
     // Backdrop drawing
+    private var liveAppBackdrop = false
     private val wallMatrix = Matrix()
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val scrimPaint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -900,10 +901,16 @@ class ControlCenterOverlayView(
         gridCanvas.setEditModeVisuals(enable)
     }
 
+    fun setLiveAppBackdrop(enabled: Boolean) {
+        if (liveAppBackdrop == enabled) return
+        liveAppBackdrop = enabled
+        invalidate()
+    }
+
     override fun onDraw(canvas: Canvas) {
         if (progress <= 0.002f || width <= 0 || height <= 0) return
         val ease = progress.coerceIn(0f, 1f).let { it * it * (3f - 2f * it) }
-        val blurBmp = backdrop.blurredBitmap
+        val blurBmp = if (liveAppBackdrop) null else backdrop.blurredBitmap
         if (blurBmp != null) {
             val bw = max(1f, blurBmp.width.toFloat())
             val bh = max(1f, blurBmp.height.toFloat())
@@ -915,7 +922,7 @@ class ControlCenterOverlayView(
             canvas.drawBitmap(blurBmp, wallMatrix, bgPaint)
             bgPaint.alpha = 255
         }
-        val baseScrimA = Color.alpha(palette.scrimColor)
+        val baseScrimA = if (liveAppBackdrop) 34 else Color.alpha(palette.scrimColor)
         val effA = (baseScrimA * ease).roundToInt().coerceIn(0, 220)
         scrimPaint.color = Color.argb(
             effA,

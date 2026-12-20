@@ -1093,6 +1093,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         phoneShell.addView(passcodeOverlay)
 
         statusBar = StatusBarView(this).apply {
+            setForceWhiteInk(true)
             // Match Android's compact status-bar band; the parent can begin below the native
             // inset on OEM builds, so positionLauncherStatusBarAtScreenTop() corrects it in screen space.
             layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, (24f * dens).roundToInt(), Gravity.TOP)
@@ -1100,6 +1101,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
             setOnNotificationShadeTrigger { openNotificationShade() }
         }
         phoneShell.addView(statusBar)
+        phoneShell.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> positionLauncherStatusBarAtScreenTop() }
 
         homeBar = View(this).apply {
             layoutParams = FrameLayout.LayoutParams((134f * dens).roundToInt(), (5f * dens).roundToInt(), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
@@ -2453,14 +2455,14 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         currentColors = cols
         WallpaperInk.setTheme(cols)
         WindowInsetsControllerCompat(window,window.decorView).apply {
-            isAppearanceLightStatusBars=cols.uiInk==Color.BLACK
+            isAppearanceLightStatusBars=false
             isAppearanceLightNavigationBars=cols.uiInk==Color.BLACK
         }
         if (::homeView.isInitialized) homeView.applyInk(cols.uiInk)
         clockView.colors = cols
         clockView.config = cfg
         (homeBar.background as? GradientDrawable)?.setColor(cols.uiInk)
-        statusBar.applyTheme(cols.uiInk, cfg.dnd)
+        statusBar.applyTheme(Color.WHITE, cfg.dnd)
         npCard.applyTheme(cols.uiInk, cols.uiDim, cols.glassBg)
         if (::notificationCenter.isInitialized) notificationCenter.applyTheme(cols.uiInk, cols.uiDim, cols.glassBg)
         if (::notifShadeOverlay.isInitialized) notifShadeOverlay.applyTheme(cols.uiInk, cols.uiDim, cols.glassBg)
@@ -2472,6 +2474,8 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         shRight.uiInk = cols.uiInk; shRight.glassBg = cols.glassBg; shRight.invalidate()
         // Style fixed wallpaper-wide ink only when applying the theme, never on draw/scroll.
         listOf<View>(statusBar, npCard, dndPill).forEach { WallpaperInk.applyTextTree(it) }
+        // WallpaperInk may adapt other surfaces, but status-bar glyphs must stay white on the dark band.
+        statusBar.applyTheme(Color.WHITE, cfg.dnd)
         if (::notificationCenter.isInitialized) WallpaperInk.applyTextTree(notificationCenter)
         if (::notifShadeOverlay.isInitialized) WallpaperInk.applyTextTree(notifShadeOverlay)
     }
@@ -2607,7 +2611,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         }
         dndPill.visibility = if (cfg.dnd) View.VISIBLE else View.GONE
         subjectView.visibility = if (cfg.depth && customSubjectBmp != null) View.VISIBLE else View.GONE
-        statusBar.applyTheme(currentColors?.uiInk ?: Color.WHITE, cfg.dnd)
+        statusBar.applyTheme(Color.WHITE, cfg.dnd)
     }
 
     private fun computeEditorStageTarget(): Pair<Float, Float> {
@@ -4501,7 +4505,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         if (::controlBridge.isInitialized) controlBridge.applySessionWindowSettings()
         if (::shLeft.isInitialized) shLeft.isActive = flashOn
         if (::statusBar.isInitialized && ::cfg.isInitialized) {
-            statusBar.applyTheme(currentColors?.uiInk ?: Color.WHITE, cfg.dnd)
+            statusBar.applyTheme(Color.WHITE, cfg.dnd)
         }
         if (::eyeComfortOverlay.isInitialized && ::controlBridge.isInitialized) {
             updateEyeComfortOverlay(controlBridge.eyeComfortOn, controlBridge.eyeComfortStrength)
