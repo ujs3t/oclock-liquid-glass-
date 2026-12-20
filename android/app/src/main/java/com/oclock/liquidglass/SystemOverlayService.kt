@@ -191,9 +191,10 @@ class SystemOverlayService : Service() {
         internal fun onSystemPanelRequested(kind: OverlayPanelKind) {
             val service = instanceRef?.get() ?: return
             val update = Runnable {
-                if (service.hasVisibleOverlayWindows()) {
-                    service.overlayController?.showPanelFromSystemUi(kind)
-                }
+                // A shade gesture is itself the user's request to open OClock's panel.
+                // Do not require a status/trigger window to already be visible: the
+                // controller can attach the panel window over the currently foreground app.
+                service.overlayController?.showPanelFromSystemUi(kind)
             }
             if (Looper.myLooper() == Looper.getMainLooper()) update.run() else service.mainHandler.post(update)
         }
