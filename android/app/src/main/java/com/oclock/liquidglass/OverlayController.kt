@@ -12,6 +12,7 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.os.BatteryManager
+import android.os.Build
 import android.os.PowerManager
 import android.os.Handler
 import android.os.Looper
@@ -145,12 +146,13 @@ internal class OverlayController(private val service: SystemOverlayService) {
         if (destroyed || appForeground == foreground) return
         appForeground = foreground
         if (foreground) {
-            // Keep the persistent top status band visible over the launcher too; only panels
-            // close on app entry so they never cover OClock's own controls unexpectedly.
+            // Close only when returning to OClock's launcher surface.
             closeActivePanelImmediately()
         } else {
             bridge.applySessionWindowSettings()
         }
+        controlCenterView?.setLiveAppBackdrop(!foreground)
+        notificationShadeView?.setLiveAppBackdrop(!foreground)
         refreshWindowAvailability()
     }
 
@@ -213,6 +215,7 @@ internal class OverlayController(private val service: SystemOverlayService) {
     private fun ensureStatusBarViews() {
         if (triggerStrip != null) return
         val status = StatusBarView(service).apply {
+            setForceWhiteInk(true)
             // Opaque band masks OEM status icons beneath the accessibility overlay.
             setBackgroundColor(Color.rgb(18, 19, 22))
             layoutParams = FrameLayout.LayoutParams(
@@ -299,6 +302,7 @@ internal class OverlayController(private val service: SystemOverlayService) {
             onClosed = { onPanelClosed(OverlayPanelKind.CONTROL_CENTER) },
             onHaptic = { kind -> performOverlayHaptic(kind) }
         ).apply {
+            setLiveAppBackdrop(!appForeground)
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT
@@ -310,6 +314,7 @@ internal class OverlayController(private val service: SystemOverlayService) {
             perf = perf,
             hub = notificationHub
         ).apply {
+            setLiveAppBackdrop(!appForeground)
             onProgressChanged = { /* The service window has no Activity scene to transform. */ }
             onClosed = { onPanelClosed(OverlayPanelKind.NOTIFICATIONS) }
             onDismissNotification = { id -> notificationHub.dismiss(id) }
@@ -446,7 +451,15 @@ internal class OverlayController(private val service: SystemOverlayService) {
                 width = WindowManager.LayoutParams.MATCH_PARENT,
                 height = WindowManager.LayoutParams.MATCH_PARENT,
                 touchable = true
-            )
+            ).apply {
+                if (!appForeground && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    // Blur the actual foreground app beneath OClock's translucent glass panels.
+                    flags = flags or WindowManager.LayoutParams.FLAG_BLUR_BEHIND or
+                        WindowManager.LayoutParams.FLAG_DIM_BEHIND
+                    blurBehindRadius = dp(36f)
+                    dimAmount = 0.12f
+                }
+            }
             panelWindowAdded = addWindow(host, params)
             if (!panelWindowAdded) {
                 activePanel = null

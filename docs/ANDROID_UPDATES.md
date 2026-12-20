@@ -1,8 +1,8 @@
-### 1.9.65 — keep the white status overlay persistent across launcher and apps
+### 1.9.66 — pin white status glyphs and show live app glass panels
 
-- When the user starts the optional Accessibility overlay, its opaque dark band with white status icons stays visible over both OClock Home and other apps until the screen locks or the user stops the service. The duplicate in-launcher status row is hidden while the service is running.
-- Overlay glyphs are forced white independently of wallpaper brightness; the live time, battery, and network values remain system-derived.
-- This still requires the user-enabled Accessibility service and a running foreground service. Android/OEM policies can stop it, and visual placement/gesture pass-through needs device verification on XOS.
+- Force every launcher and service status-bar label, symbol, battery glyph, percentage, time and grabber to white. Reapply physical top positioning after shell layout changes so OEM insets do not pull it back down.
+- When opening OClock Notifications or Control Center over another app, show the foreground app through the translucent panel and request Android's behind-window blur instead of painting the stale launcher wallpaper across the whole screen. This depends on Android 12+ blur support and OEM overlay behavior.
+- Keep panel windows above the persistent status band; the band itself remains non-focusable and touch-through. The system shade replacement remains an Accessibility/OEM-dependent best effort.
 
 ### 1.9.64 — show a safe, opaque status band over apps
 
