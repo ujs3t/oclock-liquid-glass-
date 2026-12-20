@@ -148,7 +148,7 @@ class OverlayPermissionSetupView(
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
         })
         volumeCaptureCard.addView(TextView(context).apply {
-            text = "يعمل اعتراض الصوت تلقائياً بعد تفعيل خدمة الوصول يدوياً، ويعرض كبسولة OClock خارج التطبيق بدلاً من واجهة النظام عند نجاح المعالجة. أوقفه هنا إذا أردت اختصارات Android الطبيعية؛ قد يتعارض مع زر التشغيل + خفض الصوت لالتقاط الشاشة على بعض الأجهزة. عند توقف الخدمة أو تعذّر المعالجة، يُمرر المفتاح إلى Android."
+            text = "اعتراض مفاتيح الصوت خيار اختياري ومتوقف افتراضياً. فعّله هنا لعرض كبسولة OClock خارج التطبيق بدلاً من واجهة النظام عند نجاح المعالجة؛ وقد يتعارض مع زر التشغيل + خفض الصوت لالتقاط الشاشة على بعض الأجهزة. عند تركه متوقفاً أو تعذّر المعالجة، تمر الأزرار إلى Android كالمعتاد."
             setTextColor(Color.argb(202, 255, 255, 255))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
             setLineSpacing(dp(2f).toFloat(), 1f)

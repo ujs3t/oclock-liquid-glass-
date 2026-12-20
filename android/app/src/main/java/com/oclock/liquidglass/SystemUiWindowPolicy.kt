@@ -58,8 +58,8 @@ internal object SystemUiWindowPolicy {
                 cls.contains("shade_window") || cls.contains("panelview") -> OverlayPanelKind.NOTIFICATIONS
             cls.contains("quicksetting") || cls.contains("quick_settings") ||
                 cls.contains("controlcenter") || cls.contains("control_center") ||
-                cls.contains("qsfragment") || cls.contains("qscontainer") || cls.contains("qs_panel") ||
-                cls.contains("quickpanel") || cls.contains("quick_panel") -> OverlayPanelKind.CONTROL_CENTER
+                cls.contains("qsfragment") || cls.contains("qscontainer") || cls.contains("qspanel") ||
+                cls.contains("qs_panel") || cls.contains("quickpanel") || cls.contains("quick_panel") -> OverlayPanelKind.CONTROL_CENTER
             else -> null
         }
     }
