@@ -209,6 +209,8 @@ class StatusBarView(context: Context) : FrameLayout(context) {
     private val batFill: View
     private val batShell: FrameLayout
     private val batTip: View
+    private val chargeIcon: View
+    private val powerSaveIcon: View
     private val leftCluster: LinearLayout
     private val rightCluster: LinearLayout
     private val ccGrabberPill: View
@@ -218,9 +220,11 @@ class StatusBarView(context: Context) : FrameLayout(context) {
     private var forceWhiteInk = false
     private var batteryLevel = 92
     private var isCharging = false
-    private var netLabel = "5G"
-    private var isWifi = true
-    private var isOffline = false
+    private var netLabel = "غير متصل"
+    private var isWifi = false
+    private var isOffline = true
+    private var signalLevel = 0
+    private var isPowerSaving = false
 
     init {
         layoutDirection = LAYOUT_DIRECTION_LTR
@@ -232,7 +236,7 @@ class StatusBarView(context: Context) : FrameLayout(context) {
             layoutParams = LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT)
         }
         netText = TextView(context).apply {
-            text = "5G"
+            text = "غير متصل"
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
             setTextColor(uiInk)
@@ -282,7 +286,7 @@ class StatusBarView(context: Context) : FrameLayout(context) {
                     val x = i * (bw + gap)
                     val bh = height * heights[i]
                     p.color = uiInk
-                    p.alpha = if (isOffline || i == 3) 96 else 255
+                    p.alpha = if (i < signalLevel) 255 else 72
                     canvas.drawRoundRect(x, height - bh, x + bw, height.toFloat(), 1.3f * dens, 1.3f * dens, p)
                 }
             }
@@ -298,8 +302,9 @@ class StatusBarView(context: Context) : FrameLayout(context) {
                 strokeCap = Paint.Cap.ROUND
             }
             override fun onDraw(canvas: Canvas) {
-                if (!isWifi || isOffline) return
+                if (!isWifi) return
                 p.color = uiInk
+                p.alpha = if (isOffline) 145 else 255
                 p.strokeWidth = 1.6f * dens
                 val cx = width * 0.5f
                 val cy = height * 0.85f
@@ -356,6 +361,56 @@ class StatusBarView(context: Context) : FrameLayout(context) {
             }
         }
 
+        chargeIcon = object : View(context) {
+            private val bolt = Path()
+            private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+            override fun onDraw(canvas: Canvas) {
+                if (!isCharging) return
+                bolt.reset()
+                bolt.moveTo(width * 0.60f, height * 0.02f)
+                bolt.lineTo(width * 0.19f, height * 0.55f)
+                bolt.lineTo(width * 0.46f, height * 0.55f)
+                bolt.lineTo(width * 0.34f, height * 0.98f)
+                bolt.lineTo(width * 0.83f, height * 0.37f)
+                bolt.lineTo(width * 0.55f, height * 0.37f)
+                bolt.close()
+                paint.color = 0xFF30D158.toInt()
+                canvas.drawPath(bolt, paint)
+            }
+        }.apply {
+            visibility = GONE
+            contentDescription = "قيد الشحن"
+            layoutParams = LinearLayout.LayoutParams((8f * dens).roundToInt(), (12f * dens).roundToInt()).apply {
+                marginStart = (3f * dens).roundToInt()
+            }
+        }
+
+        powerSaveIcon = object : View(context) {
+            private val leaf = Path()
+            private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeCap = Paint.Cap.ROUND
+                strokeJoin = Paint.Join.ROUND
+                strokeWidth = 1.5f * dens
+            }
+            override fun onDraw(canvas: Canvas) {
+                if (!isPowerSaving) return
+                leaf.reset()
+                leaf.moveTo(width * 0.16f, height * 0.78f)
+                leaf.cubicTo(width * 0.12f, height * 0.32f, width * 0.52f, height * 0.06f, width * 0.86f, height * 0.13f)
+                leaf.cubicTo(width * 0.88f, height * 0.59f, width * 0.57f, height * 0.91f, width * 0.16f, height * 0.78f)
+                paint.color = 0xFF30D158.toInt()
+                canvas.drawPath(leaf, paint)
+                canvas.drawLine(width * 0.22f, height * 0.77f, width * 0.68f, height * 0.35f, paint)
+            }
+        }.apply {
+            visibility = GONE
+            contentDescription = "توفير الطاقة متوقف"
+            layoutParams = LinearLayout.LayoutParams((13f * dens).roundToInt(), (13f * dens).roundToInt()).apply {
+                marginEnd = (4f * dens).roundToInt()
+            }
+        }
+
         timeText = TextClock(context).apply {
             format12Hour = "h:mm"
             format24Hour = "HH:mm"
@@ -369,9 +424,11 @@ class StatusBarView(context: Context) : FrameLayout(context) {
         }
         right.addView(sigBars)
         right.addView(wifiIcon)
+        right.addView(powerSaveIcon)
         right.addView(batPct)
         right.addView(batShell)
         right.addView(batTip)
+        right.addView(chargeIcon)
         right.addView(timeText)
         rightCluster = right
 
@@ -401,6 +458,22 @@ class StatusBarView(context: Context) : FrameLayout(context) {
 
     fun setOnNotificationShadeTrigger(onTrigger: () -> Unit) {
         (rightCluster.parent as? View)?.setOnClickListener { onTrigger() }
+    }
+
+    fun setOnNetworkTrigger(onTrigger: () -> Unit) {
+        listOf(netText, sigBars, wifiIcon).forEach { view ->
+            view.isClickable = true
+            view.isFocusable = true
+            view.setOnClickListener { onTrigger() }
+        }
+    }
+
+    fun setOnBatteryTrigger(onTrigger: () -> Unit) {
+        listOf(batPct, batShell, batTip, chargeIcon, powerSaveIcon).forEach { view ->
+            view.isClickable = true
+            view.isFocusable = true
+            view.setOnClickListener { onTrigger() }
+        }
     }
 
     fun setForceWhiteInk(force: Boolean) {
@@ -436,28 +509,114 @@ class StatusBarView(context: Context) : FrameLayout(context) {
         }
     }
 
-    fun updateNetwork(label: String, wifi: Boolean, offline: Boolean) {
+    fun updateNetwork(label: String, wifi: Boolean, offline: Boolean, strength: Int = 4) {
+        val labelChanged = netLabel != label
         netLabel = label
         isWifi = wifi
         isOffline = offline
-        netText.text = label
-        wifiIcon.visibility = if (wifi && !offline) VISIBLE else GONE
+        signalLevel = strength.coerceIn(0, 4)
+        if (labelChanged) {
+            netText.animate().cancel()
+            if (isAttachedToWindow && windowVisibility == VISIBLE) {
+                netText.animate().alpha(0f).setDuration(75L).withEndAction {
+                    netText.text = label
+                    netText.animate().alpha(1f).setDuration(150L)
+                        .setInterpolator(DecelerateInterpolator()).start()
+                }.start()
+            } else {
+                netText.text = label
+                netText.alpha = 1f
+            }
+        }
+        netText.contentDescription = if (offline) "$label، لا يوجد إنترنت" else "الشبكة: $label"
+        wifiIcon.visibility = if (wifi) VISIBLE else GONE
         sigBars.invalidate()
         wifiIcon.invalidate()
     }
 
     fun updateBattery(levelPct: Int, charging: Boolean) {
         batteryLevel = levelPct.coerceIn(1, 100)
-        isCharging = charging
         batPct.text = "$batteryLevel%"
-        batFill.scaleX = batteryLevel / 100f
+        val fillTarget = batteryLevel / 100f
+        if (kotlin.math.abs(batFill.scaleX - fillTarget) > 0.01f) {
+            batFill.animate().cancel()
+            if (isAttachedToWindow && windowVisibility == VISIBLE) {
+                batFill.animate().scaleX(fillTarget).setDuration(260L)
+                    .setInterpolator(DecelerateInterpolator()).start()
+            } else {
+                batFill.scaleX = fillTarget
+            }
+        }
+        if (isCharging != charging) {
+            isCharging = charging
+            chargeIcon.contentDescription = if (charging) "قيد الشحن" else "غير موصل"
+            if (charging) {
+                chargeIcon.visibility = VISIBLE
+                if (isAttachedToWindow && windowVisibility == VISIBLE) {
+                    chargeIcon.alpha = 0f
+                    chargeIcon.scaleX = 0.72f
+                    chargeIcon.animate().alpha(1f).scaleX(1f).setDuration(210L)
+                        .setInterpolator(DecelerateInterpolator()).start()
+                } else {
+                    chargeIcon.alpha = 1f
+                    chargeIcon.scaleX = 1f
+                }
+            } else {
+                chargeIcon.animate().cancel()
+                chargeIcon.visibility = GONE
+                chargeIcon.alpha = 1f
+                chargeIcon.scaleX = 1f
+            }
+            chargeIcon.invalidate()
+        }
         val fillCol = when {
-            forceWhiteInk -> Color.WHITE
             charging -> 0xFF30D158.toInt()
             batteryLevel <= 20 -> 0xFFFF453A.toInt()
+            forceWhiteInk -> Color.WHITE
             else -> uiInk
         }
         (batFill.background as? GradientDrawable)?.setColor(fillCol)
+    }
+
+    fun updatePowerSave(enabled: Boolean) {
+        if (isPowerSaving == enabled) return
+        isPowerSaving = enabled
+        powerSaveIcon.contentDescription = if (enabled) "توفير الطاقة مفعّل" else "توفير الطاقة متوقف"
+        powerSaveIcon.animate().cancel()
+        if (enabled) {
+            powerSaveIcon.visibility = VISIBLE
+            if (isAttachedToWindow && windowVisibility == VISIBLE) {
+                powerSaveIcon.alpha = 0f
+                powerSaveIcon.scaleX = 0.75f
+                powerSaveIcon.scaleY = 0.75f
+                powerSaveIcon.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(230L)
+                    .setInterpolator(DecelerateInterpolator()).start()
+            } else {
+                powerSaveIcon.alpha = 1f
+                powerSaveIcon.scaleX = 1f
+                powerSaveIcon.scaleY = 1f
+            }
+        } else {
+            if (isAttachedToWindow && windowVisibility == VISIBLE) {
+                powerSaveIcon.animate().alpha(0f).setDuration(140L).withEndAction {
+                    powerSaveIcon.visibility = GONE
+                    powerSaveIcon.alpha = 1f
+                    powerSaveIcon.scaleX = 1f
+                    powerSaveIcon.scaleY = 1f
+                }.start()
+            } else {
+                powerSaveIcon.visibility = GONE
+                powerSaveIcon.alpha = 1f
+                powerSaveIcon.scaleX = 1f
+                powerSaveIcon.scaleY = 1f
+            }
+        }
+        powerSaveIcon.invalidate()
+    }
+
+    override fun onDetachedFromWindow() {
+        listOf(netText, batFill, chargeIcon, powerSaveIcon).forEach { it.animate().cancel() }
+        super.onDetachedFromWindow()
     }
 
     companion object {
