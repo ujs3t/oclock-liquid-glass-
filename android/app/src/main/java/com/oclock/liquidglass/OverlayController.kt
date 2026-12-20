@@ -166,7 +166,18 @@ internal class OverlayController(private val service: SystemOverlayService) {
     fun onConfigurationChanged() {
         if (destroyed || !started) return
         refreshWindowAvailability()
+        updateStatusBarWindowLayout()
         panelHost?.let(::postApplyPanelInsets)
+    }
+
+    private fun updateStatusBarWindowLayout() {
+        val view = statusBar ?: return
+        if (!statusWindowAdded) return
+        val host = attachedHosts[view] ?: return
+        val params = view.layoutParams as? WindowManager.LayoutParams ?: return
+        params.width = WindowManager.LayoutParams.MATCH_PARENT
+        params.height = statusBarBandHeightPx()
+        try { host.update(view, params) } catch (_: Throwable) {}
     }
 
     fun refreshWindowAvailability() {
@@ -189,7 +200,6 @@ internal class OverlayController(private val service: SystemOverlayService) {
         ensureStatusBarViews()
         if (bridge.eyeComfortOn) ensureEyeComfortWindow() else removeEyeComfortWindow()
         ensureStatusBarWindow()
-        ensureTriggerStripWindow()
     }
 
     private fun shouldShowSystemWindows(): Boolean {
@@ -202,9 +212,11 @@ internal class OverlayController(private val service: SystemOverlayService) {
     private fun ensureStatusBarViews() {
         if (triggerStrip != null) return
         val status = StatusBarView(service).apply {
+            // Opaque band masks OEM status icons beneath the accessibility overlay.
+            setBackgroundColor(Color.rgb(18, 19, 22))
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
-                dp(30f)
+                statusBarBandHeightPx()
             )
             setOnControlCenterTrigger { openPanel(OverlayPanelKind.CONTROL_CENTER) }
             setOnNotificationShadeTrigger { openPanel(OverlayPanelKind.NOTIFICATIONS) }
@@ -226,22 +238,15 @@ internal class OverlayController(private val service: SystemOverlayService) {
     private fun ensureStatusBarWindow(): Boolean {
         val view = statusBar ?: return false
         if (statusWindowAdded) return true
-        statusWindowAdded = addWindow(view, makeStatusBarParams(touchable = false))
+        statusWindowAdded = addWindow(view, makeStatusBarParams())
         return statusWindowAdded
     }
 
-    private fun ensureTriggerStripWindow(): Boolean {
-        val view = triggerStrip ?: return false
-        if (triggerStripWindowAdded) return true
-        triggerStripWindowAdded = addWindow(view, makeStatusBarParams(touchable = true))
-        return triggerStripWindowAdded
-    }
-
-    private fun makeStatusBarParams(touchable: Boolean): WindowManager.LayoutParams =
+    private fun makeStatusBarParams(): WindowManager.LayoutParams =
         makeWindowParams(
             width = WindowManager.LayoutParams.MATCH_PARENT,
-            height = dp(30f),
-            touchable = touchable
+            height = statusBarBandHeightPx(),
+            touchable = false
         ).apply {
             if (backend?.isAccessibility != true) y = systemStatusBarHeightPx()
         }
@@ -594,9 +599,8 @@ internal class OverlayController(private val service: SystemOverlayService) {
         if (oldStatusAdded || oldTriggerAdded) removeStatusBarWindow()
         ensureEyeComfortWindow()
         if (shouldShowSystemWindows() && backend != null) {
-            if (oldStatusAdded || oldTriggerAdded || triggerStrip != null) {
+            if (oldStatusAdded || oldTriggerAdded || statusBar != null) {
                 ensureStatusBarWindow()
-                ensureTriggerStripWindow()
             }
             if (oldPanelAdded && activePanel != null) {
                 panelWindowAdded = addWindow(panelHost ?: return, makeWindowParams(
@@ -882,6 +886,8 @@ internal class OverlayController(private val service: SystemOverlayService) {
         } catch (_: Throwable) {}
         networkCallback = null
     }
+
+    private fun statusBarBandHeightPx(): Int = max(dp(30f), systemStatusBarHeightPx())
 
     private fun systemStatusBarHeightPx(): Int {
         val id = context.resources.getIdentifier("status_bar_height", "dimen", "android")

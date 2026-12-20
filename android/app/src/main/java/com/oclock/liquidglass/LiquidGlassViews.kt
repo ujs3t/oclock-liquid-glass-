@@ -30,6 +30,7 @@ import android.view.animation.OvershootInterpolator
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.TextClock
 import android.widget.TextView
 import kotlin.math.abs
 import kotlin.math.hypot
@@ -204,6 +205,7 @@ class StatusBarView(context: Context) : FrameLayout(context) {
     private val sigBars: View
     private val wifiIcon: View
     private val batPct: TextView
+    private val timeText: TextClock
     private val batFill: View
     private val batShell: FrameLayout
     private val batTip: View
@@ -353,11 +355,23 @@ class StatusBarView(context: Context) : FrameLayout(context) {
             }
         }
 
+        timeText = TextClock(context).apply {
+            format12Hour = "h:mm"
+            format24Hour = "HH:mm"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            setTextColor(uiInk)
+            layoutParams = LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+                marginStart = (7f * dens).roundToInt()
+            }
+            contentDescription = "الوقت"
+        }
         right.addView(sigBars)
         right.addView(wifiIcon)
         right.addView(batPct)
         right.addView(batShell)
         right.addView(batTip)
+        right.addView(timeText)
         rightCluster = right
 
         notifGrabberPill = View(context).apply {
@@ -392,6 +406,7 @@ class StatusBarView(context: Context) : FrameLayout(context) {
         uiInk = ink
         netText.setTextColor(ink)
         batPct.setTextColor(ink)
+        timeText.setTextColor(ink)
         dndIcon.visibility = if (dndOn) VISIBLE else GONE
         dndIcon.setColorFilter(ink)
         val pillColor = Color.argb(122, Color.red(ink), Color.green(ink), Color.blue(ink))
