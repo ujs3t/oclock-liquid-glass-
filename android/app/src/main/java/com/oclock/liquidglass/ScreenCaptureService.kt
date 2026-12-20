@@ -1,6 +1,6 @@
 package com.oclock.liquidglass
 
-import android.app.MediaProjection
+import android.media.projection.MediaProjection
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
