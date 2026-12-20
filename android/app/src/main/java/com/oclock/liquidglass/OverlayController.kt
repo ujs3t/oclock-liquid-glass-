@@ -119,6 +119,10 @@ internal class OverlayController(private val service: SystemOverlayService) {
                 Intent.ACTION_SCREEN_OFF, Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT ->
                     refreshWindowAvailability()
                 Intent.ACTION_CONFIGURATION_CHANGED -> onConfigurationChanged()
+                PowerManager.ACTION_POWER_SAVE_MODE_CHANGED -> {
+                    updatePowerSaveStatus()
+                    refreshControlCenterTiles()
+                }
             }
             updateNetworkStatus()
             refreshControlCenterTiles()
@@ -255,6 +259,8 @@ internal class OverlayController(private val service: SystemOverlayService) {
             )
             setOnControlCenterTrigger { openPanel(OverlayPanelKind.CONTROL_CENTER) }
             setOnNotificationShadeTrigger { openPanel(OverlayPanelKind.NOTIFICATIONS) }
+            setOnNetworkTrigger { openPanel(OverlayPanelKind.CONTROL_CENTER) }
+            setOnBatteryTrigger { openPanel(OverlayPanelKind.CONTROL_CENTER) }
         }
         val strip = TriggerStrip(
             context = service,
@@ -733,6 +739,7 @@ internal class OverlayController(private val service: SystemOverlayService) {
         } catch (_: Throwable) { null }
         if (batteryIntent != null) updateBatteryStatus(batteryIntent)
         updateNetworkStatus()
+        updatePowerSaveStatus()
         refreshStatusBarTheme()
         if (!statusWindowAdded) view.invalidate()
     }
@@ -749,14 +756,13 @@ internal class OverlayController(private val service: SystemOverlayService) {
 
     private fun updateNetworkStatus() {
         val view = statusBar ?: return
-        val manager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-        val caps = try { manager?.getNetworkCapabilities(manager.activeNetwork) } catch (_: Throwable) { null }
-        when {
-            caps == null -> view.updateNetwork("غير متصل", wifi = false, offline = true)
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> view.updateNetwork("Wi-Fi", wifi = true, offline = false)
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> view.updateNetwork("5G", wifi = false, offline = false)
-            else -> view.updateNetwork("متصل", wifi = false, offline = false)
-        }
+        val state = StatusBarNetworkPolicy.read(context)
+        view.updateNetwork(state.label, state.isWifi, offline = !state.hasInternet, strength = state.signalLevel)
+    }
+
+    private fun updatePowerSaveStatus() {
+        val enabled = runCatching { powerManager?.isPowerSaveMode == true }.getOrDefault(false)
+        statusBar?.updatePowerSave(enabled)
     }
 
     private fun refreshStatusBarTheme() {
@@ -895,6 +901,7 @@ internal class OverlayController(private val service: SystemOverlayService) {
                     addAction(Intent.ACTION_SCREEN_ON)
                     addAction(Intent.ACTION_USER_PRESENT)
                     addAction(Intent.ACTION_CONFIGURATION_CHANGED)
+                    addAction(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)
                 },
                 ContextCompat.RECEIVER_EXPORTED
             )

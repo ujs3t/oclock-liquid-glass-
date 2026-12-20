@@ -33,6 +33,7 @@ import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -325,6 +326,15 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
                 if (::controlCenterOverlay.isInitialized && controlCenterOverlay.isOpen) {
                     controlCenterOverlay.refreshTileStates()
                 }
+            }
+        }
+    }
+
+    private val powerSaveReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            updatePowerSaveStatus()
+            if (::controlCenterOverlay.isInitialized && controlCenterOverlay.isOpen) {
+                controlCenterOverlay.refreshTileStates()
             }
         }
     }
@@ -1131,6 +1141,8 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
             layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, (24f * dens).roundToInt(), Gravity.TOP)
             setOnControlCenterTrigger { openControlCenter() }
             setOnNotificationShadeTrigger { openNotificationShade() }
+            setOnNetworkTrigger { openControlCenter() }
+            setOnBatteryTrigger { openControlCenter() }
         }
         phoneShell.addView(statusBar)
         phoneShell.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> positionLauncherStatusBarAtScreenTop() }
@@ -3728,21 +3740,24 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         }
     }
 
+    private fun updatePowerSaveStatus() {
+        val power = getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val enabled = runCatching { power?.isPowerSaveMode == true }.getOrDefault(false)
+        if (::statusBar.isInitialized) statusBar.updatePowerSave(enabled)
+    }
+
     private fun registerReceivers() {
         ContextCompat.registerReceiver(this, homeScreenReceiver, IntentFilter(Intent.ACTION_SCREEN_OFF), ContextCompat.RECEIVER_NOT_EXPORTED)
         ContextCompat.registerReceiver(this, timeReceiver, IntentFilter(Intent.ACTION_TIME_TICK), ContextCompat.RECEIVER_NOT_EXPORTED)
         ContextCompat.registerReceiver(this, batteryReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED), ContextCompat.RECEIVER_NOT_EXPORTED)
+        ContextCompat.registerReceiver(this, powerSaveReceiver, IntentFilter(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED), ContextCompat.RECEIVER_NOT_EXPORTED)
         ContextCompat.registerReceiver(this, volumeReceiver, IntentFilter("android.media.VOLUME_CHANGED_ACTION"), ContextCompat.RECEIVER_EXPORTED)
+        updatePowerSaveStatus()
         try {
             val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
             val updateNet = {
-                val caps = cm.getNetworkCapabilities(cm.activeNetwork)
-                when {
-                    caps == null -> statusBar.updateNetwork("غير متصل", wifi = false, offline = true)
-                    caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> statusBar.updateNetwork("Wi-Fi", wifi = true, offline = false)
-                    caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> statusBar.updateNetwork("5G", wifi = false, offline = false)
-                    else -> statusBar.updateNetwork("متصل", wifi = false, offline = false)
-                }
+                val state = StatusBarNetworkPolicy.read(this)
+                statusBar.updateNetwork(state.label, state.isWifi, offline = !state.hasInternet, strength = state.signalLevel)
                 if (::controlCenterOverlay.isInitialized && controlCenterOverlay.isOpen) {
                     controlCenterOverlay.refreshTileStates()
                 }
@@ -4780,6 +4795,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         try { unregisterReceiver(homeScreenReceiver) } catch (_: Exception) {}
         try { unregisterReceiver(timeReceiver) } catch (_: Throwable) {}
         try { unregisterReceiver(batteryReceiver) } catch (_: Throwable) {}
+        try { unregisterReceiver(powerSaveReceiver) } catch (_: Throwable) {}
         try { unregisterReceiver(volumeReceiver) } catch (_: Throwable) {}
         try {
             val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
