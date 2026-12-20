@@ -1,3 +1,9 @@
+### 1.9.64 — show a safe, opaque status band over apps
+
+- The opt-in Accessibility overlay now paints an opaque full-width band, sized to at least the device's status-bar inset, to visually cover native icons beneath it. It uses the platform cutout mode and recalculates its height after configuration changes.
+- The overlay window is not focusable or touchable, and the separate touch-catching strip is no longer attached; underlying app taps and notification-shade swipes continue to the system. OClock Control Center replacement remains best-effort and depends on the OEM exposing its panel to Accessibility.
+- Added a live Android `TextClock`; battery and connectivity continue to come from system battery broadcasts and ConnectivityManager. App-notification content still uses the existing optional Notification Listener permission.
+
 ### 1.9.63 — avoid stacking OClock icons over visible OEM status bars
 
 - OClock's launcher status row now hides while Android reports the native status bar visible, then returns after immersive mode hides it. This avoids drawing two competing icon rows during transient/system-bar visibility changes.
