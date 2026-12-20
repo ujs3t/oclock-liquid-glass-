@@ -28,7 +28,8 @@ import kotlin.math.roundToInt
 class OverlayPermissionSetupView(
     context: Context,
     private val onClose: () -> Unit = {},
-    private val onServiceStateChanged: () -> Unit = {}
+    private val onServiceStateChanged: () -> Unit = {},
+    private val onRequestScreenCapture: () -> Unit = {}
 ) : FrameLayout(context) {
 
     private val density = resources.displayMetrics.density
@@ -38,6 +39,8 @@ class OverlayPermissionSetupView(
     private val summaryView: TextView
     private val serviceStatusView: TextView
     private val serviceActionView: TextView
+    private lateinit var captureStatusView: TextView
+    private lateinit var captureActionView: TextView
     private lateinit var errorView: TextView
 
     private data class PermissionRow(
@@ -124,7 +127,7 @@ class OverlayPermissionSetupView(
         addPermissionRow(
             list,
             title = "خدمة إمكانية الوصول",
-            detail = "مطلوبة لعرض الواجهة فوق شريط النظام. لا تطلب الخدمة قراءة محتوى النوافذ.",
+            detail = "مطلوبة لعرض الواجهة فوق شريط النظام، وتتيح اعتراض مفاتيح الصوت عند تشغيل التراكب لمحاولة إظهار كبسولة OClock. لا تقرأ شجرة محتوى النوافذ؛ التقاط الشاشة إذن منفصل ويحتاج موافقتك.",
             required = true,
             granted = { it.accessibilityOverlay },
             actionLabel = "فتح إعدادات إمكانية الوصول",
@@ -195,6 +198,58 @@ class OverlayPermissionSetupView(
             actionLabel = "إعدادات تحسين البطارية",
             action = { openBatteryOptimizationSettings() }
         )
+
+        val captureCard = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            setPadding(dp(12f), dp(10f), dp(12f), dp(10f))
+            background = roundedBackground(0x1C8B69FF, 0x358B69FF, 15f)
+        }
+        val captureHeader = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+        }
+        captureHeader.addView(TextView(context).apply {
+            text = "انكسار حي فوق التطبيقات"
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+        }, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+        captureStatusView = TextView(context).apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+        }
+        captureHeader.addView(captureStatusView)
+        captureCard.addView(captureHeader)
+        captureCard.addView(TextView(context).apply {
+            text = "اختياري: بعد موافقتك في نافذة Android، يلتقط OClock عينة شاشة منخفضة الدقة أثناء الجلسة ليكسر محتوى التطبيقات داخل كبسولة الصوت وإشعار OClock. الإطارات تبقى في الذاكرة فقط ولا تُحفظ أو تُرسل. أوقفه من هنا أو من إشعار الالتقاط؛ قد تظهر التطبيقات المحمية باللون الأسود، وقد تظل نافذة الصوت الأصلية بحسب الشركة المصنّعة."
+            setTextColor(Color.argb(202, 255, 255, 255))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            setLineSpacing(dp(2f).toFloat(), 1f)
+            setPadding(0, dp(4f), 0, 0)
+        }, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        captureActionView = actionChip("", isPrimary = true).apply {
+            setOnClickListener {
+                if (ScreenCaptureService.isRunning) {
+                    ScreenCaptureService.stop(context)
+                    postDelayed({ refreshPermissions(); onServiceStateChanged() }, 250L)
+                } else {
+                    try { onRequestScreenCapture() }
+                    catch (_: Throwable) {
+                        errorView.text = "تعذّر بدء موافقة التقاط الشاشة. أعد فتح OClock وحاول مرة أخرى."
+                        errorView.visibility = View.VISIBLE
+                    }
+                }
+            }
+        }
+        captureCard.addView(captureActionView, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, dp(37f)).apply {
+            topMargin = dp(8f)
+        })
+        list.addView(captureCard, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(5f)
+            bottomMargin = dp(7f)
+        })
 
         val restrictedSettingsNote = TextView(context).apply {
             val notes = ArrayList<String>(2)
@@ -317,6 +372,11 @@ class OverlayPermissionSetupView(
             )
             row.actionView.visibility = if (granted) View.GONE else View.VISIBLE
         }
+        val captureActive = ScreenCaptureService.isRunning
+        captureStatusView.text = if (captureActive) "التقاط بإذنك" else "متوقف"
+        captureStatusView.setTextColor(if (captureActive) 0xFF70E0A0.toInt() else Color.argb(166, 255, 255, 255))
+        captureActionView.text = if (captureActive) "إيقاف التقاط الشاشة" else "السماح وبدء الالتقاط"
+
         val serviceActive = SystemOverlayService.isRunning
         val permissionReady = snapshot.accessibilityOverlay || snapshot.drawOverlays
         serviceStatusView.text = when {

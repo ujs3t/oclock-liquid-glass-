@@ -6,6 +6,7 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.view.KeyEvent
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import java.lang.ref.WeakReference
@@ -19,6 +20,7 @@ import java.lang.ref.WeakReference
  * package/class metadata and never requests or retrieves another app's window content.
  */
 class SystemUiGuardService : AccessibilityService() {
+    private var volumeKeyCaptured = false
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -26,6 +28,7 @@ class SystemUiGuardService : AccessibilityService() {
         val info = serviceInfo ?: AccessibilityServiceInfo()
         info.eventTypes = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or AccessibilityEvent.TYPE_WINDOWS_CHANGED
         info.feedbackType = AccessibilityServiceInfo.FEEDBACK_GENERIC
+        info.flags = info.flags or AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS
         info.notificationTimeout = 100L
         serviceInfo = info
         SystemOverlayService.onOverlayHostAvailabilityChanged()
@@ -54,6 +57,23 @@ class SystemUiGuardService : AccessibilityService() {
             SystemOverlayService.onSystemPanelRequested(panel)
         }
         dismissNotificationShade()
+    }
+
+    override fun onKeyEvent(event: KeyEvent): Boolean {
+        if (event.keyCode != KeyEvent.KEYCODE_VOLUME_UP && event.keyCode != KeyEvent.KEYCODE_VOLUME_DOWN) return false
+        if (OClockNotificationListenerService.isAppForeground || !SystemOverlayService.isOverlayActive) return false
+        if (event.action == KeyEvent.ACTION_DOWN) {
+            val direction = if (event.keyCode == KeyEvent.KEYCODE_VOLUME_UP)
+                android.media.AudioManager.ADJUST_RAISE else android.media.AudioManager.ADJUST_LOWER
+            volumeKeyCaptured = SystemOverlayService.onForeignVolumeKey(direction)
+            return volumeKeyCaptured
+        }
+        if (event.action == KeyEvent.ACTION_UP) {
+            val captured = volumeKeyCaptured
+            volumeKeyCaptured = false
+            return captured
+        }
+        return volumeKeyCaptured
     }
 
     override fun onInterrupt() {}

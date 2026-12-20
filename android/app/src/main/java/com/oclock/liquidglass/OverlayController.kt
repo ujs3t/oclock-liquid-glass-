@@ -65,6 +65,9 @@ internal class OverlayController(private val service: SystemOverlayService) {
     private var backdropLoadToken = 0
     private var lastForeignVolume = -1
     private var volumeCapsule: VolumeCapsuleView? = null
+    private val screenCaptureListener: () -> Unit = {
+        volumeCapsule?.takeIf { it.isShowing }?.invalidate()
+    }
 
     private val volumeReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -75,7 +78,11 @@ internal class OverlayController(private val service: SystemOverlayService) {
             val maximum = max(1, audio.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC))
             val previous = lastForeignVolume
             lastForeignVolume = current
-            if (!ensureVolumeWindow()) return
+            if (volumeCapsule?.isShowing != true) ScreenCaptureBackdrop.freeze()
+            if (!ensureVolumeWindow()) {
+                ScreenCaptureBackdrop.unfreeze()
+                return
+            }
             volumeCapsule?.onExternalVolumeChanged(current, maximum)
             volumeCapsule?.invalidate()
             if (previous >= 0 && previous != current) volumeCapsule?.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
@@ -155,6 +162,7 @@ internal class OverlayController(private val service: SystemOverlayService) {
     fun start() {
         if (started || destroyed) return
         started = true
+        ScreenCaptureBackdrop.addListener(screenCaptureListener)
         registerSystemReceivers()
         try {
             ContextCompat.registerReceiver(service, volumeReceiver, IntentFilter("android.media.VOLUME_CHANGED_ACTION"), ContextCompat.RECEIVER_EXPORTED)
@@ -587,7 +595,9 @@ internal class OverlayController(private val service: SystemOverlayService) {
     private fun removeAllWindows() {
         removePanelWindow()
         removeStatusBarWindow()
+        val wasVolumeShowing = volumeCapsule?.isShowing == true
         volumeCapsule?.hideSmooth()
+        if (wasVolumeShowing) ScreenCaptureBackdrop.unfreeze()
         volumeCapsule?.let(::removeWindow)
         volumeWindowAdded = false
         volumeCapsule = null
@@ -918,11 +928,33 @@ internal class OverlayController(private val service: SystemOverlayService) {
         } catch (_: Throwable) {}
     }
 
+    internal fun onForeignVolumeKey(direction: Int): Boolean {
+        if (destroyed || !started || appForeground || foreignWindowSuppressed) return false
+        if (!ensureVolumeWindow()) return false
+        val audio = service.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager ?: return false
+        val stream = android.media.AudioManager.STREAM_MUSIC
+        val before = audio.getStreamVolume(stream)
+        try { audio.adjustStreamVolume(stream, direction, 0) } catch (_: Throwable) { return false }
+        val current = audio.getStreamVolume(stream)
+        val maximum = max(1, audio.getStreamMaxVolume(stream))
+        val edge = current == before && (direction == android.media.AudioManager.ADJUST_RAISE && current >= maximum ||
+            direction == android.media.AudioManager.ADJUST_LOWER && current <= 0)
+        if (volumeCapsule?.isShowing != true) ScreenCaptureBackdrop.freeze()
+        volumeCapsule?.showFromHardwareKey(current, maximum, direction, edge)
+        return true
+    }
+
     private fun ensureVolumeWindow(): Boolean {
         val currentBackend = backend ?: return false
         var capsule = volumeCapsule
         if (capsule == null) {
-            capsule = VolumeCapsuleView(service, backdrop, perf) { }
+            capsule = VolumeCapsuleView(
+                service,
+                ScreenCaptureBackdrop.backdrop,
+                perf,
+                onHaptic = { },
+                onHidden = { ScreenCaptureBackdrop.unfreeze() }
+            )
             volumeCapsule = capsule
             val theme = adaptiveColors()
             capsule.applyTheme(theme.isLight, theme.uiInk)
@@ -971,6 +1003,7 @@ internal class OverlayController(private val service: SystemOverlayService) {
     fun shutdown() {
         if (destroyed) return
         destroyed = true
+        ScreenCaptureBackdrop.removeListener(screenCaptureListener)
         backdropLoadToken++
         closeActivePanelImmediately()
         removeAllWindows()

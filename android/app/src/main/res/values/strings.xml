@@ -1,6 +1,6 @@
 <resources>
     <string name="app_name">OClock زجاج</string>
-    <string name="system_ui_guard_desc">تستخدم الخدمة اسم الحزمة والصنف فقط لإبقاء واجهات OClock فوق التطبيقات عند الإمكان، واستبدال لوحة النظام عند التعرف عليها، وفتح شاشة التطبيقات الأخيرة بالإيماءة. لا تقرأ محتوى النوافذ.</string>
+    <string name="system_ui_guard_desc">تستخدم الخدمة اسم الحزمة والصنف فقط لإبقاء واجهات OClock فوق التطبيقات عند الإمكان، واستبدال لوحة النظام عند التعرف عليها، وفتح شاشة التطبيقات الأخيرة بالإيماءة. عند تشغيل تراكب OClock، قد تعترض مفاتيح الصوت لمحاولة عرض كبسولة OClock بدلاً من واجهة الصوت الأصلية. لا تقرأ شجرة محتوى النوافذ؛ التقاط الشاشة إذن منفصل لا يعمل إلا بعد موافقة Android.</string>
     <string name="system_overlay_channel_name">واجهة OClock فوق التطبيقات</string>
     <string name="system_overlay_channel_description">إشعار منخفض الأهمية أثناء تشغيل شريط الحالة ومركز التحكم فوق التطبيقات.</string>
     <string name="system_overlay_notification_title">واجهة OClock نشطة</string>

@@ -1,3 +1,11 @@
+### 1.9.68 — consent-based live screen glass and volume-key interception
+
+- Add an explicit Android MediaProjection consent flow in the overlay settings. While enabled, a half-resolution screen sample is kept in memory only and used as the optical source for OClock's volume capsule and foreground notification banner; a persistent notification and stop action make capture visible and controllable.
+- Freeze the latest clean frame while OClock's own floating capsule/banner is visible to prevent capturing the glass window back into itself. Protected/secure app surfaces can remain black, and this snapshot is not a promise of continuous zero-latency refraction while the overlay itself is on screen.
+- Ask the existing opt-in Accessibility service to filter volume key events and route them to OClock with no system-UI flag. This is best-effort only: Android/OEMs may reserve volume keys and still show their native volume UI.
+- Remove the notification overlay's unbounded layout flag so its safe top inset is respected, reducing collisions with the status band. Native heads-up notifications remain controlled by Android/OEM policy and cannot be globally disabled by an ordinary app.
+- Screen pixels are never written to disk or transmitted. Android tests/build and real-device checks are still required before considering the PR verified; this workspace has no local JDK/Gradle installation.
+
 ### 1.9.67 — over-app panel routing and custom volume glass
 
 - Route a requested system shade gesture to OClock's Control Center/notification panel even when a status/trigger overlay is not already visible.

@@ -2040,6 +2040,7 @@ internal object IosNotificationBannerOverlay {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var attachedView: IosNotificationBannerView? = null
     private var attachedWm: WindowManager? = null
+    private var captureFrozenByBanner = false
 
     fun show(context: Context, item: LockNotification, iconBmp: Bitmap? = null, forcePreview: Boolean = false): Boolean {
         val appCtx = context.applicationContext
@@ -2053,6 +2054,10 @@ internal object IosNotificationBannerOverlay {
                     val view = ensureAttached(appCtx, wm)
                     if (view != null) {
                         view.applyTopInset(resolveStatusBarTopInset(appCtx, wm))
+                        if (!view.isBannerVisible && ScreenCaptureService.isRunning && ScreenCaptureBackdrop.snapshot() != null) {
+                            ScreenCaptureBackdrop.freeze()
+                            captureFrozenByBanner = true
+                        }
                         val icon = iconBmp ?: NotificationHub.loadPackageIcon(
                             appCtx,
                             item.packageName,
@@ -2096,6 +2101,7 @@ internal object IosNotificationBannerOverlay {
             backdrop = null,
             shell = null,
             snapshotProvider = null,
+            liveSnapshotProvider = { ScreenCaptureBackdrop.snapshot()?.bitmap },
             onOpen = { item ->
                 OClockNotificationListenerService.sendContentIntent(appCtx, item.id, item.packageName)
             },
@@ -2105,6 +2111,7 @@ internal object IosNotificationBannerOverlay {
                 }
             },
             onFullyHidden = {
+                releaseCaptureFreeze()
                 detachImmediate()
             }
         )
@@ -2115,7 +2122,6 @@ internal object IosNotificationBannerOverlay {
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
                 WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED or
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) WindowManager.LayoutParams.FLAG_BLUR_BEHIND else 0,
             PixelFormat.TRANSLUCENT
@@ -2143,7 +2149,14 @@ internal object IosNotificationBannerOverlay {
         }
     }
 
+    private fun releaseCaptureFreeze() {
+        if (!captureFrozenByBanner) return
+        captureFrozenByBanner = false
+        ScreenCaptureBackdrop.unfreeze()
+    }
+
     private fun detachImmediate() {
+        releaseCaptureFreeze()
         val v = attachedView
         val wm = attachedWm
         attachedView = null

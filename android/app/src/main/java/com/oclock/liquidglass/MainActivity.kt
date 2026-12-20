@@ -3,6 +3,7 @@ package com.oclock.liquidglass
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.app.WallpaperManager
+import android.media.projection.MediaProjectionManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -57,6 +58,8 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.ScrollView
 import android.widget.TextView
+import androidx.activity.result.ActivityResultLauncher
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.RequiresApi
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
@@ -143,6 +146,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
     private lateinit var overlayPermissionSetupView: OverlayPermissionSetupView
     private lateinit var eyeComfortOverlay: View
     private lateinit var toastView: TextView
+    private lateinit var screenCaptureLauncher: ActivityResultLauncher<Intent>
 
     private lateinit var controlCenterConfig: ControlCenterConfig
     private lateinit var controlBridge: ControlDeviceBridge
@@ -406,6 +410,19 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         }
     }
 
+    private fun requestScreenCapturePermission() {
+        if (ScreenCaptureService.isRunning) return
+        val manager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as? MediaProjectionManager ?: run {
+            showToast("هذا الجهاز لا يدعم التقاط الشاشة المطلوب للانكسار الحي.")
+            return
+        }
+        try {
+            screenCaptureLauncher.launch(manager.createScreenCaptureIntent())
+        } catch (_: Throwable) {
+            showToast("تعذّر فتح موافقة Android لالتقاط الشاشة.")
+        }
+    }
+
     override fun onCheckForAppUpdate() {
         if (::updateBanner.isInitialized) updateBanner.resetDismissal()
         if (::appUpdates.isInitialized) appUpdates.check()
@@ -444,6 +461,19 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
     override fun onCreate(savedInstanceState: Bundle?) {
         val bootStartNs = SystemClock.elapsedRealtimeNanos()
         super.onCreate(savedInstanceState)
+        screenCaptureLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            val data = result.data
+            if (result.resultCode == RESULT_OK && data != null) {
+                runCatching { ScreenCaptureService.start(this, result.resultCode, data) }
+                    .onFailure { showToast("تعذّر بدء التقاط الشاشة؛ راجع إصدار Android أو أعد المحاولة.") }
+            }
+            if (::overlayPermissionSetupView.isInitialized) {
+                overlayPermissionSetupView.refreshPermissions()
+                mainHandler.postDelayed({
+                    if (!isDestroyed && ::overlayPermissionSetupView.isInitialized) overlayPermissionSetupView.refreshPermissions()
+                }, 700L)
+            }
+        }
         // Automatically purge stale regenerable caches once after any version upgrade
         // (preserves wallpaper, layout, widgets, clock settings, PIN, and perf reports).
         AppCacheManager.purgeOnVersionUpgrade(this)
@@ -523,9 +553,11 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         }
 
         buildUi()
-        overlayPermissionSetupView = OverlayPermissionSetupView(this, onServiceStateChanged = {
-            syncLauncherStatusBarVisibility(ViewCompat.getRootWindowInsets(rootFrame))
-        })
+        overlayPermissionSetupView = OverlayPermissionSetupView(
+            this,
+            onServiceStateChanged = { syncLauncherStatusBarVisibility(ViewCompat.getRootWindowInsets(rootFrame)) },
+            onRequestScreenCapture = { requestScreenCapturePermission() }
+        )
         phoneShell.addView(
             overlayPermissionSetupView,
             FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)

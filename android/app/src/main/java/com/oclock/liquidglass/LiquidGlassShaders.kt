@@ -536,6 +536,48 @@ object LiquidGlassShaders {
             blurredShader?.setLocalMatrix(matrix)
         }
 
+        /** Install a user-approved screen sample in exact display coordinates for system overlays. */
+        fun updateScreenCapture(capture: Bitmap, screenW: Int, screenH: Int) {
+            if (capture.isRecycled || capture.width <= 0 || capture.height <= 0 || screenW <= 0 || screenH <= 0) return
+            wallBitmap = capture
+            compositedBitmap = null
+            compositedShader = null
+            blurredBitmap = null
+            blurredShader = null
+            wallLeft = 0f
+            wallTop = 0f
+            wallScaleX = screenW.toFloat() / capture.width.toFloat()
+            wallScaleY = screenH.toFloat() / capture.height.toFloat()
+            val shader = wallShader?.takeIf { wallShaderBitmap === capture }
+                ?: BitmapShader(capture, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).also {
+                    wallShaderBitmap = capture
+                    wallShader = it
+                    if (Build.VERSION.SDK_INT >= 33) it.filterMode = BitmapShader.FILTER_MODE_LINEAR
+                }
+            matrix.reset()
+            matrix.setScale(wallScaleX, wallScaleY)
+            shader.setLocalMatrix(matrix)
+            lastZoomW = -1
+            lastZoomH = -1
+            lastZoomVal = Float.NaN
+        }
+
+        fun clearScreenCapture() {
+            wallBitmap = null
+            wallShader = null
+            wallShaderBitmap = null
+            compositedBitmap = null
+            compositedShader = null
+            blurredBitmap = null
+            blurredShader = null
+            wallLeft = 0f
+            wallTop = 0f
+            wallScaleX = 1f
+            wallScaleY = 1f
+        }
+
+        private var wallShaderBitmap: Bitmap? = null
+
         fun updateZoomOnly(screenW: Int, screenH: Int, pullZoom: Float) {
             val wall = wallBitmap ?: return
             if (screenW == lastZoomW && screenH == lastZoomH &&
