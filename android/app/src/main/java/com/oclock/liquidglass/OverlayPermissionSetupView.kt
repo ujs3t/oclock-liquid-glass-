@@ -27,7 +27,8 @@ import kotlin.math.roundToInt
 /** Permission guide opened on demand from OClock's Home > System & Security settings. */
 class OverlayPermissionSetupView(
     context: Context,
-    private val onClose: () -> Unit = {}
+    private val onClose: () -> Unit = {},
+    private val onServiceStateChanged: () -> Unit = {}
 ) : FrameLayout(context) {
 
     private val density = resources.displayMetrics.density
@@ -243,7 +244,7 @@ class OverlayPermissionSetupView(
         serviceHeader.addView(serviceStatusView, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
         serviceCard.addView(serviceHeader)
         serviceCard.addView(TextView(context).apply {
-            text = "شغّل الخدمة بعد منح أحد إذني التراكب. تتوقف من هذا الزر أو من إشعار OClock المستمر."
+            text = "بعد منح إذن إمكانية الوصول وتشغيل الخدمة، يبقى شريط OClock فوق اللانشر والتطبيقات أثناء فتح الشاشة. يختفي عند القفل أو إطفاء الشاشة، ويمكن إيقافه من هذا الزر أو إشعار الخدمة."
             setTextColor(Color.argb(190, 255, 255, 255))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
             setLineSpacing(dp(1.5f).toFloat(), 1f)
@@ -254,13 +255,13 @@ class OverlayPermissionSetupView(
                 errorView.visibility = View.GONE
                 if (SystemOverlayService.isRunning) {
                     SystemOverlayService.stop(context)
-                    postDelayed({ refreshPermissions() }, 300L)
+                    postDelayed({ refreshPermissions(); onServiceStateChanged() }, 300L)
                 } else if (!SystemOverlayService.start(context)) {
                     errorView.text = "امنح إذن الظهور فوق التطبيقات أو فعّل خدمة إمكانية الوصول أولاً."
                     errorView.visibility = View.VISIBLE
                 } else {
-                    postDelayed({ refreshPermissions() }, 300L)
-                    postDelayed({ refreshPermissions() }, 900L)
+                    postDelayed({ refreshPermissions(); onServiceStateChanged() }, 300L)
+                    postDelayed({ refreshPermissions(); onServiceStateChanged() }, 900L)
                 }
             }
         }
@@ -334,7 +335,7 @@ class OverlayPermissionSetupView(
         serviceActionView.isEnabled = serviceActive || permissionReady
         serviceActionView.alpha = if (serviceActionView.isEnabled) 1f else 0.52f
         summaryView.text = when {
-            serviceActive && snapshot.accessibilityOverlay -> "الخدمة تعمل. يغطي تراكب OClock شريط النظام، ويُخفى تلقائياً أثناء ظهور OClock نفسه."
+            serviceActive && snapshot.accessibilityOverlay -> "الخدمة تعمل بشريط داكن وأيقونات بيضاء فوق اللانشر والتطبيقات ما دامت الشاشة مفتوحة."
             serviceActive && snapshot.drawOverlays -> "الخدمة تعمل بوضع محدود؛ إذن الظهور العادي لا يغطي شريط Android. فعّل إمكانية الوصول للتغطية الكاملة."
             snapshot.accessibilityOverlay -> "إمكانية الوصول مفعّلة؛ ابدأ الخدمة من الزر أدناه لتفعيل التراكب فوق شريط النظام."
             snapshot.drawOverlays -> "إذن الظهور العادي مفعّل، لكنه لا يغطي شريط Android. فعّل إمكانية الوصول للتغطية الكاملة أو شغّل الوضع المحدود."

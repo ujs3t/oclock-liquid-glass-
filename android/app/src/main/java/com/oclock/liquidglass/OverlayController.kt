@@ -67,7 +67,7 @@ internal class OverlayController(private val service: SystemOverlayService) {
     private var overlayBrightness = OverlayRuntimeState.controlBridgeState.sessionBrightness01
 
     val hasVisibleOverlayWindows: Boolean
-        get() = !destroyed && !appForeground && (statusWindowAdded || triggerStripWindowAdded || panelWindowAdded)
+        get() = !destroyed && !foreignWindowSuppressed && (statusWindowAdded || triggerStripWindowAdded || panelWindowAdded)
 
     private var statusBar: StatusBarView? = null
     private var triggerStrip: TriggerStrip? = null
@@ -145,12 +145,13 @@ internal class OverlayController(private val service: SystemOverlayService) {
         if (destroyed || appForeground == foreground) return
         appForeground = foreground
         if (foreground) {
+            // Keep the persistent top status band visible over the launcher too; only panels
+            // close on app entry so they never cover OClock's own controls unexpectedly.
             closeActivePanelImmediately()
-            removeAllWindows()
         } else {
             bridge.applySessionWindowSettings()
-            refreshWindowAvailability()
         }
+        refreshWindowAvailability()
     }
 
     fun onOverlayHostAvailabilityChanged() {
@@ -203,7 +204,7 @@ internal class OverlayController(private val service: SystemOverlayService) {
     }
 
     private fun shouldShowSystemWindows(): Boolean {
-        if (appForeground || foreignWindowSuppressed) return false
+        if (foreignWindowSuppressed) return false
         val interactive = runCatching { powerManager?.isInteractive ?: true }.getOrDefault(true)
         val locked = runCatching { keyguardManager?.isKeyguardLocked == true }.getOrDefault(false)
         return interactive && !locked
@@ -710,8 +711,8 @@ internal class OverlayController(private val service: SystemOverlayService) {
 
     private fun refreshStatusBarTheme() {
         val status = statusBar ?: return
-        val colors = adaptiveColors()
-        status.applyTheme(colors.uiInk, lockConfig.dnd)
+        // Keep the overlay glyphs white against its opaque dark status band on every wallpaper.
+        status.applyTheme(Color.WHITE, lockConfig.dnd)
     }
 
     private fun refreshControlCenterTiles() {

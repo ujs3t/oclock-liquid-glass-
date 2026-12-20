@@ -523,7 +523,9 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         }
 
         buildUi()
-        overlayPermissionSetupView = OverlayPermissionSetupView(this)
+        overlayPermissionSetupView = OverlayPermissionSetupView(this, onServiceStateChanged = {
+            syncLauncherStatusBarVisibility(ViewCompat.getRootWindowInsets(rootFrame))
+        })
         phoneShell.addView(
             overlayPermissionSetupView,
             FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
@@ -1453,10 +1455,10 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
     }
 
     /** Never stack OClock's imitation icons on top of OEM bars when immersive mode is rejected. */
-    private fun syncLauncherStatusBarVisibility(insets: WindowInsetsCompat) {
+    private fun syncLauncherStatusBarVisibility(insets: WindowInsetsCompat?) {
         if (!::statusBar.isInitialized) return
-        val systemStatusBarVisible = insets.isVisible(WindowInsetsCompat.Type.statusBars())
-        statusBar.visibility = if (systemStatusBarVisible) View.GONE else View.VISIBLE
+        val nativeBarVisible = insets?.isVisible(WindowInsetsCompat.Type.statusBars()) == true
+        statusBar.visibility = if (SystemOverlayService.isRunning || nativeBarVisible) View.GONE else View.VISIBLE
     }
 
     private fun positionLauncherStatusBarAtScreenTop() {
@@ -2273,7 +2275,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         }
         // Keep the in-app status bar visible on lock and home screens (real system bars are hidden by immersive mode).
         statusBar.alpha = (1f - ccFadeT).coerceIn(0f, 1f)
-        val nextStatusVis = if (ccFadeT > 0.995f) View.INVISIBLE else View.VISIBLE
+        val nextStatusVis = if (SystemOverlayService.isRunning) View.GONE else if (ccFadeT > 0.995f) View.INVISIBLE else View.VISIBLE
         if (statusBar.visibility != nextStatusVis) statusBar.visibility = nextStatusVis
         homeBar.alpha=1f-unlockedFrac
 
