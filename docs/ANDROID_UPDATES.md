@@ -1,3 +1,10 @@
+### 1.9.69 — optional volume-key capsule over apps
+
+- Add a separately opt-in setting for filtering hardware volume keys while OClock's overlay is active. It defaults off; if the Accessibility service is disabled or a volume operation fails, Android receives the key event.
+- Route calls/VoIP to call volume, active media (including Bluetooth/cast playback) to media volume, and idle controls to ring volume. OClock adjusts the selected stream without asking Android to display its native volume UI, while Android continues to enforce its volume and DND policies.
+- Reuse the existing volume capsule in an Accessibility overlay and replace its heavier glass treatment with a low-radius system blur. Power + volume-down shortcuts and OEM behavior may still conflict; device-specific testing is required.
+- Add policy unit tests. Physical-device verification for single/held presses, limits, calls, Bluetooth, and screenshot shortcuts remains outstanding.
+
 ### 1.9.68 — consent-based live screen glass and volume-key interception
 
 - Add an explicit Android MediaProjection consent flow in the overlay settings. While enabled, a half-resolution screen sample is kept in memory only and used as the optical source for OClock's volume capsule and foreground notification banner; a persistent notification and stop action make capture visible and controllable.

@@ -930,18 +930,25 @@ internal class OverlayController(private val service: SystemOverlayService) {
 
     internal fun onForeignVolumeKey(direction: Int): Boolean {
         if (destroyed || !started || appForeground || foreignWindowSuppressed) return false
-        if (!ensureVolumeWindow()) return false
-        val audio = service.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager ?: return false
-        val stream = android.media.AudioManager.STREAM_MUSIC
-        val before = audio.getStreamVolume(stream)
-        try { audio.adjustStreamVolume(stream, direction, 0) } catch (_: Throwable) { return false }
-        val current = audio.getStreamVolume(stream)
-        val maximum = max(1, audio.getStreamMaxVolume(stream))
-        val edge = current == before && (direction == android.media.AudioManager.ADJUST_RAISE && current >= maximum ||
-            direction == android.media.AudioManager.ADJUST_LOWER && current <= 0)
-        if (volumeCapsule?.isShowing != true) ScreenCaptureBackdrop.freeze()
-        volumeCapsule?.showFromHardwareKey(current, maximum, direction, edge)
-        return true
+        if (!VolumeKeyCapturePolicy.isEnabled(context)) return false
+        return try {
+            if (!ensureVolumeWindow()) return false
+            val audio = service.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager ?: return false
+            val stream = VolumeKeyCapturePolicy.resolveStream(audio)
+            val capsule = volumeCapsule ?: return false
+            capsule.useStream(stream)
+            val before = audio.getStreamVolume(stream)
+            audio.adjustStreamVolume(stream, direction, 0)
+            val current = audio.getStreamVolume(stream)
+            val maximum = max(1, audio.getStreamMaxVolume(stream))
+            val edge = current == before && (direction == android.media.AudioManager.ADJUST_RAISE && current >= maximum ||
+                direction == android.media.AudioManager.ADJUST_LOWER && current <= 0)
+            if (!capsule.isShowing) ScreenCaptureBackdrop.freeze()
+            capsule.showFromHardwareKey(current, maximum, direction, edge)
+            true
+        } catch (_: Throwable) {
+            false
+        }
     }
 
     private fun ensureVolumeWindow(): Boolean {
@@ -953,6 +960,7 @@ internal class OverlayController(private val service: SystemOverlayService) {
                 ScreenCaptureBackdrop.backdrop,
                 perf,
                 onHaptic = { },
+                useSystemBlurOnly = true,
                 onHidden = { ScreenCaptureBackdrop.unfreeze() }
             )
             volumeCapsule = capsule
@@ -967,7 +975,7 @@ internal class OverlayController(private val service: SystemOverlayService) {
             y = (service.resources.displayMetrics.heightPixels * 0.45f - capsule.desiredHeightPx() * 0.5f).roundToInt().coerceAtLeast(dp(84f))
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 flags = flags or WindowManager.LayoutParams.FLAG_BLUR_BEHIND
-                blurBehindRadius = dp(28f)
+                blurBehindRadius = dp(12f)
             }
             title = "OClockVolumeCapsule"
         }

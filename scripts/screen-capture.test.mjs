@@ -39,5 +39,5 @@ test('v1.9.68 gates live app-pixel refraction behind explicit MediaProjection co
   assert.ok(banner.includes('FLAG_LAYOUT_NO_LIMITS') === false);
   assert.ok(config.includes('flagRequestFilterKeyEvents'));
   assert.ok(guard.includes('override fun onKeyEvent(event: KeyEvent)'));
-  assert.ok(notes.startsWith('### 1.9.68'));
+  assert.ok(notes.includes('\n### 1.9.68'));
 });

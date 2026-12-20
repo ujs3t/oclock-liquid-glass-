@@ -19,7 +19,7 @@ import android.view.View
 import android.view.ViewConfiguration
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.hypot
@@ -42,6 +42,7 @@ class VolumeCapsuleView(
     private val backdrop: LiquidGlassShaders.BackdropState,
     private val perf: PerfMonitor,
     private val onHaptic: (String) -> Unit,
+    private val useSystemBlurOnly: Boolean = false,
     private val onHidden: () -> Unit = {}
 ) : View(context) {
 
@@ -49,28 +50,31 @@ class VolumeCapsuleView(
 
     private val dens = resources.displayMetrics.density
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    private var activeStream = AudioManager.STREAM_MUSIC
+    private data class AudioStep(val stream: Int, val level: Int)
     private val handler = Handler(Looper.getMainLooper())
     private val audioExecutor = Executors.newSingleThreadExecutor()
-    private val pendingAudioStep = AtomicInteger(-1)
+    private val pendingAudioStep = AtomicReference<AudioStep?>(null)
     private val audioFlushScheduled = AtomicBoolean(false)
 
+    private val capsuleBasePaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val glassHelper = LiquidGlassCardHelper(
         backdrop = backdrop,
         perf = perf,
         radiusDp = 34f,
-        bezelDp = 22f,
-        thickDp = 14f,
-        ior = 1.34f,
+        bezelDp = 7f,
+        thickDp = 3f,
+        ior = 1.08f,
         shadowInt = 0f,
         innerShadow = 0f,
         useBlurredBackdrop = false,
-        crystalGlassMode = true,
-        clockInnerOp = 0.74f,
-        clockInnerThick = 0.30f,
+        crystalGlassMode = false,
+        clockInnerOp = 0f,
+        clockInnerThick = 0f,
         clockInnerAngleDeg = 62f,
-        clockInnerFade = 1.0f,
+        clockInnerFade = 0f,
         clockInnerColor = Color.WHITE,
-        crystalBlur = 0.46f
+        crystalBlur = 0f
     )
 
     private var isLightWall = false
@@ -184,11 +188,22 @@ class VolumeCapsuleView(
     fun desiredWidthPx(): Int = (104f * dens).roundToInt()
     fun desiredHeightPx(): Int = (276f * dens).roundToInt()
 
-    private fun readMaxVolume(): Int =
-        max(1, try { audioManager?.getStreamMaxVolume(AudioManager.STREAM_MUSIC) ?: 15 } catch (_: Throwable) { 15 })
+    private fun readMaxVolume(stream: Int = activeStream): Int =
+        max(1, try { audioManager?.getStreamMaxVolume(stream) ?: 15 } catch (_: Throwable) { 15 })
 
-    private fun readCurVolume(): Int =
-        try { audioManager?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: 8 } catch (_: Throwable) { 8 }
+    private fun readCurVolume(stream: Int = activeStream): Int =
+        try { audioManager?.getStreamVolume(stream) ?: 8 } catch (_: Throwable) { 8 }
+
+    fun useStream(stream: Int) {
+        if (stream == activeStream) return
+        activeStream = stream
+        lastCommittedStep = -1
+        val maxV = readMaxVolume(stream)
+        val level = (readCurVolume(stream).toFloat() / maxV).coerceIn(0f, 1f)
+        fillFrac = level
+        targetFill = level
+        fillVel = 0f
+    }
 
     private fun syncLevelFromSystem(animate: Boolean) {
         val maxV = readMaxVolume()
@@ -203,34 +218,39 @@ class VolumeCapsuleView(
     }
 
     private fun enqueueAsyncVolumeStep(step: Int) {
-        pendingAudioStep.set(step)
+        pendingAudioStep.set(AudioStep(activeStream, step))
         lastSelfAudioChangeMs = SystemClock.uptimeMillis()
         if (audioFlushScheduled.compareAndSet(false, true)) {
             audioExecutor.execute {
                 try {
                     while (true) {
-                        val nextStep = pendingAudioStep.getAndSet(-1)
-                        if (nextStep < 0) break
+                        val next = pendingAudioStep.getAndSet(null) ?: break
                         lastSelfAudioChangeMs = SystemClock.uptimeMillis()
-                        try {
-                            audioManager?.setStreamVolume(AudioManager.STREAM_MUSIC, nextStep, 0)
-                        } catch (_: Throwable) {}
+                        try { audioManager?.setStreamVolume(next.stream, next.level, 0) } catch (_: Throwable) {}
                         lastSelfAudioChangeMs = SystemClock.uptimeMillis()
                     }
                 } finally {
                     audioFlushScheduled.set(false)
-                    if (pendingAudioStep.get() >= 0 && audioFlushScheduled.compareAndSet(false, true)) {
-                        val retry = pendingAudioStep.getAndSet(-1)
-                        if (retry >= 0) {
-                            lastSelfAudioChangeMs = SystemClock.uptimeMillis()
-                            try {
-                                audioManager?.setStreamVolume(AudioManager.STREAM_MUSIC, retry, 0)
-                            } catch (_: Throwable) {}
-                            lastSelfAudioChangeMs = SystemClock.uptimeMillis()
-                        }
-                        audioFlushScheduled.set(false)
+                    if (pendingAudioStep.get() != null && audioFlushScheduled.compareAndSet(false, true)) {
+                        audioExecutor.execute { flushPendingAudioSteps() }
                     }
                 }
+            }
+        }
+    }
+
+    private fun flushPendingAudioSteps() {
+        try {
+            while (true) {
+                val next = pendingAudioStep.getAndSet(null) ?: break
+                lastSelfAudioChangeMs = SystemClock.uptimeMillis()
+                try { audioManager?.setStreamVolume(next.stream, next.level, 0) } catch (_: Throwable) {}
+                lastSelfAudioChangeMs = SystemClock.uptimeMillis()
+            }
+        } finally {
+            audioFlushScheduled.set(false)
+            if (pendingAudioStep.get() != null && audioFlushScheduled.compareAndSet(false, true)) {
+                audioExecutor.execute { flushPendingAudioSteps() }
             }
         }
     }
@@ -709,21 +729,26 @@ class VolumeCapsuleView(
         val bezelPx = min(22f * dens, curW * 0.48f)
         val thickPx = min(14f * dens, curW * 0.38f)
         getLocationOnScreen(screenLocation)
-        glassHelper.drawRect(
-            view = this,
-            canvas = canvas,
-            glassBgColor = glassTint,
-            localLeft = pillLeft,
-            localTop = pillTop,
-            localW = curW,
-            localH = curH,
-            radiusPx = curR,
-            originX = screenLocation[0] + pillLeft,
-            originY = screenLocation[1] + pillTop,
-            bezelPxOverride = bezelPx,
-            thickPxOverride = thickPx,
-            crystalBlurOverride = 0.46f
-        )
+        if (useSystemBlurOnly) {
+            capsuleBasePaint.color = glassTint
+            canvas.drawRoundRect(pillLeft, pillTop, pillRight, pillBot, curR, curR, capsuleBasePaint)
+        } else {
+            glassHelper.drawRect(
+                view = this,
+                canvas = canvas,
+                glassBgColor = glassTint,
+                localLeft = pillLeft,
+                localTop = pillTop,
+                localW = curW,
+                localH = curH,
+                radiusPx = curR,
+                originX = screenLocation[0] + pillLeft,
+                originY = screenLocation[1] + pillTop,
+                bezelPxOverride = bezelPx,
+                thickPxOverride = thickPx,
+                crystalBlurOverride = 0f
+            )
+        }
 
         // Liquid fill clipped directly to capsule outline (zero inner border gap / zero stroke)
         val lvl = fillFrac.coerceIn(0f, 1f)
