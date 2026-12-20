@@ -10,7 +10,7 @@
 
 **تطبيق أندرويد أصلي (Kotlin) يحوّل شاشة قفل الهاتف إلى واجهة «Liquid Glass»**: ساعة زجاجية ضخمة بانكسار ضوئي حقيقي، خلفيات مولّدة برمجيًا، مركز تحكّم، مركز إشعارات، مشغّل موسيقى، و«لانشر» كامل للشاشة الرئيسية — كل ذلك دون أي WebView، ودون خادم، ودون حساب مستخدم.
 
-اسم الحزمة: `com.oclock.liquidglass` · إصدار الشيفرة الحالي: **1.9.68** (`versionCode = 1000 + GITHUB_RUN_NUMBER`) · `minSdk 26` (أندرويد 8) · `compileSdk/targetSdk 35`.
+اسم الحزمة: `com.oclock.liquidglass` · إصدار الشيفرة الحالي: **1.9.71** (`versionCode = 1000 + GITHUB_RUN_NUMBER`) · `minSdk 26` (أندرويد 8) · `compileSdk/targetSdk 35`.
 
 ---
 

@@ -224,6 +224,10 @@ class StatusBarView(context: Context) : FrameLayout(context) {
     private var isWifi = false
     private var isOffline = true
     private var signalLevel = 0
+    private var signalProgress = 0f
+    private var wifiProgress = 0f
+    private var signalAnimator: ValueAnimator? = null
+    private var wifiAnimator: ValueAnimator? = null
     private var isPowerSaving = false
 
     init {
@@ -285,9 +289,11 @@ class StatusBarView(context: Context) : FrameLayout(context) {
                 for (i in 0 until 4) {
                     val x = i * (bw + gap)
                     val bh = height * heights[i]
+                    val strength = (signalProgress - i).coerceIn(0f, 1f)
+                    val visibleHeight = bh * (0.32f + strength * 0.68f)
                     p.color = uiInk
-                    p.alpha = if (i < signalLevel) 255 else 72
-                    canvas.drawRoundRect(x, height - bh, x + bw, height.toFloat(), 1.3f * dens, 1.3f * dens, p)
+                    p.alpha = (62 + 193 * strength).roundToInt()
+                    canvas.drawRoundRect(x, height - visibleHeight, x + bw, height.toFloat(), 1.3f * dens, 1.3f * dens, p)
                 }
             }
         }.apply {
@@ -302,18 +308,26 @@ class StatusBarView(context: Context) : FrameLayout(context) {
                 strokeCap = Paint.Cap.ROUND
             }
             override fun onDraw(canvas: Canvas) {
-                if (!isWifi) return
-                p.color = uiInk
-                p.alpha = if (isOffline) 145 else 255
-                p.strokeWidth = 1.6f * dens
+                if (!isWifi && wifiProgress <= 0.01f) return
                 val cx = width * 0.5f
                 val cy = height * 0.85f
-                for (r in floatArrayOf(3.5f * dens, 6.2f * dens, 8.8f * dens)) {
-                    canvas.drawArc(cx - r, cy - r, cx + r, cy + r, -135f, 90f, false, p)
-                }
+                canvas.save()
+                val scale = 0.82f + 0.18f * wifiProgress
+                canvas.scale(scale, scale, cx, cy)
+                p.color = uiInk
+                p.alpha = ((if (isOffline) 145 else 255) * wifiProgress).roundToInt().coerceIn(0, 255)
+                p.strokeWidth = 1.6f * dens
+                val arcSweep = 90f * wifiProgress
+                var radius = 3.5f * dens
+                canvas.drawArc(cx - radius, cy - radius, cx + radius, cy + radius, -135f, arcSweep, false, p)
+                radius = 6.2f * dens
+                canvas.drawArc(cx - radius, cy - radius, cx + radius, cy + radius, -135f, arcSweep, false, p)
+                radius = 8.8f * dens
+                canvas.drawArc(cx - radius, cy - radius, cx + radius, cy + radius, -135f, arcSweep, false, p)
                 p.style = Paint.Style.FILL
                 canvas.drawCircle(cx, cy, 1.3f * dens, p)
                 p.style = Paint.Style.STROKE
+                canvas.restore()
             }
         }.apply {
             layoutParams = LinearLayout.LayoutParams((16f * dens).roundToInt(), (12f * dens).roundToInt()).apply {
@@ -529,7 +543,45 @@ class StatusBarView(context: Context) : FrameLayout(context) {
             }
         }
         netText.contentDescription = if (offline) "$label، لا يوجد إنترنت" else "الشبكة: $label"
-        wifiIcon.visibility = if (wifi) VISIBLE else GONE
+
+        val targetSignal = signalLevel.toFloat()
+        signalAnimator?.cancel()
+        if (isAttachedToWindow && windowVisibility == VISIBLE && abs(signalProgress - targetSignal) > 0.01f) {
+            signalAnimator = ValueAnimator.ofFloat(signalProgress, targetSignal).apply {
+                duration = 300L
+                interpolator = DecelerateInterpolator()
+                addUpdateListener {
+                    signalProgress = it.animatedValue as Float
+                    sigBars.invalidate()
+                }
+                start()
+            }
+        } else {
+            signalProgress = targetSignal
+        }
+
+        val targetWifi = if (wifi) 1f else 0f
+        wifiAnimator?.cancel()
+        wifiIcon.visibility = if (wifi || wifiProgress > 0.01f) VISIBLE else GONE
+        if (isAttachedToWindow && windowVisibility == VISIBLE && abs(wifiProgress - targetWifi) > 0.01f) {
+            wifiAnimator = ValueAnimator.ofFloat(wifiProgress, targetWifi).apply {
+                duration = 250L
+                interpolator = DecelerateInterpolator()
+                addUpdateListener {
+                    wifiProgress = it.animatedValue as Float
+                    wifiIcon.invalidate()
+                }
+                addListener(object : android.animation.AnimatorListenerAdapter() {
+                    override fun onAnimationEnd(animation: android.animation.Animator) {
+                        if (!isWifi && wifiProgress <= 0.01f) wifiIcon.visibility = GONE
+                    }
+                })
+                start()
+            }
+        } else {
+            wifiProgress = targetWifi
+            wifiIcon.visibility = if (wifi) VISIBLE else GONE
+        }
         sigBars.invalidate()
         wifiIcon.invalidate()
     }
@@ -615,6 +667,10 @@ class StatusBarView(context: Context) : FrameLayout(context) {
     }
 
     override fun onDetachedFromWindow() {
+        signalAnimator?.cancel()
+        wifiAnimator?.cancel()
+        signalProgress = signalLevel.toFloat()
+        wifiProgress = if (isWifi) 1f else 0f
         listOf(netText, batFill, chargeIcon, powerSaveIcon).forEach { it.animate().cancel() }
         super.onDetachedFromWindow()
     }

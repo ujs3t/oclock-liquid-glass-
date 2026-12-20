@@ -45,6 +45,10 @@ class SystemUiWindowPolicyTest {
         assertTrue(SystemUiWindowPolicy.isRecognizedSystemPanel("com.android.systemui", "NotificationPanel"))
         assertEquals(
             OverlayPanelKind.CONTROL_CENTER,
+            SystemUiWindowPolicy.panelForSystemUiWindow("com.android.systemui", "QSPanelController")
+        )
+        assertEquals(
+            OverlayPanelKind.CONTROL_CENTER,
             SystemUiWindowPolicy.panelForSystemUiWindow("com.android.systemui", "TranssionQuickPanel")
         )
         assertEquals(
