@@ -42,6 +42,8 @@ class OverlayPermissionSetupView(
     private lateinit var captureStatusView: TextView
     private lateinit var captureActionView: TextView
     private lateinit var errorView: TextView
+    private lateinit var volumeCaptureStatusView: TextView
+    private lateinit var volumeCaptureActionView: TextView
 
     private data class PermissionRow(
         val title: String,
@@ -127,12 +129,51 @@ class OverlayPermissionSetupView(
         addPermissionRow(
             list,
             title = "خدمة إمكانية الوصول",
-            detail = "مطلوبة لعرض الواجهة فوق شريط النظام، وتتيح اعتراض مفاتيح الصوت عند تشغيل التراكب لمحاولة إظهار كبسولة OClock. لا تقرأ شجرة محتوى النوافذ؛ التقاط الشاشة إذن منفصل ويحتاج موافقتك.",
+            detail = "مطلوبة لعرض الواجهة فوق شريط النظام وإيماءات التنقل عند الإمكان. لا تقرأ شجرة محتوى النوافذ؛ التقاط الشاشة واعتراض مفاتيح الصوت خياران منفصلان ولا يعملان إلا بعد اختيارك.",
             required = true,
             granted = { it.accessibilityOverlay },
             actionLabel = "فتح إعدادات إمكانية الوصول",
             action = { openSettings(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
         )
+        val volumeCaptureCard = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            setPadding(dp(12f), dp(10f), dp(12f), dp(10f))
+            background = roundedBackground(0x1C8B69FF, 0x358B69FF, 15f)
+        }
+        volumeCaptureCard.addView(TextView(context).apply {
+            text = "كبسولة الصوت بدلاً من واجهة Android"
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+        })
+        volumeCaptureCard.addView(TextView(context).apply {
+            text = "اختياري ومنفصل عن تشغيل خدمة الوصول. عند تفعيله، يعترض OClock أزرار الصوت خارج التطبيق أثناء نشاط التراكب ويغيّر مستوى الصوت دون إظهار واجهة النظام. قد يتعارض ذلك مع اختصارات النظام مثل زر التشغيل + خفض الصوت لالتقاط الشاشة؛ أوقفه هنا للتمرير الطبيعي. إذا لم تكن الخدمة مفعّلة أو تعذرت معالجة المفتاح فسيُمرر إلى Android."
+            setTextColor(Color.argb(202, 255, 255, 255))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            setLineSpacing(dp(2f).toFloat(), 1f)
+            setPadding(0, dp(4f), 0, dp(8f))
+        })
+        volumeCaptureStatusView = TextView(context).apply {
+            setTextColor(0xFFB9D9FF.toInt())
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+        }
+        volumeCaptureCard.addView(volumeCaptureStatusView)
+        volumeCaptureActionView = actionChip("", isPrimary = true).apply {
+            setOnClickListener {
+                VolumeKeyCapturePolicy.setEnabled(context, !VolumeKeyCapturePolicy.isEnabled(context))
+                refreshPermissions()
+            }
+        }
+        volumeCaptureCard.addView(volumeCaptureActionView, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, dp(37f)).apply {
+            topMargin = dp(7f)
+        })
+        list.addView(volumeCaptureCard, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(5f)
+            bottomMargin = dp(7f)
+        })
+
         addPermissionRow(
             list,
             title = "الظهور فوق التطبيقات",
@@ -356,6 +397,18 @@ class OverlayPermissionSetupView(
 
     fun refreshPermissions() {
         val snapshot = SystemOverlayPermissionPolicy.snapshot(context)
+        val volumeCaptureEnabled = VolumeKeyCapturePolicy.isEnabled(context)
+        volumeCaptureStatusView.text = when {
+            !volumeCaptureEnabled -> "متوقف — أزرار الصوت تمر إلى Android"
+            snapshot.accessibilityOverlay -> "مفعّل — خدمة الوصول مفعّلة"
+            else -> "مفعّل في OClock، لكن يلزم تفعيل خدمة الوصول يدوياً"
+        }
+        volumeCaptureStatusView.setTextColor(
+            if (volumeCaptureEnabled && snapshot.accessibilityOverlay) 0xFF70E0A0.toInt()
+            else if (volumeCaptureEnabled) 0xFFFFC66E.toInt()
+            else Color.argb(166, 255, 255, 255)
+        )
+        volumeCaptureActionView.text = if (volumeCaptureEnabled) "إيقاف اعتراض مفاتيح الصوت" else "تفعيل اعتراض مفاتيح الصوت"
         rows.forEach { row ->
             val granted = row.granted(snapshot)
             row.statusView.text = when {

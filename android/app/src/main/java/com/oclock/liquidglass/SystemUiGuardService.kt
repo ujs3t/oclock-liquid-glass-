@@ -20,7 +20,7 @@ import java.lang.ref.WeakReference
  * package/class metadata and never requests or retrieves another app's window content.
  */
 class SystemUiGuardService : AccessibilityService() {
-    private var volumeKeyCaptured = false
+    private val capturedVolumeKeys = HashSet<Int>()
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -60,25 +60,32 @@ class SystemUiGuardService : AccessibilityService() {
     }
 
     override fun onKeyEvent(event: KeyEvent): Boolean {
-        if (event.keyCode != KeyEvent.KEYCODE_VOLUME_UP && event.keyCode != KeyEvent.KEYCODE_VOLUME_DOWN) return false
-        if (OClockNotificationListenerService.isAppForeground || !SystemOverlayService.isOverlayActive) return false
-        if (event.action == KeyEvent.ACTION_DOWN) {
-            val direction = if (event.keyCode == KeyEvent.KEYCODE_VOLUME_UP)
+        val keyCode = event.keyCode
+        if (keyCode != KeyEvent.KEYCODE_VOLUME_UP && keyCode != KeyEvent.KEYCODE_VOLUME_DOWN) return false
+        if (event.action == KeyEvent.ACTION_UP) return capturedVolumeKeys.remove(keyCode)
+        if (event.action != KeyEvent.ACTION_DOWN) return false
+
+        // Keep consuming the matching physical press/repeats once its first step was handled.
+        if (capturedVolumeKeys.contains(keyCode)) {
+            val direction = if (keyCode == KeyEvent.KEYCODE_VOLUME_UP)
                 android.media.AudioManager.ADJUST_RAISE else android.media.AudioManager.ADJUST_LOWER
-            volumeKeyCaptured = SystemOverlayService.onForeignVolumeKey(direction)
-            return volumeKeyCaptured
+            return event.repeatCount == 0 || SystemOverlayService.onForeignVolumeKey(direction)
         }
-        if (event.action == KeyEvent.ACTION_UP) {
-            val captured = volumeKeyCaptured
-            volumeKeyCaptured = false
-            return captured
-        }
-        return volumeKeyCaptured
+        if (!VolumeKeyCapturePolicy.isEnabled(this) ||
+            OClockNotificationListenerService.isAppForeground || !SystemOverlayService.isOverlayActive
+        ) return false
+
+        val direction = if (keyCode == KeyEvent.KEYCODE_VOLUME_UP)
+            android.media.AudioManager.ADJUST_RAISE else android.media.AudioManager.ADJUST_LOWER
+        val handled = SystemOverlayService.onForeignVolumeKey(direction)
+        if (handled) capturedVolumeKeys.add(keyCode)
+        return handled
     }
 
     override fun onInterrupt() {}
 
     override fun onDestroy() {
+        capturedVolumeKeys.clear()
         if (instanceRef?.get() === this) instanceRef = null
         SystemOverlayService.onOverlayHostAvailabilityChanged()
         super.onDestroy()
