@@ -1,3 +1,9 @@
+### 1.9.67 — over-app panel routing and custom volume glass
+
+- Route a requested system shade gesture to OClock's Control Center/notification panel even when a status/trigger overlay is not already visible.
+- Add a volume capsule window over foreground apps, driven by Android volume-change broadcasts, and enable system behind-window blur for the capsule and transient notification banner.
+- Android does not let ordinary apps suppress the OS volume UI, and arbitrary app pixels cannot be captured for refraction without explicit MediaProjection consent. The custom volume capsule is therefore shown alongside system volume behavior, with live system blur; exact app-pixel refraction remains platform-limited.
+
 ### 1.9.66 — pin white status glyphs and show live app glass panels
 
 - Force every launcher and service status-bar label, symbol, battery glyph, percentage, time and grabber to white. Reapply physical top positioning after shell layout changes so OEM insets do not pull it back down.

@@ -61,7 +61,26 @@ internal class OverlayController(private val service: SystemOverlayService) {
     private var statusWindowAdded = false
     private var triggerStripWindowAdded = false
     private var eyeComfortWindowAdded = false
+    private var volumeWindowAdded = false
     private var backdropLoadToken = 0
+    private var lastForeignVolume = -1
+    private var volumeCapsule: VolumeCapsuleView? = null
+
+    private val volumeReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (appForeground || destroyed || intent?.action != "android.media.VOLUME_CHANGED_ACTION") return
+            if (intent.getIntExtra("android.media.EXTRA_VOLUME_STREAM_TYPE", -1) != android.media.AudioManager.STREAM_MUSIC) return
+            val audio = service.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager ?: return
+            val current = intent.getIntExtra("android.media.EXTRA_VOLUME_STREAM_VALUE", audio.getStreamVolume(android.media.AudioManager.STREAM_MUSIC))
+            val maximum = max(1, audio.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC))
+            val previous = lastForeignVolume
+            lastForeignVolume = current
+            if (!ensureVolumeWindow()) return
+            volumeCapsule?.onExternalVolumeChanged(current, maximum)
+            volumeCapsule?.invalidate()
+            if (previous >= 0 && previous != current) volumeCapsule?.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        }
+    }
     private var sourceBackdropLoadToken: Int? = null
     private var pendingBlurKey: String? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
@@ -137,6 +156,9 @@ internal class OverlayController(private val service: SystemOverlayService) {
         if (started || destroyed) return
         started = true
         registerSystemReceivers()
+        try {
+            ContextCompat.registerReceiver(service, volumeReceiver, IntentFilter("android.media.VOLUME_CHANGED_ACTION"), ContextCompat.RECEIVER_EXPORTED)
+        } catch (_: Throwable) {}
         bridge.applySessionWindowSettings()
         refreshWindowAvailability()
         if (!appForeground) prepareBackdrop()
@@ -148,6 +170,7 @@ internal class OverlayController(private val service: SystemOverlayService) {
         if (foreground) {
             // Close only when returning to OClock's launcher surface.
             closeActivePanelImmediately()
+            volumeCapsule?.hideSmooth()
         } else {
             bridge.applySessionWindowSettings()
         }
@@ -564,6 +587,10 @@ internal class OverlayController(private val service: SystemOverlayService) {
     private fun removeAllWindows() {
         removePanelWindow()
         removeStatusBarWindow()
+        volumeCapsule?.hideSmooth()
+        volumeCapsule?.let(::removeWindow)
+        volumeWindowAdded = false
+        volumeCapsule = null
         removeEyeComfortWindow()
     }
 
@@ -891,7 +918,33 @@ internal class OverlayController(private val service: SystemOverlayService) {
         } catch (_: Throwable) {}
     }
 
+    private fun ensureVolumeWindow(): Boolean {
+        val currentBackend = backend ?: return false
+        var capsule = volumeCapsule
+        if (capsule == null) {
+            capsule = VolumeCapsuleView(service, backdrop, perf) { }
+            volumeCapsule = capsule
+            val theme = adaptiveColors()
+            capsule.applyTheme(theme.isLight, theme.uiInk)
+            capsule.layoutParams = FrameLayout.LayoutParams(capsule.desiredWidthPx(), capsule.desiredHeightPx())
+        }
+        if (volumeWindowAdded) return true
+        val params = makeWindowParams(capsule.desiredWidthPx(), capsule.desiredHeightPx(), touchable = true).apply {
+            gravity = Gravity.TOP or Gravity.END
+            x = dp(12f)
+            y = (service.resources.displayMetrics.heightPixels * 0.45f - capsule.desiredHeightPx() * 0.5f).roundToInt().coerceAtLeast(dp(84f))
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                flags = flags or WindowManager.LayoutParams.FLAG_BLUR_BEHIND
+                blurBehindRadius = dp(28f)
+            }
+            title = "OClockVolumeCapsule"
+        }
+        volumeWindowAdded = addWindow(capsule, params, currentBackend)
+        return volumeWindowAdded
+    }
+
     private fun unregisterSystemReceivers() {
+        try { service.unregisterReceiver(volumeReceiver) } catch (_: Throwable) {}
         try { service.unregisterReceiver(batteryReceiver) } catch (_: Throwable) {}
         try { service.unregisterReceiver(systemStateReceiver) } catch (_: Throwable) {}
         try {
