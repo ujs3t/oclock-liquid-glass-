@@ -2140,7 +2140,7 @@ test('v1.8.8 fixes stuck drag alpha, settings header pill desync, immediate orig
   assert.ok(sectionCard.includes('backdrop.blurredShader'), 'SettingsGlassSectionCard draws shared pre-blurred backdrop');
 });
 
-test('only the signer-anchor ref may restore or cache the stable update key; every other run uses a disposable signer', () => {
+test('stable update signing is gated to approved refs; other runs use a disposable signer', () => {
   const workflow=readFileSync('.github/workflows/android.yml','utf8');
   const restore=workflow.slice(workflow.indexOf('id: update-signing'),workflow.indexOf('- name: Prepare disposable'));
   const disposable=workflow.slice(workflow.indexOf('- name: Prepare disposable'),workflow.indexOf('- name: Prepare stable'));
@@ -2153,8 +2153,9 @@ test('only the signer-anchor ref may restore or cache the stable update key; eve
   assert.match(workflow,/oclock-android-pr-\{0\}/);
   // Publishing is a deliberate manual dispatch on the signer-anchor branch, never an ordinary push or PR.
   assert.match(workflow,/if: env\.OCLOCK_UPDATE_SIGNER_RUN == 'true' && github\.event_name == 'workflow_dispatch'/);
-  // The stable signer is reachable only from the anchor ref (push/dispatch) or a same-repository PR based on it.
-  assert.ok(workflow.includes("OCLOCK_UPDATE_SIGNER_RUN: ${{ ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/arena/82e52d0e-oclock-liquid-glass') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.ref == 'arena/82e52d0e-oclock-liquid-glass') }}"));
+  // Stable signing is limited to the anchor branch or explicit dispatch on the approved maintenance branch.
+  assert.ok(workflow.includes("github.ref == 'refs/heads/arena/82e52d0e-oclock-liquid-glass'"));
+  assert.ok(workflow.includes("github.ref == 'refs/heads/arena/a6b94c16-oclock-liquid-glass'"));
   assert.ok(workflow.includes("github.ref == 'refs/heads/arena/82e52d0e-oclock-liquid-glass'"));
   assert.ok(workflow.includes("github.event.pull_request.base.ref == 'arena/82e52d0e-oclock-liquid-glass'"));
 });

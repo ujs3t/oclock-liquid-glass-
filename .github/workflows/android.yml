@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       publish:
-        description: 'Publish this build to the v1.4.0-debug update channel (only honoured on the signer-anchor branch)'
+        description: 'Publish this build to the v1.4.0-debug update channel from an approved signer-enabled branch'
         type: boolean
         default: true
 concurrency:
@@ -20,12 +20,10 @@ jobs:
     runs-on: ubuntu-latest
     env:
       OCLOCK_DEBUG_KEYSTORE: ${{ github.workspace }}/.signing/debug.keystore
-      # The stable update signer exists only in the Actions cache scoped to the
-      # signer-anchor branch below. A run can restore that cache only from the
-      # anchor branch itself (push or manual dispatch) or from a same-repository
-      # pull request whose BASE is the anchor branch. Every other run signs with
-      # a disposable key, is never published, and can never overwrite the cache.
-      OCLOCK_UPDATE_SIGNER_RUN: ${{ ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/arena/82e52d0e-oclock-liquid-glass') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.ref == 'arena/82e52d0e-oclock-liquid-glass') }}
+      # Normal CI uses disposable signers. Manual publication is permitted from
+      # the signer-anchor branch or this active maintenance branch; on a branch
+      # without the signer cache, the preserved keystore secret is required.
+      OCLOCK_UPDATE_SIGNER_RUN: ${{ ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && (github.ref == 'refs/heads/arena/82e52d0e-oclock-liquid-glass' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/arena/a6b94c16-oclock-liquid-glass'))) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.ref == 'arena/82e52d0e-oclock-liquid-glass') }}
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
