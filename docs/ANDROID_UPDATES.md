@@ -1,9 +1,9 @@
-### 1.9.70 — live status indicators and automatic volume capture after Accessibility opt-in
+### 1.9.72 — restore the previous capsule and panel behavior
 
-- Once the user manually enables OClock's Accessibility service, volume-key capture is on by default while OClock's system overlay is active; the permission guide provides a one-tap off switch. Failed/unavailable handling still passes keys through, and some OEM/system shortcuts may bypass or conflict with filtering.
-- Make the status band reflect validated internet, Wi-Fi/cellular signal strength, charging level and Android Battery Saver state. Signal, charging and saver indicators update from system callbacks; short event-driven animations replace polling or continuous effects.
-- Tapping network or battery indicators opens OClock Control Center. Cellular network is labeled generically rather than falsely claiming 5G without phone-state permission.
-- Physical-device verification for Android volume-panel suppression, screen-capture shortcut interactions, signal indicators and charging/saver transitions remains outstanding.
+- Undo the 1.9.71 visual and SystemUI-routing changes: restore the prior volume-capsule glass treatment and the previous accessibility panel-routing behavior.
+- Keep hardware volume-key interception optional and disabled by default; the preference guide enables it only when the user chooses.
+- This is a forward rollback release: devices already on 1.9.71 must receive a newer signed versionCode, so the published update channel is advanced rather than downgraded.
+- Physical-device verification for panel routing and volume-capsule appearance remains outstanding.
 
 ### 1.9.69 — optional volume-key capsule over apps
 
