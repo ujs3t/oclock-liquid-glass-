@@ -41,20 +41,21 @@ class SystemUiGuardService : AccessibilityService() {
         ) return
         val pkg = event.packageName?.toString() ?: return
         val cls = event.className?.toString().orEmpty()
+        val overlayWasActive = SystemOverlayService.isOverlayActive
         if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             SystemOverlayService.onForeignWindowSuppressionChanged(
                 SystemUiWindowPolicy.shouldSuppressOverlay(pkg, cls, packageName)
             )
         }
         if (!SystemUiWindowPolicy.isSystemUiPackage(pkg)) return
-        if (OClockNotificationListenerService.isAppForeground) return
+        if (!OClockNotificationListenerService.isAppForeground && !overlayWasActive) return
+        if (!SystemUiWindowPolicy.isRecognizedSystemPanel(pkg, cls)) return
 
-        // SystemUI can briefly remove the non-touchable status window while opening its shade.
-        // Do not gate this gesture on that window being visible: the service/controller can attach
-        // OClock's panel directly over the foreground app as soon as SystemUI reports the shade.
-        val panel = SystemUiWindowPolicy.panelForSystemUiWindow(pkg, cls) ?: return
-        if (!SystemOverlayService.isRunning) return
-        SystemOverlayService.onSystemPanelRequested(panel)
+        // When another app is foreground, replace Android's shade / QS with OClock's existing panel.
+        val panel = SystemUiWindowPolicy.panelForSystemUiWindow(pkg, cls)
+        if (panel != null && !OClockNotificationListenerService.isAppForeground && overlayWasActive) {
+            SystemOverlayService.onSystemPanelRequested(panel)
+        }
         dismissNotificationShade()
     }
 

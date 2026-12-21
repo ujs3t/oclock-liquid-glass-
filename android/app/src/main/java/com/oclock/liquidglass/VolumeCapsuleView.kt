@@ -39,7 +39,10 @@ import kotlin.math.roundToInt
 @SuppressLint("ClickableViewAccessibility")
 class VolumeCapsuleView(
     context: Context,
+    private val backdrop: LiquidGlassShaders.BackdropState,
+    private val perf: PerfMonitor,
     private val onHaptic: (String) -> Unit,
+    private val useSystemBlurOnly: Boolean = false,
     private val onHidden: () -> Unit = {}
 ) : View(context) {
 
@@ -55,12 +58,28 @@ class VolumeCapsuleView(
     private val audioFlushScheduled = AtomicBoolean(false)
 
     private val capsuleBasePaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val capsuleHighlightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeCap = Paint.Cap.ROUND
-        strokeJoin = Paint.Join.ROUND
-    }
-    private val capsuleHighlightRect = RectF()
+    private val glassHelper = LiquidGlassCardHelper(
+        backdrop = backdrop,
+        perf = perf,
+        radiusDp = 34f,
+        bezelDp = 7f,
+        thickDp = 3f,
+        ior = 1.08f,
+        shadowInt = 0f,
+        innerShadow = 0f,
+        useBlurredBackdrop = false,
+        crystalGlassMode = false,
+        clockInnerOp = 0f,
+        clockInnerThick = 0f,
+        clockInnerAngleDeg = 62f,
+        clockInnerFade = 0f,
+        clockInnerColor = Color.WHITE,
+        crystalBlur = 0f
+    )
+
+    private var isLightWall = false
+    private var uiInk = Color.WHITE
+
     // Spring-driven visual state (zero requestLayout during animation)
     private var showFrac = 0f
     private var showVel = 0f
@@ -120,6 +139,7 @@ class VolumeCapsuleView(
 
     // Reusable Paints & Paths (zero per-frame allocations in onDraw)
     private val pillPath = Path()
+    private val screenLocation = IntArray(2)
     private val pillRect = RectF()
     private val fillRect = RectF()
     private val speakerPath = Path()
@@ -157,6 +177,12 @@ class VolumeCapsuleView(
         alpha = 0f
         setWillNotDraw(false)
         syncLevelFromSystem(animate = false)
+    }
+
+    fun applyTheme(light: Boolean, ink: Int) {
+        isLightWall = light
+        uiInk = ink
+        if (visibility == VISIBLE) invalidate()
     }
 
     fun desiredWidthPx(): Int = (104f * dens).roundToInt()
@@ -698,10 +724,31 @@ class VolumeCapsuleView(
         curPillRight = pillRight
         curPillBot = pillBot
 
-        // Keep the volume surface fully dark; only the actual volume-level fill stays bright.
-        capsuleBasePaint.color = Color.rgb(18, 20, 25)
-        capsuleBasePaint.style = Paint.Style.FILL
-        canvas.drawRoundRect(pillLeft, pillTop, pillRight, pillBot, curR, curR, capsuleBasePaint)
+        // Liquid Glass lens: soft wide refraction + frosted blur + fading white inner highlight (zero stroke)
+        val glassTint = if (isLightWall) Color.argb(26, 212, 224, 242) else Color.argb(20, 255, 255, 255)
+        val bezelPx = min(22f * dens, curW * 0.48f)
+        val thickPx = min(14f * dens, curW * 0.38f)
+        getLocationOnScreen(screenLocation)
+        if (useSystemBlurOnly) {
+            capsuleBasePaint.color = glassTint
+            canvas.drawRoundRect(pillLeft, pillTop, pillRight, pillBot, curR, curR, capsuleBasePaint)
+        } else {
+            glassHelper.drawRect(
+                view = this,
+                canvas = canvas,
+                glassBgColor = glassTint,
+                localLeft = pillLeft,
+                localTop = pillTop,
+                localW = curW,
+                localH = curH,
+                radiusPx = curR,
+                originX = screenLocation[0] + pillLeft,
+                originY = screenLocation[1] + pillTop,
+                bezelPxOverride = bezelPx,
+                thickPxOverride = thickPx,
+                crystalBlurOverride = 0f
+            )
+        }
 
         // Liquid fill clipped directly to capsule outline (zero inner border gap / zero stroke)
         val lvl = fillFrac.coerceIn(0f, 1f)
@@ -715,16 +762,8 @@ class VolumeCapsuleView(
         canvas.save()
         canvas.clipPath(pillPath)
 
-        channelPaint.color = Color.argb(18, 0, 0, 0)
+        channelPaint.color = if (isLightWall) Color.argb(24, 16, 22, 34) else Color.argb(14, 0, 0, 0)
         canvas.drawRect(pillRect, channelPaint)
-
-        // A restrained inner white falloff gives the dark shell a liquid-glass edge without
-        // exposing or blurring the app behind it. Nested low-alpha contours approximate a soft shadow.
-        drawInnerHighlight(canvas, pillLeft, pillTop, pillRight, pillBot, curR, 0.7f, 34)
-        drawInnerHighlight(canvas, pillLeft, pillTop, pillRight, pillBot, curR, 1.6f, 24)
-        drawInnerHighlight(canvas, pillLeft, pillTop, pillRight, pillBot, curR, 2.5f, 16)
-        drawInnerHighlight(canvas, pillLeft, pillTop, pillRight, pillBot, curR, 3.4f, 10)
-        drawInnerHighlight(canvas, pillLeft, pillTop, pillRight, pillBot, curR, 4.3f, 5)
 
         if (fillH > 0.4f) {
             fillRect.set(pillLeft, fillTop, pillRight, pillBot)
@@ -754,24 +793,6 @@ class VolumeCapsuleView(
             pctPaint.color = Color.argb((220 * lblAlpha).roundToInt().coerceIn(0, 255), Color.red(lblCol), Color.green(lblCol), Color.blue(lblCol))
             canvas.drawText("${(lvl * 100f).roundToInt()}%", pillCenterX, lblY, pctPaint)
         }
-    }
-
-    private fun drawInnerHighlight(
-        canvas: Canvas,
-        left: Float,
-        top: Float,
-        right: Float,
-        bottom: Float,
-        radius: Float,
-        insetDp: Float,
-        alpha: Int
-    ) {
-        val inset = insetDp * dens
-        capsuleHighlightRect.set(left + inset, top + inset, right - inset, bottom - inset)
-        capsuleHighlightPaint.color = Color.argb(alpha, 255, 255, 255)
-        capsuleHighlightPaint.strokeWidth = 0.72f * dens
-        val innerRadius = (radius - inset).coerceAtLeast(0f)
-        canvas.drawRoundRect(capsuleHighlightRect, innerRadius, innerRadius, capsuleHighlightPaint)
     }
 
     private fun drawSpeakerGlyph(

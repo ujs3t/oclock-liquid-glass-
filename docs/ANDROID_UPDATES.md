@@ -1,10 +1,9 @@
-### 1.9.71 — dark volume capsule, animated status icons, and Control Center routing
+### 1.9.70 — live status indicators and automatic volume capture after Accessibility opt-in
 
-- Keep hardware volume-key interception optional and disabled by default. It only starts after the user enables the separate toggle; when disabled or unavailable, volume keys retain Android's normal behavior.
-- Replace the volume capsule's glass lens with an opaque charcoal surface and a subtle fading white inner highlight, while retaining its live level fill and spring gestures.
-- Animate signal-strength bars and Wi-Fi arcs when live network state changes; keep charging, battery and Battery Saver indicators driven by system callbacks.
-- Route recognized Android shade/Quick Settings requests to OClock's Control Center without requiring its non-touchable status window to remain visible during the SystemUI transition.
-- Physical-device verification for panel routing across OEMs, volume-panel behavior, signal changes and charging/Saver transitions remains outstanding.
+- Once the user manually enables OClock's Accessibility service, volume-key capture is on by default while OClock's system overlay is active; the permission guide provides a one-tap off switch. Failed/unavailable handling still passes keys through, and some OEM/system shortcuts may bypass or conflict with filtering.
+- Make the status band reflect validated internet, Wi-Fi/cellular signal strength, charging level and Android Battery Saver state. Signal, charging and saver indicators update from system callbacks; short event-driven animations replace polling or continuous effects.
+- Tapping network or battery indicators opens OClock Control Center. Cellular network is labeled generically rather than falsely claiming 5G without phone-state permission.
+- Physical-device verification for Android volume-panel suppression, screen-capture shortcut interactions, signal indicators and charging/saver transitions remains outstanding.
 
 ### 1.9.69 — optional volume-key capsule over apps
 
