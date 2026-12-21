@@ -1319,6 +1319,8 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
 
         volumeCapsule = VolumeCapsuleView(
             context = this,
+            backdrop = backdrop,
+            perf = perf,
             onHaptic = { k -> haptic(k) }
         ).apply {
             val initH = desiredHeightPx()
@@ -2510,6 +2512,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         if (::notifShadeOverlay.isInitialized) notifShadeOverlay.applyTheme(cols.uiInk, cols.uiDim, cols.glassBg)
         if (::iosNotifBanner.isInitialized) iosNotifBanner.applyLockScreenTheme(cols.uiInk, cols.uiDim, cols.glassBg)
         if (::passcodeOverlay.isInitialized) passcodeOverlay.applyTheme(cols.uiInk)
+        if (::volumeCapsule.isInitialized) volumeCapsule.applyTheme(cols.isLight, cols.uiInk)
         dndPill.applyTheme(cols.uiInk, cols.glassBg)
         shLeft.uiInk = cols.uiInk; shLeft.glassBg = cols.glassBg; shLeft.invalidate()
         shRight.uiInk = cols.uiInk; shRight.glassBg = cols.glassBg; shRight.invalidate()

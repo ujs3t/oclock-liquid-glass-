@@ -1,10 +1,9 @@
-### 1.9.71 — dark volume capsule, animated status icons, and Control Center routing
+### 1.9.72 — restore the previous capsule and panel behavior
 
-- Keep hardware volume-key interception optional and disabled by default. It only starts after the user enables the separate toggle; when disabled or unavailable, volume keys retain Android's normal behavior.
-- Replace the volume capsule's glass lens with an opaque charcoal surface and a subtle fading white inner highlight, while retaining its live level fill and spring gestures.
-- Animate signal-strength bars and Wi-Fi arcs when live network state changes; keep charging, battery and Battery Saver indicators driven by system callbacks.
-- Route recognized Android shade/Quick Settings requests to OClock's Control Center without requiring its non-touchable status window to remain visible during the SystemUI transition.
-- Physical-device verification for panel routing across OEMs, volume-panel behavior, signal changes and charging/Saver transitions remains outstanding.
+- Undo the 1.9.71 visual and SystemUI-routing changes: restore the prior volume-capsule glass treatment and the previous accessibility panel-routing behavior.
+- Keep hardware volume-key interception optional and disabled by default; the preference guide enables it only when the user chooses.
+- This is a forward rollback release: devices already on 1.9.71 must receive a newer signed versionCode, so the published update channel is advanced rather than downgraded.
+- Physical-device verification for panel routing and volume-capsule appearance remains outstanding.
 
 ### 1.9.69 — optional volume-key capsule over apps
 

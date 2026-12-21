@@ -964,10 +964,15 @@ internal class OverlayController(private val service: SystemOverlayService) {
         if (capsule == null) {
             capsule = VolumeCapsuleView(
                 service,
+                ScreenCaptureBackdrop.backdrop,
+                perf,
                 onHaptic = { },
+                useSystemBlurOnly = true,
                 onHidden = { ScreenCaptureBackdrop.unfreeze() }
             )
             volumeCapsule = capsule
+            val theme = adaptiveColors()
+            capsule.applyTheme(theme.isLight, theme.uiInk)
             capsule.layoutParams = FrameLayout.LayoutParams(capsule.desiredWidthPx(), capsule.desiredHeightPx())
         }
         if (volumeWindowAdded) return true

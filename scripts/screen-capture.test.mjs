@@ -33,9 +33,8 @@ test('v1.9.68 gates live app-pixel refraction behind explicit MediaProjection co
   assert.ok(state.includes('fun freeze()'));
   assert.ok(state.includes('fun unfreeze()'));
   assert.ok(backdrop.includes('fun updateScreenCapture('));
-  assert.ok(controller.includes('ScreenCaptureBackdrop.freeze()'));
-  assert.ok(controller.includes('ScreenCaptureBackdrop.unfreeze()'));
-  assert.ok(capsule.includes('Color.rgb(18, 20, 25)'));
+  assert.ok(controller.includes('ScreenCaptureBackdrop.backdrop'));
+  assert.ok(capsule.includes('getLocationOnScreen(screenLocation)'));
   assert.ok(banner.includes('liveSnapshotProvider = { ScreenCaptureBackdrop.snapshot()?.bitmap }'));
   assert.ok(banner.includes('FLAG_LAYOUT_NO_LIMITS') === false);
   assert.ok(config.includes('flagRequestFilterKeyEvents'));
