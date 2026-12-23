@@ -87,6 +87,9 @@ internal object IosNotificationBannerPolicy {
     const val MAX_WIDTH_DP = 364f
     const val MIN_WIDTH_DP = 240f
     const val CORNER_RADIUS_DP = 21f
+
+    /** Flat dark iOS-style notification material (v1.9.75): solid surface, no glass sampling. */
+    const val NOTIFICATION_FLAT_DARK_MATERIAL = true
     const val ICON_SIZE_DP = 34f
 
     private val recentLock = Any()
@@ -306,17 +309,16 @@ internal class IosNotificationBannerCard(
      * glass mode; it only keeps the banner frosted instead of empty when
      * Android/OEM behind-window blur is unavailable. See [FrostedGlassFallback].
      */
-    private val frostFallbackBackdrop: LiquidGlassShaders.BackdropState? = null,
-    /**
-     * True while the OS is frosting live pixels behind this banner's window
-     * (system background blur, over other apps only). The card then skips
-     * bitmap sampling and lets translucent fills reveal the real blur. See
-     * [SystemBlurBackdrop]. Always false in-app (lock screen / launcher).
-     */
-    private val systemBlurActive: () -> Boolean = { false }
+    private val frostFallbackBackdrop: LiquidGlassShaders.BackdropState? = null
 ) : FrameLayout(context) {
     private val d = resources.displayMetrics.density
     private val cornerPx = IosNotificationBannerPolicy.CORNER_RADIUS_DP * d
+    private val flatDarkMaterial = IosNotificationBannerPolicy.NOTIFICATION_FLAT_DARK_MATERIAL
+    private val flatDarkStops = intArrayOf(
+        FrostedGlassFallback.FLAT_SURFACE_COLOR,
+        FrostedGlassFallback.FLAT_SURFACE_COLOR,
+        FrostedGlassFallback.FLAT_SURFACE_COLOR
+    )
     private val rect = RectF()
     private val rimRect = RectF()
     private val clipPath = android.graphics.Path()
@@ -472,7 +474,7 @@ internal class IosNotificationBannerCard(
         }
 
     val baseSurfaceColor: Int
-        get() = if (isLightGlass) IOS27_LIGHT_SURFACE_COLOR else MenuDragPanel.MENU_SURFACE_COLOR
+        get() = if (flatDarkMaterial) FrostedGlassFallback.FLAT_SURFACE_COLOR else if (isLightGlass) IOS27_LIGHT_SURFACE_COLOR else MenuDragPanel.MENU_SURFACE_COLOR
 
     private fun activeBackdropBitmap(): Bitmap? =
         customSnap?.takeIf { !it.isRecycled }
@@ -578,22 +580,6 @@ internal class IosNotificationBannerCard(
         return (left + translationX + pivotX * (1f - sx)) to (top + translationY + pivotY * (1f - sy))
     }
 
-    /**
-     * Visual bounds of this card in parent coordinates plus its effective
-     * corner radius, accounting for pivot/scale/translation. Lets an over-app
-     * hosting window keep its system-blur shape glued to the card while it
-     * springs, expands, or is swiped.
-     */
-    internal fun visualRectInParent(out: RectF): Float {
-        val l = left + translationX + pivotX * (1f - scaleX)
-        val t = top + translationY + pivotY * (1f - scaleY)
-        val r = left + translationX + pivotX + (width - pivotX) * scaleX
-        val b = top + translationY + pivotY + (height - pivotY) * scaleY
-        out.set(l, t, r, b)
-        val s = min(scaleX, scaleY).coerceIn(0f, 1f)
-        return min(activeCornerPx() * s, min(b - t, r - l) * 0.5f).coerceAtLeast(0f)
-    }
-
     override fun onDraw(canvas: Canvas) {
         liveSceneDirtyPending = false
         val pMon = perf
@@ -607,11 +593,6 @@ internal class IosNotificationBannerCard(
         val root = shell
         val bmp = activeBackdropBitmap()
         val usingCustom = customSnap != null && !customSnap!!.isRecycled && bmp === customSnap
-        // Over other apps the OS may already be frosting the live pixels behind
-        // this window (system background blur) — no capture needed. When live,
-        // sampling is skipped entirely and the translucent fills below reveal
-        // the real blur; the frost tiers resume instantly when it turns off.
-        val useSystemBlur = !useLockScreenGlass && systemBlurActive()
         val scrW = when {
             usingCustom && customSnapW > 1f -> customSnapW
             root != null && root.width > 0 -> root.width.toFloat()
@@ -640,7 +621,7 @@ internal class IosNotificationBannerCard(
         // zero software snapshot capture) while preserving smooth aspect-accurate bloom scaling.
         // On API 33+ unlocked Home, refracts the live GPU RenderNode scene of EVERYTHING behind the
         // banner (apps, widgets, folders, status bar, open sheets, wallpaper) with zero CPU draw copies.
-        if (useLockScreenGlass && customSnap == null && backdrop != null) {
+        if (!flatDarkMaterial && useLockScreenGlass && customSnap == null && backdrop != null) {
             val bgTint = if (isLightGlass) lockScreenGlassBg else Color.argb(204, 29, 30, 32)
             val physW = wf * sx
             val physH = hf * sy
@@ -738,7 +719,7 @@ internal class IosNotificationBannerCard(
             }
         }
 
-        if (Build.VERSION.SDK_INT >= 33 && bmp != null && sh != null && !useSystemBlur && canvas.isHardwareAccelerated) {
+        if (Build.VERSION.SDK_INT >= 33 && bmp != null && sh != null && !flatDarkMaterial && canvas.isHardwareAccelerated) {
             val mat = acquireBannerShader()
             if (mat != null) {
                 snapMatrix.reset()
@@ -797,7 +778,7 @@ internal class IosNotificationBannerCard(
         clipPath.addRoundRect(rect, rx, ry, android.graphics.Path.Direction.CW)
         canvas.clipPath(clipPath)
 
-        val hasLiveSnap = bmp != null && sh != null && !useSystemBlur
+        val hasLiveSnap = bmp != null && sh != null && !flatDarkMaterial
         if (hasLiveSnap && bmp != null && sh != null) {
             val dx: Float
             val dy: Float
@@ -826,12 +807,10 @@ internal class IosNotificationBannerCard(
             // Clear transparent Liquid Glass surface (never opaque milky white).
             fillPaint.shader = LinearGradient(
                 0f, 0f, 0f, hf,
-                if (hasLiveSnap) {
+                if (flatDarkMaterial) {
+                    flatDarkStops
+                } else if (hasLiveSnap) {
                     intArrayOf(0x28ffffff, 0x16f3f6fc, 0x20eef2f8)
-                } else if (useSystemBlur) {
-                    // Live OS background blur behind the window: translucent
-                    // crystal veil so the freshly frosted app glows through.
-                    FrostedGlassFallback.bannerSystemBlurLightFill()
                 } else {
                     // No bitmap to sample at all: guaranteed-present smoked frost
                     // (stronger alpha floor so the banner never reads as empty
@@ -857,10 +836,10 @@ internal class IosNotificationBannerCard(
             // Optional smoked neutral #1D1E20 transparent Liquid Glass (zero warm/orange tint).
             fillPaint.shader = LinearGradient(
                 0f, 0f, 0f, hf,
-                if (hasLiveSnap) {
+                if (flatDarkMaterial) {
+                    flatDarkStops
+                } else if (hasLiveSnap) {
                     intArrayOf(0x9e222326.toInt(), 0x941d1e20.toInt(), 0x9c18191b.toInt())
-                } else if (useSystemBlur) {
-                    FrostedGlassFallback.bannerSystemBlurDarkFill()
                 } else {
                     FrostedGlassFallback.bannerSyntheticDarkFill()
                 },
@@ -1149,9 +1128,7 @@ internal class IosNotificationBannerView(
     private val onFullyHidden: () -> Unit = {},
     private val perf: PerfMonitor? = null,
     /** Frost fallback sampled over other apps when no screen capture exists; never enables lock-screen glass. */
-    private val frostFallbackBackdrop: LiquidGlassShaders.BackdropState? = null,
-    /** Live system background blur over other apps; see [SystemBlurBackdrop]. */
-    private val systemBlurActive: () -> Boolean = { false }
+    private val frostFallbackBackdrop: LiquidGlassShaders.BackdropState? = null
 ) : FrameLayout(context) {
 
     private val d = resources.displayMetrics.density
@@ -1159,7 +1136,7 @@ internal class IosNotificationBannerView(
     private val mainHandler = Handler(Looper.getMainLooper())
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
 
-    internal val card = IosNotificationBannerCard(context, backdrop, shell, frostFallbackBackdrop, systemBlurActive).also {
+    internal val card = IosNotificationBannerCard(context, backdrop, shell, frostFallbackBackdrop).also {
         it.perf = perf
         it.useLockScreenGlass = (backdrop != null)
     }
@@ -1259,23 +1236,6 @@ internal class IosNotificationBannerView(
     val isBannerVisible: Boolean get() = showing
     val currentNotificationId: String? get() = activeItem?.id
     val isExpandedPeek: Boolean get() = expanded
-
-    /**
-     * Reports the card's visual rect (parent coordinates) and corner radius
-     * on every draw pass so an over-app hosting window can keep its
-     * system-blur shape glued to the card while it springs or is swiped.
-     */
-    internal var onCardRectChanged: ((RectF, Float) -> Unit)? = null
-    private val blurSyncRect = RectF()
-
-    override fun onDraw(canvas: Canvas) {
-        super.onDraw(canvas)
-        val cb = onCardRectChanged
-        if (cb != null && card.width > 0 && card.height > 0) {
-            val radius = card.visualRectInParent(blurSyncRect)
-            cb(blurSyncRect, radius)
-        }
-    }
 
     init {
         tag = "iosNotifBanner"
@@ -1424,8 +1384,10 @@ internal class IosNotificationBannerView(
     }
 
     fun applyGlassStyle(light: Boolean, useDarkInk: Boolean = false) {
-        val darkInk = light && useDarkInk
-        card.isLightGlass = light
+        // Flat dark iOS-style material (v1.9.75): always dark surface + light ink.
+        val effLight = if (IosNotificationBannerPolicy.NOTIFICATION_FLAT_DARK_MATERIAL) false else light
+        val darkInk = effLight && useDarkInk
+        card.isLightGlass = effLight
         card.isUsingDarkInk = darkInk
         if (darkInk) {
             titleView.setTextColor(0xff0e1015.toInt())
@@ -2117,8 +2079,6 @@ internal object IosNotificationBannerOverlay {
     private var attachedView: IosNotificationBannerView? = null
     private var attachedWm: WindowManager? = null
     private var attachedDialog: Dialog? = null
-    private var attachedBlurBg: BlurWindowBackground? = null
-    private val blurStateListener: (Boolean) -> Unit = { attachedView?.card?.invalidate() }
     private var captureFrozenByBanner = false
 
     fun show(context: Context, item: LockNotification, iconBmp: Bitmap? = null, forcePreview: Boolean = false): Boolean {
@@ -2185,10 +2145,6 @@ internal object IosNotificationBannerOverlay {
             // soft blurred wallpaper backdrop so the banner is never empty.
             // A live approved capture still wins via liveSnapshotProvider above.
             frostFallbackBackdrop = OverlayRuntimeState.backdrop,
-            // Live system background blur first (v1.9.74): the OS frosts the
-            // real app behind the banner window — no screen capture. The card
-            // re-resolves its frost tier the moment blur toggles.
-            systemBlurActive = { SystemBlurBackdrop.isEnabled(appCtx) },
             onOpen = { item ->
                 OClockNotificationListenerService.sendContentIntent(appCtx, item.id, item.packageName)
             },
@@ -2209,27 +2165,23 @@ internal object IosNotificationBannerOverlay {
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED or
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) WindowManager.LayoutParams.FLAG_BLUR_BEHIND else 0,
+                WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
             x = 0
             y = 0
             title = "OClockIosNotificationBanner"
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) blurBehindRadius = (FrostedGlassFallback.BANNER_BLUR_BEHIND_RADIUS_DP * appCtx.resources.displayMetrics.density).toInt()
             if (Build.VERSION.SDK_INT >= 30) {
                 layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
             } else if (Build.VERSION.SDK_INT >= 28) {
                 layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
             }
         }
-        view.onCardRectChanged = { rect, radius -> attachedBlurBg?.updateRect(rect, radius) }
-        SystemBlurBackdrop.addListener(appCtx, blurStateListener)
-        // Prefer a translucent Dialog window: it owns a Window, which is what
-        // makes shape-clipped system background blur available over other apps
-        // (live frost, no screen capture). Any failure falls back to the plain
-        // WindowManager window with blur-behind + frost tiers.
+        // Prefer a translucent Dialog window: with the flat dark material
+        // (v1.9.75) no OS blur is requested, keeping the surface light; the
+        // Dialog host is retained. Any failure falls back to the plain
+        // WindowManager window.
         try {
             val dialog = Dialog(ContextThemeWrapper(appCtx, android.R.style.Theme_Translucent_NoTitleBar))
             dialog.setContentView(view)
@@ -2240,14 +2192,6 @@ internal object IosNotificationBannerOverlay {
                 win.attributes = lp
                 win.setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
                 win.setDimAmount(0f)
-                val density = appCtx.resources.displayMetrics.density
-                val blurBg = BlurWindowBackground(IosNotificationBannerPolicy.CORNER_RADIUS_DP * density)
-                attachedBlurBg = blurBg
-                SystemBlurBackdrop.applyToWindow(
-                    win,
-                    FrostedGlassFallback.bannerBackgroundRadiusPx(density),
-                    blurBg
-                )
                 view.layoutParams = FrameLayout.LayoutParams(
                     FrameLayout.LayoutParams.MATCH_PARENT,
                     FrameLayout.LayoutParams.MATCH_PARENT
@@ -2260,8 +2204,7 @@ internal object IosNotificationBannerOverlay {
             }
         } catch (_: Throwable) {
             attachedDialog = null
-            attachedBlurBg = null
-        }
+            }
         return try {
             wm.addView(view, lp)
             attachedView = view
@@ -2288,7 +2231,6 @@ internal object IosNotificationBannerOverlay {
         attachedView = null
         attachedWm = null
         attachedDialog = null
-        attachedBlurBg = null
         if (dialog != null) {
             try { dialog.dismiss() } catch (_: Throwable) {}
             return

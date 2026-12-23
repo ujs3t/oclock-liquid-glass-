@@ -1,3 +1,9 @@
+### 1.9.75 — flat dark iOS material for the pop-up banner and volume capsule, lighter surfaces
+
+- By request, the top pop-up notifications and the volume capsule no longer use Liquid Glass: both now paint a flat dark iOS-style material — solid `#212223` with a soft white inner shadow — in every context (over other apps, in-app, lock-screen pop-up). Banner text switches to the light iOS palette on the dark surface; the capsule keeps its exact outline, springs, liquid level fill and glyphs.
+- Lighter and smoother: these two surfaces no longer run the glass shader, sample backdrops or approved captures, or request OS background/blur-behind passes, and the live-blur shape-sync machinery (`SystemBlurBackdrop`) is removed. Shapes, corner radii and animations are unchanged; launcher/lock-screen glass elsewhere is untouched.
+- Physical-device verification remains outstanding.
+
 ### 1.9.74 — live system blur behind the over-app banner and capsule, no screen capture
 
 - The floating top notification banner and volume capsule are now hosted in translucent Dialog windows so Android's own window background blur (API 31+) frosts the real app pixels behind them — live, clipped to the card/pill rounded shape, with no MediaProjection consent and no frozen screenshot. The blur shape tracks the card/pill every frame while they spring, expand, or are swiped away.

@@ -44,6 +44,14 @@ internal object FrostedGlassFallback {
     const val BANNER_FALLBACK_ALPHA = 224
 
     /**
+     * Flat dark iOS-style surface color (v1.9.75) for the pop-up banner and
+     * the volume capsule: solid #212223 with a white inner shadow, replacing
+     * sampled glass on those two surfaces (lighter every frame, always
+     * legible, shape unchanged).
+     */
+    val FLAT_SURFACE_COLOR: Int = 0xFF212223.toInt()
+
+    /**
      * System *background* blur radii (API 31+) requested on the floating
      * window itself: SurfaceFlinger frosts the live pixels behind the window
      * confined to the window-background shape — no capture, no consent
