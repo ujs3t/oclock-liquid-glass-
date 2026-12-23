@@ -921,6 +921,7 @@ class VolumeCapsuleView(
             frostSheenGradient = android.graphics.LinearGradient(
                 left, top, left, sheenBot,
                 intArrayOf(0x59ffffff, 0x00ffffff),
+                null,
                 android.graphics.Shader.TileMode.CLAMP
             )
             frostSheenBot = sheenBot
