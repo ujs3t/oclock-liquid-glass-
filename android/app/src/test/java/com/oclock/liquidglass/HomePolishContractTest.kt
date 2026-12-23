@@ -1693,11 +1693,9 @@ class HomePolishContractTest {
             assertEquals("lock-screen glass mode must never invoke software snapshotProvider", 0, staticCaptures)
             assertEquals("lock-screen glass mode must never invoke software liveSnapshotProvider", 0, liveCaptures)
 
-            // Switching to dark theme ink updates adaptive polarity from lock-screen theme.
+            // v1.9.75: flat dark material always keeps light ink, regardless of lock-screen theme polarity.
             banner.applyLockScreenTheme(Color.BLACK, Color.argb(180, 0, 0, 0), Color.argb(42, 255, 255, 255))
-            if (IosNotificationBannerPolicy.isLightGlass(home.context)) {
-                assertTrue("dark lock-screen ink should propagate to light Liquid Glass banner", banner.card.isUsingDarkInk)
-            }
+            assertFalse("flat dark banner must keep light ink", banner.card.isUsingDarkInk)
             banner.dismiss(animated = false)
         }
     }

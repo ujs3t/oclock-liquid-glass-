@@ -139,7 +139,7 @@ class IosNotificationBannerTest {
         assertTrue("RTL Arabic clock sits on the right", IosNotificationBannerPolicy.clockOriginPivotFraction(true) > 0.75f)
     }
 
-    @Test fun bannerBloomsFromStatusBarClockCornerInLightIos27GlassAndSupportsDarkToggle() {
+    @Test fun bannerBloomsFromStatusBarClockCornerInFlatDarkMaterial() {
         val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
         var hiddenCalled = false
         val root = FrameLayout(activity)
@@ -150,9 +150,9 @@ class IosNotificationBannerTest {
         root.addView(banner, FrameLayout.LayoutParams(400, FrameLayout.LayoutParams.WRAP_CONTENT))
         banner.applyTopInset(28)
 
-        // Default style matches iOS 27 beta luminous milky frosted crystal.
-        assertTrue(banner.card.isLightGlass)
-        assertEquals(IosNotificationBannerCard.IOS27_LIGHT_SURFACE_COLOR, banner.card.baseSurfaceColor)
+        // v1.9.75: default style is the flat dark iOS-style material (solid #212223).
+        assertFalse(banner.card.isLightGlass)
+        assertEquals(FrostedGlassFallback.FLAT_SURFACE_COLOR, banner.card.baseSurfaceColor)
         assertEquals(View.GONE, banner.visibility)
 
         val first = sample(
@@ -203,18 +203,19 @@ class IosNotificationBannerTest {
         assertEquals(View.GONE, banner.visibility)
         assertTrue(hiddenCalled)
 
-        // Optional dark #1D1E20 glass preference toggles cleanly and restores transparent Liquid Glass default.
+        // The legacy light-glass preference can still toggle, but the flat dark
+        // material (v1.9.75) always wins: dark surface + light ink.
         assertTrue(IosNotificationBannerPolicy.isLightGlass(activity))
         IosNotificationBannerPolicy.setLightGlass(activity, false)
         assertFalse(IosNotificationBannerPolicy.isLightGlass(activity))
         banner.applyGlassStyle(false)
-        assertEquals(0xFF1D1E20.toInt(), banner.card.baseSurfaceColor)
+        assertEquals(FrostedGlassFallback.FLAT_SURFACE_COLOR, banner.card.baseSurfaceColor)
         assertFalse(banner.card.isUsingDarkInk)
         IosNotificationBannerPolicy.setLightGlass(activity, true)
         assertTrue(IosNotificationBannerPolicy.isLightGlass(activity))
     }
 
-    @Test fun compactSizingAndTransparentLiquidGlassAdaptiveInkWorkAcrossDarkAndBrightBackdrops() {
+    @Test fun compactSizingAndFlatDarkMaterialInkWorkAcrossDarkAndBrightBackdrops() {
         // Compact width leaves generous side breathing room and caps below legacy 428dp width.
         val compactW = IosNotificationBannerPolicy.computeBannerWidthPx(screenWidthPx = 1080, density = 2.625f)
         assertTrue("compact banner width should be sleeker than full edge-to-edge ($compactW)", compactW <= (364f * 2.625f).toInt() + 1)
@@ -243,8 +244,9 @@ class IosNotificationBannerTest {
 
             val brightBanner = IosNotificationBannerView(activity, snapshotProvider = { brightBmp.copy(Bitmap.Config.ARGB_8888, false) })
             brightBanner.show(sample(id = "b1"), null)
-            assertTrue(brightBanner.card.isUsingDarkInk)
-            assertNotEquals(Color.WHITE, brightBanner.findViewWithTag<TextView>("iosBannerTitle").currentTextColor)
+            // v1.9.75: flat dark material always uses light ink, even over bright backdrops.
+            assertFalse(brightBanner.card.isUsingDarkInk)
+            assertEquals(Color.WHITE, brightBanner.findViewWithTag<TextView>("iosBannerTitle").currentTextColor)
         } finally {
             darkBmp.recycle()
             brightBmp.recycle()
