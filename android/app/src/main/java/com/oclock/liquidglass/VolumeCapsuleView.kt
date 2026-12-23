@@ -42,7 +42,14 @@ class VolumeCapsuleView(
     private val backdrop: LiquidGlassShaders.BackdropState,
     private val perf: PerfMonitor,
     private val onHaptic: (String) -> Unit,
-    private val useSystemBlurOnly: Boolean = false,
+    /**
+     * Over other apps: true while the OS is actively frosting live pixels
+     * behind this window (system background blur). Checked per frame so the
+     * capsule switches tiers the moment the system toggles blur (battery
+     * saver, OEM limits) instead of painting an empty tint. See
+     * [SystemBlurBackdrop]. Always false in-app.
+     */
+    private val systemBlurOnly: () -> Boolean = { false },
     private val onHidden: () -> Unit = {},
     /**
      * Wallpaper backdrop sampled when no approved screen capture exists.
@@ -52,7 +59,13 @@ class VolumeCapsuleView(
      * See [FrostedGlassFallback].
      */
     private val fallbackBackdrop: LiquidGlassShaders.BackdropState? = null,
-    private val captureBackdropActive: () -> Boolean = { false }
+    private val captureBackdropActive: () -> Boolean = { false },
+    /**
+     * Reports the pill rect (view coordinates, which equal window coordinates
+     * for the over-app capsule) plus its corner radius each frame, so the
+     * hosting window can keep its system-blur shape glued to the pill.
+     */
+    private val onGlassRectChanged: ((RectF, Float) -> Unit)? = null
 ) : View(context) {
 
     private enum class DragAxis { NONE, VERTICAL, HORIZONTAL_DISMISS }
@@ -117,6 +130,12 @@ class VolumeCapsuleView(
     private var frostGradientTop = Float.NaN
     private var frostGradientBot = Float.NaN
     private var frostGradientLight = false
+    private var systemBlurGradient: android.graphics.LinearGradient? = null
+    private var systemBlurGradientTop = Float.NaN
+    private var systemBlurGradientBot = Float.NaN
+    private var systemBlurGradientLight = false
+    private var systemBlurSheenGradient: android.graphics.LinearGradient? = null
+    private var systemBlurSheenBot = Float.NaN
     private var frostSheenGradient: android.graphics.LinearGradient? = null
     private var frostSheenBot = Float.NaN
 
@@ -776,13 +795,21 @@ class VolumeCapsuleView(
         getLocationOnScreen(screenLocation)
         val primaryUsable = backdrop.hasUsableGlassSource()
         val fallbackUsable = fallbackBackdrop?.hasUsableGlassSource() == true
-        val captureLive = useSystemBlurOnly && captureBackdropActive() && primaryUsable
-        val tier = FrostedGlassFallback.resolveTier(
+        val systemBlurLive = systemBlurOnly()
+        val captureLive = captureBackdropActive() && primaryUsable
+        val tier = FrostedGlassFallback.resolveOverAppTier(
+            systemBlurActive = systemBlurLive,
             hasLiveCapture = captureLive,
-            hasSampledSource = fallbackUsable || (!useSystemBlurOnly && primaryUsable)
+            hasSampledSource = if (fallbackBackdrop != null) fallbackUsable else primaryUsable
         )
         val sampledTint = FrostedGlassFallback.capsuleFrostTint(isLightWall, sampledGlass = true)
         when (tier) {
+            FrostedGlassFallback.SourceTier.SYSTEM_BLUR -> {
+                // Live OS background blur sits behind this window; paint only a
+                // translucent crystal veil so the freshly frosted app pixels
+                // glow through — no capture, no consent, always current.
+                drawSystemBlurScrim(canvas, pillLeft, pillTop, pillRight, pillBot, curR)
+            }
             FrostedGlassFallback.SourceTier.LIVE_CAPTURE -> {
                 glassHelper.drawRect(
                     view = this,
@@ -801,7 +828,7 @@ class VolumeCapsuleView(
                 )
             }
             FrostedGlassFallback.SourceTier.WALLPAPER_FROST -> {
-                val fbHelper = if (useSystemBlurOnly) acquireFallbackGlassHelper() else null
+                val fbHelper = acquireFallbackGlassHelper()
                 if (fbHelper != null) {
                     fallbackGlassHelper!!.drawRect(
                         view = this,
@@ -847,6 +874,8 @@ class VolumeCapsuleView(
         val fillTop = pillBot - fillH
 
         pillRect.set(pillLeft, pillTop, pillRight, pillBot)
+        // Keep the hosting window's system-blur shape glued to the pill.
+        onGlassRectChanged?.invoke(pillRect, curR)
         pillPath.reset()
         pillPath.addRoundRect(pillRect, curR, curR, Path.Direction.CW)
 
@@ -927,6 +956,50 @@ class VolumeCapsuleView(
             frostSheenBot = sheenBot
         }
         capsuleBasePaint.shader = frostSheenGradient
+        canvas.drawRoundRect(left, top, right, sheenBot, radius, radius, capsuleBasePaint)
+        capsuleBasePaint.shader = null
+    }
+
+    /**
+     * Translucent crystal over live system background blur: the OS has already
+     * frosted the app pixels behind the window, so this paints only a light
+     * veil + sheen and lets the real blur glow through (never a frozen capture).
+     */
+    private fun drawSystemBlurScrim(
+        canvas: Canvas,
+        left: Float,
+        top: Float,
+        right: Float,
+        bot: Float,
+        radius: Float
+    ) {
+        if (systemBlurGradient == null || systemBlurGradientTop != top || systemBlurGradientBot != bot ||
+            systemBlurGradientLight != isLightWall
+        ) {
+            systemBlurGradient = android.graphics.LinearGradient(
+                left, top, left, bot,
+                FrostedGlassFallback.capsuleSystemBlurStops(isLightWall),
+                floatArrayOf(0f, 0.5f, 1f),
+                android.graphics.Shader.TileMode.CLAMP
+            )
+            systemBlurGradientTop = top
+            systemBlurGradientBot = bot
+            systemBlurGradientLight = isLightWall
+        }
+        capsuleBasePaint.shader = systemBlurGradient
+        canvas.drawRoundRect(left, top, right, bot, radius, radius, capsuleBasePaint)
+
+        val sheenBot = top + (bot - top) * 0.45f
+        if (systemBlurSheenGradient == null || systemBlurSheenBot != sheenBot) {
+            systemBlurSheenGradient = android.graphics.LinearGradient(
+                left, top, left, sheenBot,
+                intArrayOf(0x38ffffff, 0x00ffffff),
+                null,
+                android.graphics.Shader.TileMode.CLAMP
+            )
+            systemBlurSheenBot = sheenBot
+        }
+        capsuleBasePaint.shader = systemBlurSheenGradient
         canvas.drawRoundRect(left, top, right, sheenBot, radius, radius, capsuleBasePaint)
         capsuleBasePaint.shader = null
     }
