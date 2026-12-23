@@ -1296,6 +1296,3 @@ private class TriggerStrip(
         velocityTracker.recycle()
     }
 }
-cle()
-    }
-}

@@ -14,6 +14,7 @@ import android.view.Window
 import android.view.WindowManager
 import java.util.concurrent.Executor
 import java.util.function.Consumer
+import kotlin.math.roundToInt
 
 /**
  * Live system window-blur strategy for the surfaces that float over other
@@ -100,7 +101,7 @@ internal object SystemBlurBackdrop {
      * applied. Call before `show()`.
      */
     fun applyToWindow(window: Window, radiusPx: Int, background: Drawable) {
-        window.setBackground(background)
+        window.setBackgroundDrawable(background)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && radiusPx > 0) {
             try {
                 window.setBackgroundBlurRadius(radiusPx)
@@ -142,7 +143,11 @@ internal class BlurWindowBackground(initialRadiusPx: Float) : Drawable() {
 
     override fun getOutline(outline: Outline) {
         if (target.width() > 1f && target.height() > 1f) {
-            outline.setRoundRect(target, radiusPx)
+            outline.setRoundRect(
+                target.left.roundToInt(), target.top.roundToInt(),
+                target.right.roundToInt(), target.bottom.roundToInt(),
+                radiusPx
+            )
             outline.alpha = 1f
         } else {
             super.getOutline(outline)
