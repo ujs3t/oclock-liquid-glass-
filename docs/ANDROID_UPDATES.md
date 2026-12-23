@@ -1,3 +1,10 @@
+### 1.9.73 — frosted top banner and volume capsule over other apps, never empty
+
+- Android does not let an ordinary app sample the pixels behind an overlay window without MediaProjection consent, and some OEM builds silently ignore behind-window blur. Both floating surfaces now resolve through three tiers (`FrostedGlassFallback`): an approved live screen capture when one exists, otherwise the soft blurred wallpaper backdrop refracted through the same liquid-glass shader, otherwise a guaranteed-present synthetic frost gradient.
+- Volume capsule over other apps: the previous near-transparent tint (alpha 20) that leaned entirely on the system blur is gone. It now refracts a real frosted backdrop with the same capsule optics, and the window's blur-behind radius rises from 12dp to 24dp so supporting devices blend the true app blur through as well.
+- Top popup notification banner over other apps: it now receives the wallpaper frost fallback backdrop (without enabling lock-screen glass mode) and samples it at ~88% alpha, so it always renders as frosted liquid glass; with no bitmap source at all it falls back to a stronger smoked frost fill instead of a faint transparent shell.
+- New pure `FrostedGlassFallback` policy with unit tests covering tier resolution, alpha floors, and usable-source detection. Physical-device verification on XOS remains outstanding: surfaces whose OEM honours blur-behind will show the real app blurred behind the glass veil.
+
 ### 1.9.72 — restore the previous capsule and panel behavior
 
 - Undo the 1.9.71 visual and SystemUI-routing changes: restore the prior volume-capsule glass treatment and the previous accessibility panel-routing behavior.

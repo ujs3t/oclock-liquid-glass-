@@ -43,7 +43,16 @@ class VolumeCapsuleView(
     private val perf: PerfMonitor,
     private val onHaptic: (String) -> Unit,
     private val useSystemBlurOnly: Boolean = false,
-    private val onHidden: () -> Unit = {}
+    private val onHidden: () -> Unit = {},
+    /**
+     * Wallpaper backdrop sampled when no approved screen capture exists.
+     * Android forbids sampling other apps' pixels without MediaProjection
+     * consent and some OEMs ignore behind-window blur, so the over-app
+     * capsule refracts this soft frosted backdrop instead of staying empty.
+     * See [FrostedGlassFallback].
+     */
+    private val fallbackBackdrop: LiquidGlassShaders.BackdropState? = null,
+    private val captureBackdropActive: () -> Boolean = { false }
 ) : View(context) {
 
     private enum class DragAxis { NONE, VERTICAL, HORIZONTAL_DISMISS }
@@ -76,6 +85,40 @@ class VolumeCapsuleView(
         clockInnerColor = Color.WHITE,
         crystalBlur = 0f
     )
+
+    // Same optics over the frost-fallback backdrop; created lazily so the
+    // in-app capsule (which never uses it) pays nothing.
+    private var fallbackGlassHelper: LiquidGlassCardHelper? = null
+    private fun acquireFallbackGlassHelper(): LiquidGlassCardHelper? {
+        fallbackBackdrop ?: return null
+        fallbackGlassHelper?.let { return it }
+        return LiquidGlassCardHelper(
+            backdrop = fallbackBackdrop,
+            perf = perf,
+            radiusDp = 34f,
+            bezelDp = 7f,
+            thickDp = 3f,
+            ior = 1.08f,
+            shadowInt = 0f,
+            innerShadow = 0f,
+            useBlurredBackdrop = false,
+            crystalGlassMode = false,
+            clockInnerOp = 0f,
+            clockInnerThick = 0f,
+            clockInnerAngleDeg = 62f,
+            clockInnerFade = 0f,
+            clockInnerColor = Color.WHITE,
+            crystalBlur = 0f
+        ).also { fallbackGlassHelper = it }
+    }
+
+    // Cached synthetic-frost gradients (rebuilt only when pill bounds/theme change).
+    private var frostGradient: android.graphics.LinearGradient? = null
+    private var frostGradientTop = Float.NaN
+    private var frostGradientBot = Float.NaN
+    private var frostGradientLight = false
+    private var frostSheenGradient: android.graphics.LinearGradient? = null
+    private var frostSheenBot = Float.NaN
 
     private var isLightWall = false
     private var uiInk = Color.WHITE
@@ -724,30 +767,78 @@ class VolumeCapsuleView(
         curPillRight = pillRight
         curPillBot = pillBot
 
-        // Liquid Glass lens: soft wide refraction + frosted blur + fading white inner highlight (zero stroke)
-        val glassTint = if (isLightWall) Color.argb(26, 212, 224, 242) else Color.argb(20, 255, 255, 255)
+        // Liquid Glass lens: soft wide refraction + frosted blur + fading white inner highlight (zero stroke).
+        // Over other apps Android forbids sampling real pixels without MediaProjection consent and
+        // some OEMs ignore FLAG_BLUR_BEHIND, so resolve through FrostedGlassFallback tiers instead
+        // of painting a near-transparent tint that reads as an empty shell when the blur never comes.
         val bezelPx = min(22f * dens, curW * 0.48f)
         val thickPx = min(14f * dens, curW * 0.38f)
         getLocationOnScreen(screenLocation)
-        if (useSystemBlurOnly) {
-            capsuleBasePaint.color = glassTint
-            canvas.drawRoundRect(pillLeft, pillTop, pillRight, pillBot, curR, curR, capsuleBasePaint)
-        } else {
-            glassHelper.drawRect(
-                view = this,
-                canvas = canvas,
-                glassBgColor = glassTint,
-                localLeft = pillLeft,
-                localTop = pillTop,
-                localW = curW,
-                localH = curH,
-                radiusPx = curR,
-                originX = screenLocation[0] + pillLeft,
-                originY = screenLocation[1] + pillTop,
-                bezelPxOverride = bezelPx,
-                thickPxOverride = thickPx,
-                crystalBlurOverride = 0f
-            )
+        val primaryUsable = backdrop.hasUsableGlassSource()
+        val fallbackUsable = fallbackBackdrop?.hasUsableGlassSource() == true
+        val captureLive = useSystemBlurOnly && captureBackdropActive() && primaryUsable
+        val tier = FrostedGlassFallback.resolveTier(
+            hasLiveCapture = captureLive,
+            hasSampledSource = fallbackUsable || (!useSystemBlurOnly && primaryUsable)
+        )
+        val sampledTint = FrostedGlassFallback.capsuleFrostTint(isLightWall, sampledGlass = true)
+        when (tier) {
+            FrostedGlassFallback.SourceTier.LIVE_CAPTURE -> {
+                glassHelper.drawRect(
+                    view = this,
+                    canvas = canvas,
+                    glassBgColor = sampledTint,
+                    localLeft = pillLeft,
+                    localTop = pillTop,
+                    localW = curW,
+                    localH = curH,
+                    radiusPx = curR,
+                    originX = screenLocation[0] + pillLeft,
+                    originY = screenLocation[1] + pillTop,
+                    bezelPxOverride = bezelPx,
+                    thickPxOverride = thickPx,
+                    crystalBlurOverride = 0f
+                )
+            }
+            FrostedGlassFallback.SourceTier.WALLPAPER_FROST -> {
+                val fbHelper = if (useSystemBlurOnly) acquireFallbackGlassHelper() else null
+                if (fbHelper != null) {
+                    fallbackGlassHelper!!.drawRect(
+                        view = this,
+                        canvas = canvas,
+                        glassBgColor = sampledTint,
+                        localLeft = pillLeft,
+                        localTop = pillTop,
+                        localW = curW,
+                        localH = curH,
+                        radiusPx = curR,
+                        originX = screenLocation[0] + pillLeft,
+                        originY = screenLocation[1] + pillTop,
+                        bezelPxOverride = bezelPx,
+                        thickPxOverride = thickPx,
+                        crystalBlurOverride = 0f
+                    )
+                } else {
+                    glassHelper.drawRect(
+                        view = this,
+                        canvas = canvas,
+                        glassBgColor = sampledTint,
+                        localLeft = pillLeft,
+                        localTop = pillTop,
+                        localW = curW,
+                        localH = curH,
+                        radiusPx = curR,
+                        originX = screenLocation[0] + pillLeft,
+                        originY = screenLocation[1] + pillTop,
+                        bezelPxOverride = bezelPx,
+                        thickPxOverride = thickPx,
+                        crystalBlurOverride = 0f
+                    )
+                }
+            }
+            FrostedGlassFallback.SourceTier.SYNTHETIC_FROST -> {
+                drawSyntheticFrost(canvas, pillLeft, pillTop, pillRight, pillBot, curR)
+            }
         }
 
         // Liquid fill clipped directly to capsule outline (zero inner border gap / zero stroke)
@@ -793,6 +884,50 @@ class VolumeCapsuleView(
             pctPaint.color = Color.argb((220 * lblAlpha).roundToInt().coerceIn(0, 255), Color.red(lblCol), Color.green(lblCol), Color.blue(lblCol))
             canvas.drawText("${(lvl * 100f).roundToInt()}%", pillCenterX, lblY, pctPaint)
         }
+    }
+
+    /**
+     * Guaranteed-present frosted material for the no-source tier: a vertical
+     * frost gradient (alpha floor from [FrostedGlassFallback]) plus a fading
+     * top sheen, clipped to the pill. This is what keeps the capsule visibly
+     * frosted over any app when Android/OEM blur and capture are unavailable.
+     */
+    private fun drawSyntheticFrost(
+        canvas: Canvas,
+        left: Float,
+        top: Float,
+        right: Float,
+        bot: Float,
+        radius: Float
+    ) {
+        if (frostGradient == null || frostGradientTop != top || frostGradientBot != bot ||
+            frostGradientLight != isLightWall
+        ) {
+            frostGradient = android.graphics.LinearGradient(
+                left, top, left, bot,
+                FrostedGlassFallback.capsuleSyntheticStops(isLightWall),
+                floatArrayOf(0f, 0.5f, 1f),
+                android.graphics.Shader.TileMode.CLAMP
+            )
+            frostGradientTop = top
+            frostGradientBot = bot
+            frostGradientLight = isLightWall
+        }
+        capsuleBasePaint.shader = frostGradient
+        canvas.drawRoundRect(left, top, right, bot, radius, radius, capsuleBasePaint)
+
+        val sheenBot = top + (bot - top) * 0.45f
+        if (frostSheenGradient == null || frostSheenBot != sheenBot) {
+            frostSheenGradient = android.graphics.LinearGradient(
+                left, top, left, sheenBot,
+                intArrayOf(0x59ffffff, 0x00ffffff),
+                android.graphics.Shader.TileMode.CLAMP
+            )
+            frostSheenBot = sheenBot
+        }
+        capsuleBasePaint.shader = frostSheenGradient
+        canvas.drawRoundRect(left, top, right, sheenBot, radius, radius, capsuleBasePaint)
+        capsuleBasePaint.shader = null
     }
 
     private fun drawSpeakerGlyph(

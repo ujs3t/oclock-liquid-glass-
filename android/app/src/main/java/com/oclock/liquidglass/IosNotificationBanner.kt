@@ -288,13 +288,23 @@ internal object IosNotificationBannerPolicy {
  *   white specular inner rim + fine dark outer crystal hairline) and optional neutral `#1D1E20`
  *   desaturated smoked glass mode.
  * - On API 26–32 and cross-app `WindowManager` overlays, draws an aspect-compensated translucent
- *   frosted capsule with crisp specular rims and zero OEM cross-window blur artifacts.
+ *   frosted capsule with crisp specular rims and zero OEM cross-window blur artifacts. When no
+ *   approved screen capture exists it samples the wallpaper frost fallback backdrop (and, with
+ *   no bitmap source at all, a synthetic frost fill) so the banner never renders empty — see
+ *   [FrostedGlassFallback].
  */
 @SuppressLint("ViewConstructor")
 internal class IosNotificationBannerCard(
     context: Context,
     private val backdrop: LiquidGlassShaders.BackdropState? = null,
-    private val shell: View? = null
+    private val shell: View? = null,
+    /**
+     * Soft blurred wallpaper backdrop sampled over other apps when no approved
+     * screen capture exists. Unlike [backdrop] it never enables lock-screen
+     * glass mode; it only keeps the banner frosted instead of empty when
+     * Android/OEM behind-window blur is unavailable. See [FrostedGlassFallback].
+     */
+    private val frostFallbackBackdrop: LiquidGlassShaders.BackdropState? = null
 ) : FrameLayout(context) {
     private val d = resources.displayMetrics.density
     private val cornerPx = IosNotificationBannerPolicy.CORNER_RADIUS_DP * d
@@ -458,6 +468,8 @@ internal class IosNotificationBannerCard(
     private fun activeBackdropBitmap(): Bitmap? =
         customSnap?.takeIf { !it.isRecycled }
             ?: (backdrop?.compositedBitmap ?: backdrop?.wallBitmap ?: backdrop?.blurredBitmap)?.takeIf { !it.isRecycled }
+            ?: (frostFallbackBackdrop?.compositedBitmap ?: frostFallbackBackdrop?.wallBitmap
+                ?: frostFallbackBackdrop?.blurredBitmap)?.takeIf { !it.isRecycled }
 
     init {
         setWillNotDraw(false)
@@ -718,7 +730,9 @@ internal class IosNotificationBannerCard(
                 mat.setFloatUniform("uSnapBounds", scrW, validMaxY)
                 glassPaint.shader = mat
                 glassPaint.colorFilter = null
-                glassPaint.alpha = 255
+                // Real snapshots stay opaque; the wallpaper frost fallback blends
+                // slightly (~88%) so live app pixels/system blur still show through.
+                glassPaint.alpha = if (usingCustom) 255 else FrostedGlassFallback.BANNER_FALLBACK_ALPHA
                 rect.set(0f, 0f, wf, hf)
                 canvas.drawRect(rect, glassPaint)
                 glassPaint.shader = null
@@ -785,9 +799,10 @@ internal class IosNotificationBannerCard(
                 if (hasLiveSnap) {
                     intArrayOf(0x28ffffff, 0x16f3f6fc, 0x20eef2f8)
                 } else {
-                    // Cross-app overlay without screenshot access: airy clear smoked crystal
-                    // that stays genuinely transparent & legible over both dark and light apps.
-                    intArrayOf(0x8a242832.toInt(), 0x7c1b1e26.toInt(), 0x86181b22.toInt())
+                    // No bitmap to sample at all: guaranteed-present smoked frost
+                    // (stronger alpha floor so the banner never reads as empty
+                    // over bright apps). See FrostedGlassFallback.
+                    FrostedGlassFallback.bannerSyntheticLightFill()
                 },
                 floatArrayOf(0f, 0.50f, 1f),
                 Shader.TileMode.CLAMP
@@ -811,7 +826,7 @@ internal class IosNotificationBannerCard(
                 if (hasLiveSnap) {
                     intArrayOf(0x9e222326.toInt(), 0x941d1e20.toInt(), 0x9c18191b.toInt())
                 } else {
-                    intArrayOf(0xc2222326.toInt(), 0xba1d1e20.toInt(), 0xc418191b.toInt())
+                    FrostedGlassFallback.bannerSyntheticDarkFill()
                 },
                 floatArrayOf(0f, 0.52f, 1f),
                 Shader.TileMode.CLAMP
@@ -1096,7 +1111,9 @@ internal class IosNotificationBannerView(
     private val onOpen: (LockNotification) -> Unit = {},
     private val onDismissed: (LockNotification, Boolean) -> Unit = { _, _ -> },
     private val onFullyHidden: () -> Unit = {},
-    private val perf: PerfMonitor? = null
+    private val perf: PerfMonitor? = null,
+    /** Frost fallback sampled over other apps when no screen capture exists; never enables lock-screen glass. */
+    private val frostFallbackBackdrop: LiquidGlassShaders.BackdropState? = null
 ) : FrameLayout(context) {
 
     private val d = resources.displayMetrics.density
@@ -1104,7 +1121,7 @@ internal class IosNotificationBannerView(
     private val mainHandler = Handler(Looper.getMainLooper())
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
 
-    internal val card = IosNotificationBannerCard(context, backdrop, shell).also {
+    internal val card = IosNotificationBannerCard(context, backdrop, shell, frostFallbackBackdrop).also {
         it.perf = perf
         it.useLockScreenGlass = (backdrop != null)
     }
@@ -1577,7 +1594,11 @@ internal class IosNotificationBannerView(
             lightPref && lockScreenDarkInk
         } else {
             val sampleBmp = freshSnap
-                ?: if (!wasShowing) (backdrop?.compositedBitmap ?: backdrop?.wallBitmap)?.takeIf { !it.isRecycled } else null
+                ?: if (!wasShowing) {
+                    (backdrop?.compositedBitmap ?: backdrop?.wallBitmap
+                        ?: frostFallbackBackdrop?.compositedBitmap ?: frostFallbackBackdrop?.wallBitmap
+                        ?: frostFallbackBackdrop?.blurredBitmap)?.takeIf { !it.isRecycled }
+                } else null
             val estLeft = (screenW - targetW) * 0.5f
             val estTop = lp.topMargin.toFloat()
             val estH = dp(64f).toFloat()
@@ -2102,6 +2123,10 @@ internal object IosNotificationBannerOverlay {
             shell = null,
             snapshotProvider = null,
             liveSnapshotProvider = { ScreenCaptureBackdrop.snapshot()?.bitmap },
+            // No capture consent (or OEM ignores blur-behind): frost over the
+            // soft blurred wallpaper backdrop so the banner is never empty.
+            // A live approved capture still wins via liveSnapshotProvider above.
+            frostFallbackBackdrop = OverlayRuntimeState.backdrop,
             onOpen = { item ->
                 OClockNotificationListenerService.sendContentIntent(appCtx, item.id, item.packageName)
             },
@@ -2130,7 +2155,7 @@ internal object IosNotificationBannerOverlay {
             x = 0
             y = 0
             title = "OClockIosNotificationBanner"
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) blurBehindRadius = (28f * appCtx.resources.displayMetrics.density).toInt()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) blurBehindRadius = (FrostedGlassFallback.BANNER_BLUR_BEHIND_RADIUS_DP * appCtx.resources.displayMetrics.density).toInt()
             if (Build.VERSION.SDK_INT >= 30) {
                 layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
             } else if (Build.VERSION.SDK_INT >= 28) {
