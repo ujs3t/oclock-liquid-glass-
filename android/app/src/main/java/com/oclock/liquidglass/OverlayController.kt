@@ -968,7 +968,13 @@ internal class OverlayController(private val service: SystemOverlayService) {
                 perf,
                 onHaptic = { },
                 useSystemBlurOnly = true,
-                onHidden = { ScreenCaptureBackdrop.unfreeze() }
+                onHidden = { ScreenCaptureBackdrop.unfreeze() },
+                // Android forbids sampling other apps without MediaProjection
+                // consent, so until a live capture exists the capsule refracts
+                // the soft blurred wallpaper backdrop (never an empty tint),
+                // while the window still requests real system blur-behind.
+                fallbackBackdrop = backdrop,
+                captureBackdropActive = { ScreenCaptureBackdrop.snapshot() != null }
             )
             volumeCapsule = capsule
             val theme = adaptiveColors()
@@ -982,7 +988,7 @@ internal class OverlayController(private val service: SystemOverlayService) {
             y = (service.resources.displayMetrics.heightPixels * 0.45f - capsule.desiredHeightPx() * 0.5f).roundToInt().coerceAtLeast(dp(84f))
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 flags = flags or WindowManager.LayoutParams.FLAG_BLUR_BEHIND
-                blurBehindRadius = dp(12f)
+                blurBehindRadius = dp(FrostedGlassFallback.CAPSULE_BLUR_BEHIND_RADIUS_DP)
             }
             title = "OClockVolumeCapsule"
         }
