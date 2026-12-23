@@ -68,8 +68,6 @@ internal class OverlayController(private val service: SystemOverlayService) {
     private var lastForeignVolume = -1
     private var volumeCapsule: VolumeCapsuleView? = null
     private var volumeDialog: Dialog? = null
-    private var volumeBlurBg: BlurWindowBackground? = null
-    private val volumeBlurStateListener: (Boolean) -> Unit = { volumeCapsule?.invalidate() }
     private val screenCaptureListener: () -> Unit = {
         volumeCapsule?.takeIf { it.isShowing }?.invalidate()
     }
@@ -970,27 +968,10 @@ internal class OverlayController(private val service: SystemOverlayService) {
         if (capsule == null) {
             capsule = VolumeCapsuleView(
                 service,
-                ScreenCaptureBackdrop.backdrop,
-                perf,
                 onHaptic = { },
-                // Live system background blur first (v1.9.74): the OS frosts
-                // the real app pixels behind the capsule window — no screen
-                // capture, no consent. Checked per frame; when the system
-                // reports blur unavailable the capsule drops to the wallpaper
-                // frost / synthetic tiers below, never an empty tint.
-                systemBlurOnly = { SystemBlurBackdrop.isEnabled(service) },
-                onHidden = { ScreenCaptureBackdrop.unfreeze() },
-                onGlassRectChanged = { rect, radius -> volumeBlurBg?.updateRect(rect, radius) },
-                // Android forbids sampling other apps without MediaProjection
-                // consent, so when neither system blur nor a live capture
-                // exists the capsule refracts the soft blurred wallpaper
-                // backdrop (never an empty tint), while the window still
-                // requests real system blur-behind.
-                fallbackBackdrop = backdrop,
-                captureBackdropActive = { ScreenCaptureBackdrop.snapshot() != null }
+                onHidden = { ScreenCaptureBackdrop.unfreeze() }
             )
             volumeCapsule = capsule
-            SystemBlurBackdrop.addListener(service, volumeBlurStateListener)
             val theme = adaptiveColors()
             capsule.applyTheme(theme.isLight, theme.uiInk)
             capsule.layoutParams = FrameLayout.LayoutParams(capsule.desiredWidthPx(), capsule.desiredHeightPx())
@@ -1000,10 +981,6 @@ internal class OverlayController(private val service: SystemOverlayService) {
             gravity = Gravity.TOP or Gravity.END
             x = dp(12f)
             y = (service.resources.displayMetrics.heightPixels * 0.45f - capsule.desiredHeightPx() * 0.5f).roundToInt().coerceAtLeast(dp(84f))
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                flags = flags or WindowManager.LayoutParams.FLAG_BLUR_BEHIND
-                blurBehindRadius = dp(FrostedGlassFallback.CAPSULE_BLUR_BEHIND_RADIUS_DP)
-            }
             title = "OClockVolumeCapsule"
         }
         volumeWindowAdded = showVolumeWindow(capsule, params, currentBackend)
@@ -1011,9 +988,9 @@ internal class OverlayController(private val service: SystemOverlayService) {
     }
 
     /**
-     * Hosts the over-app capsule in a translucent Dialog window so the OS can
-     * apply real background blur behind the pill shape (live app pixels,
-     * frosted by SurfaceFlinger — no screen capture). Falls back to the plain
+     * Hosts the over-app capsule in a translucent Dialog window. The capsule
+     * paints a flat dark iOS-style material (v1.9.75), so no OS blur is
+     * requested — lighter, and the pill shape is identical. Falls back to the plain
      * WindowManager window whenever Dialog hosting is unavailable (e.g. the
      * accessibility backend is in use without the overlay permission).
      */
@@ -1034,14 +1011,6 @@ internal class OverlayController(private val service: SystemOverlayService) {
             // the blur works over other apps wherever the permission exists.
             win.setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
             win.setDimAmount(0f)
-            val density = service.resources.displayMetrics.density
-            val blurBg = BlurWindowBackground(capsule.desiredHeightPx() * 0.5f)
-            volumeBlurBg = blurBg
-            SystemBlurBackdrop.applyToWindow(
-                win,
-                FrostedGlassFallback.capsuleBackgroundRadiusPx(density),
-                blurBg
-            )
             capsule.layoutParams = FrameLayout.LayoutParams(
                 android.view.ViewGroup.LayoutParams.MATCH_PARENT,
                 android.view.ViewGroup.LayoutParams.MATCH_PARENT
@@ -1049,7 +1018,6 @@ internal class OverlayController(private val service: SystemOverlayService) {
             dialog.setOnDismissListener {
                 if (volumeDialog === dialog) {
                     volumeDialog = null
-                    volumeBlurBg = null
                     volumeWindowAdded = false
                 }
             }
@@ -1058,7 +1026,6 @@ internal class OverlayController(private val service: SystemOverlayService) {
             return true
         } catch (_: Throwable) {
             volumeDialog = null
-            volumeBlurBg = null
             return addWindow(capsule, params, targetBackend)
         }
     }
@@ -1066,7 +1033,6 @@ internal class OverlayController(private val service: SystemOverlayService) {
     private fun dismissVolumeDialog() {
         val dialog = volumeDialog
         volumeDialog = null
-        volumeBlurBg = null
         if (dialog != null) {
             try { dialog.dismiss() } catch (_: Throwable) {}
         }

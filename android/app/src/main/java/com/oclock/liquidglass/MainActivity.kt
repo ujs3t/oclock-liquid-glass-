@@ -1319,8 +1319,6 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
 
         volumeCapsule = VolumeCapsuleView(
             context = this,
-            backdrop = backdrop,
-            perf = perf,
             onHaptic = { k -> haptic(k) }
         ).apply {
             val initH = desiredHeightPx()
