@@ -507,7 +507,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         cfg = OverlayRuntimeState.lockConfig(store)
         controlCenterConfig = OverlayRuntimeState.controlCenterConfig(store)
 
-        perf = PerfMonitor(this)
+        perf = PerfMonitor.shared(this)
         glyphRenderer = ClockGlyphRenderer(this)
         adaptive = AdaptiveTheme()
         aiDepth = AIDepthManager(this)
@@ -4807,7 +4807,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         NotificationHubPool.release(this, notifHub)
         aiDepth.shutdown()
         if (::phoneShell.isInitialized) (phoneShell as? UnlockSwipeShell)?.releaseBannerSceneNode()
-        perf.shutdown()
+        // Shared PerfMonitor lives process-wide (v1.9.81); not shut down here.
         bgExecutor.shutdownNow()
         wallpaperSyncExecutor.shutdown()
     }

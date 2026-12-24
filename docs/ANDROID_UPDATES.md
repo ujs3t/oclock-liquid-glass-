@@ -1,3 +1,10 @@
+### 1.9.81 — recording covers everything (other apps too); black square behind the over-app banner removed
+
+- Frame recording is now process-wide: one shared PerfMonitor serves the launcher activity and the overlay service. A recording session keeps measuring while other apps are in front (it no longer parks on pause), classifying frames as `away_other_app`, `overlay_banner` or `overlay_capsule`, with `app_background`/`app_foreground` markers in the interaction trace. Open another app, come back, and the export shows any drops during the switch.
+- Every dropped frame now carries an explicit `cause` (`main_thread_work:<segment>`, `partial_work:`, `glass_redraw`, `banner_capture`, `post_action:<type>`, or `unattributed_gap`) plus `workTotalMs`, `lastWork`/`lastWorkAgeMs` and an `away` flag, so the reason is readable directly from the JSON.
+- Black rectangle behind the pop-up notification over other apps removed: the translucent Dialog window painted its theme background across the whole window behind the transparent card margins. Both Dialog hosts (banner and volume capsule) now clear the window background to transparent. Shapes and colors unchanged.
+- Physical-device verification remains outstanding.
+
 ### 1.9.80 — banner is plain solid #212223; Spotlight prebuilt at idle (perf-trace fixes)
 
 - Notification banner surface is now one uniform solid `#212223` edge-to-edge: the top sheen gradient that lightened the upper part toward the bottom is removed in flat mode, and the fill is a plain solid paint (no per-frame LinearGradient allocations during bloom/exit/swipe). The white HomeInnerLight inner shadow from v1.9.79 is unchanged.

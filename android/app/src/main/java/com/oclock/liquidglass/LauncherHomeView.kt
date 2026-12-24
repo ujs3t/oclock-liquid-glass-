@@ -4227,7 +4227,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                     statusMsgTv.visibility = VISIBLE
                 } else {
                     syncPerfHomeContext()
-                    perf.startRecordingSession(source = "home", resetStats = true)
+                    perf.startRecordingSession(source = "all", resetStats = true)
                     updatePerfUi(perf.snapshot())
                     perfSheetUpdater = null
                     closeGlassSheet()

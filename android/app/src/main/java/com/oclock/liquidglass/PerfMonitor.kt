@@ -77,6 +77,7 @@ class PerfMonitor(private val context: Context) : Choreographer.FrameCallback {
     @Volatile private var ctxJiggling = false
     @Volatile private var ctxPaging = false
     @Volatile private var ctxBannerVisible = false
+    @Volatile private var ctxOverlayCapsule = false
     @Volatile private var ctxDragging = false
     @Volatile private var ctxResizing = false
     @Volatile private var ctxMenuOpen = false
@@ -90,6 +91,11 @@ class PerfMonitor(private val context: Context) : Choreographer.FrameCallback {
     private var frameGlassDraws = 0
     private var framePreDrawChecks = 0
     private var frameBannerCaptures = 0
+    // Most recent recorded work segment anywhere (drop-cause attribution
+    // for gaps whose own frame carried no measured work).
+    private var lastWorkName = ""
+    private var lastWorkMs = 0.0
+    private var lastWorkMonoMs = 0L
     private var totalGlassInvalidates = 0L
     private var totalGlassDraws = 0L
     private var totalPreDrawChecks = 0L
@@ -273,16 +279,26 @@ class PerfMonitor(private val context: Context) : Choreographer.FrameCallback {
 
     private fun syncChoreographer() {
         Choreographer.getInstance().removeFrameCallback(this)
-        if (running && visible && samplingActive) {
+        // v1.9.81: a recording session keeps the frame loop alive even while
+        // the launcher activity is paused behind other apps, so the trace
+        // covers the whole foreground switch instead of a silent hole.
+        if (running && samplingActive && (visible || recordingSession)) {
             Choreographer.getInstance().postFrameCallback(this)
         }
     }
 
     fun setVisible(v: Boolean) {
+        val changed = visible != v
         visible = v
-        lastFrameNs = 0L
-        resetCurrentFrameCounters()
+        if (!recordingSession) {
+            // Legacy behavior outside a recording session: fully park the loop.
+            lastFrameNs = 0L
+            resetCurrentFrameCounters()
+        }
         syncChoreographer()
+        if (changed && recordingSession) {
+            recordInteraction(if (v) "app_foreground" else "app_background", "recording_continues")
+        }
     }
 
     fun stop() {
@@ -332,7 +348,18 @@ class PerfMonitor(private val context: Context) : Choreographer.FrameCallback {
         ctxBannerVisible = visible
     }
 
+    fun setOverlayCapsuleVisible(visible: Boolean) {
+        ctxOverlayCapsule = visible
+    }
+
     private fun currentScenarioKey(): String = when {
+        // v1.9.81: while the launcher is behind other apps the session keeps
+        // recording and classifies frames by what is actually on screen.
+        !visible && recordingSession -> when {
+            ctxBannerVisible -> "overlay_banner"
+            ctxOverlayCapsule -> "overlay_capsule"
+            else -> "away_other_app"
+        }
         ctxScene == "lock" -> "lock"
         ctxMenuOpen -> "home_menu_morph"
         ctxDragging || ctxResizing -> "home_drag_resize"
@@ -399,6 +426,7 @@ class PerfMonitor(private val context: Context) : Choreographer.FrameCallback {
                 put("jiggling", ctxJiggling)
                 put("paging", ctxPaging)
                 put("banner", ctxBannerVisible)
+                put("away", !visible)
                 put("fps", currentFps.roundToInt())
                 if (!x.isNaN() && !y.isNaN()) {
                     put("x", x.roundToInt())
@@ -420,6 +448,9 @@ class PerfMonitor(private val context: Context) : Choreographer.FrameCallback {
             s.calls += 1
             s.totalMs += ms
             s.lastMs = ms
+            lastWorkName = name
+            lastWorkMs = ms
+            lastWorkMonoMs = SystemClock.elapsedRealtime()
             if (ms > s.maxMs) s.maxMs = ms
             // Accumulate into the active frame's fixed slot table so dropped frames show exact culprit.
             var found = -1
@@ -476,6 +507,9 @@ class PerfMonitor(private val context: Context) : Choreographer.FrameCallback {
             lastActionType = "none"
             lastActionDetail = ""
             lastActionMonoMs = 0L
+            lastWorkName = ""
+            lastWorkMs = 0.0
+            lastWorkMonoMs = 0L
             totalGlassInvalidates = 0L
             totalGlassDraws = 0L
             totalPreDrawChecks = 0L
@@ -495,7 +529,7 @@ class PerfMonitor(private val context: Context) : Choreographer.FrameCallback {
     }
 
     override fun doFrame(frameTimeNanos: Long) {
-        if (!running || !visible || !samplingActive) return
+        if (!running || !samplingActive || (!visible && !recordingSession)) return
         val nowMs = SystemClock.elapsedRealtime()
         if (lastFrameNs != 0L) {
             val dtMs = (frameTimeNanos - lastFrameNs) / 1_000_000.0
@@ -512,6 +546,9 @@ class PerfMonitor(private val context: Context) : Choreographer.FrameCallback {
                 // Capture frame work snapshot only when this frame actually dropped (zero alloc on smooth frames).
                 var dropWorkObj: JSONObject? = null
                 var topWorkLabel = ""
+                var workTotalMs = 0.0
+                var lastWorkLabel = ""
+                var lastWorkAgeMs = -1L
                 if (isDrop) {
                     synchronized(consumers) {
                         if (frameWorkCount > 0) {
@@ -521,6 +558,7 @@ class PerfMonitor(private val context: Context) : Choreographer.FrameCallback {
                                 val nm = frameWorkNames[i] ?: continue
                                 val wMs = frameWorkMs[i]
                                 val wc = frameWorkCalls[i]
+                                workTotalMs += wMs
                                 obj.put(nm, round2(wMs))
                                 if (wc > 1) obj.put("${nm}#n", wc)
                                 if (wMs > bestMs) {
@@ -529,6 +567,10 @@ class PerfMonitor(private val context: Context) : Choreographer.FrameCallback {
                                 }
                             }
                             dropWorkObj = obj
+                        }
+                        if (lastWorkName.isNotEmpty() && lastWorkMonoMs > 0L) {
+                            lastWorkLabel = "$lastWorkName (${round1(lastWorkMs)}ms)"
+                            lastWorkAgeMs = max(0L, nowMs - lastWorkMonoMs)
                         }
                     }
                 }
@@ -607,6 +649,23 @@ class PerfMonitor(private val context: Context) : Choreographer.FrameCallback {
                             if (actionAgeMs >= 0L) put("lastActionAgeMs", actionAgeMs)
                             if (topWorkLabel.isNotEmpty()) put("topWork", topWorkLabel)
                             if (dropWorkObj != null) put("frameWorkMs", dropWorkObj)
+                            // v1.9.81: explicit cause classification so exported
+                            // traces answer "what caused this drop" directly.
+                            put("away", !visible)
+                            put("workTotalMs", round2(workTotalMs))
+                            if (lastWorkLabel.isNotEmpty()) {
+                                put("lastWork", lastWorkLabel)
+                                put("lastWorkAgeMs", lastWorkAgeMs)
+                            }
+                            val cause = when {
+                                workTotalMs >= 4.0 && topWorkLabel.isNotEmpty() -> "main_thread_work:$topWorkLabel"
+                                fBan > 0 -> "banner_capture"
+                                workTotalMs >= 1.0 && topWorkLabel.isNotEmpty() -> "partial_work:$topWorkLabel"
+                                fDraw > 0 || fInv > 0 -> "glass_redraw"
+                                actionAgeMs in 0L..300L -> "post_action:$lastActionType"
+                                else -> "unattributed_gap"
+                            }
+                            put("cause", cause)
                         }
                         if (frameDrops.size >= MAX_FRAME_DROPS) frameDrops.removeFirst()
                         frameDrops.addLast(dObj)
@@ -763,6 +822,7 @@ class PerfMonitor(private val context: Context) : Choreographer.FrameCallback {
             put("jiggling", ctxJiggling)
             put("paging", ctxPaging)
             put("banner", ctxBannerVisible)
+            put("away", !visible)
             put("pssMb", snap.totalPssMb)
             put("nativeMb", nativeHeapMb)
             put("cacheMb", snap.gpuCacheMb)
@@ -786,6 +846,7 @@ class PerfMonitor(private val context: Context) : Choreographer.FrameCallback {
         root.put("runtime", "pure-native-kotlin-agsl-cpp")
         root.put("appVersion", resolveAppVersion())
         root.put("source", recordingSource)
+        root.put("coverage", "all: lock + home + overlay banner/capsule + other-app foreground (recording continues while away)")
         root.put("sdkInt", Build.VERSION.SDK_INT)
         root.put("device", "${Build.MANUFACTURER} ${Build.MODEL}")
         root.put("board", Build.HARDWARE)
@@ -957,6 +1018,19 @@ class PerfMonitor(private val context: Context) : Choreographer.FrameCallback {
     private fun round2(v: Double): Double = round(v * 100.0) / 100.0
 
     companion object {
+        // v1.9.81: ONE process-wide monitor shared by the launcher activity
+        // and the overlay service, so a single recording session covers the
+        // home screen, the lock screen, over-app banner/capsule windows and
+        // the time spent inside other apps.
+        @Volatile private var sharedInstance: PerfMonitor? = null
+
+        fun shared(context: Context): PerfMonitor {
+            sharedInstance?.let { return it }
+            return synchronized(this) {
+                sharedInstance ?: PerfMonitor(context.applicationContext).also { sharedInstance = it }
+            }
+        }
+
         private const val MAX_INTERACTIONS = 400
         private const val MAX_FRAME_DROPS = 300
         private const val MAX_TIMELINE = 240
@@ -975,6 +1049,9 @@ class PerfMonitor(private val context: Context) : Choreographer.FrameCallback {
             "home_sheet" -> "نافذة إعدادات"
             "home_idle" -> "شاشة رئيسية ثابتة"
             "lock" -> "شاشة القفل"
+            "overlay_banner" -> "إشعار منبثق فوق تطبيق آخر"
+            "overlay_capsule" -> "كبسولة صوت فوق تطبيق آخر"
+            "away_other_app" -> "تطبيق آخر في المقدمة"
             else -> key
         }
     }
