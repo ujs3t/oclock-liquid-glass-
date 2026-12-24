@@ -1,3 +1,10 @@
+### 1.9.82 — folder/menu blur capture cached & prebuilt (160ms spikes gone); banner adapts to landscape width; badge renders on top of the icon
+
+- Performance from the v1.9.81 trace: the synchronous folder/menu backdrop capture (`home.blurBackdrop`, up to 160ms on the open frame) is now cut three ways — identical-scene results are cached and handed out as copies, page icons are drawn from their prefetched sprites instead of re-running every child's onDraw into the snapshot canvas, and the settled page's backdrop is pre-captured at idle after each pager settle. The small pre-blurred wallpaper is preferred over full-resolution sources, and wall/pages/blur sub-timings are recorded. Away-from-launcher gaps are now labeled `away_system_gap` in the trace.
+- Banner sizing: card width was computed once at construction, so rotating to landscape kept the portrait width. It is now recomputed on every size change, and wide/landscape screens widen the cap to ~66% of screen width (portrait unchanged).
+- Icon badge: the app icon's elevation raised it above the count badge, leaving a strange red corner peeking from behind icons (e.g. Instagram). The icon elevation is removed and the badge now renders fully on top of the icon.
+- Shapes, flat #212223 material, inner shadow and animations unchanged. Physical-device verification remains outstanding.
+
 ### 1.9.81 — recording covers everything (other apps too); black square behind the over-app banner removed
 
 - Frame recording is now process-wide: one shared PerfMonitor serves the launcher activity and the overlay service. A recording session keeps measuring while other apps are in front (it no longer parks on pause), classifying frames as `away_other_app`, `overlay_banner` or `overlay_capsule`, with `app_background`/`app_foreground` markers in the interaction trace. Open another app, come back, and the export shows any drops during the switch.

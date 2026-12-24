@@ -127,7 +127,14 @@ internal object IosNotificationBannerPolicy {
 
     fun computeBannerWidthPx(screenWidthPx: Int, density: Float): Int {
         val marginPx = (HORIZONTAL_MARGIN_DP * 2f * density).roundToInt()
-        val maxPx = (MAX_WIDTH_DP * density).roundToInt()
+        // v1.9.82: on wide/landscape screens the portrait 364dp cap leaves the
+        // banner stranded narrow in the middle; widen to ~66% of the screen
+        // (system heads-up proportion) while portrait stays exactly as before.
+        val maxPx = if (density > 0f && screenWidthPx / density > 480f) {
+            (screenWidthPx * 0.66f).roundToInt()
+        } else {
+            (MAX_WIDTH_DP * density).roundToInt()
+        }
         val minPx = (MIN_WIDTH_DP * density).roundToInt()
         return min(screenWidthPx - marginPx, maxPx).coerceAtLeast(minPx)
     }
@@ -1283,7 +1290,9 @@ internal class IosNotificationBannerView(
         }
         iconView.apply {
             scaleType = ImageView.ScaleType.CENTER_CROP
-            elevation = 1.5f * d
+            // v1.9.82: NO elevation — it raised the icon above the count
+            // badge in z-order, leaving a strange red badge corner peeking
+            // out from behind the app icon.
             clipToOutline = true
             outlineProvider = object : ViewOutlineProvider() {
                 override fun getOutline(v: View, outline: Outline) {
@@ -1308,6 +1317,9 @@ internal class IosNotificationBannerView(
             minWidth = dp(15f)
             setPadding(dp(3.5f), 0, dp(3.5f), 0)
             background = badgeBg
+            // v1.9.82: the badge must render fully ON TOP of the app icon
+            // (iOS-style overlapping corner badge), never behind it.
+            elevation = 1f * d
         }
         iconWrap.addView(
             countBadge,
@@ -1437,6 +1449,21 @@ internal class IosNotificationBannerView(
             metaView.setShadowLayer(1.6f * d, 0f, 0.5f * d, 0x5c000000)
             iconBg.setColor(0x28ffffff)
             badgeBg.setStroke(max(1, dp(1f)), 0xb01b1d22.toInt())
+        }
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        // v1.9.82: the card width was fixed once at construction from the
+        // then-current display width, so rotating (or landscape use) left
+        // it at portrait size. Recompute from the live view width.
+        if (w > 0) {
+            val newW = IosNotificationBannerPolicy.computeBannerWidthPx(w, d)
+            val lp = card.layoutParams as? LayoutParams ?: return
+            if (lp.width != newW) {
+                lp.width = newW
+                card.layoutParams = lp
+            }
         }
     }
 
