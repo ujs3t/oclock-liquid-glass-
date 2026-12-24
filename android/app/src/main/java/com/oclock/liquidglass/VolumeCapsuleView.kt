@@ -63,6 +63,7 @@ class VolumeCapsuleView(
         strokeJoin = Paint.Join.ROUND
     }
     private val rimRect = RectF()
+    private val rimPath = Path()
     private var rimSoftGradient: android.graphics.LinearGradient? = null
     private var rimCoreGradient: android.graphics.LinearGradient? = null
     private var rimGradLeft = Float.NaN
@@ -833,28 +834,34 @@ class VolumeCapsuleView(
             rimGradLevel = levelQ
         }
 
+        // Clipped to the pill outline exactly like the banner rims: only a
+        // hairline of each stroke survives at the very edge — thin, hugging
+        // the border, never a wide floating band inside the pill.
+        val save = canvas.save()
+        rimPath.reset()
+        rimPath.addRoundRect(left, top, right, bot, radius, radius, Path.Direction.CW)
+        canvas.clipPath(rimPath)
+
         rimPaint.shader = rimSoftGradient
         rimPaint.strokeWidth = 4.2f * dens
-        rimRect.set(
-            left + rimPaint.strokeWidth, top + rimPaint.strokeWidth,
-            right - rimPaint.strokeWidth, bot - rimPaint.strokeWidth
-        )
+        val softInset = 1.6f * dens
+        rimRect.set(left + softInset, top + softInset, right - softInset, bot - softInset)
         if (rimRect.width() > 1f && rimRect.height() > 1f) {
-            val rr = max(0f, radius - rimPaint.strokeWidth)
+            val rr = max(0f, radius - softInset)
             canvas.drawRoundRect(rimRect, rr, rr, rimPaint)
         }
 
         rimPaint.shader = rimCoreGradient
         rimPaint.strokeWidth = 1.45f * dens
-        rimRect.set(
-            left + rimPaint.strokeWidth, top + rimPaint.strokeWidth,
-            right - rimPaint.strokeWidth, bot - rimPaint.strokeWidth
-        )
+        val coreInset = 0.65f * dens
+        rimRect.set(left + coreInset, top + coreInset, right - coreInset, bot - coreInset)
         if (rimRect.width() > 1f && rimRect.height() > 1f) {
-            val rr = max(0f, radius - rimPaint.strokeWidth)
+            val rr = max(0f, radius - coreInset)
             canvas.drawRoundRect(rimRect, rr, rr, rimPaint)
         }
+
         rimPaint.shader = null
+        canvas.restoreToCount(save)
     }
 
     private fun drawSpeakerGlyph(
