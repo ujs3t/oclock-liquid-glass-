@@ -90,6 +90,9 @@ internal object IosNotificationBannerPolicy {
 
     /** Flat dark iOS-style notification material (v1.9.75): solid surface, no glass sampling. */
     const val NOTIFICATION_FLAT_DARK_MATERIAL = true
+
+    /** Steady drop-shadow elevation for the flat banner (v1.9.78): constant through animations. */
+    const val FLAT_ELEVATION_DP = 3.5f
     const val ICON_SIZE_DP = 34f
 
     private val recentLock = Any()
@@ -484,12 +487,13 @@ internal class IosNotificationBannerCard(
 
     init {
         setWillNotDraw(false)
-        elevation = 12f * d
+        elevation = if (flatDarkMaterial) IosNotificationBannerPolicy.FLAT_ELEVATION_DP * d else 12f * d
         clipToOutline = true
         outlineProvider = object : ViewOutlineProvider() {
             override fun getOutline(v: View, outline: Outline) {
                 outline.setRoundRect(0, 0, v.width, v.height, min(activeCornerPx(), min(v.width, v.height) * 0.5f))
                 outline.alpha = when {
+                    flatDarkMaterial -> 0.4f
                     useLockScreenGlass -> 0.22f
                     activeBackdropBitmap() != null -> 0.85f
                     else -> 0.28f
@@ -540,6 +544,19 @@ internal class IosNotificationBannerCard(
     }
 
     fun syncOutlineClipping(settled: Boolean, morphFraction: Float) {
+        if (flatDarkMaterial) {
+            // v1.9.78: steady elevation + outline clipping for the entire
+            // pop-in/pop-out — no elevation morphing and no clip toggling,
+            // so no dark square slab appears behind the card and the shadow
+            // never shifts mid-animation.
+            val flatElev = IosNotificationBannerPolicy.FLAT_ELEVATION_DP * d
+            if (elevation != flatElev) elevation = flatElev
+            if (!clipToOutline) {
+                clipToOutline = true
+                invalidateOutline()
+            }
+            return
+        }
         val maxElev = if (useLockScreenGlass) 4f * d else 12f * d
         elevation = if (settled) maxElev else max(1f * d, maxElev * morphFraction.coerceIn(0f, 1f))
         if (clipToOutline != settled) {
@@ -864,7 +881,10 @@ internal class IosNotificationBannerCard(
         // Soft fading directional 76° white inner glow (ZERO closed perimeter stroke!).
         // Matches ShortcutInnerLight / HomeInnerLight: fades completely to transparent 0x00 along unlit sides.
         val settled = abs(sx - 1f) < 0.02f && abs(sy - 1f) < 0.02f
-        val innerBmp = if (settled) HomeInnerLight.bitmap(width, height, min(cornerPx, min(wf, hf) * 0.5f), d) else null
+        // Flat material (v1.9.78): always the rim gradients below, never the
+        // settled-only bitmap, so the white inner shadow is identical during
+        // pop-in, exit and swipe instead of switching rendering at settle time.
+        val innerBmp = if (!flatDarkMaterial && settled) HomeInnerLight.bitmap(width, height, min(cornerPx, min(wf, hf) * 0.5f), d) else null
         if (innerBmp != null) {
             canvas.drawBitmap(innerBmp, null, rect, null)
         } else {
