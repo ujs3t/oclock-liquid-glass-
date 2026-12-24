@@ -827,7 +827,17 @@ internal class IosNotificationBannerCard(
             glassPaint.colorFilter = null
         }
 
-        if (isLightGlass) {
+        // Flat material (v1.9.80): PLAIN SOLID #212223 — one solid fill, no
+        // gradient shader and NO top sheen, so the surface is one uniform
+        // color edge-to-edge (the v1.9.79 sheen lightened the top toward the
+        // bottom). Also allocation-free per frame: no LinearGradient objects
+        // are created while the banner blooms, exits or is swiped. The white
+        // HomeInnerLight shadow below is unchanged.
+        if (flatDarkMaterial) {
+            fillPaint.shader = null
+            fillPaint.color = FrostedGlassFallback.FLAT_SURFACE_COLOR
+            canvas.drawRect(rect, fillPaint)
+        } else if (isLightGlass) {
             // Clear transparent Liquid Glass surface (never opaque milky white).
             fillPaint.shader = LinearGradient(
                 0f, 0f, 0f, hf,

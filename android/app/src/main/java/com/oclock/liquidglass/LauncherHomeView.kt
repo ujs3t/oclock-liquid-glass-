@@ -683,6 +683,19 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         warmAppDrawer = null
         scheduleDrawerWarmup()
     }
+    // v1.9.80: prebuild the Spotlight overlay at idle (same pattern as the
+    // drawer warmup above) so the first search open never pays the ~70ms
+    // synchronous tree build measured in home.searchOpen on-device.
+    private val warmSpotlightTask = Runnable {
+        if (active && cachedSpotlight == null && searchOverlay == null && width > 0 && height > 0 &&
+            dragId == null && !pager.isMoving && controller.apps.isNotEmpty()) {
+            buildSpotlightOverlay()
+        }
+    }
+    private fun scheduleSpotlightWarmup() {
+        removeCallbacks(warmSpotlightTask)
+        if (active && cachedSpotlight == null) postDelayed(warmSpotlightTask, 1600L)
+    }
     private var pendingDrawerSearch: Runnable? = null
     private val drawerGesture = HomeAppDrawerGesture(ViewConfiguration.get(context).scaledTouchSlop.toFloat(), dp(220).toFloat())
     private val recentsGesture = HomeRecentsGesture(
@@ -1166,11 +1179,11 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                 controller.setVisible(true)
             }
             HomeEditItemView.interactiveBakeLimit = HomeEditItemView.MAX_SPRITE_BAKES_PER_FRAME
-            rebuild(); post(tick); syncJiggleState(animateStop = false); syncPerfHomeContext(); updatePerfUi(perf.snapshot()); scheduleSpritePrewarm(); scheduleDrawerWarmup()
+            rebuild(); post(tick); syncJiggleState(animateStop = false); syncPerfHomeContext(); updatePerfUi(perf.snapshot()); scheduleSpritePrewarm(); scheduleDrawerWarmup(); scheduleSpotlightWarmup()
         } else {
             resetOutsidePagerTouch()
             cancelHomeRecentsGesture()
-            removeCallbacks(warmDrawerTask); warmAppDrawer = null
+            removeCallbacks(warmDrawerTask); warmAppDrawer = null; removeCallbacks(warmSpotlightTask)
             controller.setVisible(false)
             HomeEditItemView.interactiveBakeLimit = HomeEditItemView.MAX_SPRITE_BAKES_PER_FRAME; stopJiggleLoop(animateReset = false); releaseBannerBlurBuffers(); cancelPendingDrawerSearch(); closeAppDrawer(false); closeGlassSheet(); cancelMenuSprings(); cancelSearchSprings(); cancelPendingSearchWork(); cancelPullSearch(); restoreWorkspaceVisibilityAfterSearch(); cachedSpotlight = null; finishDrag(false); finishWidgetResize(false); cancelDropSprings(); pendingAbsorbSlot=null; resizeSpring?.cancel(); resizeSpring=null; reflowMotion.finish(); dragGhostMotion.finish(); cancelReveal(); closeSearch(); setSearchPullDepth(0f,false); removeCallbacks(edgeScroll); edgeDirection = 0; dragId = null; dragMovedFromOrigin = false; dragStartedOutsideEdit = false; dragOriginSlot = null; dragGrabOffset = null; setFolderDropTarget(null); pager.stop(); perfRecChip.visibility = GONE; syncPerfHomeContext()
         }
@@ -8468,26 +8481,16 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
      * - Clean rows without per-app `+` add buttons, zero full-screen offscreen GPU FBO stalls,
      *   and hidden background Home overdraw removal while Spotlight is fully open.
      */
-    private fun openSearchSheet(fromPull: Boolean) {
-        if (searchOverlay != null) return
-        val tOpenNs = android.os.SystemClock.elapsedRealtimeNanos()
-        val handoffBlurAlpha = if (fromPull && pullBlurScrim.visibility == VISIBLE) {
-            pullBlurScrim.alpha.coerceIn(0f, 0.85f)
-        } else 0f
-        pullBlurScrim.animate().cancel()
-        pullBlurScrim.alpha = 0f
-        pullBlurScrim.visibility = GONE
-        if (!fromPull) cancelPullSearch()
-        cancelSearchSprings()
-        cancelPendingSearchWork()
-        searchOpenedFromPull = fromPull
-        val sessionToken = ++searchSessionToken
-
-        if (controller.apps.isEmpty()) {
-            controller.refreshApps()
-        }
-
-        val holder = cachedSpotlight ?: run {
+    /**
+     * Builds the complete Spotlight overlay tree once (v1.9.80: extracted
+     * verbatim from [openSearchSheet] so it can be PREBUILT at idle by
+     * [warmSpotlightTask] instead of synchronously on the first open —
+     * the on-device perf trace measured that first build inside
+     * `home.searchOpen` at up to ~70ms on the open gesture. Building
+     * detached, before any frame depends on it, makes every open take
+     * the cached path. Pure construction only: no attach, no layout.
+     */
+    private fun buildSpotlightOverlay(): SpotlightSheetHolder {
             val overlay = FrameLayout(context).apply {
                 tag = "searchGlass"
                 clipChildren = false
@@ -9335,7 +9338,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                 insets
             }
 
-            SpotlightSheetHolder(
+            return SpotlightSheetHolder(
                 overlay = overlay,
                 backdropBlur = backdropBlur,
                 scroll = scroll,
@@ -9386,7 +9389,28 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                 },
                 getImeInset = { lastImeInset }
             ).also { cachedSpotlight = it }
+    }
+
+    private fun openSearchSheet(fromPull: Boolean) {
+        if (searchOverlay != null) return
+        val tOpenNs = android.os.SystemClock.elapsedRealtimeNanos()
+        val handoffBlurAlpha = if (fromPull && pullBlurScrim.visibility == VISIBLE) {
+            pullBlurScrim.alpha.coerceIn(0f, 0.85f)
+        } else 0f
+        pullBlurScrim.animate().cancel()
+        pullBlurScrim.alpha = 0f
+        pullBlurScrim.visibility = GONE
+        if (!fromPull) cancelPullSearch()
+        cancelSearchSprings()
+        cancelPendingSearchWork()
+        searchOpenedFromPull = fromPull
+        val sessionToken = ++searchSessionToken
+
+        if (controller.apps.isEmpty()) {
+            controller.refreshApps()
         }
+
+        val holder = cachedSpotlight ?: buildSpotlightOverlay()
 
         val overlay = holder.overlay
         val backdropBlur = holder.backdropBlur
@@ -11212,7 +11236,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
     }
     fun close() { resetOutsidePagerTouch(); cancelHomeRecentsGesture(); removeCallbacks(warmDrawerTask); warmAppDrawer = null; controller.onWidgetAdded = {}; cancelPendingDrawerSearch(); closeAppDrawer(false); clearFolderDissolveGhosts(); cancelFolderItemDrag(); closeGlassSheet(); cancelPullSearch(); finishWidgetResize(false); resizeSpring?.cancel(); resizeSpring=null; finishDrag(false); reflowMotion.finish(); setActive(false); removeCallbacks(settled); removeCallbacks(tick); removeCallbacks(edgeScroll); pager.stop() }
     init { rebuild() }
-    override fun onDetachedFromWindow() { resetOutsidePagerTouch(); cancelHomeRecentsGesture(); removeCallbacks(warmDrawerTask); warmAppDrawer = null; cancelPendingDrawerSearch(); closeAppDrawer(false); stopJiggleLoop(animateReset = false); clearFolderDissolveGhosts(); removeCallbacks(deferredWidgetListen); idlePrewarmPosted = false; releaseBannerBlurBuffers(); resetMenuAnchorTransform(); cancelFolderItemDrag(); closeGlassSheet(); cancelPullSearch(); finishDrag(false); finishWidgetResize(false); resizeSpring?.cancel(); resizeSpring=null; reflowMotion.finish(); removeCallbacks(settled); cancelReveal(); removeCallbacks(tick); removeCallbacks(edgeScroll); pager.stop(); super.onDetachedFromWindow() }
+    override fun onDetachedFromWindow() { resetOutsidePagerTouch(); cancelHomeRecentsGesture(); removeCallbacks(warmDrawerTask); warmAppDrawer = null; removeCallbacks(warmSpotlightTask); cancelPendingDrawerSearch(); closeAppDrawer(false); stopJiggleLoop(animateReset = false); clearFolderDissolveGhosts(); removeCallbacks(deferredWidgetListen); idlePrewarmPosted = false; releaseBannerBlurBuffers(); resetMenuAnchorTransform(); cancelFolderItemDrag(); closeGlassSheet(); cancelPullSearch(); finishDrag(false); finishWidgetResize(false); resizeSpring?.cancel(); resizeSpring=null; reflowMotion.finish(); removeCallbacks(settled); cancelReveal(); removeCallbacks(tick); removeCallbacks(edgeScroll); pager.stop(); super.onDetachedFromWindow() }
 }
 
 /**
