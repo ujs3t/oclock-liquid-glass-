@@ -1136,15 +1136,12 @@ internal class IosNotificationBannerCard(
 
 /**
  * iOS 27 beta top-of-screen Liquid Glass notification banner:
- * - **Entrance animation** matches the iOS 27 beta clock-corner bloom frame-for-frame:
- *   spawns as a tiny miniature card (`scaleX = 0.11, scaleY = 0.15`) tucked directly beneath
- *   the status-bar clock (`pivotX = 13%` in LTR / `87%` in RTL Arabic right under `٣:١٣`),
- *   drops down vertically quickly (`scaleY` + `translationY` faster springs) while unfolding
- *   horizontally across the screen (`scaleX` softer elastic spring -> passes through the iconic
- *   tall narrow mid-unroll silhouette around `scaleX ≈ 0.41, scaleY ≈ 0.90` with transient API 31+
- *   directional motion blur on text & icon!), then settles with a silky overshoot into razor-sharp
- *   luminous frosted glass (`setRenderEffect(null)` at rest).
- * - **Exit animation** collapses gracefully right back into that miniature pill under the clock.
+ * - **Entrance animation** (v1.9.83, iPhone-style): the full-height card starts fully tucked
+ *   above its resting slot behind the status-bar area (`translationY` = -(height + top inset),
+ *   subtle `ENTER_SCALE` miniature) and slides down from the top edge to rest just below the
+ *   status bar with a soft spring settle — no squished/sliver frames, correct in portrait and
+ *   landscape alike.
+ * - **Exit animation** reverses it: the card slides back up behind the status bar and fades.
  * - **Layout** reproduces the clean seamless iOS 27 3-tier banner (no cluttered bottom grabber):
  *   centered `42dp` rounded-square app icon, bold title + trailing `"الآن"`, optional semibold
  *   subtitle line, and 2-line body expanding to 6 lines on elastic pull-down peek.
@@ -1465,12 +1462,22 @@ internal class IosNotificationBannerView(
                 card.layoutParams = lp
             }
         }
+        // v1.9.83: entering watch mode (rotating into a fullscreen video)
+        // removes a showing overlay banner instead of leaving it on screen.
+        if (overlayHost && showing) {
+            postDelayed({
+                if (overlayHost && showing && IosNotificationBannerOverlay.isForegroundImmersive(context)) {
+                    dismiss(animated = true, clearedByUser = false)
+                }
+            }, 600L)
+        }
     }
 
     fun applyTopInset(safeTopPx: Int) {
         topInsetPx = max(0, safeTopPx)
         val lp = card.layoutParams as LayoutParams
-        // Keep enough top room so the clock-tuck enter/exit animation (-16dp) never clips above screen.
+        // Resting slot sits just below the status bar (iPhone-style); the
+        // slide enter/exit tucks the card fully above this margin.
         val desired = max(topInsetPx + dp(6f), dp(24f))
         if (lp.topMargin != desired) {
             lp.topMargin = desired
@@ -1587,11 +1594,20 @@ internal class IosNotificationBannerView(
         }
     }
 
-    private fun isClockOnRight(): Boolean =
-        resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL
+    /** True only for the over-other-apps overlay host (watch-mode suppression applies there). */
+    internal var overlayHost: Boolean = false
 
-    private fun computeClockPivotX(cardWidth: Float): Float =
-        cardWidth * IosNotificationBannerPolicy.clockOriginPivotFraction(isClockOnRight())
+    /**
+     * v1.9.83: translationY that tucks the card fully above its resting slot,
+     * behind the status-bar area, so entrance/exit slide from the top edge
+     * like iOS instead of blooming/squishing from a corner pivot.
+     */
+    private fun tuckedTranslationY(): Float {
+        val lp = card.layoutParams as? LayoutParams
+        val topMargin = lp?.topMargin?.toFloat() ?: dp(24f).toFloat()
+        val estH = maxOf(card.height, card.measuredHeight, dp(84f)).toFloat()
+        return -(estH + topMargin + dp(6f).toFloat())
+    }
 
     /**
      * Present an iOS 27 beta notification banner blooming out from directly beneath the
@@ -1692,7 +1708,7 @@ internal class IosNotificationBannerView(
         applyGlassStyle(lightPref, useDarkInk = adaptiveDarkInk)
 
         val pivotW = (if (card.width > 0) card.width else targetW).toFloat()
-        card.pivotX = computeClockPivotX(pivotW)
+        card.pivotX = pivotW * 0.5f
         card.pivotY = 0f
 
         if (wasShowing) {
@@ -1701,9 +1717,9 @@ internal class IosNotificationBannerView(
             card.animate().setUpdateListener(null).cancel()
             card.alpha = 1f
             card.translationX = 0f
-            card.translationY = -dp(8f).toFloat()
-            card.scaleX = 0.90f
-            card.scaleY = 0.92f
+            card.translationY = -dp(10f).toFloat()
+            card.scaleX = 0.97f
+            card.scaleY = 0.97f
             (parent as? View)?.invalidate()
             syncVisualMotionState()
             launchSpring(card, DynamicAnimation.TRANSLATION_Y, 0f, 390f, 0.68f, startVelocity = 140f * d)
@@ -1713,28 +1729,28 @@ internal class IosNotificationBannerView(
             return
         }
 
-        // Keyframe 1 -> 2 -> 3 -> 4 (iOS 27 beta clock-corner rubber bloom):
-        // Tiny miniature banner spawns directly below the status-bar clock, dives down vertically
-        // quickly while unrolling horizontally across the full width of the screen.
+        // v1.9.83 iPhone-style entrance: fully tucked behind the status-bar
+        // area, then a smooth full-height slide down to rest below the
+        // status bar (top-center pivot, subtle scale settle). No corner
+        // bloom, no squished sliver frames in any orientation.
         cancelSprings()
         card.animate().setUpdateListener(null).cancel()
         visibility = VISIBLE
         (parent as? View)?.invalidate()
         card.translationX = 0f
-        card.translationY = -dp(16f).toFloat()
-        card.scaleX = ORIGIN_SCALE_X
-        card.scaleY = ORIGIN_SCALE_Y
+        card.translationY = tuckedTranslationY()
+        card.scaleX = ENTER_SCALE
+        card.scaleY = ENTER_SCALE
         card.alpha = 0f
         syncVisualMotionState()
 
         card.animate()
             .alpha(1f)
-            .setDuration(68L)
+            .setDuration(140L)
             .start()
-        // Vertical drop & height expansion lead (stiffer), horizontal width unfolds elastically behind!
-        launchSpring(card, DynamicAnimation.TRANSLATION_Y, 0f, 430f, 0.68f, startVelocity = 290f * d)
-        launchSpring(card, DynamicAnimation.SCALE_Y, 1f, 470f, 0.72f, startVelocity = 1.4f)
-        launchSpring(card, DynamicAnimation.SCALE_X, 1f, 225f, 0.70f, startVelocity = 0.45f)
+        launchSpring(card, DynamicAnimation.TRANSLATION_Y, 0f, 300f, 0.82f, startVelocity = 160f * d)
+        launchSpring(card, DynamicAnimation.SCALE_X, 1f, 300f, 0.85f)
+        launchSpring(card, DynamicAnimation.SCALE_Y, 1f, 300f, 0.85f)
         card.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
     }
 
@@ -1782,7 +1798,7 @@ internal class IosNotificationBannerView(
         cancelSprings()
         card.animate().setUpdateListener(null).cancel()
         val w = (if (card.width > 0) card.width else card.measuredWidth).coerceAtLeast(dp(260f)).toFloat()
-        card.pivotX = computeClockPivotX(w)
+        card.pivotX = w * 0.5f
         card.pivotY = 0f
 
         val finishAction = {
@@ -1829,17 +1845,17 @@ internal class IosNotificationBannerView(
                 }
                 .start()
         } else {
-            // Reverse iOS 27 clock-corner collapse: fold smoothly back into the miniature card
-            // right beneath the status-bar clock.
+            // v1.9.83: reverse the entrance — slide up behind the status
+            // bar (full height, no squish) while fading out.
             card.animate()
                 .alpha(0f)
-                .setStartDelay(55L)
-                .setDuration(155L)
+                .setStartDelay(110L)
+                .setDuration(180L)
                 .start()
-            val sxSpring = launchSpring(card, DynamicAnimation.SCALE_X, ORIGIN_SCALE_X, 390f, 0.90f)
-            launchSpring(card, DynamicAnimation.SCALE_Y, ORIGIN_SCALE_Y, 320f, 0.90f)
-            launchSpring(card, DynamicAnimation.TRANSLATION_Y, -dp(16f).toFloat(), 350f, 0.90f)
-            sxSpring.addEndListener { _, canceled, _, _ ->
+            val tySpring = launchSpring(card, DynamicAnimation.TRANSLATION_Y, tuckedTranslationY(), 320f, 0.88f)
+            launchSpring(card, DynamicAnimation.SCALE_X, EXIT_SCALE, 320f, 0.88f)
+            launchSpring(card, DynamicAnimation.SCALE_Y, EXIT_SCALE, 320f, 0.88f)
+            tySpring.addEndListener { _, canceled, _, _ ->
                 if (!canceled) finishAction()
             }
         }
@@ -1966,7 +1982,7 @@ internal class IosNotificationBannerView(
                     dragMode = if (abs(dy) >= abs(dx) * 0.85f) 1 else 2
                     cancelSprings()
                     val w = (if (card.width > 0) card.width else card.measuredWidth).coerceAtLeast(1).toFloat()
-                    card.pivotX = computeClockPivotX(w)
+                    card.pivotX = w * 0.5f
                     card.pivotY = 0f
                 }
                 if (dragMode == 1) {
@@ -2108,8 +2124,8 @@ internal class IosNotificationBannerView(
     }
 
     companion object {
-        const val ORIGIN_SCALE_X = 0.11f
-        const val ORIGIN_SCALE_Y = 0.15f
+        const val ENTER_SCALE = 0.96f
+        const val EXIT_SCALE = 0.96f
         const val AUTO_HIDE_MS = 4_800L
         const val EXPANDED_HIDE_MS = 7_500L
         /** Cap live swipe refraction refreshes at ~60fps for smooth motion with minimal CPU load. */
@@ -2133,6 +2149,48 @@ internal object IosNotificationBannerOverlay {
     private var attachedWm: WindowManager? = null
     private var attachedDialog: Dialog? = null
     private var captureFrozenByBanner = false
+    private var immersiveRetry: Runnable? = null
+
+    /**
+     * v1.9.83 watch-mode detection: true when the foreground app is in
+     * immersive fullscreen (both system bars hidden, e.g. video playback),
+     * where a pop-up banner over the picture is pure annoyance. Best
+     * public signal: system-bar visibility from window metrics / the
+     * attached overlay's root insets.
+     */
+    internal fun isForegroundImmersive(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT < 30) return false
+        val wm = context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager ?: return false
+        fun bothHidden(ins: WindowInsets?): Boolean =
+            ins != null && !ins.isVisible(WindowInsets.Type.statusBars()) &&
+                !ins.isVisible(WindowInsets.Type.navigationBars())
+        if (bothHidden(runCatching { wm.currentWindowMetrics.windowInsets }.getOrNull())) return true
+        val view = attachedView
+        if (view != null && bothHidden(runCatching { view.rootWindowInsets }.getOrNull())) return true
+        return false
+    }
+
+    private fun scheduleImmersiveRetry(appCtx: Context, item: LockNotification, iconBmp: Bitmap?) {
+        immersiveRetry?.let { mainHandler.removeCallbacks(it) }
+        var attempts = 0
+        val retry = object : Runnable {
+            override fun run() {
+                attempts++
+                if (attempts > 12) {
+                    immersiveRetry = null
+                    return
+                }
+                if (isForegroundImmersive(appCtx)) {
+                    mainHandler.postDelayed(this, 1500L)
+                } else {
+                    immersiveRetry = null
+                    show(appCtx, item, iconBmp)
+                }
+            }
+        }
+        immersiveRetry = retry
+        mainHandler.postDelayed(retry, 1500L)
+    }
 
     fun show(context: Context, item: LockNotification, iconBmp: Bitmap? = null, forcePreview: Boolean = false): Boolean {
         val appCtx = context.applicationContext
@@ -2143,19 +2201,26 @@ internal object IosNotificationBannerOverlay {
             try {
                 val wm = appCtx.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
                 if (wm != null) {
-                    val view = ensureAttached(appCtx, wm)
-                    if (view != null) {
-                        view.applyTopInset(resolveStatusBarTopInset(appCtx, wm))
-                        if (!view.isBannerVisible && ScreenCaptureService.isRunning && ScreenCaptureBackdrop.snapshot() != null) {
-                            ScreenCaptureBackdrop.freeze()
-                            captureFrozenByBanner = true
+                    // v1.9.83 watch mode: never pop over immersive fullscreen.
+                    // Retry briefly in case the user exits it right away; the
+                    // notification remains available in the shade regardless.
+                    if (isForegroundImmersive(appCtx)) {
+                        scheduleImmersiveRetry(appCtx, item, iconBmp)
+                    } else {
+                        val view = ensureAttached(appCtx, wm)
+                        if (view != null) {
+                            view.applyTopInset(resolveStatusBarTopInset(appCtx, wm))
+                            if (!view.isBannerVisible && ScreenCaptureService.isRunning && ScreenCaptureBackdrop.snapshot() != null) {
+                                ScreenCaptureBackdrop.freeze()
+                                captureFrozenByBanner = true
+                            }
+                            val icon = iconBmp ?: NotificationHub.loadPackageIcon(
+                                appCtx,
+                                item.packageName,
+                                (IosNotificationBannerPolicy.ICON_SIZE_DP * appCtx.resources.displayMetrics.density).roundToInt()
+                            )
+                            view.show(item, icon)
                         }
-                        val icon = iconBmp ?: NotificationHub.loadPackageIcon(
-                            appCtx,
-                            item.packageName,
-                            (IosNotificationBannerPolicy.ICON_SIZE_DP * appCtx.resources.displayMetrics.density).roundToInt()
-                        )
-                        view.show(item, icon)
                     }
                 }
             } catch (_: Throwable) {
@@ -2212,6 +2277,7 @@ internal object IosNotificationBannerOverlay {
             },
             perf = PerfMonitor.shared(appCtx)
         )
+        view.overlayHost = true
         val lp = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -2283,6 +2349,8 @@ internal object IosNotificationBannerOverlay {
     }
 
     private fun detachImmediate() {
+        immersiveRetry?.let { mainHandler.removeCallbacks(it) }
+        immersiveRetry = null
         releaseCaptureFreeze()
         val dialog = attachedDialog
         val v = attachedView

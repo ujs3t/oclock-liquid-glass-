@@ -139,7 +139,7 @@ class IosNotificationBannerTest {
         assertTrue("RTL Arabic clock sits on the right", IosNotificationBannerPolicy.clockOriginPivotFraction(true) > 0.75f)
     }
 
-    @Test fun bannerBloomsFromStatusBarClockCornerInFlatDarkMaterial() {
+    @Test fun bannerSlidesDownFromStatusBarInFlatDarkMaterial() {
         val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
         var hiddenCalled = false
         val root = FrameLayout(activity)
@@ -167,15 +167,10 @@ class IosNotificationBannerTest {
         assertEquals(View.VISIBLE, banner.visibility)
         assertTrue(banner.isBannerVisible)
         assertEquals("k1", banner.currentNotificationId)
-        assertEquals("banner pivots directly below the top status bar", 0f, banner.card.pivotY, 0.01f)
-        val lpW = banner.card.layoutParams.width.toFloat()
-        assertTrue(
-            "banner must pivot near the clock corner instead of dead center (pivotX=${banner.card.pivotX}, w=$lpW)",
-            kotlin.math.abs(banner.card.pivotX - lpW * 0.5f) > lpW * 0.25f
-        )
-        assertEquals(IosNotificationBannerView.ORIGIN_SCALE_X, banner.card.scaleX, 0.02f)
-        assertEquals(IosNotificationBannerView.ORIGIN_SCALE_Y, banner.card.scaleY, 0.02f)
-        assertTrue("miniature origin starts tucked right below the clock digits", banner.card.translationY < 0f)
+        assertEquals("banner pivots at its top edge for the slide", 0f, banner.card.pivotY, 0.01f)
+        assertTrue("banner enters with a full-height slide from behind the status bar (not a squished corner bloom)", banner.card.translationY < -40f)
+        assertEquals("banner starts at the subtle enter scale", IosNotificationBannerView.ENTER_SCALE, banner.card.scaleX, 0.02f)
+        assertEquals(IosNotificationBannerView.ENTER_SCALE, banner.card.scaleY, 0.02f)
         assertEquals("Test", banner.findViewWithTag<TextView>("iosBannerTitle").text.toString())
         val subView = banner.findViewWithTag<TextView>("iosBannerSubtitle")
         assertEquals(View.VISIBLE, subView.visibility)
