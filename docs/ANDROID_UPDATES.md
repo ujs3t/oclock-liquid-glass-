@@ -1,3 +1,9 @@
+### 1.9.78 — steady banner shadow: no dark square, inner shadow stable through animations
+
+- The pop-up banner's drop shadow no longer morphs during pop-in/pop-out: elevation and outline clipping stay constant for the whole animation (steady 3.5dp elevation, softer 0.4 outline alpha), eliminating the dark square slab that appeared behind the card.
+- The white inner shadow now always renders through the same rim gradients instead of switching to a pre-rendered bitmap at settle time, so it looks identical throughout entrance, exit and swipe.
+- Flat #212223 material, shapes and animations unchanged. Physical-device verification remains outstanding.
+
 ### 1.9.77 — capsule inner shadow is now a thin clipped hairline
 
 - The v1.9.76 capsule inner shadow read as a wide floating band inside the pill. It now uses the exact banner-rim construction: both rim passes are clipped to the pill outline with edge-hugging insets (1.6dp soft / 0.65dp core), leaving only a thin hairline at the border — bright at the top-left and bottom-right corners, fading along the unlit sides.
