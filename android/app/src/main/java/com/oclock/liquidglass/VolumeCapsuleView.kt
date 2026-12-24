@@ -55,9 +55,21 @@ class VolumeCapsuleView(
     private val audioFlushScheduled = AtomicBoolean(false)
 
     private val capsuleBasePaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    // Cached flat-material inner-shadow sheen gradient (rebuilt when pill bounds change).
-    private var flatSheenGradient: android.graphics.LinearGradient? = null
-    private var flatSheenBot = Float.NaN
+    // Directional inner-shadow rim (v1.9.76): cached gradients rebuilt only
+    // when the pill bounds or the volume level band changes.
+    private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+    private val rimRect = RectF()
+    private var rimSoftGradient: android.graphics.LinearGradient? = null
+    private var rimCoreGradient: android.graphics.LinearGradient? = null
+    private var rimGradLeft = Float.NaN
+    private var rimGradTop = Float.NaN
+    private var rimGradRight = Float.NaN
+    private var rimGradBot = Float.NaN
+    private var rimGradLevel = Int.MIN_VALUE
 
     private var isLightWall = false
     private var uiInk = Color.WHITE
@@ -754,12 +766,16 @@ class VolumeCapsuleView(
             pctPaint.color = Color.argb((220 * lblAlpha).roundToInt().coerceIn(0, 255), Color.red(lblCol), Color.green(lblCol), Color.blue(lblCol))
             canvas.drawText("${(lvl * 100f).roundToInt()}%", pillCenterX, lblY, pctPaint)
         }
+
+        // Thin directional inner shadow above the fill (adapts with volume).
+        drawInnerShadow(canvas, pillLeft, pillTop, pillRight, pillBot, curR)
     }
 
     /**
-     * Flat dark iOS-style surface (v1.9.75): solid #212223 pill with a soft
-     * white inner shadow hugging the top inside edge. Replaces every sampled
-     * glass tier on the capsule — far cheaper per frame, identical outline.
+     * Flat dark iOS-style surface (v1.9.76): solid plain #212223 pill. The
+     * thin directional inner shadow is drawn separately by
+     * [drawInnerShadow] so it sits above the level fill and adapts its
+     * color with the volume.
      */
     private fun drawFlatMaterial(
         canvas: Canvas,
@@ -772,20 +788,73 @@ class VolumeCapsuleView(
         capsuleBasePaint.shader = null
         capsuleBasePaint.color = FrostedGlassFallback.FLAT_SURFACE_COLOR
         canvas.drawRoundRect(left, top, right, bot, radius, radius, capsuleBasePaint)
+    }
 
-        val sheenBot = top + (bot - top) * 0.45f
-        if (flatSheenGradient == null || flatSheenBot != sheenBot) {
-            flatSheenGradient = android.graphics.LinearGradient(
-                left, top, left, sheenBot,
-                intArrayOf(0x4Dffffff, 0x00ffffff),
-                null,
-                android.graphics.Shader.TileMode.CLAMP
+    /**
+     * Thin directional inner shadow in the app's Liquid Glass style: a soft
+     * rim plus a bright thin core running from the top-left corner toward
+     * the bottom-right, fading along the unlit sides (the previous top
+     * sheen is gone). Adaptive with volume (v1.9.76): pure white at level
+     * 0, blending smoothly to #212223 at level 100 as the white fill takes
+     * over the pill.
+     */
+    private fun drawInnerShadow(
+        canvas: Canvas,
+        left: Float,
+        top: Float,
+        right: Float,
+        bot: Float,
+        radius: Float
+    ) {
+        val lvl = fillFrac.coerceIn(0f, 1f)
+        val shadowCol = lerpArgb(Color.WHITE, FrostedGlassFallback.FLAT_SURFACE_COLOR, lvl)
+        val levelQ = (lvl * 32f).roundToInt()
+        if (rimSoftGradient == null || rimGradLeft != left || rimGradTop != top ||
+            rimGradRight != right || rimGradBot != bot || rimGradLevel != levelQ
+        ) {
+            fun stops(a0: Int, a1: Int, a4: Int, a5: Int): IntArray = intArrayOf(
+                Color.argb(a0, Color.red(shadowCol), Color.green(shadowCol), Color.blue(shadowCol)),
+                Color.argb(a1, Color.red(shadowCol), Color.green(shadowCol), Color.blue(shadowCol)),
+                0, 0,
+                Color.argb(a4, Color.red(shadowCol), Color.green(shadowCol), Color.blue(shadowCol)),
+                Color.argb(a5, Color.red(shadowCol), Color.green(shadowCol), Color.blue(shadowCol))
             )
-            flatSheenBot = sheenBot
+            val fracs = floatArrayOf(0f, 0.20f, 0.36f, 0.64f, 0.80f, 1f)
+            rimSoftGradient = android.graphics.LinearGradient(
+                left, top, right, bot, stops(40, 12, 10, 32), fracs, android.graphics.Shader.TileMode.CLAMP
+            )
+            rimCoreGradient = android.graphics.LinearGradient(
+                left, top, right, bot, stops(158, 44, 36, 126), fracs, android.graphics.Shader.TileMode.CLAMP
+            )
+            rimGradLeft = left
+            rimGradTop = top
+            rimGradRight = right
+            rimGradBot = bot
+            rimGradLevel = levelQ
         }
-        capsuleBasePaint.shader = flatSheenGradient
-        canvas.drawRoundRect(left, top, right, sheenBot, radius, radius, capsuleBasePaint)
-        capsuleBasePaint.shader = null
+
+        rimPaint.shader = rimSoftGradient
+        rimPaint.strokeWidth = 4.2f * dens
+        rimRect.set(
+            left + rimPaint.strokeWidth, top + rimPaint.strokeWidth,
+            right - rimPaint.strokeWidth, bot - rimPaint.strokeWidth
+        )
+        if (rimRect.width() > 1f && rimRect.height() > 1f) {
+            val rr = max(0f, radius - rimPaint.strokeWidth)
+            canvas.drawRoundRect(rimRect, rr, rr, rimPaint)
+        }
+
+        rimPaint.shader = rimCoreGradient
+        rimPaint.strokeWidth = 1.45f * dens
+        rimRect.set(
+            left + rimPaint.strokeWidth, top + rimPaint.strokeWidth,
+            right - rimPaint.strokeWidth, bot - rimPaint.strokeWidth
+        )
+        if (rimRect.width() > 1f && rimRect.height() > 1f) {
+            val rr = max(0f, radius - rimPaint.strokeWidth)
+            canvas.drawRoundRect(rimRect, rr, rr, rimPaint)
+        }
+        rimPaint.shader = null
     }
 
     private fun drawSpeakerGlyph(
