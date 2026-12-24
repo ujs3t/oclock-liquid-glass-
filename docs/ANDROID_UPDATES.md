@@ -1,4 +1,11 @@
-### 1.9.82 — folder/menu blur capture cached & prebuilt (160ms spikes gone); banner adapts to landscape width; badge renders on top of the icon
+### 1.9.83 — popup notification now slides from the top edge like iPhone (correct place in portrait & landscape, hidden while watching video)
+
+- **Entrance/exit from the right place:** the card used to bloom/squish out of a tiny 11%×15% miniature at the clock corner, which in landscape/video looked clipped at the top edge. It now starts fully tucked behind the status-bar area and slides down at full height to rest just below the status bar (iPhone-style), and slides back up the same way — smooth spring settle, top-center pivot, same colors/shadow/shape untouched.
+- **Status bar around it, iPhone-style:** the resting slot sits below the (visible) status bar / display cutout wherever the other app shows one; in immersive fullscreen there is no status bar to dock under, so rule below applies.
+- **Watch mode adapts:** while the foreground app is immersive fullscreen (video playback), the over-app banner no longer pops over the picture at all — arrivals retry briefly (~18s) in case watching ends, then stay in the notification shade (never lost). If you rotate INTO fullscreen while a banner is showing, it slides away within ~0.6s instead of lingering over the video.
+- **Verification:** device-check the slide in portrait, the no-pop during landscape video playback, and the rotate-into-video slide-away.
+
+### 1.9.83 — folder/menu blur capture cached & prebuilt (160ms spikes gone); banner adapts to landscape width; badge renders on top of the icon
 
 - Performance from the v1.9.81 trace: the synchronous folder/menu backdrop capture (`home.blurBackdrop`, up to 160ms on the open frame) is now cut three ways — identical-scene results are cached and handed out as copies, page icons are drawn from their prefetched sprites instead of re-running every child's onDraw into the snapshot canvas, and the settled page's backdrop is pre-captured at idle after each pager settle. The small pre-blurred wallpaper is preferred over full-resolution sources, and wall/pages/blur sub-timings are recorded. Away-from-launcher gaps are now labeled `away_system_gap` in the trace.
 - Banner sizing: card width was computed once at construction, so rotating to landscape kept the portrait width. It is now recomputed on every size change, and wide/landscape screens widen the cap to ~66% of screen width (portrait unchanged).
