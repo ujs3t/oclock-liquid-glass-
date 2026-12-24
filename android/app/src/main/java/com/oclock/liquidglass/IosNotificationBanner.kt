@@ -328,7 +328,14 @@ internal class IosNotificationBannerCard(
     private val glassPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val sheenPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    // White inner shadow (v1.9.79): same HomeInnerLight GPU shader instance
+    // pattern as the dock/search capsules — never a stroke.
+    private val innerLightPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val innerLightShader: Any? = if (Build.VERSION.SDK_INT >= 33) HomeInnerLight.createGpuShader() else null
+    private var innerLightBmp: Bitmap? = null
+    private var innerLightBmpW = 0
+    private var innerLightBmpH = 0
+    private var innerLightBmpR = 0
     private val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val snapMatrix = Matrix()
     private val localMatrix = Matrix()
@@ -878,61 +885,49 @@ internal class IosNotificationBannerCard(
 
         canvas.restoreToCount(save)
 
-        // Soft fading directional 76° white inner glow (ZERO closed perimeter stroke!).
-        // Matches ShortcutInnerLight / HomeInnerLight: fades completely to transparent 0x00 along unlit sides.
-        val settled = abs(sx - 1f) < 0.02f && abs(sy - 1f) < 0.02f
-        // Flat material (v1.9.78): always the rim gradients below, never the
-        // settled-only bitmap, so the white inner shadow is identical during
-        // pop-in, exit and swipe instead of switching rendering at settle time.
-        val innerBmp = if (!flatDarkMaterial && settled) HomeInnerLight.bitmap(width, height, min(cornerPx, min(wf, hf) * 0.5f), d) else null
-        if (innerBmp != null) {
-            canvas.drawBitmap(innerBmp, null, rect, null)
-        } else {
-            val glowSave = canvas.save()
-            canvas.clipPath(clipPath)
-            val ang = Math.toRadians(ShortcutInnerLight.ANGLE.toDouble())
-            val lx = cos(ang).toFloat()
-            val ly = sin(ang).toFloat()
-            val x0 = wf * (0.5f - lx * 0.52f)
-            val y0 = hf * (0.5f - ly * 0.52f)
-            val x1 = wf * (0.5f + lx * 0.52f)
-            val y1 = hf * (0.5f + ly * 0.52f)
-            val sc = sqrtScale(sx, sy)
-            // Outer soft feathered white inner bloom fading smoothly to 0x00 on sides
-            rimPaint.strokeWidth = 4.2f * d / sc
-            rimPaint.shader = LinearGradient(
-                x0, y0, x1, y1,
-                if (isLightGlass) {
-                    intArrayOf(0x3affffff, 0x0cffffff, 0x00ffffff, 0x00ffffff, 0x0affffff, 0x30ffffff)
-                } else {
-                    intArrayOf(0x28ffffff, 0x08ffffff, 0x00ffffff, 0x00ffffff, 0x06ffffff, 0x20ffffff)
-                },
-                floatArrayOf(0f, 0.20f, 0.36f, 0.64f, 0.80f, 1f),
-                Shader.TileMode.CLAMP
+        // White inner shadow (v1.9.79): EXACTLY how every other shape in the
+        // app draws it — icon mattes, widgets, dock and search capsules all
+        // use HomeInnerLight (ShortcutInnerLight profile: THICKNESS 0.3,
+        // 76° key light, exponential decay, zero closed stroke), via the GPU
+        // RuntimeShader on API 33+ and the cached bitmap sprite below it.
+        // The v1.9.76-1.9.78 hand-rolled rim-gradient strokes (4.2dp/1.45dp
+        // bands, switched in only while unsettled) are gone: the profile is
+        // now identical settled, blooming, exiting and swiping.
+        // Evaluated in physical pixels — counter-scaled exactly like the
+        // fill corners above (rx/ry) and the lock-glass branch — so the
+        // thickness stays constant in dp through the anisotropic bloom
+        // instead of compressing with scaleX/scaleY.
+        val innerSave = canvas.save()
+        canvas.clipPath(clipPath)
+        canvas.scale(1f / sx, 1f / sy)
+        val innerW = physW.roundToInt().coerceAtLeast(1)
+        val innerH = physH.roundToInt().coerceAtLeast(1)
+        rimRect.set(0f, 0f, physW, physH)
+        val drewInnerGpu = if (Build.VERSION.SDK_INT >= 33) {
+            HomeInnerLight.drawWithShader(
+                canvas, rimRect, rPhys, d, innerLightPaint, 255,
+                innerLightShader as? RuntimeShader
             )
-            val fX = 1.6f * d / sx
-            val fY = 1.6f * d / sy
-            rimRect.set(fX, fY, max(fX + 1f, wf - fX), max(fY + 1f, hf - fY))
-            canvas.drawRoundRect(rimRect, max(1f, rx - fX), max(1f, ry - fY), rimPaint)
-            // Core directional white inner light arc fading completely to 0x00 along sides
-            rimPaint.strokeWidth = 1.45f * d / sc
-            rimPaint.shader = LinearGradient(
-                x0, y0, x1, y1,
-                if (isLightGlass) {
-                    intArrayOf(0xd6ffffff.toInt(), 0x2cffffff, 0x00ffffff, 0x00ffffff, 0x24ffffff, 0xb8ffffff.toInt())
-                } else {
-                    intArrayOf(0x9effffff.toInt(), 0x1effffff, 0x00ffffff, 0x00ffffff, 0x18ffffff, 0x7effffff)
-                },
-                floatArrayOf(0f, 0.17f, 0.34f, 0.66f, 0.83f, 1f),
-                Shader.TileMode.CLAMP
-            )
-            val insetX = 0.65f * d / sx
-            val insetY = 0.65f * d / sy
-            rimRect.set(insetX, insetY, max(insetX + 1f, wf - insetX), max(insetY + 1f, hf - insetY))
-            canvas.drawRoundRect(rimRect, max(1f, rx - insetX), max(1f, ry - insetY), rimPaint)
-            rimPaint.shader = null
-            canvas.restoreToCount(glowSave)
+        } else false
+        if (!drewInnerGpu) {
+            val radiusKey = rPhys.roundToInt()
+            val bmp = if (innerLightBmp != null && innerLightBmpW == innerW &&
+                innerLightBmpH == innerH && innerLightBmpR == radiusKey
+            ) {
+                innerLightBmp
+            } else {
+                HomeInnerLight.bitmap(innerW, innerH, rPhys, d).also {
+                    innerLightBmp = it
+                    innerLightBmpW = innerW
+                    innerLightBmpH = innerH
+                    innerLightBmpR = radiusKey
+                }
+            }
+            if (bmp != null && !bmp.isRecycled) {
+                canvas.drawBitmap(bmp, null, rimRect, innerLightPaint)
+            }
         }
+        canvas.restoreToCount(innerSave)
     }
 
     private fun sqrtScale(sx: Float, sy: Float): Float =

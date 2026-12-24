@@ -1,3 +1,9 @@
+### 1.9.79 — banner & capsule inner shadow now use the exact HomeInnerLight thickness of every other shape
+
+- Correction of the v1.9.76-v1.9.78 inner-shadow work: the hand-rolled rim-gradient strokes (4.2dp soft / 1.45dp core bands) on the pop-up banner and volume capsule are removed. Both surfaces now draw the white inner shadow exactly like the icon mattes, widgets, dock and search capsules in the app: `HomeInnerLight` (ShortcutInnerLight profile — 0.3 thickness, 76° key light, exponential decay, zero closed stroke), via the GPU RuntimeShader on API 33+ and the cached bitmap sprite below it.
+- On the banner it is evaluated in physical pixels (counter-scaled like its fill corners), so the thickness stays identical in dp during pop-in, pop-out and swipe — no settled/unsettled switch, no mid-animation change. The capsule keeps its volume-adaptive tint (white at 0 to #212223 at 100) over the same profile.
+- Flat #212223 material, shapes, steady banner elevation (v1.9.78) and animations unchanged. Physical-device verification remains outstanding.
+
 ### 1.9.78 — steady banner shadow: no dark square, inner shadow stable through animations
 
 - The pop-up banner's drop shadow no longer morphs during pop-in/pop-out: elevation and outline clipping stay constant for the whole animation (steady 3.5dp elevation, softer 0.4 outline alpha), eliminating the dark square slab that appeared behind the card.

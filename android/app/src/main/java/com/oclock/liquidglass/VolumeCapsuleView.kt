@@ -2,13 +2,17 @@ package com.oclock.liquidglass
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.media.AudioManager
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -55,22 +59,22 @@ class VolumeCapsuleView(
     private val audioFlushScheduled = AtomicBoolean(false)
 
     private val capsuleBasePaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    // Directional inner-shadow rim (v1.9.76): cached gradients rebuilt only
-    // when the pill bounds or the volume level band changes.
-    private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeCap = Paint.Cap.ROUND
-        strokeJoin = Paint.Join.ROUND
-    }
-    private val rimRect = RectF()
-    private val rimPath = Path()
-    private var rimSoftGradient: android.graphics.LinearGradient? = null
-    private var rimCoreGradient: android.graphics.LinearGradient? = null
-    private var rimGradLeft = Float.NaN
-    private var rimGradTop = Float.NaN
-    private var rimGradRight = Float.NaN
-    private var rimGradBot = Float.NaN
-    private var rimGradLevel = Int.MIN_VALUE
+    // White inner shadow (v1.9.79): EXACTLY the HomeInnerLight profile every
+    // other shape uses (icon mattes, widgets, dock/search capsules) —
+    // ShortcutInnerLight THICKNESS 0.3 at 76°, GPU RuntimeShader on API 33+,
+    // cached bitmap sprite below it. No stroke, no hand-rolled rim bands.
+    private val innerLightPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val innerLightShader: Any? = if (Build.VERSION.SDK_INT >= 33) HomeInnerLight.createGpuShader() else null
+    private val innerRect = RectF()
+    private var innerBmp: Bitmap? = null
+    private var innerBmpW = 0
+    private var innerBmpH = 0
+    private var innerBmpR = 0
+    // Volume-adaptive tint (kept from v1.9.76): the white inner-light sprite
+    // is tinted toward #212223 as the level rises, via a reusable matrix.
+    private val innerTintMatrix = ColorMatrix()
+    private var innerTintFilter: ColorMatrixColorFilter? = null
+    private var innerTintLevel = Int.MIN_VALUE
 
     private var isLightWall = false
     private var uiInk = Color.WHITE
@@ -792,12 +796,17 @@ class VolumeCapsuleView(
     }
 
     /**
-     * Thin directional inner shadow in the app's Liquid Glass style: a soft
-     * rim plus a bright thin core running from the top-left corner toward
-     * the bottom-right, fading along the unlit sides (the previous top
-     * sheen is gone). Adaptive with volume (v1.9.76): pure white at level
-     * 0, blending smoothly to #212223 at level 100 as the white fill takes
-     * over the pill.
+     * White inner shadow with the exact thickness/profile of every other
+     * shape in the app (v1.9.79): [HomeInnerLight] — ShortcutInnerLight
+     * THICKNESS 0.3, 76° key light from the top-left, exponential decay,
+     * zero closed stroke — drawn with the GPU RuntimeShader on API 33+
+     * and the cached bitmap sprite below it, identical to the icon
+     * mattes, widgets, dock and search capsules. The v1.9.76-1.9.78
+     * hand-rolled rim-gradient strokes are gone.
+     *
+     * The volume adaptation from v1.9.76 is kept on top of the same
+     * profile: pure white at level 0, tinting smoothly toward #212223
+     * at level 100 as the white fill takes over the pill.
      */
     private fun drawInnerShadow(
         canvas: Canvas,
@@ -807,61 +816,47 @@ class VolumeCapsuleView(
         bot: Float,
         radius: Float
     ) {
+        val w = (right - left).roundToInt()
+        val h = (bot - top).roundToInt()
+        if (w <= 1 || h <= 1) return
         val lvl = fillFrac.coerceIn(0f, 1f)
         val shadowCol = lerpArgb(Color.WHITE, FrostedGlassFallback.FLAT_SURFACE_COLOR, lvl)
         val levelQ = (lvl * 32f).roundToInt()
-        if (rimSoftGradient == null || rimGradLeft != left || rimGradTop != top ||
-            rimGradRight != right || rimGradBot != bot || rimGradLevel != levelQ
-        ) {
-            fun stops(a0: Int, a1: Int, a4: Int, a5: Int): IntArray = intArrayOf(
-                Color.argb(a0, Color.red(shadowCol), Color.green(shadowCol), Color.blue(shadowCol)),
-                Color.argb(a1, Color.red(shadowCol), Color.green(shadowCol), Color.blue(shadowCol)),
-                0, 0,
-                Color.argb(a4, Color.red(shadowCol), Color.green(shadowCol), Color.blue(shadowCol)),
-                Color.argb(a5, Color.red(shadowCol), Color.green(shadowCol), Color.blue(shadowCol))
+        if (levelQ != innerTintLevel) {
+            innerTintLevel = levelQ
+            innerTintMatrix.setScale(
+                Color.red(shadowCol) / 255f,
+                Color.green(shadowCol) / 255f,
+                Color.blue(shadowCol) / 255f,
+                1f
             )
-            val fracs = floatArrayOf(0f, 0.20f, 0.36f, 0.64f, 0.80f, 1f)
-            rimSoftGradient = android.graphics.LinearGradient(
-                left, top, right, bot, stops(40, 12, 10, 32), fracs, android.graphics.Shader.TileMode.CLAMP
+            innerTintFilter = ColorMatrixColorFilter(innerTintMatrix)
+        }
+        innerLightPaint.colorFilter = innerTintFilter
+        innerRect.set(left, top, right, bot)
+        val drewGpu = if (Build.VERSION.SDK_INT >= 33) {
+            HomeInnerLight.drawWithShader(
+                canvas, innerRect, radius, dens, innerLightPaint, 255,
+                innerLightShader as? android.graphics.RuntimeShader
             )
-            rimCoreGradient = android.graphics.LinearGradient(
-                left, top, right, bot, stops(158, 44, 36, 126), fracs, android.graphics.Shader.TileMode.CLAMP
-            )
-            rimGradLeft = left
-            rimGradTop = top
-            rimGradRight = right
-            rimGradBot = bot
-            rimGradLevel = levelQ
+        } else false
+        if (!drewGpu) {
+            val radiusKey = radius.roundToInt()
+            val bmp = if (innerBmp != null && innerBmpW == w && innerBmpH == h && innerBmpR == radiusKey) {
+                innerBmp
+            } else {
+                HomeInnerLight.bitmap(w, h, radius, dens).also {
+                    innerBmp = it
+                    innerBmpW = w
+                    innerBmpH = h
+                    innerBmpR = radiusKey
+                }
+            }
+            if (bmp != null && !bmp.isRecycled) {
+                canvas.drawBitmap(bmp, null, innerRect, innerLightPaint)
+            }
         }
-
-        // Clipped to the pill outline exactly like the banner rims: only a
-        // hairline of each stroke survives at the very edge — thin, hugging
-        // the border, never a wide floating band inside the pill.
-        val save = canvas.save()
-        rimPath.reset()
-        rimPath.addRoundRect(left, top, right, bot, radius, radius, Path.Direction.CW)
-        canvas.clipPath(rimPath)
-
-        rimPaint.shader = rimSoftGradient
-        rimPaint.strokeWidth = 4.2f * dens
-        val softInset = 1.6f * dens
-        rimRect.set(left + softInset, top + softInset, right - softInset, bot - softInset)
-        if (rimRect.width() > 1f && rimRect.height() > 1f) {
-            val rr = max(0f, radius - softInset)
-            canvas.drawRoundRect(rimRect, rr, rr, rimPaint)
-        }
-
-        rimPaint.shader = rimCoreGradient
-        rimPaint.strokeWidth = 1.45f * dens
-        val coreInset = 0.65f * dens
-        rimRect.set(left + coreInset, top + coreInset, right - coreInset, bot - coreInset)
-        if (rimRect.width() > 1f && rimRect.height() > 1f) {
-            val rr = max(0f, radius - coreInset)
-            canvas.drawRoundRect(rimRect, rr, rr, rimPaint)
-        }
-
-        rimPaint.shader = null
-        canvas.restoreToCount(save)
+        innerLightPaint.colorFilter = null
     }
 
     private fun drawSpeakerGlyph(
