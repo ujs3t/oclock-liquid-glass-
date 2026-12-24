@@ -1,3 +1,9 @@
+### 1.9.80 — banner is plain solid #212223; Spotlight prebuilt at idle (perf-trace fixes)
+
+- Notification banner surface is now one uniform solid `#212223` edge-to-edge: the top sheen gradient that lightened the upper part toward the bottom is removed in flat mode, and the fill is a plain solid paint (no per-frame LinearGradient allocations during bloom/exit/swipe). The white HomeInnerLight inner shadow from v1.9.79 is unchanged.
+- Performance, from the on-device home perf traces (INFINIX X6725, 60Hz): the first Spotlight open synchronously built the whole overlay tree inside `home.searchOpen` (up to ~70ms). The builder is now extracted verbatim as `buildSpotlightOverlay()` and prebuilt at idle 1.6s after Home activation via `warmSpotlightTask` (same pattern as the existing drawer warmup), so every open takes the cached path. The flat banner draw also drops its two per-frame gradient shader allocations.
+- Shapes, colors (other than the banner now being truly solid), animations and the capsule are unchanged. The traces' remaining >100ms gaps carried ~0ms of attributed segment work (system/GC stalls on this device class), so further gains should be re-measured from a fresh trace on this build. Physical-device verification remains outstanding.
+
 ### 1.9.79 — banner & capsule inner shadow now use the exact HomeInnerLight thickness of every other shape
 
 - Correction of the v1.9.76-v1.9.78 inner-shadow work: the hand-rolled rim-gradient strokes (4.2dp soft / 1.45dp core bands) on the pop-up banner and volume capsule are removed. Both surfaces now draw the white inner shadow exactly like the icon mattes, widgets, dock and search capsules in the app: `HomeInnerLight` (ShortcutInnerLight profile — 0.3 thickness, 76° key light, exponential decay, zero closed stroke), via the GPU RuntimeShader on API 33+ and the cached bitmap sprite below it.
