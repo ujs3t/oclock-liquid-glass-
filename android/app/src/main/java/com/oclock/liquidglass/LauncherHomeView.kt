@@ -365,6 +365,12 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
     private val sheetSansNormal: Typeface by lazy { Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL) }
     private val folderSnapMatrix = Matrix()
     private val folderSnapPaint = Paint(Paint.FILTER_BITMAP_FLAG)
+    private val folderSnapRect = RectF()
+    // v1.9.82: last folder/menu blur capture, reused while the scene is
+    // unchanged instead of re-drawing the whole page synchronously on
+    // every menu/folder open (measured up to 160ms on-device).
+    private var folderBlurCacheBmp: Bitmap? = null
+    private var folderBlurCacheKey: String? = null
     private var suppressPersistRebuild = false
     private var dockLayoutDirty = true
     private var spritePrewarmPosted = false
@@ -689,12 +695,36 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
     private val warmSpotlightTask = Runnable {
         if (active && cachedSpotlight == null && searchOverlay == null && width > 0 && height > 0 &&
             dragId == null && !pager.isMoving && controller.apps.isNotEmpty()) {
-            buildSpotlightOverlay()
+            val holder = buildSpotlightOverlay()
+            // v1.9.82: also measure/layout the detached tree (like the
+            // drawer warmup) so the first open does not pay its first
+            // layout inside the open gesture either.
+            if (width > 0 && height > 0) {
+                val ov = holder.overlay
+                ov.measure(
+                    MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY),
+                    MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY)
+                )
+                ov.layout(0, 0, width, height)
+            }
         }
     }
     private fun scheduleSpotlightWarmup() {
         removeCallbacks(warmSpotlightTask)
         if (active && cachedSpotlight == null) postDelayed(warmSpotlightTask, 1600L)
+    }
+    // v1.9.82: pre-capture the settled page's folder/menu blur backdrop at
+    // idle so the next long-press menu or folder open hits the cache
+    // instead of paying the synchronous page redraw on the open frame.
+    private val warmBlurBackdropTask = Runnable {
+        if (active && isAttachedToWindow && searchOverlay == null && glassOverlay == null &&
+            dragId == null && !pager.isMoving) {
+            captureFolderBlurBackdrop(null)?.recycle()
+        }
+    }
+    private fun scheduleBlurBackdropWarmup() {
+        removeCallbacks(warmBlurBackdropTask)
+        if (active) postDelayed(warmBlurBackdropTask, 400L)
     }
     private var pendingDrawerSearch: Runnable? = null
     private val drawerGesture = HomeAppDrawerGesture(ViewConfiguration.get(context).scaledTouchSlop.toFloat(), dp(220).toFloat())
@@ -843,6 +873,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             perfSwipeStartMs = 0L
             syncPerfHomeContext()
             perf.recordInteraction("pager_settle", "$perfSwipeStartPage->${pager.currentPage},edit=$editing", extraMs = dur)
+            scheduleBlurBackdropWarmup()
         }
         pager.onScrolled = {
             val timing = perf.isSamplingActive
@@ -1179,11 +1210,11 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                 controller.setVisible(true)
             }
             HomeEditItemView.interactiveBakeLimit = HomeEditItemView.MAX_SPRITE_BAKES_PER_FRAME
-            rebuild(); post(tick); syncJiggleState(animateStop = false); syncPerfHomeContext(); updatePerfUi(perf.snapshot()); scheduleSpritePrewarm(); scheduleDrawerWarmup(); scheduleSpotlightWarmup()
+            rebuild(); post(tick); syncJiggleState(animateStop = false); syncPerfHomeContext(); updatePerfUi(perf.snapshot()); scheduleSpritePrewarm(); scheduleDrawerWarmup(); scheduleSpotlightWarmup(); scheduleBlurBackdropWarmup()
         } else {
             resetOutsidePagerTouch()
             cancelHomeRecentsGesture()
-            removeCallbacks(warmDrawerTask); warmAppDrawer = null; removeCallbacks(warmSpotlightTask)
+            removeCallbacks(warmDrawerTask); warmAppDrawer = null; removeCallbacks(warmSpotlightTask); removeCallbacks(warmBlurBackdropTask)
             controller.setVisible(false)
             HomeEditItemView.interactiveBakeLimit = HomeEditItemView.MAX_SPRITE_BAKES_PER_FRAME; stopJiggleLoop(animateReset = false); releaseBannerBlurBuffers(); cancelPendingDrawerSearch(); closeAppDrawer(false); closeGlassSheet(); cancelMenuSprings(); cancelSearchSprings(); cancelPendingSearchWork(); cancelPullSearch(); restoreWorkspaceVisibilityAfterSearch(); cachedSpotlight = null; finishDrag(false); finishWidgetResize(false); cancelDropSprings(); pendingAbsorbSlot=null; resizeSpring?.cancel(); resizeSpring=null; reflowMotion.finish(); dragGhostMotion.finish(); cancelReveal(); closeSearch(); setSearchPullDepth(0f,false); removeCallbacks(edgeScroll); edgeDirection = 0; dragId = null; dragMovedFromOrigin = false; dragStartedOutsideEdit = false; dragOriginSlot = null; dragGrabOffset = null; setFolderDropTarget(null); pager.stop(); perfRecChip.visibility = GONE; syncPerfHomeContext()
         }
@@ -5293,6 +5324,19 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         val scale=minOf(1f,maxDim/maxOf(w,h))
         val bw=maxOf(24,(w*scale).roundToInt())
         val bh=maxOf(24,(h*scale).roundToInt())
+        // v1.9.82: identical-scene cache hit — return a copy of the master
+        // capture (callers may recycle their copy) instead of re-drawing
+        // the whole page synchronously on the menu/folder open frame.
+        val pagerW0=pager.width
+        val keyFirstP=if(pagerW0>0) kotlin.math.floor(pager.scrollX.toFloat()/pagerW0).toInt().coerceIn(0,(pager.childCount-1).coerceAtLeast(0)) else 0
+        val keyLastP=if(pagerW0>0) kotlin.math.ceil(pager.scrollX.toFloat()/pagerW0).toInt().coerceIn(0,(pager.childCount-1).coerceAtLeast(0)) else 0
+        val cacheKey="fb2:$bw:$bh:$keyFirstP:$keyLastP:${pager.scrollX}:${pager.currentPage}:$editing:${controller.layout.items.size}:${controller.layout.items.hashCode()}:${System.identityHashCode(backdrop.wallBitmap)}:${System.identityHashCode(backdrop.blurredBitmap)}:${System.identityHashCode(backdrop.compositedBitmap)}"
+        val cachedHit=folderBlurCacheBmp?.takeIf { !it.isRecycled && folderBlurCacheKey==cacheKey }
+        if(cachedHit!=null) {
+            val hitCopy=cachedHit.copy(Bitmap.Config.ARGB_8888,false)
+            perf.recordWork("home.blurBackdrop", (android.os.SystemClock.elapsedRealtimeNanos() - t0) / 1_000_000.0)
+            return if(hitCopy!=null) hitCopy else { folderBlurCacheBmp=null; folderBlurCacheKey=null; cachedHit }
+        }
         val prevAnchorVis=hiddenAnchor?.visibility
         if(hiddenAnchor!=null && prevAnchorVis==VISIBLE) hiddenAnchor.visibility=INVISIBLE
         return try {
@@ -5300,10 +5344,16 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                 val bmp=Bitmap.createBitmap(bw,bh,Bitmap.Config.ARGB_8888)
                 val c=Canvas(bmp)
                 c.drawColor(0xff0b0e14.toInt())
-                // Prefer pre-sized software compositedBitmap/blurredBitmap to avoid slow 4K HARDWARE wallpaper copies.
-                val rawWall=backdrop.compositedBitmap?.takeIf { !it.isRecycled && it.width>0 && it.height>0 }
-                    ?: backdrop.blurredBitmap?.takeIf { !it.isRecycled && it.width>0 && it.height>0 }
+                // v1.9.82: prefer the pre-sized blurred bitmap first — the
+                // composited/wall sources can force a slow full-resolution
+                // HARDWARE copy before the downscale this capture even needs.
+                val blurSmall=backdrop.blurredBitmap?.takeIf { !it.isRecycled && it.width>0 && it.height>0 }
+                val blurIsHw=blurSmall!=null && android.os.Build.VERSION.SDK_INT>=26 && blurSmall.config==Bitmap.Config.HARDWARE
+                val rawWall=(if(blurIsHw) null else blurSmall)
+                    ?: backdrop.compositedBitmap?.takeIf { !it.isRecycled && it.width>0 && it.height>0 }
+                    ?: blurSmall
                     ?: backdrop.wallBitmap?.takeIf { !it.isRecycled && it.width>0 && it.height>0 }
+                val tWallNs=android.os.SystemClock.elapsedRealtimeNanos()
                 if(rawWall!=null && rawWall.width>0 && rawWall.height>0) {
                     runCatching {
                         val isHw=android.os.Build.VERSION.SDK_INT>=26 && rawWall.config==Bitmap.Config.HARDWARE
@@ -5321,12 +5371,14 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                         }
                     }
                 }
+                perf.recordWork("home.blurBackdropWall", (android.os.SystemClock.elapsedRealtimeNanos() - tWallNs) / 1_000_000.0)
                 val sx=bw.toFloat()/w; val sy=bh.toFloat()/h
                 val prevFastSnap = HomeGlassFrame.fastBlurSnapshotMode
                 HomeGlassFrame.fastBlurSnapshotMode = true
                 c.save()
                 c.scale(sx,sy)
                 try {
+                    val tPagesNs=android.os.SystemClock.elapsedRealtimeNanos()
                     if(pager.visibility==VISIBLE && pager.width>0 && pager.height>0) {
                         runCatching {
                             c.save()
@@ -5340,7 +5392,30 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                                 if(pv.visibility!=VISIBLE || pv.alpha<=0.01f) continue
                                 c.save()
                                 c.translate(pager.left+pv.left-sxPager+pv.translationX,pager.top+pv.top+pv.translationY)
-                                pv.draw(c)
+                                val pvg=pv as? ViewGroup
+                                if(pvg==null) {
+                                    pv.draw(c)
+                                } else {
+                                    // v1.9.82: draw prefetched icon sprites
+                                    // directly instead of re-running every
+                                    // child's full onDraw into the tiny
+                                    // snapshot canvas (the measured 160ms).
+                                    val ccCount=pvg.childCount
+                                    for(ci in 0 until ccCount) {
+                                        val child=pvg.getChildAt(ci) ?: continue
+                                        if(child.visibility!=VISIBLE || child.alpha<=0.01f || child.width<=0 || child.height<=0) continue
+                                        val sprite=(child as? HomeEditItemView)?.cachedAppSpriteIfReady()
+                                        if(sprite!=null) {
+                                            folderSnapRect.set(child.left.toFloat(),child.top.toFloat(),child.right.toFloat(),child.bottom.toFloat())
+                                            c.drawBitmap(sprite,null,folderSnapRect,folderSnapPaint)
+                                        } else {
+                                            c.save()
+                                            c.translate(child.left.toFloat(),child.top.toFloat())
+                                            child.draw(c)
+                                            c.restore()
+                                        }
+                                    }
+                                }
                                 c.restore()
                             }
                             c.restore()
@@ -5350,6 +5425,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                     drawFolderSnapshotChild(c, dots)
                     drawFolderSnapshotChild(c, tools)
                     drawFolderSnapshotChild(c, searchButton)
+                    perf.recordWork("home.blurBackdropPages", (android.os.SystemClock.elapsedRealtimeNanos() - tPagesNs) / 1_000_000.0)
                 } finally {
                     HomeGlassFrame.fastBlurSnapshotMode = prevFastSnap
                     c.restore()
@@ -5363,10 +5439,18 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                 // 2-pass separable box blur at compact 144px snapshot size; fuse the
                 // unchanged vibrancy transform into the final vertical pass to avoid a full extra pixel scan.
                 val rad=minOf(3,maxOf(2,(minOf(bw,bh)*0.018f).roundToInt()))
+                val tBlurNs=android.os.SystemClock.elapsedRealtimeNanos()
                 repeat(2) { boxBlurPass(pixels,scratch,bw,bh,rad, if(it==1) 1.18f else null) }
+                perf.recordWork("home.blurBackdropBlur", (android.os.SystemClock.elapsedRealtimeNanos() - tBlurNs) / 1_000_000.0)
                 bmp.setPixels(pixels,0,bw,0,0,bw,bh)
                 perf.recordWork("home.blurBackdrop", (android.os.SystemClock.elapsedRealtimeNanos() - t0) / 1_000_000.0)
-                bmp
+                // Cache the master capture; callers own (and may recycle)
+                // the copy handed out below.
+                folderBlurCacheBmp?.takeIf { !it.isRecycled }?.recycle()
+                folderBlurCacheBmp=bmp
+                folderBlurCacheKey=cacheKey
+                val copyBmp=bmp.copy(Bitmap.Config.ARGB_8888,false)
+                if(copyBmp!=null) copyBmp else { folderBlurCacheBmp=null; folderBlurCacheKey=null; bmp }
             }.getOrNull()
         } finally {
             if(hiddenAnchor!=null && prevAnchorVis!=null) hiddenAnchor.visibility=prevAnchorVis
@@ -11236,7 +11320,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
     }
     fun close() { resetOutsidePagerTouch(); cancelHomeRecentsGesture(); removeCallbacks(warmDrawerTask); warmAppDrawer = null; controller.onWidgetAdded = {}; cancelPendingDrawerSearch(); closeAppDrawer(false); clearFolderDissolveGhosts(); cancelFolderItemDrag(); closeGlassSheet(); cancelPullSearch(); finishWidgetResize(false); resizeSpring?.cancel(); resizeSpring=null; finishDrag(false); reflowMotion.finish(); setActive(false); removeCallbacks(settled); removeCallbacks(tick); removeCallbacks(edgeScroll); pager.stop() }
     init { rebuild() }
-    override fun onDetachedFromWindow() { resetOutsidePagerTouch(); cancelHomeRecentsGesture(); removeCallbacks(warmDrawerTask); warmAppDrawer = null; removeCallbacks(warmSpotlightTask); cancelPendingDrawerSearch(); closeAppDrawer(false); stopJiggleLoop(animateReset = false); clearFolderDissolveGhosts(); removeCallbacks(deferredWidgetListen); idlePrewarmPosted = false; releaseBannerBlurBuffers(); resetMenuAnchorTransform(); cancelFolderItemDrag(); closeGlassSheet(); cancelPullSearch(); finishDrag(false); finishWidgetResize(false); resizeSpring?.cancel(); resizeSpring=null; reflowMotion.finish(); removeCallbacks(settled); cancelReveal(); removeCallbacks(tick); removeCallbacks(edgeScroll); pager.stop(); super.onDetachedFromWindow() }
+    override fun onDetachedFromWindow() { resetOutsidePagerTouch(); cancelHomeRecentsGesture(); removeCallbacks(warmDrawerTask); warmAppDrawer = null; removeCallbacks(warmSpotlightTask); removeCallbacks(warmBlurBackdropTask); cancelPendingDrawerSearch(); closeAppDrawer(false); stopJiggleLoop(animateReset = false); clearFolderDissolveGhosts(); removeCallbacks(deferredWidgetListen); idlePrewarmPosted = false; releaseBannerBlurBuffers(); resetMenuAnchorTransform(); cancelFolderItemDrag(); closeGlassSheet(); cancelPullSearch(); finishDrag(false); finishWidgetResize(false); resizeSpring?.cancel(); resizeSpring=null; reflowMotion.finish(); removeCallbacks(settled); cancelReveal(); removeCallbacks(tick); removeCallbacks(edgeScroll); pager.stop(); super.onDetachedFromWindow() }
 }
 
 /**

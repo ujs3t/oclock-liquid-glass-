@@ -662,6 +662,7 @@ class PerfMonitor(private val context: Context) : Choreographer.FrameCallback {
                                 fBan > 0 -> "banner_capture"
                                 workTotalMs >= 1.0 && topWorkLabel.isNotEmpty() -> "partial_work:$topWorkLabel"
                                 fDraw > 0 || fInv > 0 -> "glass_redraw"
+                                scenarioKey == "away_other_app" -> "away_system_gap"
                                 actionAgeMs in 0L..300L -> "post_action:$lastActionType"
                                 else -> "unattributed_gap"
                             }
