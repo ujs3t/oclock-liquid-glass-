@@ -1,3 +1,8 @@
+### 1.9.77 — capsule inner shadow is now a thin clipped hairline
+
+- The v1.9.76 capsule inner shadow read as a wide floating band inside the pill. It now uses the exact banner-rim construction: both rim passes are clipped to the pill outline with edge-hugging insets (1.6dp soft / 0.65dp core), leaving only a thin hairline at the border — bright at the top-left and bottom-right corners, fading along the unlit sides.
+- The adaptive color is unchanged: white at volume 0 blending smoothly to `#212223` at volume 100. Pill geometry, fill and glyphs untouched. Physical-device verification remains outstanding.
+
 ### 1.9.76 — capsule thin directional inner shadow adapts with volume level
 
 - Volume capsule refinement (v1.9.75 follow-up): the plain top sheen is removed. The pill remains solid `#212223` with its white level fill and glyphs; over it now sits the app's thin directional Liquid Glass inner shadow — a soft rim plus a bright thin core running from the top-left corner toward the bottom-right, fading along the unlit sides.
