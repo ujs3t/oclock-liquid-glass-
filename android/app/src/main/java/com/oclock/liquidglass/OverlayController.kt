@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.net.ConnectivityManager
@@ -48,7 +49,7 @@ internal class OverlayController(private val service: SystemOverlayService) {
     private val lockConfig = OverlayRuntimeState.lockConfig(store)
     private val controlCenterConfig = OverlayRuntimeState.controlCenterConfig(store)
     private val adaptiveTheme = AdaptiveTheme()
-    private val perf = PerfMonitor(context)
+    private val perf = PerfMonitor.shared(context)
     private val backdropExecutor = Executors.newSingleThreadExecutor()
     private val attachedHosts = IdentityHashMap<View, OverlayWindowHost>()
 
@@ -956,6 +957,7 @@ internal class OverlayController(private val service: SystemOverlayService) {
                 direction == android.media.AudioManager.ADJUST_LOWER && current <= 0)
             if (!capsule.isShowing) ScreenCaptureBackdrop.freeze()
             capsule.showFromHardwareKey(current, maximum, direction, edge)
+            perf.setOverlayCapsuleVisible(true)
             true
         } catch (_: Throwable) {
             false
@@ -969,7 +971,10 @@ internal class OverlayController(private val service: SystemOverlayService) {
             capsule = VolumeCapsuleView(
                 service,
                 onHaptic = { },
-                onHidden = { ScreenCaptureBackdrop.unfreeze() }
+                onHidden = {
+                    ScreenCaptureBackdrop.unfreeze()
+                    perf.setOverlayCapsuleVisible(false)
+                }
             )
             volumeCapsule = capsule
             val theme = adaptiveColors()
@@ -1011,6 +1016,9 @@ internal class OverlayController(private val service: SystemOverlayService) {
             // the blur works over other apps wherever the permission exists.
             win.setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
             win.setDimAmount(0f)
+            // v1.9.81: clear the Dialog window background so no black
+            // rectangle is painted behind the capsule over other apps.
+            win.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
             capsule.layoutParams = FrameLayout.LayoutParams(
                 android.view.ViewGroup.LayoutParams.MATCH_PARENT,
                 android.view.ViewGroup.LayoutParams.MATCH_PARENT
@@ -1073,7 +1081,7 @@ internal class OverlayController(private val service: SystemOverlayService) {
         unregisterSystemReceivers()
         bridge.setTimerTickListener(null)
         bridge.shutdown()
-        perf.shutdown()
+        // Shared PerfMonitor lives process-wide (v1.9.81); not shut down here.
         backdropExecutor.shutdownNow()
         if (!OClockNotificationListenerService.isAppForeground) media.setVisible(false)
         MediaControllerPool.release(this, media)

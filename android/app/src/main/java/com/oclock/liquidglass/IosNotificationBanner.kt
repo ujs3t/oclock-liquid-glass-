@@ -23,6 +23,7 @@ import android.graphics.RenderNode
 import android.graphics.RuntimeShader
 import android.graphics.Shader
 import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
@@ -2181,7 +2182,8 @@ internal object IosNotificationBannerOverlay {
             onFullyHidden = {
                 releaseCaptureFreeze()
                 detachImmediate()
-            }
+            },
+            perf = PerfMonitor.shared(appCtx)
         )
         val lp = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
@@ -2217,6 +2219,11 @@ internal object IosNotificationBannerOverlay {
                 win.attributes = lp
                 win.setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
                 win.setDimAmount(0f)
+                // v1.9.81: the translucent theme paints its window background
+                // across the whole MATCH_PARENT window — a black rectangle
+                // behind the card (visible over other apps). Clear it so
+                // only the banner itself is drawn.
+                win.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
                 view.layoutParams = FrameLayout.LayoutParams(
                     FrameLayout.LayoutParams.MATCH_PARENT,
                     FrameLayout.LayoutParams.MATCH_PARENT
