@@ -1,3 +1,9 @@
+### 1.9.76 — capsule thin directional inner shadow adapts with volume level
+
+- Volume capsule refinement (v1.9.75 follow-up): the plain top sheen is removed. The pill remains solid `#212223` with its white level fill and glyphs; over it now sits the app's thin directional Liquid Glass inner shadow — a soft rim plus a bright thin core running from the top-left corner toward the bottom-right, fading along the unlit sides.
+- The shadow is adaptive and smooth: pure white at volume 0, blending continuously to `#212223` at volume 100 as the white fill takes over the pill, so the inner line stays legible at every level. Gradients are cached per pill bounds + level band.
+- Banner and everything else unchanged. Physical-device verification remains outstanding.
+
 ### 1.9.75 — flat dark iOS material for the pop-up banner and volume capsule, lighter surfaces
 
 - By request, the top pop-up notifications and the volume capsule no longer use Liquid Glass: both now paint a flat dark iOS-style material — solid `#212223` with a soft white inner shadow — in every context (over other apps, in-app, lock-screen pop-up). Banner text switches to the light iOS palette on the dark surface; the capsule keeps its exact outline, springs, liquid level fill and glyphs.
