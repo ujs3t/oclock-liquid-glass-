@@ -7,7 +7,7 @@
 
 **تطبيق أندرويد أصلي (Kotlin + C++/NDK + AGSL) يحوّل شاشة القفل والـLauncher إلى واجهة «Liquid Glass»**: ساعة زجاجية بانكسار ضوئي محسوب، مركز تحكّم، مركز إشعارات، مشغّل موسيقى، خلفيات مولّدة برمجيًا، ولانشر كامل — **بلا WebView، بلا خادم، بلا حساب**. يعمل دون اتصال (عدا فحص التحديثات).
 
-- الحزمة: `com.oclock.liquidglass` · إصدار الشيفرة الحالي: **1.9.94** (في `android/app/build.gradle`) · `minSdk 26` · `compileSdk/targetSdk 35`.
+- الحزمة: `com.oclock.liquidglass` · إصدار الشيفرة الحالي: **1.9.95** (في `android/app/build.gradle`) · `minSdk 26` · `compileSdk/targetSdk 35`.
 - **الفرع الرئيسي/الكَنَسي للمشروع هو `main`** — كل الملفات الحالية هنا. لا فروع تطوير دائمة أخرى.
 - **مرساة التوقيع (Signer anchor):** الفرع `arena/82e52d0e-oclock-liquid-glass` **لا تحذفه ولا تُعِد تسميته ولا تعمل force-push عليه** — راجع §6 (مفتاح التحديث يعيش في ذاكرة GitHub Actions المرتبطة بهذا الاسم تحديدًا).
 
@@ -88,7 +88,7 @@ gradle :app:testDebugUnitTest :app:assembleDebug :app:lintDebug
 
 عند كل تغيير يظهر للمستخدم:
 
-1. **`android/app/build.gradle`** → `versionName 'X.Y.Z'` (إصدار الشيفرة الحالي `1.9.94`؛ الترقية عادةً +0.0.1 مثل `1.9.94`).
+1. **`android/app/build.gradle`** → `versionName 'X.Y.Z'` (إصدار الشيفرة الحالي `1.9.95`؛ الترقية عادةً +0.0.1 مثل `1.9.95`).
 2. **`docs/ANDROID_UPDATES.md`** → أضف في **أعلى الملف** قسمًا جديدًا `### X.Y.Z — عنوان قصير` بثلاث نقاط على الأقل. هذا القسم هو ما يُنشر تلقائيًا في ملاحظات الإصدار (سير العمل يقرأ أول `### `).
 3. **`scripts/app.test.mjs`** → كل الاختبارات التي تتحقق من `versionName 'X.Y.Z'` (ابحث `grep -n "versionName\\\\? '1\\." scripts/app.test.mjs` — حاليًا ~25 موضعًا) واختبارات vX.Y.Z الجديدة إن أضفت.
 4. شغّل `npm test` (96 اختبارًا يجب أن تبقى خضراء) ثم commit وادفع على فرعك وافتح PR إلى `main` (أو ادفع مباشرة إن كنت مسموحًا).
@@ -126,7 +126,7 @@ gradle :app:testDebugUnitTest :app:assembleDebug :app:lintDebug
 
 - **الفرع الافتراضي `main`** يحتوي المشروع كاملًا (هذا الملف + README + Android + web + scripts + docs + سير عمل واحد).
 - حُذفت الملفات القديمة: `OClock_Liquid_Glass_Complete_Blueprint.md` (أرشيف 1.3.0)، `docs/NOTIFICATION_AUDIT_1.9.51.md`، وسير العمل القديم `emulator-ui-test.yml` / `publish-direct-test-apk.yml` / `publish-test-apk-link.yml`، وكل فروع `arena/*` القديمة، وإصدارات `test-*` و `v1.3.0-debug`. الفروع المتبقية: `main` + **مرساة التوقيع** `arena/82e52d0e-oclock-liquid-glass` (لا تُحذف أبدًا) + فرع العمل التاريخي `arena/e79f78e2-oclock-liquid-glass` (يمكن حذفه لاحقًا بأمان؛ ليس مرساة).
-- الإصدار العام الوحيد: `v1.4.0-debug` (Latest) يحمل APK + zip + `update.json` لـ **1.9.57**؛ الإصدار `1.9.94` هو إصدار الشيفرة الجاري إعداده.
+- الإصدار العام الوحيد: `v1.4.0-debug` (Latest) يحمل APK + zip + `update.json` لـ **1.9.57**؛ الإصدار `1.9.95` هو إصدار الشيفرة الجاري إعداده.
 - عدد الاختبارات: Node 96 · Kotlin 264 `@Test` في 37 ملفًا · دخان Playwright 4 مقاسات.
 
 ---

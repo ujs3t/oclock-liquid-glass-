@@ -470,8 +470,15 @@ class ControlCenterOverlayView(
         val dockExtra = if (isEditMode) max((186f * dens).roundToInt(), editDock.height + (18f * dens).roundToInt()) else (34f * dens).roundToInt()
         val gridBotPad = safeBottomPx + dockExtra
         gridScroll.setPadding(0, gridTopPad, 0, gridBotPad)
-        mediaPageView.setPadding(0, gridTopPad, 0, safeBottomPx + (28f * dens).roundToInt())
-        connectivityPageView.setPadding(0, gridTopPad, 0, safeBottomPx + (28f * dens).roundToInt())
+        // v1.9.95: in landscape the dedicated pages stretched their rows across the whole screen
+        // (reported with screenshots). They are now a centred, iPhone-sized column; portrait is
+        // untouched because the inset is zero there.
+        val landscape = lastShellH in 1 until lastShellW
+        val hostW = (lastShellW.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels)
+        val maxColumn = min(520f * dens, hostW - (48f * dens)).coerceAtLeast(240f * dens)
+        val sidePad = if (landscape) ((hostW - maxColumn) / 2f).coerceAtLeast(0f).roundToInt() else 0
+        mediaPageView.setPadding(sidePad, gridTopPad, sidePad, safeBottomPx + (28f * dens).roundToInt())
+        connectivityPageView.setPadding(sidePad, gridTopPad, sidePad, safeBottomPx + (28f * dens).roundToInt())
         editDock.updateSafeBottom(safeBottomPx)
         headerBar.requestLayout()
     }
@@ -481,6 +488,8 @@ class ControlCenterOverlayView(
         if (w > 0 && h > 0 && (w != oldw || h != oldh)) {
             lastShellW = w
             lastShellH = h
+            // v1.9.95: the page column depends on the landscape/portrait split.
+            updateLayoutMargins()
             gridCanvas.relayoutGrid(animated = false)
         }
     }
