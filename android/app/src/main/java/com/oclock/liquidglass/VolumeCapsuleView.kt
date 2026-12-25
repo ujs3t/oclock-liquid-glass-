@@ -699,24 +699,13 @@ class VolumeCapsuleView(
         val pillLeft = pillCenterX - curW * 0.5f
         val pillRight = pillCenterX + curW * 0.5f
 
-        val naturalTop = height * 0.5f - baseH * 0.5f
-        val naturalBot = height * 0.5f + baseH * 0.5f
-        val pillTop: Float
-        val pillBot: Float
-        when {
-            rubberFrac > 0.001f -> {
-                pillBot = naturalBot - rubberFrac * (3.5f * dens)
-                pillTop = pillBot - curH
-            }
-            rubberFrac < -0.001f -> {
-                pillTop = naturalTop - rubberFrac * (3.5f * dens)
-                pillBot = pillTop + curH
-            }
-            else -> {
-                pillTop = height * 0.5f - curH * 0.5f
-                pillBot = height * 0.5f + curH * 0.5f
-            }
-        }
+        // Rubber-band shift only (v1.9.85): the pill stays centered on its
+        // natural slot and grows/shrinks symmetrically. Previously the
+        // min-end anchored the top edge (and the max-end the bottom), so
+        // scrubbing to volume 0 made the pill decrease from its bottom edge.
+        val rubberShift = -rubberFrac * (3.5f * dens)
+        val pillTop = height * 0.5f - curH * 0.5f + rubberShift
+        val pillBot = pillTop + curH
 
         curPillLeft = pillLeft
         curPillTop = pillTop
