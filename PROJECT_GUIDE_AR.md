@@ -10,7 +10,7 @@
 
 **تطبيق أندرويد أصلي (Kotlin) يحوّل شاشة قفل الهاتف إلى واجهة «Liquid Glass»**: ساعة زجاجية ضخمة بانكسار ضوئي حقيقي، خلفيات مولّدة برمجيًا، مركز تحكّم، مركز إشعارات، مشغّل موسيقى، و«لانشر» كامل للشاشة الرئيسية — كل ذلك دون أي WebView، ودون خادم، ودون حساب مستخدم.
 
-اسم الحزمة: `com.oclock.liquidglass` · إصدار الشيفرة الحالي: **1.9.87** (`versionCode = 1000 + GITHUB_RUN_NUMBER`) · `minSdk 26` (أندرويد 8) · `compileSdk/targetSdk 35`.
+اسم الحزمة: `com.oclock.liquidglass` · إصدار الشيفرة الحالي: **1.9.88** (`versionCode = 1000 + GITHUB_RUN_NUMBER`) · `minSdk 26` (أندرويد 8) · `compileSdk/targetSdk 35`.
 
 ---
 
@@ -359,7 +359,7 @@ gradle :app:testDebugUnitTest :app:assembleDebug :app:lintDebug
 | `arena/82e52d0e-oclock-liquid-glass` | **مرساة التوقيع** — ذاكرة مفتاح التحديث `oclock-update-signer-v2` مرتبطة بهذا الاسم؛ لا يُحذف ولا يُعاد تسميته. النشر = `workflow_dispatch` يدوي عليه |
 | `arena/e79f78e2-oclock-liquid-glass` | فرع العمل التاريخي لهذه الجلسة (ليس مرساة؛ يمكن حذفه بعد الدمج) |
 
-أُضيف في 1.5.x/1.6.0: `UnlockPhysics.kt` (`UnlockSpring` + `UnlockFrame` + `UnlockMotion` + `HomeEntrance`) و`UnlockTransitionDriver.kt` — فيزياء فتح القفل بنابض واحد. تفاصيل الإصدارات من 1.4.1 حتى 1.9.87 في `docs/ANDROID_UPDATES.md`؛ أحدث قسم هو ملاحظات إصدار الشيفرة الجاري إعدادها، ويقرأه سير النشر عند إصدار الحزمة.
+أُضيف في 1.5.x/1.6.0: `UnlockPhysics.kt` (`UnlockSpring` + `UnlockFrame` + `UnlockMotion` + `HomeEntrance`) و`UnlockTransitionDriver.kt` — فيزياء فتح القفل بنابض واحد. تفاصيل الإصدارات من 1.4.1 حتى 1.9.88 في `docs/ANDROID_UPDATES.md`؛ أحدث قسم هو ملاحظات إصدار الشيفرة الجاري إعدادها، ويقرأه سير النشر عند إصدار الحزمة.
 
 > **لمن يريد تعديل أي حركة أو شكل:** [docs/MOTION_AND_STYLE_MAP_AR.md](docs/MOTION_AND_STYLE_MAP_AR.md) هو خريطة الأسلوب الكاملة (كل نابض ω/ζ، كل مدة ومنحنى، المواد والزوايا والضوء الداخلي) مع `ملف:سطر` لكل سطح وجدول «أريد أعدّل → المكان».
 

@@ -1,7 +1,7 @@
 # OClock — خريطة الحركة والأسلوب · Motion & Style Map (iOS 26/27 Liquid Glass)
 
 > **ملف مرجعي دائم (اقرأه قبل أي تعديل بصري أو حركي).**
-> كل رقم مكتوب هنا مأخوذ **حرفيًا** من الكود وتم التحقق منه على الشيفرة الحالية (إصدار `versionName '1.9.87'`، تاريخ التحقق 2026-12-25).
+> كل رقم مكتوب هنا مأخوذ **حرفيًا** من الكود وتم التحقق منه على الشيفرة الحالية (إصدار `versionName '1.9.88'`، تاريخ التحقق 2026-12-25).
 > المسار الأساسي لكل ملفات الكوتلن: `android/app/src/main/java/com/oclock/liquidglass/` — لذلك تُكتب الأسماء هنا بلا مسار.
 >
 > الغرض منه ثلاثة أشياء فقط:
@@ -129,9 +129,9 @@
 | تغيير ألوان/زجاج الساعة | 440ms iosEase | `MainActivity.kt:2592-2594` |
 | انزلاق «المرحلة» في التخصيص | 220ms iosEase | `MainActivity.kt:2696-2698` |
 | بطاقة التحميل (Depth) | 260ms دخول · 210ms خروج | `DepthRevealOverlayView.kt:412,439` |
-| شريط الحالة في وضع المشاهدة — إخفاء | **220ms** + `PathInterpolator(0.22,1,0.36,1)` (alpha 1→0 و`translationY` 0→`−ارتفاع الشريط`) | `StatusBarWatchPolicy.kt:32` · `OverlayController.kt:690` |
-| شريط الحالة في وضع المشاهدة — إظهار | **260ms** بنفس المنحنى (يعود إلى مكانه) | `StatusBarWatchPolicy.kt:35` · `OverlayController.kt:690` |
-| إظهار مؤقّت بسحبة من الأعلى | يُحتجز **2600ms** ثم يُخفى تلقائيًا إن بقي الفيديو ملء الشاشة | `StatusBarWatchPolicy.kt:38` · `OverlayController.kt:711` |
+| شريط الحالة — يتبع شريط النظام: إخفاء | **220ms** + `PathInterpolator(0.22,1,0.36,1)` (alpha 1→0 و`translationY` 0→`−ارتفاع الشريط`) | `StatusBarWatchPolicy.kt:38` · `OverlayController.kt:658` |
+| شريط الحالة — يتبع شريط النظام: إظهار | **260ms** بنفس المنحنى (يعود إلى مكانه) | `StatusBarWatchPolicy.kt:41` · `OverlayController.kt:658` |
+| زمن إظهار أشرطة النظام العابرة (سحبة من الأعلى) | يحدده النظام (~3s) — شريطنا يظهر ويختفي معه، بلا مؤقّت خاص بنا | `OverlayController.kt:638` |
 
 ---
 
@@ -275,11 +275,12 @@
 - `PerfMonitor.kt` يسجّل أسماء تفاعلات يمكن الاستناد إليها عند قياس أثر أي تعديل: `home.searchOpen`, `home.jiggleFrame`, `home.blurBackdrop`, `banner_hide`, `pager_swipe_start`, `away_system_gap`, `overlay_banner`…
 - أي حركة جديدة يجب أن تُقاس عبره (خصوصًا إذا أضفت `invalidate()` داخل `onDraw`).
 
-### ٥٫١٢ شريط الحالة فوق التطبيقات — وضع المشاهدة (Watch mode) — 1.9.87
-- **الإشارة:** «شريطا النظام مخفيان معًا» من `IosNotificationBannerOverlay.isForegroundImmersive` — نفس الإشارة التي يعتمدها البانر، فلا يوجد مصدر حقيقة ثانٍ. مسار سريع عبر `ViewCompat.setOnApplyWindowInsetsListener` على شريط الحالة نفسه (`OverlayController.kt:629`) مع debounce 90ms، ومسار أمان كل 600ms (`StatusBarWatchPolicy.SAMPLE_MS`). على أندرويد 8–10 (لا يوجد `WindowInsets.Type`) يُقرأ بديل قديم من `rootWindowInsets` لنافذة الشريط نفسها (`systemWindowInsetTop/Bottom == 0`) حتى لا يبقى الشريط فوق الفيديو هناك.
-- **قاعدة الإخفاء الوحيدة** `StatusBarWatchPolicy.shouldConceal` (`:55`): يُخفى فقط إذا (ملء الشاشة) ∧ (تطبيق آخر في المقدمة) ∧ (الشاشة مفتوحة/مضاءة) ∧ (لا نافذة نظام مالك). لانشر OClock وشاشة القفل لا يُخفى فيهما أبدًا.
-- **الحركة:** ليست إزالة نافذة — النافذة تبقى، ويحدث `alpha 1→0` مع انزلاق كامل أعلى الشاشة بـ220ms ثم يعود بـ260ms بنفس `PathInterpolator(0.22,1,0.36,1)`. النتيجة: لا وميض عند العودة، واتساق مع كل تلاشيات المشروع. عند إعادة إضافة النافذة (تبديل الـbackend) تُتبنّى الحالة **بلا حركة** (`animate = false`) فلا تظهر لحظة.
-- **السحبة من الأعلى:** شريط لمس رقيق 14dp فقط يُضاف وقت المشاهدة (`OverlayController.kt:719`)؛ السحب منه يستدعي `revealStatusBarBriefly()` ويحتجز الشريط 2600ms ثم يُخفيه. الشريط يحمل `bandInteractive` فلا تُمرَّر اللمسة إلى أزرار غير مرئية. أي طلب لوحة من SystemUI أثناء المشاهدة يُحوَّل إلى إظهار الشريط المؤقّت بدل فتح مركز التحكم فوق الفيديو.
+### ٥٫١٢ شريط الحالة فوق التطبيقات — مرآة شريط نظام (1.9.88)
+- **القاعدة الوحيدة للإخفاء:** `StatusBarWatchPolicy.shouldConceal(statusBarVisible, appForeground, locked, interactive, suppressed)` — أي `!statusBarVisible ∧ !appForeground ∧ !locked ∧ interactive ∧ !suppressed` (`StatusBarWatchPolicy.kt:51`). لا يوجد مصدر حقيقة ثانٍ ولا «وضع مشاهدة» منفصل: **شريط النظام مرئي ⇒ شريطنا مرئي، مخفي ⇒ يختفي**.
+- **قراءة الإشارة:** من `WindowInsetsCompat.isVisible(Type.statusBars())` على نافذة الشريط نفسها (`OverlayController.kt:625`)، وتُعاد التقييمات عند **كل** دفعة insets (`:611`) بدل مقارنة «الشريطين» كما في 1.9.87 — لذلك سحبة النظام العابرة تُظهر شريطنا فورًا وتختفي معه بعد ثوانٍ. المسار الاحتياطي: `IosNotificationBannerOverlay.isForegroundImmersive` مقلوبًا، وعلى أندرويد 8–10 `systemWindowInsetTop`.
+- **الحركة:** النافذة لا تُزال أبدًا: `alpha 1→0` + انزلاق كامل أعلى الشاشة بـ220ms، والعودة بـ260ms بنفس `PathInterpolator(0.22,1,0.36,1)`؛ وعند إعادة الإضافة (`animate = false`) تُتبنّى الحالة بلا وميض (`OverlayController.kt:658`).
+- **السحبة من الأعلى فوق أي تطبيق = لوحة OClock** (`OverlayController.kt:683`): شريط لمس بارتفاع **الشريط نفسه** (لا 14dp) حتى لا يسرق النظام بداية السحبة، يُضاف فقط عندما يكون الشريط مرئيًا وتطبيق آخر في المقدمة، ويُزال وهو مخفي ليظل «اسحب لتُظهر» الخاص بالنظام يعمل. النصف الأيسر = مركز التحكم، الأيمن = الإشعارات (خرائط 1.9.56 كما هي). الشريط يحمل `bandInteractive` فلا تُمرَّر لمسة إلى أزرار غير مرئية.
+- **لا تحويل للطلبات:** ما فعله 1.9.87 (تحويل طلب لوحة SystemUI إلى إظهار مؤقّت) أُلغي — طلب لوحة نظام فوق تطبيق يُستبدل بلوحة OClock مجددًا (`showPanelFromSystemUi`).
 
 ---
 
@@ -308,9 +309,9 @@
 | حبة السحب للبحث | `HomeSearchPullView.kt:41-42` · `:199-227` |
 | القائمة المنسدلة (فتح/إغلاق/شكل) | `HomeMenuViews.kt:951-952` · `:1742` (AGSL) · `LauncherHomeView.kt:2638` |
 | كبسولة الصوت (كل النوابض) | `VolumeCapsuleView.kt:377-422` |
-| مكان كبسولة الصوت (عمودي/أفقي/دوران) | `VolumeCapsulePlacement.kt:32,51` · `OverlayController.kt:759` · `:246` |
-| إخفاء/إظهار شريط الحالة أثناء مشاهدة فيديو | `StatusBarWatchPolicy.kt:32-44` · `OverlayController.kt:655,690` |
-| مدة الإظهار المؤقّت بسحبة من الأعلى | `StatusBarWatchPolicy.kt:38` (`TRANSIENT_HOLD_MS`) · `OverlayController.kt:711` |
+| مكان كبسولة الصوت (عمودي/أفقي/دوران) | `VolumeCapsulePlacement.kt:32,51` · `OverlayController.kt:732` · `:242` |
+| إخفاء/إظهار شريط الحالة (يتبع شريط النظام) | `StatusBarWatchPolicy.kt:38-56` · `OverlayController.kt:625,638,658` |
+| سحبة من أعلى الشاشة فوق أي تطبيق تفتح لوحة OClock | `OverlayController.kt:683,690` · `StatusBarWatchPolicy.kt:74` (`gestureStripHeightPx`) |
 | مفتاح التشغيل الزجاجي | `LiquidGlassSwitchView.kt:103-118` · `LiquidGlassSwitchPainter.kt` |
 | لوحة PIN (ضغط/توهّج) | `PasscodeOverlayView.kt:1112-1120` |
 | الضوء الداخلي الأبيض (كل السطوح) | `LauncherGlassViews.kt:802-807` |
@@ -345,8 +346,8 @@
 `UnlockPhysicsTest.kt` · `HomeEntranceTest.kt` · `HomeReflowMotionTest.kt` · `HomeResizeSpringTest.kt` · `HomePolishContractTest.kt` (فيه `HomeReflowMotion(omega=12.6f,zeta=.60f,jellyStretch=.14f,maxOvershoot=1.14f)` في `:462`) · `ShadeScrollPhysicsTest.kt` · `ShadeViewportTest.kt` · `StatusBarWatchPolicyTest.kt` · `VolumeCapsulePlacementTest.kt` · `HomeAppDrawerGestureTest.kt` · `ClockStyleMathTest.kt` · `LauncherVisualTest.kt`.
 
 ### ٧٫٣ الحالة الحالية (تم التحقق)
-- `npm test` = **97 اختبارًا، كلها خضراء** (≈1.9s) على هذه الشيفرة.
-- اختبارات Kotlin: 278 `@Test` في 39 ملفًا (تُشغَّل في CI فقط: لا JDK/Android SDK محليًا).
+- `npm test` = **98 اختبارًا، كلها خضراء** (≈2.0s) على هذه الشيفرة.
+- اختبارات Kotlin: 277 `@Test` في 39 ملفًا (تُشغَّل في CI فقط: لا JDK/Android SDK محليًا).
 
 ---
 
@@ -380,11 +381,11 @@
 ## ١٠) ملاحظات دقة (تحقّق، لا تعديل)
 
 - `AGENTS.md` و`PROJECT_GUIDE_AR.md` كانا يذكران إصدارات قديمة (1.9.68 / 1.9.72) — الصحيح الآن **1.9.86**، وقد حُدِّثا مع هذا الملف.
-- عدد ملفات الكوتلن الآن **84** (66,399 سطرًا) واختبارات Node **97** (أُضيف `StatusBarWatchPolicy.kt` و`VolumeCapsulePlacement.kt` في 1.9.87).
+- عدد ملفات الكوتلن الآن **84** (66,379 سطرًا) واختبارات Node **98** (`StatusBarWatchPolicy.kt` و`VolumeCapsulePlacement.kt` أُضيفا في 1.9.87، وقاعدة الشريط أُعيدت كتابتها في 1.9.88).
 - هذا الملف **وثائقي فقط**: لا يغيّر أي سلوك، ولا تفحصه الاختبارات.
 - `web/` (index.html) هو **النموذج المرجعي للرياضيات والسلوك** لا واجهة التطبيق؛ حركات التطبيق الحقيقية هي الموصوفة هنا (Kotlin).
 - أصول الأسلوب: 28 خط TTF في `android/app/src/main/assets/fonts/`، وخرائط زجاج المفتاح في `assets/glass/`.
 
 ---
 
-*آخر تحديث: 2026-12-25 · الشيفرة المرجعية: `versionName '1.9.87'` · أُعدّ بعد مراجعة كاملة لـ84 ملف Kotlin + سكربتات الاختبار.*
+*آخر تحديث: 2026-12-25 · الشيفرة المرجعية: `versionName '1.9.88'` · أُعدّ بعد مراجعة كاملة لـ84 ملف Kotlin + سكربتات الاختبار.*

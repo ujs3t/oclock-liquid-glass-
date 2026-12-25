@@ -1,32 +1,38 @@
 package com.oclock.liquidglass
 
+import kotlin.math.max
 import kotlin.math.roundToInt
 
 /**
- * Behaviour contract for OClock's over-app status band while the foreground app plays
- * video in immersive "watch" mode (both system bars hidden).
+ * Behaviour contract for OClock's over-app status band (v1.9.88).
  *
- * The band is the only opaque surface OClock keeps above other apps, so leaving it
- * visible during a fullscreen video paints a black bar over the picture (v1.9.86
- * behaviour, reported again by the user). Rules from v1.9.87:
+ * The band is now a **mirror of the system status bar**, not an independent watch-mode
+ * detector:
  *
- *  - immersive foreground app → the band *leaves with an animation* ([HIDE_MS], alpha
- *    plus a short upward glide) instead of being removed, so coming back is one
- *    continuous motion rather than a window re-add flash;
- *  - leaving watch mode → the band glides back in ([SHOW_MS]) with the same
- *    `PathInterpolator(0.22, 1, 0.36, 1)` iOS ease the sheets use;
- *  - a top-edge swipe that makes Android reveal its own bars briefly (sticky
- *    immersive) → the band follows those bars in and out, which is exactly the
- *    "appears for a few seconds, then hides again if I'm still watching" behaviour.
+ *  - system status bar hidden (fullscreen / immersive video) → the band leaves with an
+ *    animation ([HIDE_MS], alpha plus a short upward glide);
+ *  - system status bar visible again — including Android's *transient* reveal when the
+ *    user pulls from the top, which is what makes the "shows for a few seconds then
+ *    hides again if I am still watching" behaviour — → the band glides back in
+ *    ([SHOW_MS]) with the same `PathInterpolator(0.22, 1, 0.36, 1)` iOS ease;
+ *  - the signal itself is read from the band's own window insets
+ *    (`WindowInsetsCompat.isVisible(statusBars())`), which is authoritative, cheap and
+ *    orientation-independent. v1.9.87 required *both* bars to be hidden and probed the
+ *    service context's window metrics, so a transient system bar reveal (and some OEM
+ *    hosts) never brought the band back.
+ *
+ * While the band is on screen over another app a thin gesture strip sits on the band and
+ * turns a top pull into OClock's own panel instead of the system's Control Center; while
+ * the band is concealed the strip is detached so the platform's pull-to-reveal works.
  *
  * Pure Kotlin on purpose: every rule is unit-tested in `StatusBarWatchPolicyTest`.
  */
 internal object StatusBarWatchPolicy {
-    /** Slow safety-net sampling while the overlay service is running (ms). */
+    /** Slow safety-net sampling; window insets are the real trigger (ms). */
     const val SAMPLE_MS = 600L
 
     /** Coalescing window for inset callbacks, which can arrive in bursts (ms). */
-    const val DEBOUNCE_MS = 90L
+    const val DEBOUNCE_MS = 70L
 
     /** Conceal animation — belongs to the close family (170–250 ms, decelerate). */
     const val HIDE_MS = 220L
@@ -34,18 +40,8 @@ internal object StatusBarWatchPolicy {
     /** Reveal animation — belongs to the open family (240–300 ms). */
     const val SHOW_MS = 260L
 
-    /** How long one top-edge swipe keeps the band visible while the video continues. */
-    const val TRANSIENT_HOLD_MS = 2_600L
-
-    /**
-     * Touch strip height used only in watch mode: a thin edge target for
-     * "swipe from the top", small enough that it never steals a normal video tap.
-     */
-    const val TOUCH_STRIP_DP = 14f
-
-    /** Both system bars hidden = the app is in immersive sticky fullscreen (video). */
-    fun isWatchMode(statusBarsVisible: Boolean, navigationBarsVisible: Boolean): Boolean =
-        !statusBarsVisible && !navigationBarsVisible
+    /** Never attach a gesture target thinner than this, whatever the band height is. */
+    const val MIN_GESTURE_STRIP_DP = 14f
 
     /**
      * Concealment only makes sense over another app: the launcher draws the band on
@@ -53,12 +49,12 @@ internal object StatusBarWatchPolicy {
      * window already has no OClock windows at all.
      */
     fun shouldConceal(
-        immersive: Boolean,
+        statusBarVisible: Boolean,
         appForeground: Boolean,
         locked: Boolean,
         interactive: Boolean,
         suppressed: Boolean
-    ): Boolean = immersive && !appForeground && !locked && interactive && !suppressed
+    ): Boolean = !statusBarVisible && !appForeground && !locked && interactive && !suppressed
 
     /** Upward glide that takes the band fully out of view while keeping its window. */
     fun concealLiftPx(bandHeightPx: Int): Float = -bandHeightPx.coerceAtLeast(1).toFloat()
@@ -70,11 +66,13 @@ internal object StatusBarWatchPolicy {
 
     fun durationMs(conceal: Boolean): Long = if (conceal) HIDE_MS else SHOW_MS
 
-    /** Deadline handed back to the controller so one swipe reveals for a few seconds. */
-    fun holdUntil(nowMs: Long): Long = nowMs + TRANSIENT_HOLD_MS
-
-    fun holdActive(revealUntilMs: Long, nowMs: Long): Boolean = nowMs < revealUntilMs
-
-    fun touchStripHeightPx(density: Float): Int =
-        (TOUCH_STRIP_DP * density).roundToInt().coerceAtLeast(1)
+    /**
+     * Height of the touch strip that turns a top pull into OClock's panel: the whole
+     * band, because the platform's own shade gesture starts inside the status-bar area
+     * and a thinner target would lose those drags to SystemUI.
+     */
+    fun gestureStripHeightPx(bandHeightPx: Int, density: Float): Int {
+        val minimum = (MIN_GESTURE_STRIP_DP * density).roundToInt()
+        return max(bandHeightPx, minimum).coerceAtLeast(1)
+    }
 }
