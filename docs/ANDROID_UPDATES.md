@@ -1,3 +1,15 @@
+### 1.9.96 — landscape home screen, step 1: one widget size for every widget
+
+- **User decision:** every launcher widget must be the **same size**, and that size is chosen by the user in edit mode — the resize system already exists, so the layout must stop inflating a widget just because the screen got wider.
+- **New `HomeLandscapePolicy`** (pure Kotlin, 8 JVM tests) defines the iOS-style landscape home metrics and is the single source of truth the home page builder will consume:
+  - columns: portrait 4 → landscape 6;
+  - icons: portrait 62 dp → landscape 54 dp;
+  - rows: computed from the *available landscape height* (2–3), not from the portrait constant;
+  - widgets: one uniform square cell (`uniformCells()`), `132–168 dp`, derived from the short side, multiplied by the user's own resize value (clamped `0.6–1.8`), therefore never larger in landscape than in portrait;
+  - dock clearance above the gesture bar (`dockBottomInsetPx`).
+- **Step 2 (next release):** wire the policy into the home page builder (widget row + icon grid + dock), reusing the existing per-widget resize handles so the user can still change the uniform size in edit mode.
+- **Verification:** `HomeLandscapePolicyTest` (8 tests) + Node guard `v1.9.96 …`; `npm test` = 106/106.
+
 ### 1.9.95 — the Control Center's Connectivity/Media pages keep an iPhone-sized column in landscape
 
 - **User report (two landscape screenshots):** the dedicated pages (الاتصال / الوسائط) still stretched their rows across the entire screen — a 520 dp-wide card pretending to be 1568 px wide, with the album art stranded in the middle. `updateLayoutMargins()` now insets the two pages symmetrically so their content column is capped at `min(520 dp, width − 48 dp)` and centred **only in landscape** (`lastShellH in 1 until lastShellW`); portrait keeps zero inset, i.e. exactly today's look.
