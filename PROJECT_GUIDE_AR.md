@@ -10,7 +10,7 @@
 
 **تطبيق أندرويد أصلي (Kotlin) يحوّل شاشة قفل الهاتف إلى واجهة «Liquid Glass»**: ساعة زجاجية ضخمة بانكسار ضوئي حقيقي، خلفيات مولّدة برمجيًا، مركز تحكّم، مركز إشعارات، مشغّل موسيقى، و«لانشر» كامل للشاشة الرئيسية — كل ذلك دون أي WebView، ودون خادم، ودون حساب مستخدم.
 
-اسم الحزمة: `com.oclock.liquidglass` · إصدار الشيفرة الحالي: **1.9.72** (`versionCode = 1000 + GITHUB_RUN_NUMBER`) · `minSdk 26` (أندرويد 8) · `compileSdk/targetSdk 35`.
+اسم الحزمة: `com.oclock.liquidglass` · إصدار الشيفرة الحالي: **1.9.86** (`versionCode = 1000 + GITHUB_RUN_NUMBER`) · `minSdk 26` (أندرويد 8) · `compileSdk/targetSdk 35`.
 
 ---
 
@@ -265,6 +265,7 @@ if (sin2 <= 1) { fac = eta*nz - sqrt(1-sin2); disp = (-height/ty) * tx; }
 - مواد بصرية مقصودة: **بلاطات التطبيقات والـWidgets مطفأة (matte)**، بينما **Dock والمجلدات والأوراق زجاجية** — اختبار يمنع الخلط.
 - التفاعل: ضغط مطوّل يدخل وضع التعديل، إعادة ترتيب بـ«التحويم» الفوري، مجلدات متعددة التطبيقات بإفلات تلقائي (`dwell-to-folder`), تحجيم نابضي يحجز المكان مسبقًا (`HomeEditSession`, `HomeResizeSpring`), سحب بين الصفحات والدوك، إزالة تثبيت عبر النظام.
 - كل ذلك محميّ باختبارات: لا تداخل أبدًا (اختبار عشوائي للمواضع والأحجام)، لا تجاوز للصفحات، ولا أوهام بصرية أثناء حركة الإصبع.
+- **لغة الحركة (iOS 26/27):** فتح المجلد بنابض ω9.8/ζ0.58 (~10% bloom) وإغلاق 11.8/0.82، سحب الصفحات 330/36 مع edge 210/24، تثبيت بعد السحب عبر FLIP 15.2/0.78، اهتزاز تحرير ±2.25° على 3.55–4.15Hz، وقائمة منسدلة 198/305. الأرقام وأماكنها كلها في [docs/MOTION_AND_STYLE_MAP_AR.md](docs/MOTION_AND_STYLE_MAP_AR.md).
 
 ---
 
@@ -358,7 +359,9 @@ gradle :app:testDebugUnitTest :app:assembleDebug :app:lintDebug
 | `arena/82e52d0e-oclock-liquid-glass` | **مرساة التوقيع** — ذاكرة مفتاح التحديث `oclock-update-signer-v2` مرتبطة بهذا الاسم؛ لا يُحذف ولا يُعاد تسميته. النشر = `workflow_dispatch` يدوي عليه |
 | `arena/e79f78e2-oclock-liquid-glass` | فرع العمل التاريخي لهذه الجلسة (ليس مرساة؛ يمكن حذفه بعد الدمج) |
 
-أُضيف في 1.5.x/1.6.0: `UnlockPhysics.kt` (`UnlockSpring` + `UnlockFrame` + `UnlockMotion` + `HomeEntrance`) و`UnlockTransitionDriver.kt` — فيزياء فتح القفل بنابض واحد. تفاصيل الإصدارات من 1.4.1 حتى 1.9.68 في `docs/ANDROID_UPDATES.md`؛ أحدث قسم هو ملاحظات إصدار الشيفرة الجاري إعدادها، ويقرأه سير النشر عند إصدار الحزمة.
+أُضيف في 1.5.x/1.6.0: `UnlockPhysics.kt` (`UnlockSpring` + `UnlockFrame` + `UnlockMotion` + `HomeEntrance`) و`UnlockTransitionDriver.kt` — فيزياء فتح القفل بنابض واحد. تفاصيل الإصدارات من 1.4.1 حتى 1.9.86 في `docs/ANDROID_UPDATES.md`؛ أحدث قسم هو ملاحظات إصدار الشيفرة الجاري إعدادها، ويقرأه سير النشر عند إصدار الحزمة.
+
+> **لمن يريد تعديل أي حركة أو شكل:** [docs/MOTION_AND_STYLE_MAP_AR.md](docs/MOTION_AND_STYLE_MAP_AR.md) هو خريطة الأسلوب الكاملة (كل نابض ω/ζ، كل مدة ومنحنى، المواد والزوايا والضوء الداخلي) مع `ملف:سطر` لكل سطح وجدول «أريد أعدّل → المكان».
 
 > **للوكلاء:** راجع [AGENTS.md](AGENTS.md) لخطوات الإصدار (رفع `versionName` + قسم `### X.Y.Z` في `docs/ANDROID_UPDATES.md` + تحديث تأكيدات الإصدار في `scripts/app.test.mjs`) ولقواعد التوقيع والنشر.
 

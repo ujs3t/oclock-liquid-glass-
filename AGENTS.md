@@ -7,7 +7,7 @@
 
 **تطبيق أندرويد أصلي (Kotlin + C++/NDK + AGSL) يحوّل شاشة القفل والـLauncher إلى واجهة «Liquid Glass»**: ساعة زجاجية بانكسار ضوئي محسوب، مركز تحكّم، مركز إشعارات، مشغّل موسيقى، خلفيات مولّدة برمجيًا، ولانشر كامل — **بلا WebView، بلا خادم، بلا حساب**. يعمل دون اتصال (عدا فحص التحديثات).
 
-- الحزمة: `com.oclock.liquidglass` · إصدار الشيفرة الحالي: **1.9.68** (في `android/app/build.gradle`) · `minSdk 26` · `compileSdk/targetSdk 35`.
+- الحزمة: `com.oclock.liquidglass` · إصدار الشيفرة الحالي: **1.9.86** (في `android/app/build.gradle`) · `minSdk 26` · `compileSdk/targetSdk 35`.
 - **الفرع الرئيسي/الكَنَسي للمشروع هو `main`** — كل الملفات الحالية هنا. لا فروع تطوير دائمة أخرى.
 - **مرساة التوقيع (Signer anchor):** الفرع `arena/82e52d0e-oclock-liquid-glass` **لا تحذفه ولا تُعِد تسميته ولا تعمل force-push عليه** — راجع §6 (مفتاح التحديث يعيش في ذاكرة GitHub Actions المرتبطة بهذا الاسم تحديدًا).
 
@@ -17,20 +17,21 @@
 android/                                   ← التطبيق الحقيقي (Kotlin)
   app/build.gradle                         versionCode/versionName + signingConfig + dependencies
   app/src/main/AndroidManifest.xml         الأذونات، Activity واحدة (LAUNCHER + HOME)، خدمة الإشعارات، FileProvider
-  app/src/main/java/com/oclock/liquidglass/ 77 ملف Kotlin (~64,200 سطر)
+  app/src/main/java/com/oclock/liquidglass/ 82 ملف Kotlin (~66,000 سطر)
   app/src/main/cpp/                        glass_core.h + glass_jni.cpp (محسّن الانكسار C++ عبر JNI) + CMakeLists.txt
   app/src/main/assets/fonts/               28 خط TTF مضمّن + تراخيصه (بلا إنترنت)
-  app/src/test/java/com/oclock/liquidglass/ 34 ملف اختبار JUnit/Robolectric (249 @Test)
+  app/src/test/java/com/oclock/liquidglass/ 37 ملف اختبار JUnit/Robolectric (264 @Test)
 web/                                       ← النموذج المرجعي (HTML/JS) — مصدر الحقيقة للرياضيات والسلوك
   index.html (المحرّك الأصلي + العامل المرجعي) · native-glass.js · mobile.js · mobile-init.js · mobile.css · fonts/
 scripts/
-  app.test.mjs                             ~2,940 سطر: عقود معمارية + فحوص سير العمل + مطابقة نصوص لكل إصدار
+  app.test.mjs                             ~3,220 سطر: عقود معمارية + فحوص سير العمل + مطابقة نصوص لكل إصدار
   glass.test.mjs                           تطابق بايت-ببايت للانكسار المحسّن مع المرجع
   native.test.mjs                          تطابق C++ مع المرجع (≤1/255) + جسر ArrayBuffer
   kotlin-guard.mjs                         فحص بنيوي سريع (أقواس/معاملات البناء) لملفي الزجاج
   browser-check.mjs                        دخان Playwright (4 مقاسات) لمعاينة الويب
   fixtures/glass-reference.js              النسخة المرجعية البطيئة للحسابات
 docs/ANDROID_UPDATES.md                    ← سجل الإصدارات الرسمي (أحدث `### X.Y.Z` = ملاحظات النشر)
+docs/MOTION_AND_STYLE_MAP_AR.md            ← **خريطة الحركة والأسلوب** (iOS 26/27): كل نابض (ω/ζ) وكل مدة ومنحنى وكل مادة زجاجية مع `ملف:سطر` + جدول «أريد أعدّل → المكان» + الاختبارات التي تحرس الأرقام
 docs/…                                     أي وثائق إضافية
 .github/workflows/android.yml              ← سير العمل الوحيد: بناء/اختبار/توقيع/نشر APK
 AGENTS.md (هذا الملف) · README.md · PROJECT_GUIDE_AR.md (شرح معماري مفصّل بالعربية)
@@ -57,6 +58,7 @@ package.json                               npm test = kotlin-guard + node --test
 | قفل PIN/الفتح | `PasscodeOverlayView.kt` · `PinSetupSession.kt` · `UnlockPhysics.kt` · `UnlockTransitionDriver.kt` |
 | التحديث الذاتي | `AppUpdateManager.kt` · `AppUpdatePolicy.kt` (**MANIFEST_URL ممنوع تغييره**) · `AppUpdateNotifications.kt` · `UpdateGlassBanner.kt` |
 | الأداء والذاكرة | `PerfMonitor.kt` · `AppCacheManager.kt` · `SystemUiGuardService.kt` · `LockDepthVisibility.kt` |
+| **الحركة والأنميشن والأسلوب البصري** | ابدأ من `docs/MOTION_AND_STYLE_MAP_AR.md` — فيه جدول كامل (نوابض ω/ζ، مدد، منحنيات، مواد، زوايا) لكل سطح مع `ملف:سطر`. النواة: `UnlockPhysics.kt` · `HomeReflowMotion.kt` · `HomeResizeSpring.kt` · `UnlockTransitionDriver.kt` |
 
 **الاختبارات المقابلة:** `android/app/src/test/java/com/oclock/liquidglass/*Test.kt` (JUnit 4.13.2 + Robolectric 4.14.1، jvmTarget 17). غالبًا يوجد اختبار بنفس اسم الميزة؛ حدّثه مع التغيير. **لا تؤكّد حدود dp مطلقة** (قياسات خط Robolectric تتغيّر) — استخدم ثوابت نسبية.
 
@@ -66,7 +68,7 @@ package.json                               npm test = kotlin-guard + node --test
 
 ```sh
 npm ci                                         # Node 22 (بدون node_modules محليًا قد تحتاج تثبيتًا)
-npm test                                       # kotlin-guard + 88 اختبار Node — يجب أن يبقى أخضر (≈2.5 ثانية)
+npm test                                       # kotlin-guard + 96 اختبار Node — يجب أن يبقى أخضر (≈2.5 ثانية)
 node scripts/kotlin-guard.mjs                  # فحص بنيوي فقط لملفي الزجاج
 npx playwright install --with-deps chromium && npm run dev & node scripts/browser-check.mjs   # دخان الويب
 ```
@@ -86,10 +88,10 @@ gradle :app:testDebugUnitTest :app:assembleDebug :app:lintDebug
 
 عند كل تغيير يظهر للمستخدم:
 
-1. **`android/app/build.gradle`** → `versionName 'X.Y.Z'` (إصدار الشيفرة الحالي `1.9.68`؛ الترقية عادةً +0.0.1 مثل `1.9.69`).
+1. **`android/app/build.gradle`** → `versionName 'X.Y.Z'` (إصدار الشيفرة الحالي `1.9.86`؛ الترقية عادةً +0.0.1 مثل `1.9.87`).
 2. **`docs/ANDROID_UPDATES.md`** → أضف في **أعلى الملف** قسمًا جديدًا `### X.Y.Z — عنوان قصير` بثلاث نقاط على الأقل. هذا القسم هو ما يُنشر تلقائيًا في ملاحظات الإصدار (سير العمل يقرأ أول `### `).
 3. **`scripts/app.test.mjs`** → كل الاختبارات التي تتحقق من `versionName 'X.Y.Z'` (ابحث `grep -n "versionName\\\\? '1\\." scripts/app.test.mjs` — حاليًا ~25 موضعًا) واختبارات vX.Y.Z الجديدة إن أضفت.
-4. شغّل `npm test` (88 اختبارًا يجب أن تبقى خضراء) ثم commit وادفع على فرعك وافتح PR إلى `main` (أو ادفع مباشرة إن كنت مسموحًا).
+4. شغّل `npm test` (96 اختبارًا يجب أن تبقى خضراء) ثم commit وادفع على فرعك وافتح PR إلى `main` (أو ادفع مباشرة إن كنت مسموحًا).
 5. **نشر قناة التحديث (Release)** — من **مرساة التوقيع** فقط:
    - دمج التغيير في `main` أولًا. كل push أخضر على `main` يشغّل وظيفة `sync-signer-anchor` التي **تقدّم مرساة التوقيع تلقائيًا** (fast-forward) إلى نفس كوميت `main` — فلا حاجة لدمج يدوي في المرساة.
    - ثم تشغيل يدوي: Actions → **Build Android APK** → **Run workflow** على الفرع `arena/82e52d0e-oclock-liquid-glass` (بعد أن يصبح على كوميت `main` الأخضر). الخيار `publish` مفعّل افتراضيًا في التشغيل اليدوي؛ لإجراء تحقق موقّع فقط بدون نشر مرّر `publish=false` (أو افتح PR من نفس المستودع قاعدته المرساة).
@@ -124,8 +126,8 @@ gradle :app:testDebugUnitTest :app:assembleDebug :app:lintDebug
 
 - **الفرع الافتراضي `main`** يحتوي المشروع كاملًا (هذا الملف + README + Android + web + scripts + docs + سير عمل واحد).
 - حُذفت الملفات القديمة: `OClock_Liquid_Glass_Complete_Blueprint.md` (أرشيف 1.3.0)، `docs/NOTIFICATION_AUDIT_1.9.51.md`، وسير العمل القديم `emulator-ui-test.yml` / `publish-direct-test-apk.yml` / `publish-test-apk-link.yml`، وكل فروع `arena/*` القديمة، وإصدارات `test-*` و `v1.3.0-debug`. الفروع المتبقية: `main` + **مرساة التوقيع** `arena/82e52d0e-oclock-liquid-glass` (لا تُحذف أبدًا) + فرع العمل التاريخي `arena/e79f78e2-oclock-liquid-glass` (يمكن حذفه لاحقًا بأمان؛ ليس مرساة).
-- الإصدار العام الوحيد: `v1.4.0-debug` (Latest) يحمل APK + zip + `update.json` لـ **1.9.57**؛ الإصدار `1.9.68` هو إصدار الشيفرة الجاري إعداده.
-- عدد الاختبارات: Node 88 · Kotlin 249 `@Test` في 34 ملفًا · دخان Playwright 4 مقاسات.
+- الإصدار العام الوحيد: `v1.4.0-debug` (Latest) يحمل APK + zip + `update.json` لـ **1.9.57**؛ الإصدار `1.9.86` هو إصدار الشيفرة الجاري إعداده.
+- عدد الاختبارات: Node 96 · Kotlin 264 `@Test` في 37 ملفًا · دخان Playwright 4 مقاسات.
 
 ---
-*English TL;DR — Native Kotlin Android app (`android/`, 77 files, AGSL + C++/JNI glass engine, no WebView). `web/` is the reference model covered by `npm test` (88 Node tests). Bump `versionName` in `android/app/build.gradle` + add the newest `### X.Y.Z` section to `docs/ANDROID_UPDATES.md` + update version assertions in `scripts/app.test.mjs`. The stable update signing key lives ONLY in the Actions cache scoped to branch `arena/82e52d0e-oclock-liquid-glass` — never delete/rename/force-push it; ordinary pushes/PRs (incl. `main`) build with a disposable test key and never publish; releases are a manual `workflow_dispatch` of `Build Android APK` on that anchor branch, publishing `OClock-Liquid-Glass-v1.4.0.apk/.zip` + `update.json` to release `v1.4.0-debug`.*
+*English TL;DR — Native Kotlin Android app (`android/`, 77 files, AGSL + C++/JNI glass engine, no WebView). `web/` is the reference model covered by `npm test` (96 Node tests). Bump `versionName` in `android/app/build.gradle` + add the newest `### X.Y.Z` section to `docs/ANDROID_UPDATES.md` + update version assertions in `scripts/app.test.mjs`. The stable update signing key lives ONLY in the Actions cache scoped to branch `arena/82e52d0e-oclock-liquid-glass` — never delete/rename/force-push it; ordinary pushes/PRs (incl. `main`) build with a disposable test key and never publish; releases are a manual `workflow_dispatch` of `Build Android APK` on that anchor branch, publishing `OClock-Liquid-Glass-v1.4.0.apk/.zip` + `update.json` to release `v1.4.0-debug`.*
