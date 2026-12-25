@@ -26,7 +26,6 @@ import android.view.MotionEvent
 import android.view.VelocityTracker
 import android.view.View
 import android.view.ViewConfiguration
-import android.view.WindowInsets
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.Toast
@@ -70,18 +69,6 @@ internal class OverlayController(private val service: SystemOverlayService) {
     private var lastForeignVolume = -1
     private var volumeCapsule: VolumeCapsuleView? = null
     private var volumeDialog: Dialog? = null
-    // v1.9.85 watch mode: our over-app status bar follows the system bars —
-    // hidden over immersive fullscreen (video), smoothly back on exit, and
-    // a swipe-down transient reveal shows it again for a few seconds.
-    private var statusBarWatchHidden = false
-    private var watchBarsHiddenTicks = 0
-    private val watchModeTick = object : Runnable {
-        override fun run() {
-            if (destroyed || !started) return
-            checkWatchModeBars()
-            mainHandler.postDelayed(this, 700L)
-        }
-    }
     private val screenCaptureListener: () -> Unit = {
         volumeCapsule?.takeIf { it.isShowing }?.invalidate()
     }
@@ -184,7 +171,6 @@ internal class OverlayController(private val service: SystemOverlayService) {
         if (started || destroyed) return
         started = true
         ScreenCaptureBackdrop.addListener(screenCaptureListener)
-        mainHandler.postDelayed(watchModeTick, 700L)
         registerSystemReceivers()
         try {
             ContextCompat.registerReceiver(service, volumeReceiver, IntentFilter("android.media.VOLUME_CHANGED_ACTION"), ContextCompat.RECEIVER_EXPORTED)
@@ -223,8 +209,6 @@ internal class OverlayController(private val service: SystemOverlayService) {
         if (destroyed || !started) return
         refreshWindowAvailability()
         updateStatusBarWindowLayout()
-        updateVolumeWindowLayout()
-        watchBarsHiddenTicks = 0
         panelHost?.let(::postApplyPanelInsets)
     }
 
@@ -236,98 +220,6 @@ internal class OverlayController(private val service: SystemOverlayService) {
         params.width = WindowManager.LayoutParams.MATCH_PARENT
         params.height = statusBarBandHeightPx()
         try { host.update(view, params) } catch (_: Throwable) {}
-    }
-
-    /**
-     * v1.9.85: the over-app status bar follows the system bars like iOS
-     * transient bars — slides/fades away over immersive fullscreen (video
-     * watching), smoothly back when watching ends, and a swipe down from
-     * the top reveals it for as long as the system shows its own bars
-     * (a few seconds), then it disappears again if still watching.
-     */
-    private fun checkWatchModeBars() {
-        val view = statusBar ?: return
-        if (!statusWindowAdded) return
-        if (systemBarsBothHidden(view)) {
-            watchBarsHiddenTicks++
-            if (watchBarsHiddenTicks >= 2 && !statusBarWatchHidden) {
-                statusBarWatchHidden = true
-                setStatusBarWatchTransform(view, shown = false, animated = true)
-            }
-        } else {
-            watchBarsHiddenTicks = 0
-            if (statusBarWatchHidden) {
-                statusBarWatchHidden = false
-                setStatusBarWatchTransform(view, shown = true, animated = true)
-            }
-        }
-    }
-
-    private fun systemBarsBothHidden(view: View): Boolean {
-        if (Build.VERSION.SDK_INT < 30) return false
-        fun bothHidden(ins: WindowInsets?): Boolean =
-            ins != null && !ins.isVisible(WindowInsets.Type.statusBars()) &&
-                !ins.isVisible(WindowInsets.Type.navigationBars())
-        val wm = context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
-        if (wm != null && bothHidden(runCatching { wm.currentWindowMetrics.windowInsets }.getOrNull())) return true
-        if (bothHidden(runCatching { view.rootWindowInsets }.getOrNull())) return true
-        val strip = triggerStrip
-        if (strip != null && bothHidden(runCatching { strip.rootWindowInsets }.getOrNull())) return true
-        return false
-    }
-
-    private fun setStatusBarWatchTransform(view: View, shown: Boolean, animated: Boolean) {
-        view.animate().cancel()
-        val targetY = if (shown) 0f else -statusBarBandHeightPx().toFloat()
-        val targetA = if (shown) 1f else 0f
-        if (!animated) {
-            view.translationY = targetY
-            view.alpha = targetA
-            return
-        }
-        view.animate()
-            .translationY(targetY)
-            .alpha(targetA)
-            .setDuration(if (shown) 260L else 220L)
-            .start()
-    }
-
-    /**
-     * v1.9.85: capsule window Y for the CURRENT orientation. Previously it
-     * was computed once in portrait and never updated, stranding the pill
-     * clipped at the bottom edge during landscape video watching. Landscape
-     * centers vertically; portrait keeps the 45% slot.
-     */
-    private fun capsuleWindowY(capsule: VolumeCapsuleView): Int {
-        val metrics = service.resources.displayMetrics
-        val capH = capsule.desiredHeightPx()
-        return if (metrics.widthPixels > metrics.heightPixels) {
-            ((metrics.heightPixels - capH) * 0.5f).roundToInt().coerceAtLeast(dp(24f))
-        } else {
-            (metrics.heightPixels * 0.45f - capH * 0.5f).roundToInt().coerceAtLeast(dp(84f))
-        }
-    }
-
-    private fun updateVolumeWindowLayout() {
-        val capsule = volumeCapsule ?: return
-        if (!volumeWindowAdded) return
-        val y = capsuleWindowY(capsule)
-        val dialog = volumeDialog
-        if (dialog != null) {
-            val win = dialog.window ?: return
-            val attrs = win.attributes
-            if (attrs.y != y) {
-                attrs.y = y
-                try { win.attributes = attrs } catch (_: Throwable) {}
-            }
-            return
-        }
-        val host = attachedHosts[capsule] ?: return
-        val params = capsule.layoutParams as? WindowManager.LayoutParams ?: return
-        if (params.y != y) {
-            params.y = y
-            try { host.update(capsule, params) } catch (_: Throwable) {}
-        }
     }
 
     fun refreshWindowAvailability() {
@@ -392,9 +284,6 @@ internal class OverlayController(private val service: SystemOverlayService) {
         val view = statusBar ?: return false
         if (statusWindowAdded) return true
         statusWindowAdded = addWindow(view, makeStatusBarParams())
-        if (statusWindowAdded && statusBarWatchHidden) {
-            setStatusBarWatchTransform(view, shown = false, animated = false)
-        }
         return statusWindowAdded
     }
 
@@ -1092,14 +981,11 @@ internal class OverlayController(private val service: SystemOverlayService) {
             capsule.applyTheme(theme.isLight, theme.uiInk)
             capsule.layoutParams = FrameLayout.LayoutParams(capsule.desiredWidthPx(), capsule.desiredHeightPx())
         }
-        if (volumeWindowAdded) {
-            updateVolumeWindowLayout()
-            return true
-        }
+        if (volumeWindowAdded) return true
         val params = makeWindowParams(capsule.desiredWidthPx(), capsule.desiredHeightPx(), touchable = true).apply {
             gravity = Gravity.TOP or Gravity.END
             x = dp(12f)
-            y = capsuleWindowY(capsule)
+            y = (service.resources.displayMetrics.heightPixels * 0.45f - capsule.desiredHeightPx() * 0.5f).roundToInt().coerceAtLeast(dp(84f))
             title = "OClockVolumeCapsule"
         }
         volumeWindowAdded = showVolumeWindow(capsule, params, currentBackend)
@@ -1188,7 +1074,6 @@ internal class OverlayController(private val service: SystemOverlayService) {
     fun shutdown() {
         if (destroyed) return
         destroyed = true
-        mainHandler.removeCallbacks(watchModeTick)
         ScreenCaptureBackdrop.removeListener(screenCaptureListener)
         backdropLoadToken++
         closeActivePanelImmediately()

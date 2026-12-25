@@ -1,9 +1,7 @@
-### 1.9.85 — status bar leaves fullscreen video alone (smooth in/out); volume capsule fixed at 0% and in landscape
+### 1.9.86 — v1.9.85 removed per user request (back to v1.9.84 behavior)
 
-- **Status bar follows watch mode:** our over-app status bar used to stay visible during fullscreen video playback. It now tracks the system bars like iOS transient bars: smoothly slides/fades away while the foreground app is immersive, smoothly returns when you exit watching mode, and a swipe down from the top reveals it smoothly for a few seconds — disappearing again if you stay watching. Swipe-down gestures to Control Center / notifications are unchanged.
-- **Volume capsule at 0%:** scrubbing the capsule to volume 0 used to make the pill decrease from its bottom edge (the min-end rubber band anchored the top edge). The pill now stays symmetrically centered and only shifts slightly — same elastic feel, no bottom loss.
-- **Volume capsule in landscape:** its window Y was computed once in portrait and never updated on rotation, stranding it clipped at the bottom edge while watching landscape video. It now re-centers on rotation and on every show (vertically centered in landscape, 45% slot in portrait).
-- **Verification:** device-check fullscreen video (no bar; swipe-down peek for a few seconds, then gone), exiting video (bar returns smoothly), capsule scrubbed to 0% (no bottom shrink), and capsule position in landscape.
+- Fully reverts the v1.9.85 changes: the over-app status bar is always visible again (including during video watching), the volume capsule returns to its previous rubber-band anchoring and portrait-computed window position.
+- Everything before v1.9.85 is untouched: clock-corner bloom banner animation on the corrected slot, watch-mode banner suppression over immersive fullscreen, landscape banner width, flat `#212223` material and inner shadow, blur-backdrop caching and perf recording.
 
 ### 1.9.84 — the old clock-corner bloom animation is back, on the corrected position
 
