@@ -1,3 +1,10 @@
+### 1.9.84 — the old clock-corner bloom animation is back, on the corrected position
+
+- **Animation restored (user-requested):** the popup again blooms out of the tiny miniature pill under the status-bar clock (`scaleX 0.11 / scaleY 0.15`, fast vertical drop + elastic horizontal unroll, silky overshoot settle) and collapses back into it on exit — exactly the pre-1.9.83 motion everyone loved.
+- **Correct position kept:** the resting slot is unchanged — the card still docks just below the visible status bar / cutout in portrait and landscape (top margin ≥24dp always leaves room for the −16dp tuck, so the miniature never clips at the top edge), and the landscape width adaptation from 1.9.82 is untouched.
+- **Watch mode kept:** immersive fullscreen (video) still suppresses the over-app popup entirely (brief retry, then notification-shade only), and rotating into fullscreen still slides a showing banner away.
+- **Verification:** device-check the bloom in portrait and landscape, and confirm no popup appears over fullscreen video.
+
 ### 1.9.83 — popup notification now slides from the top edge like iPhone (correct place in portrait & landscape, hidden while watching video)
 
 - **Entrance/exit from the right place:** the card used to bloom/squish out of a tiny 11%×15% miniature at the clock corner, which in landscape/video looked clipped at the top edge. It now starts fully tucked behind the status-bar area and slides down at full height to rest just below the status bar (iPhone-style), and slides back up the same way — smooth spring settle, top-center pivot, same colors/shadow/shape untouched.
