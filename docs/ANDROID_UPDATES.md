@@ -1,3 +1,14 @@
+### 1.9.98 — البحث كما في iOS 27: الحقل في الأعلى والنتائج تحته
+
+- **طلب المستخدم:** تعديل شكل وأنميشن البحث ليطابق صور iOS 27 Beta 5 المرفقة.
+- **الحقل انتقل إلى الأعلى:** كان شريط البحث يُثبَّت في **أسفل** الشاشة (نمط Spotlight القديم) ومعه زر إغلاق دائري. صار الآن **أسفل شريط الحالة** مباشرة بهامش 8dp وجوانب 12dp، وارتفاع الحقل 46dp وشكل كبسولة كاملة — والحقل أصبح بعرض الشاشة تقريبًا كما في iOS.
+- **النتائج تحت الحقل:** تبدأ القائمة عند `topSafe + 70dp` وتنتهي فوق لوحة المفاتيح (`bottomSafe + 16dp + ime`) بدل أن تُدفع للأعلى مع الحقل.
+- **لوحة المفاتيح لم تعد ترفع الحقل:** كان `translationY = -lift` يدفع الشريط السفلي فوق الكيبورد؛ الآن الحقل ثابت في الأعلى والقائمة وحدها تتقلّص.
+- **الأنميشن:** بدل أن تنطلق الورقة من الأسفل لأعلى، تهبط من الأعلى بهدوء (`translationY −20dp` + `scale 0.985` + تلاشي) وتستقر الحبة في مكانها (`−26dp` → 0، `0.94` → 1) مع الـ springs الموجودة نفسها — أي إحساس iOS 27 بلا ارتداد.
+- **النصوص والحبة الخاملة:** «بحث» → **«ابحث أو اسأل»**، وحبة الخمول صارت كبسولة قصيرة 126×34dp بدل زر عريض 98×32.
+- **الإغلاق:** كما في iOS — نقرة خارج الحقل (الـ overlay)، زر الرجوع، أو السحب؛ زر الإغلاق الدائري لم يعد ظاهرًا.
+- **التحقق:** Node guard `v1.9.98 …`؛ `npm test` = 107/107.
+
 ### 1.9.97 — the landscape home screen gets its page back (step 2 of the iOS pass)
 
 - **User report (landscape home screenshot, icons overlapping the dock):** `LauncherHomeView.onMeasure()` reserved a **fixed 236 dp** for the header/clock and another **fixed 96 dp** for the dock. On a landscape phone (~360 dp tall) that is 92 % of the height, so the page collapsed to 120 dp and every cell landed on top of the dock.
