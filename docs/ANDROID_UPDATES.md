@@ -1,3 +1,10 @@
+### 1.9.95 — the Control Center's Connectivity/Media pages keep an iPhone-sized column in landscape
+
+- **User report (two landscape screenshots):** the dedicated pages (الاتصال / الوسائط) still stretched their rows across the entire screen — a 520 dp-wide card pretending to be 1568 px wide, with the album art stranded in the middle. `updateLayoutMargins()` now insets the two pages symmetrically so their content column is capped at `min(520 dp, width − 48 dp)` and centred **only in landscape** (`lastShellH in 1 until lastShellW`); portrait keeps zero inset, i.e. exactly today's look.
+- `onSizeChanged` re-runs `updateLayoutMargins()` so the column re-centres the moment the shell changes orientation, on top of the 1.9.92 panel rebuild.
+- **Widgets (user decision):** all launcher widgets must be *the same size*, with the size chosen by the user in edit mode — that is the iOS behaviour and it is the next design pass together with the landscape home screen (app grid, dock, widget row).
+- **Verification:** Node guard `v1.9.95 …`; `npm test` = 105/105.
+
 ### 1.9.94 — landscape tiles keep a usable size (the "everything became smaller" follow-up)
 
 - **User report after 1.9.93:** the landscape Control Center was finally inside the panel, but the tiles came out ~50 dp — "it became smaller; I want it to take a proper shape". The height cap is now floored at `64 dp` per tile: four columns of comfortable tiles stay visible and the remaining rows scroll inside the existing grid scroller, exactly like iOS shows partial rows in landscape.
