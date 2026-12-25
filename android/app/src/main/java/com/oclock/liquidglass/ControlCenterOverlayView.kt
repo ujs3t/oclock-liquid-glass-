@@ -68,15 +68,28 @@ class ControlCenterOverlayView(
     private val onHaptic: (String) -> Unit
 ) : FrameLayout(context) {
 
-    private val baseDens = resources.displayMetrics.density
-    /** v1.9.91: portrait base, shrunk in landscape so the tiles stay proportional. */
-    private val dens: Float
-        get() = baseDens * OverlayBackdropPolicy.densityScale(
-            width,
-            height,
-            baseDens,
-            resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
-        )
+    /**
+     * v1.9.92: computed once, for the orientation this panel was built in — the controller
+     * rebuilds the panel views on rotation. A per-draw dp unit mixed landscape and portrait
+     * metrics inside one layout, which is what produced oversized, overlapping tiles.
+     */
+    private val dens: Float = OverlayBackdropPolicy.panelDensity(
+        density = resources.displayMetrics.density,
+        windowWidthPx = windowBoundsPx().width(),
+        windowHeightPx = windowBoundsPx().height(),
+        landscapeOrientation = resources.configuration.orientation ==
+            android.content.res.Configuration.ORIENTATION_LANDSCAPE
+    )
+
+    private fun windowBoundsPx(): android.graphics.Rect {
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+            val wm = context.getSystemService(Context.WINDOW_SERVICE) as? android.view.WindowManager
+            val bounds = runCatching { wm?.currentWindowMetrics?.bounds }.getOrNull()
+            if (bounds != null && !bounds.isEmpty) return android.graphics.Rect(bounds)
+        }
+        val metrics = resources.displayMetrics
+        return android.graphics.Rect(0, 0, metrics.widthPixels, metrics.heightPixels)
+    }
     private val iconDrawer = ControlIconDrawer(dens)
     private var palette = ControlCenterTheme.fromBitmap(null)
     private val handler = Handler(Looper.getMainLooper())
@@ -468,9 +481,6 @@ class ControlCenterOverlayView(
         if (w > 0 && h > 0 && (w != oldw || h != oldh)) {
             lastShellW = w
             lastShellH = h
-            // v1.9.91: the dp unit follows the available height, so a rotation has to
-            // re-measure the shell as well as the grid.
-            updateLayoutMargins()
             gridCanvas.relayoutGrid(animated = false)
         }
     }
@@ -912,31 +922,17 @@ class ControlCenterOverlayView(
         gridCanvas.setEditModeVisuals(enable)
     }
 
-    /** True only when the OS actually frosts the pixels behind this window. */
-    private var liveAppBlurAvailable = false
-
     fun setLiveAppBackdrop(enabled: Boolean) {
         if (liveAppBackdrop == enabled) return
         liveAppBackdrop = enabled
-        liveAppBlurAvailable = enabled && systemBlurBehindEnabled()
         invalidate()
-    }
-
-    /** `FLAG_BLUR_BEHIND` is silently ignored on most OEM builds — never trust it blindly. */
-    private fun systemBlurBehindEnabled(): Boolean {
-        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.S) return false
-        return try {
-            val wm = context.getSystemService(Context.WINDOW_SERVICE) as? android.view.WindowManager
-            wm?.isCrossWindowBlurEnabled == true
-        } catch (_: Throwable) {
-            false
-        }
     }
 
     override fun onDraw(canvas: Canvas) {
         if (progress <= 0.002f || width <= 0 || height <= 0) return
         val ease = progress.coerceIn(0f, 1f).let { it * it * (3f - 2f * it) }
-        val blurBmp = if (liveAppBackdrop) null else backdrop.blurredBitmap
+        // v1.9.92: the owner's wallpaper is the layer everywhere, over another app too.
+        val blurBmp = backdrop.blurredBitmap ?: backdrop.wallBitmap
         if (blurBmp != null) {
             val bw = max(1f, blurBmp.width.toFloat())
             val bh = max(1f, blurBmp.height.toFloat())
@@ -948,11 +944,10 @@ class ControlCenterOverlayView(
             canvas.drawBitmap(blurBmp, wallMatrix, bgPaint)
             bgPaint.alpha = 255
         }
-        // v1.9.91: a real layer over another app (see OverlayBackdropPolicy).
+        // The scrim only carries the layer when no wallpaper bitmap exists at all.
         val baseScrimA = OverlayBackdropPolicy.scrimAlpha(
-            liveAppBackdrop,
             Color.alpha(palette.scrimColor),
-            liveAppBlurAvailable
+            blurBmp != null && !blurBmp.isRecycled
         )
         val effA = (baseScrimA * ease).roundToInt().coerceIn(0, 220)
         scrimPaint.color = Color.argb(
