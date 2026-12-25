@@ -1136,12 +1136,16 @@ internal class IosNotificationBannerCard(
 
 /**
  * iOS 27 beta top-of-screen Liquid Glass notification banner:
- * - **Entrance animation** (v1.9.83, iPhone-style): the full-height card starts fully tucked
- *   above its resting slot behind the status-bar area (`translationY` = -(height + top inset),
- *   subtle `ENTER_SCALE` miniature) and slides down from the top edge to rest just below the
- *   status bar with a soft spring settle — no squished/sliver frames, correct in portrait and
- *   landscape alike.
- * - **Exit animation** reverses it: the card slides back up behind the status bar and fades.
+ * - **Entrance animation** matches the iOS 27 beta clock-corner bloom frame-for-frame:
+ *   spawns as a tiny miniature card (`scaleX = 0.11, scaleY = 0.15`) tucked directly beneath
+ *   the status-bar clock (`pivotX = 13%` in LTR / `87%` in RTL Arabic right under the clock),
+ *   drops down vertically quickly (`scaleY` + `translationY` faster springs) while unfolding
+ *   horizontally across the screen (`scaleX` softer elastic spring -> passes through the iconic
+ *   tall narrow mid-unroll silhouette with transient API 31+ directional motion blur on text &
+ *   icon), then settles with a silky overshoot into razor-sharp flat material (`setRenderEffect(null)`
+ *   at rest). The resting slot itself (v1.9.83) sits just below the visible status bar in both
+ *   orientations, and watch-mode suppression (immersive fullscreen) still applies over other apps.
+ * - **Exit animation** collapses gracefully right back into that miniature pill under the clock.
  * - **Layout** reproduces the clean seamless iOS 27 3-tier banner (no cluttered bottom grabber):
  *   centered `42dp` rounded-square app icon, bold title + trailing `"الآن"`, optional semibold
  *   subtitle line, and 2-line body expanding to 6 lines on elastic pull-down peek.
@@ -1476,8 +1480,7 @@ internal class IosNotificationBannerView(
     fun applyTopInset(safeTopPx: Int) {
         topInsetPx = max(0, safeTopPx)
         val lp = card.layoutParams as LayoutParams
-        // Resting slot sits just below the status bar (iPhone-style); the
-        // slide enter/exit tucks the card fully above this margin.
+        // Keep enough top room so the clock-tuck enter/exit animation (-16dp) never clips above screen.
         val desired = max(topInsetPx + dp(6f), dp(24f))
         if (lp.topMargin != desired) {
             lp.topMargin = desired
@@ -1597,17 +1600,11 @@ internal class IosNotificationBannerView(
     /** True only for the over-other-apps overlay host (watch-mode suppression applies there). */
     internal var overlayHost: Boolean = false
 
-    /**
-     * v1.9.83: translationY that tucks the card fully above its resting slot,
-     * behind the status-bar area, so entrance/exit slide from the top edge
-     * like iOS instead of blooming/squishing from a corner pivot.
-     */
-    private fun tuckedTranslationY(): Float {
-        val lp = card.layoutParams as? LayoutParams
-        val topMargin = lp?.topMargin?.toFloat() ?: dp(24f).toFloat()
-        val estH = maxOf(card.height, card.measuredHeight, dp(84f)).toFloat()
-        return -(estH + topMargin + dp(6f).toFloat())
-    }
+    private fun isClockOnRight(): Boolean =
+        resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL
+
+    private fun computeClockPivotX(cardWidth: Float): Float =
+        cardWidth * IosNotificationBannerPolicy.clockOriginPivotFraction(isClockOnRight())
 
     /**
      * Present an iOS 27 beta notification banner blooming out from directly beneath the
@@ -1708,7 +1705,7 @@ internal class IosNotificationBannerView(
         applyGlassStyle(lightPref, useDarkInk = adaptiveDarkInk)
 
         val pivotW = (if (card.width > 0) card.width else targetW).toFloat()
-        card.pivotX = pivotW * 0.5f
+        card.pivotX = computeClockPivotX(pivotW)
         card.pivotY = 0f
 
         if (wasShowing) {
@@ -1717,9 +1714,9 @@ internal class IosNotificationBannerView(
             card.animate().setUpdateListener(null).cancel()
             card.alpha = 1f
             card.translationX = 0f
-            card.translationY = -dp(10f).toFloat()
-            card.scaleX = 0.97f
-            card.scaleY = 0.97f
+            card.translationY = -dp(8f).toFloat()
+            card.scaleX = 0.90f
+            card.scaleY = 0.92f
             (parent as? View)?.invalidate()
             syncVisualMotionState()
             launchSpring(card, DynamicAnimation.TRANSLATION_Y, 0f, 390f, 0.68f, startVelocity = 140f * d)
@@ -1729,28 +1726,31 @@ internal class IosNotificationBannerView(
             return
         }
 
-        // v1.9.83 iPhone-style entrance: fully tucked behind the status-bar
-        // area, then a smooth full-height slide down to rest below the
-        // status bar (top-center pivot, subtle scale settle). No corner
-        // bloom, no squished sliver frames in any orientation.
+        // Keyframe 1 -> 2 -> 3 -> 4 (iOS 27 beta clock-corner rubber bloom):
+        // Tiny miniature banner spawns directly below the status-bar clock, dives down vertically
+        // quickly while unrolling horizontally across the full width of the screen.
+        // (v1.9.84: the beloved old bloom is restored on top of the corrected
+        // resting slot — the -16dp tuck always fits inside the >=24dp top
+        // margin, so the miniature never clips at the top edge.)
         cancelSprings()
         card.animate().setUpdateListener(null).cancel()
         visibility = VISIBLE
         (parent as? View)?.invalidate()
         card.translationX = 0f
-        card.translationY = tuckedTranslationY()
-        card.scaleX = ENTER_SCALE
-        card.scaleY = ENTER_SCALE
+        card.translationY = -dp(16f).toFloat()
+        card.scaleX = ORIGIN_SCALE_X
+        card.scaleY = ORIGIN_SCALE_Y
         card.alpha = 0f
         syncVisualMotionState()
 
         card.animate()
             .alpha(1f)
-            .setDuration(140L)
+            .setDuration(68L)
             .start()
-        launchSpring(card, DynamicAnimation.TRANSLATION_Y, 0f, 300f, 0.82f, startVelocity = 160f * d)
-        launchSpring(card, DynamicAnimation.SCALE_X, 1f, 300f, 0.85f)
-        launchSpring(card, DynamicAnimation.SCALE_Y, 1f, 300f, 0.85f)
+        // Vertical drop & height expansion lead (stiffer), horizontal width unfolds elastically behind!
+        launchSpring(card, DynamicAnimation.TRANSLATION_Y, 0f, 430f, 0.68f, startVelocity = 290f * d)
+        launchSpring(card, DynamicAnimation.SCALE_Y, 1f, 470f, 0.72f, startVelocity = 1.4f)
+        launchSpring(card, DynamicAnimation.SCALE_X, 1f, 225f, 0.70f, startVelocity = 0.45f)
         card.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
     }
 
@@ -1798,7 +1798,7 @@ internal class IosNotificationBannerView(
         cancelSprings()
         card.animate().setUpdateListener(null).cancel()
         val w = (if (card.width > 0) card.width else card.measuredWidth).coerceAtLeast(dp(260f)).toFloat()
-        card.pivotX = w * 0.5f
+        card.pivotX = computeClockPivotX(w)
         card.pivotY = 0f
 
         val finishAction = {
@@ -1845,17 +1845,17 @@ internal class IosNotificationBannerView(
                 }
                 .start()
         } else {
-            // v1.9.83: reverse the entrance — slide up behind the status
-            // bar (full height, no squish) while fading out.
+            // Reverse iOS 27 clock-corner collapse: fold smoothly back into the miniature card
+            // right beneath the status-bar clock.
             card.animate()
                 .alpha(0f)
-                .setStartDelay(110L)
-                .setDuration(180L)
+                .setStartDelay(55L)
+                .setDuration(155L)
                 .start()
-            val tySpring = launchSpring(card, DynamicAnimation.TRANSLATION_Y, tuckedTranslationY(), 320f, 0.88f)
-            launchSpring(card, DynamicAnimation.SCALE_X, EXIT_SCALE, 320f, 0.88f)
-            launchSpring(card, DynamicAnimation.SCALE_Y, EXIT_SCALE, 320f, 0.88f)
-            tySpring.addEndListener { _, canceled, _, _ ->
+            val sxSpring = launchSpring(card, DynamicAnimation.SCALE_X, ORIGIN_SCALE_X, 390f, 0.90f)
+            launchSpring(card, DynamicAnimation.SCALE_Y, ORIGIN_SCALE_Y, 320f, 0.90f)
+            launchSpring(card, DynamicAnimation.TRANSLATION_Y, -dp(16f).toFloat(), 350f, 0.90f)
+            sxSpring.addEndListener { _, canceled, _, _ ->
                 if (!canceled) finishAction()
             }
         }
@@ -1982,7 +1982,7 @@ internal class IosNotificationBannerView(
                     dragMode = if (abs(dy) >= abs(dx) * 0.85f) 1 else 2
                     cancelSprings()
                     val w = (if (card.width > 0) card.width else card.measuredWidth).coerceAtLeast(1).toFloat()
-                    card.pivotX = w * 0.5f
+                    card.pivotX = computeClockPivotX(w)
                     card.pivotY = 0f
                 }
                 if (dragMode == 1) {
@@ -2124,8 +2124,8 @@ internal class IosNotificationBannerView(
     }
 
     companion object {
-        const val ENTER_SCALE = 0.96f
-        const val EXIT_SCALE = 0.96f
+        const val ORIGIN_SCALE_X = 0.11f
+        const val ORIGIN_SCALE_Y = 0.15f
         const val AUTO_HIDE_MS = 4_800L
         const val EXPANDED_HIDE_MS = 7_500L
         /** Cap live swipe refraction refreshes at ~60fps for smooth motion with minimal CPU load. */

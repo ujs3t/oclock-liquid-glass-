@@ -1458,7 +1458,7 @@ test('v1.7.4 compact transparent light-blur Liquid Glass notification banner & p
   const main = readFileSync(root + 'MainActivity.kt', 'utf8');
   const manifest = readFileSync('android/app/src/main/AndroidManifest.xml', 'utf8');
   const gradle = readFileSync('android/app/build.gradle', 'utf8');
-  assert.ok(gradle.includes("versionName '1.9.83'"), 'versionName must track the shipped release');
+  assert.ok(gradle.includes("versionName '1.9.84'"), 'versionName must track the shipped release');
   // Lock-screen EditorSheetView identity reused across Home settings sheets.
   assert.ok(menu.includes('class SettingsGlassSheetCard'));
   assert.ok(menu.includes('class SettingsGlassSectionCard'));
@@ -1515,7 +1515,7 @@ test('v1.7.4 compact transparent light-blur Liquid Glass notification banner & p
   assert.ok(banner.includes('object IosNotificationBannerOverlay'));
   assert.ok(banner.includes('BANNER_GLASS_AGSL'));
   assert.ok(banner.includes('CLOCK_PIVOT_LTR') && banner.includes('CLOCK_PIVOT_RTL'));
-  assert.ok(banner.includes('ENTER_SCALE = 0.96f'));
+  assert.ok(banner.includes('ORIGIN_SCALE_X = 0.11f'));
   assert.ok(banner.includes('createBlurEffect'));
   assert.ok(banner.includes('contentRow.setRenderEffect(null)'), 'banner motion blur must clear at rest');
   assert.ok(banner.includes('tag = "iosBannerSubtitle"'));
@@ -1551,7 +1551,7 @@ test('v1.7.5 removes idle top-right chips, adds 2-stage empty long-press + Liqui
   const main = readFileSync('android/app/src/main/java/com/oclock/liquidglass/MainActivity.kt', 'utf8');
   const gradle = readFileSync('android/app/build.gradle', 'utf8');
 
-  assert.match(gradle, /versionName '1\.9\.83'/);
+  assert.match(gradle, /versionName '1\.9\.84'/);
 
   // 1) Idle top-right "تعديل" & "OClock Home  ⌄" removed; 2-stage empty long-press + Liquid Glass "تم".
   assert.ok(!home.includes('chip("OClock Home  ⌄")'), 'OClock Home chip must be removed');
@@ -1637,7 +1637,7 @@ test('v1.7.7 fixes invisible floating folder/remove ghosts, speeds up cached laz
   const controller = readFileSync(root + 'LauncherController.kt', 'utf8');
   const content = readFileSync(root + 'HomeWidgetsContent.kt', 'utf8');
   const gradle = readFileSync('android/app/build.gradle', 'utf8');
-  assert.ok(gradle.includes("versionName '1.9.83'"));
+  assert.ok(gradle.includes("versionName '1.9.84'"));
 
   // 1) Floating overlay ghosts measured & laid out explicitly in onMeasure/onLayout + safe landing reveal.
   assert.ok(home.includes('private fun isFloatingOverlayChild('));
@@ -1676,7 +1676,7 @@ test('v1.7.8 adds iPhone-style edit jiggle, fused anchor-to-menu expansion morph
   const home = readFileSync('android/app/src/main/java/com/oclock/liquidglass/LauncherHomeView.kt', 'utf8');
   const menu = readFileSync('android/app/src/main/java/com/oclock/liquidglass/HomeMenuViews.kt', 'utf8');
   const gradle = readFileSync('android/app/build.gradle', 'utf8');
-  assert.ok(gradle.includes("versionName '1.9.83'"));
+  assert.ok(gradle.includes("versionName '1.9.84'"));
 
   // 1) Single Choreographer iPhone-style edit jiggle loop scoped to visible page + dock.
   assert.ok(home.includes('internal fun jiggleAngleFor(item: HomeItem, elapsedSec: Float): Float'));
@@ -1713,7 +1713,7 @@ test('v1.7.9 adds sticky circular goo icon distortion & rubber snap-back, live t
   const glass = readFileSync('android/app/src/main/java/com/oclock/liquidglass/LauncherGlassViews.kt', 'utf8');
   const main = readFileSync('android/app/src/main/java/com/oclock/liquidglass/MainActivity.kt', 'utf8');
   const gradle = readFileSync('android/app/build.gradle', 'utf8');
-  assert.ok(gradle.includes("versionName '1.9.83'"));
+  assert.ok(gradle.includes("versionName '1.9.84'"));
 
   // 1) Circular bottom icon droplet distortion + concave sticky metaball bridge + rubber snap-back.
   assert.ok(menu.includes('const val GOO_SNAP_PROGRESS: Float = 0.56f'));
@@ -1758,7 +1758,7 @@ test('v1.8.0 fixes edge-to-edge live banner refraction alignment & double-buffer
   const perf = readFileSync('android/app/src/main/java/com/oclock/liquidglass/PerfMonitor.kt', 'utf8');
   const main = readFileSync('android/app/src/main/java/com/oclock/liquidglass/MainActivity.kt', 'utf8');
   const gradle = readFileSync('android/app/build.gradle', 'utf8');
-  assert.ok(gradle.includes("versionName '1.9.83'"));
+  assert.ok(gradle.includes("versionName '1.9.84'"));
 
   // 1) Exact shell-space edge-to-edge banner refraction alignment + uSnapBounds clamp + double-buffered top strip.
   assert.ok(banner.includes('private fun computeOriginInShell('));
@@ -1871,7 +1871,7 @@ test('v1.8.3 eliminates dense edit-mode entry & left/right scroll/drag lag witho
   const home = readFileSync('android/app/src/main/java/com/oclock/liquidglass/LauncherHomeView.kt', 'utf8');
   const gradle = readFileSync('android/app/build.gradle', 'utf8');
 
-  assert.ok(gradle.includes("versionName '1.9.83'"));
+  assert.ok(gradle.includes("versionName '1.9.84'"));
 
   // 1) 1:1 flattened app-tile sprite cache (with per-frame bake budget) + non-overlapping app tile rendering + shared matte plate.
   assert.ok(editItem.includes('private val isAppTile: Boolean = false'));
@@ -1915,7 +1915,7 @@ test('v1.8.4 eliminates widget-resize frame drops and adds zero-copy GPU live-sc
   const main = readFileSync('android/app/src/main/java/com/oclock/liquidglass/MainActivity.kt', 'utf8');
   const gradle = readFileSync('android/app/build.gradle', 'utf8');
 
-  assert.ok(gradle.includes("versionName '1.9.83'"));
+  assert.ok(gradle.includes("versionName '1.9.84'"));
 
   // 1) Widget resize: GPU-direct HomeInnerLight.draw (zero multi-MB CPU spike) + border-only bitmap scan + static offsets.
   assert.ok(glass.includes('INNER_LIGHT_AGSL'));
@@ -1967,7 +1967,7 @@ test('v1.8.5 locks Home to lock-screen-smooth rendering with zero visual or anim
   const main = readFileSync('android/app/src/main/java/com/oclock/liquidglass/MainActivity.kt', 'utf8');
   const home = readFileSync('android/app/src/main/java/com/oclock/liquidglass/LauncherHomeView.kt', 'utf8');
 
-  assert.ok(gradle.includes("versionName '1.9.83'"));
+  assert.ok(gradle.includes("versionName '1.9.84'"));
 
   // 1) AGSL GPU flat-interior fast paths (bit-identical output, skips bezel Snell/pow/inversesqrt on ~70% of pixels).
   assert.ok(shaders.includes('depthPx >= max(2.5, max(uBezel, max(fallLimit, innerSpan) + 0.75))'));
@@ -2034,7 +2034,7 @@ test('v1.8.6 fixes unlock size jump & frame drops, preserves lock screen clock/c
   const shaders = readFileSync('android/app/src/main/java/com/oclock/liquidglass/LiquidGlassShaders.kt', 'utf8');
   const clock = readFileSync('android/app/src/main/java/com/oclock/liquidglass/ClockLayerView.kt', 'utf8');
   const gradle = readFileSync('android/app/build.gradle', 'utf8');
-  assert.ok(gradle.includes("versionName '1.9.83'"));
+  assert.ok(gradle.includes("versionName '1.9.84'"));
 
   // 1) Seamless unlock handoff (no 0.97->1.00 snap), active-page-only static reveal cache (no dock double-scale),
   //    skip full-screen saveLayer during unlock fade, deferred widget startListening, idle lock-screen sprite prewarm.
@@ -2077,7 +2077,7 @@ test('v1.8.7 fixes dock icon top-left collapse on child requestLayout and adds s
   const updater = readFileSync('android/app/src/main/java/com/oclock/liquidglass/AppUpdateManager.kt', 'utf8');
   const controller = readFileSync('android/app/src/main/java/com/oclock/liquidglass/LauncherController.kt', 'utf8');
   const gradle = readFileSync('android/app/build.gradle', 'utf8');
-  assert.ok(gradle.includes("versionName '1.9.83'"));
+  assert.ok(gradle.includes("versionName '1.9.84'"));
 
   // 1) Dock child slot persistence & pre-layout request flag fix (prevents collapse to (0,0,1,1)).
   assert.ok(home.includes('private fun syncDockChildLayoutParams(dockW: Int, dockH: Int)'));
@@ -2107,7 +2107,7 @@ test('v1.8.8 fixes stuck drag alpha, settings header pill desync, immediate orig
   const edit = readFileSync(root + 'HomeEditItemView.kt', 'utf8');
   const appearance = readFileSync(root + 'HomeAppearance.kt', 'utf8');
   const gradle = readFileSync('android/app/build.gradle', 'utf8');
-  assert.ok(gradle.includes("versionName '1.9.83'"));
+  assert.ok(gradle.includes("versionName '1.9.84'"));
 
   // 1) Stuck low-alpha icon after drag -> edit mode -> settings sheet -> Done.
   assert.ok(home.includes('private fun restoreStaleWorkspaceVisibility(forceLastDragged: Boolean = false)'));
@@ -2189,7 +2189,7 @@ test('v1.8.9 Liquid Glass search pill, lighter iOS 26 Spotlight, fixed pull-down
   const controller = readFileSync('android/app/src/main/java/com/oclock/liquidglass/LauncherController.kt', 'utf8');
   const menuViews = readFileSync('android/app/src/main/java/com/oclock/liquidglass/HomeMenuViews.kt', 'utf8');
 
-  assert.match(gradle, /versionName '1\.9\.83'/);
+  assert.match(gradle, /versionName '1\.9\.84'/);
 
   // 1) Home search button upgraded to crystal Liquid Glass SettingsGlassPill with MenuGlyph.SEARCH
   assert.ok(home.includes('private val searchButton: SettingsGlassPill'));
@@ -2232,7 +2232,7 @@ test('v1.9.0 reliable folder Liquid Glass & frameless normal-blur iPhone iOS 26/
   const pullView = readFileSync('android/app/src/main/java/com/oclock/liquidglass/HomeSearchPullView.kt', 'utf8');
   const polish = readFileSync('android/app/src/test/java/com/oclock/liquidglass/HomePolishContractTest.kt', 'utf8');
 
-  assert.match(gradle, /versionName '1\.9\.83'/);
+  assert.match(gradle, /versionName '1\.9\.84'/);
 
   // 1) Folder Liquid Glass reliability across all pages, snapshots, wallpapers, and open-folder fallback
   assert.ok(glass.includes('private var instanceShader: RuntimeShader? = null'));
@@ -2285,7 +2285,7 @@ test('v1.9.1 fading Spotlight inner shadow, smooth zero-freeze batched Spotlight
   const mainKt = readFileSync('android/app/src/main/java/com/oclock/liquidglass/MainActivity.kt', 'utf8');
   const polish = readFileSync('android/app/src/test/java/com/oclock/liquidglass/HomePolishContractTest.kt', 'utf8');
 
-  assert.match(gradle, /versionName '1\.9\.83'/);
+  assert.match(gradle, /versionName '1\.9\.84'/);
 
   // 1) Fading directional inner shadow (no closed outline stroke) on search pill, close button, and pull capsule
   const capsuleStart = home.indexOf('private fun createSpotlightFrostCapsule(');
@@ -2330,7 +2330,7 @@ test('v1.9.2 zero-jank virtualized Spotlight search, warm overlay reuse, backgro
   const home = readFileSync('android/app/src/main/java/com/oclock/liquidglass/LauncherHomeView.kt', 'utf8');
   const polish = readFileSync('android/app/src/test/java/com/oclock/liquidglass/HomePolishContractTest.kt', 'utf8');
 
-  assert.match(gradle, /versionName '1\.9\.83'/);
+  assert.match(gradle, /versionName '1\.9\.84'/);
 
   const vlistStart = home.indexOf('private inner class SpotlightVirtualListView(');
   const closeEnd = home.indexOf('private fun recyclePullVelocity()', vlistStart);
@@ -2650,7 +2650,7 @@ test('v1.9.47 removes the white shadow behind dark/black launcher text', () => {
   const banner = readFileSync('android/app/src/main/java/com/oclock/liquidglass/IosNotificationBanner.kt', 'utf8');
   const gradle = readFileSync('android/app/build.gradle', 'utf8');
 
-  assert.ok(gradle.includes("versionName '1.9.83'"));
+  assert.ok(gradle.includes("versionName '1.9.84'"));
   // Dark-text mode (black ink / white shadow) must not render a white text halo.
   assert.match(ink, /if \(shadowColor == Color\.TRANSPARENT \|\| ink == Color\.BLACK\) 0f else 2\.5f/);
   // Home labels/titles: dark text gets no white shadow.
@@ -2669,7 +2669,7 @@ test('v1.9.48 queues notification banners sequentially and shows fuller body tex
   const center = readFileSync('android/app/src/main/java/com/oclock/liquidglass/NotificationCenterView.kt', 'utf8');
   const gradle = readFileSync('android/app/build.gradle', 'utf8');
 
-  assert.ok(gradle.includes("versionName '1.9.83'"));
+  assert.ok(gradle.includes("versionName '1.9.84'"));
   // Sequential queue: a busy banner queues new arrivals instead of replacing in place.
   assert.match(banner, /val isBusy = showing \|\| \(visibility == VISIBLE && activeItem != null\)/);
   assert.match(banner, /queue\.removeAll \{ it\.first\.id == item\.id \}/);
@@ -2690,8 +2690,8 @@ test('v1.9.49 keeps tall notification banner top visible and estimates tall card
   const center = readFileSync('android/app/src/main/java/com/oclock/liquidglass/NotificationCenterView.kt', 'utf8');
   const gradle = readFileSync('android/app/build.gradle', 'utf8');
 
-  assert.ok(gradle.includes("versionName '1.9.83'"));
-  // Banner resting top inset: slot sits below the visible status bar.
+  assert.ok(gradle.includes("versionName '1.9.84'"));
+  // Banner resting top inset must leave room for the -16dp clock-tuck animation.
   assert.match(banner, /val desired = max\(topInsetPx \+ dp\(6f\), dp\(24f\)\)/);
   // Fixed-height lock-screen cards keep a reliable height for layout/stack math even before
   // the first measure, so the fallback no longer depends on a per-message line count.
@@ -2706,7 +2706,7 @@ test('v1.9.50 removes menu bridge white rim and preserves existing notification 
   const center = readFileSync('android/app/src/main/java/com/oclock/liquidglass/NotificationCenterView.kt', 'utf8');
   const gradle = readFileSync('android/app/build.gradle', 'utf8');
 
-  assert.ok(gradle.includes("versionName '1.9.83'"));
+  assert.ok(gradle.includes("versionName '1.9.84'"));
   // The white rim highlight on the menu bridge caused a stray white line on long-press.
   assert.ok(!menu.includes('canvas.drawPath(leftEdgePath, rimPaint)'));
   assert.ok(!menu.includes('canvas.drawPath(rightEdgePath, rimPaint)'));
@@ -2723,7 +2723,7 @@ test('v1.9.52 shows full notification bodies and keeps the deck steady while swi
   const center = readFileSync('android/app/src/main/java/com/oclock/liquidglass/NotificationCenterView.kt', 'utf8');
   const gradle = readFileSync('android/app/build.gradle', 'utf8');
 
-  assert.ok(gradle.includes("versionName '1.9.83'"));
+  assert.ok(gradle.includes("versionName '1.9.84'"));
   // One shared cap policy instead of a magic number per renderer.
   assert.match(policy, /const val LOCK_SCREEN_LINES = 2/);
   assert.match(policy, /const val SHADE_LINES = 3/);
@@ -2764,7 +2764,7 @@ test('v1.9.53 removes the lock-screen date and weather readout and lets the cloc
   const state = readFileSync(root + 'AppState.kt', 'utf8');
   const gradle = readFileSync('android/app/build.gradle', 'utf8');
 
-  assert.ok(gradle.includes("versionName '1.9.83'"));
+  assert.ok(gradle.includes("versionName '1.9.84'"));
   // The frosted window and the whole date/weather readout are gone from the native lock screen.
   assert.ok(!existsSync(root + 'ToplineGlassPanel.kt'));
   for (const symbol of ['toplineRow', 'toplinePanel', 'dateText', 'wxText', 'fetchWeatherAsync', 'open-meteo',
@@ -2799,7 +2799,7 @@ test('v1.9.54 gives every lock-screen notification one fixed size above the flas
   const main = readFileSync(root + 'MainActivity.kt', 'utf8');
   const gradle = readFileSync('android/app/build.gradle', 'utf8');
 
-  assert.ok(gradle.includes("versionName '1.9.83'"));
+  assert.ok(gradle.includes("versionName '1.9.84'"));
   // One deterministic card box shared by the card row and the lock-screen layout.
   assert.match(policy, /fun lockScreenCardHeightPx\(resources: Resources\): Int \{/);
   assert.match(policy, /fun lockScreenStackHeightPx\(resources: Resources, itemCount: Int\): Int \{/);
@@ -2839,7 +2839,7 @@ test('v1.9.55 keeps the lock-screen notification card small and compact', () => 
   const gradle = readFileSync('android/app/build.gradle', 'utf8');
   const androidTest = readFileSync('android/app/src/test/java/com/oclock/liquidglass/NotificationBodyTextTest.kt', 'utf8');
 
-  assert.ok(gradle.includes("versionName '1.9.83'"));
+  assert.ok(gradle.includes("versionName '1.9.84'"));
   // Compact fixed box: title + 2 body lines, never the old five-line box.
   assert.match(policy, /const val LOCK_SCREEN_LINES = 2\n/);
   assert.ok(!policy.includes('const val LOCK_SCREEN_LINES = 5'));
@@ -2944,7 +2944,7 @@ test('v1.9.61 integrates Spotlight arithmetic, system overlays and native Recent
   const overlay = readFileSync(root + 'OverlayController.kt', 'utf8');
   const updateNotes = readFileSync('docs/ANDROID_UPDATES.md', 'utf8');
 
-  assert.ok(gradle.includes("versionName '1.9.83'"));
+  assert.ok(gradle.includes("versionName '1.9.84'"));
   assert.ok(home.includes('SearchCalculator.evaluate(query)'));
   assert.ok(home.includes('tag = "searchCalculatorResult"'));
   assert.ok(home.includes('calculatorValue.text = calculation.result'));
@@ -3029,7 +3029,7 @@ test('v1.9.83: flat dark iOS material for the over-app capsule and top banner, l
   const frostTests = readFileSync('android/app/src/test/java/com/oclock/liquidglass/FrostedGlassFallbackTest.kt', 'utf8');
   const banner = readFileSync(root + 'java/com/oclock/liquidglass/IosNotificationBanner.kt', 'utf8');
 
-  assert.match(gradle, /versionName '1\.9\.83'/);
+  assert.match(gradle, /versionName '1\.9\.84'/);
   assert.ok(manifest.includes('android.permission.BIND_ACCESSIBILITY_SERVICE'));
   assert.ok(manifest.includes('android.permission.MODIFY_AUDIO_SETTINGS'));
   assert.ok(accessibility.includes('android:canRequestFilterKeyEvents="true"'));
@@ -3192,17 +3192,19 @@ test('v1.9.83 banner adapts width on resize/landscape and badge sits on top; fol
   assert.ok(perf.includes('"away_system_gap"'));
 });
 
-test('v1.9.83 popup slides from the top edge (iPhone-style) and stays out of immersive watch mode', () => {
+test('v1.9.84 clock-corner bloom animation restored on the corrected slot; immersive watch mode retained', () => {
   const banner = readFileSync('android/app/src/main/java/com/oclock/liquidglass/IosNotificationBanner.kt', 'utf8');
-  // Entrance/exit: full-height slide from behind the status bar, no corner squish.
-  assert.ok(banner.includes('private fun tuckedTranslationY()'), 'card tucks fully above its slot');
-  assert.ok(banner.includes('card.scaleX = ENTER_SCALE') && banner.includes('card.scaleY = ENTER_SCALE'), 'entrance starts at the subtle enter scale');
-  assert.ok(banner.includes('launchSpring(card, DynamicAnimation.TRANSLATION_Y, 0f, 300f, 0.82f'), 'entrance is a soft slide-down spring');
-  assert.ok(banner.includes('launchSpring(card, DynamicAnimation.TRANSLATION_Y, tuckedTranslationY(), 320f, 0.88f)'), 'exit slides back up behind the status bar');
-  assert.ok(!banner.includes('ORIGIN_SCALE_X') && !banner.includes('ORIGIN_SCALE_Y'), 'corner-bloom miniature scales are gone');
-  assert.ok(!banner.includes('computeClockPivotX'), 'no clock-corner pivot remains');
-  assert.ok(banner.includes('card.pivotX = pivotW * 0.5f'), 'pivot is top-center for the slide');
-  assert.ok(banner.includes('const val ENTER_SCALE = 0.96f') && banner.includes('const val EXIT_SCALE = 0.96f'));
+  // Entrance/exit: the beloved iOS 27 clock-corner bloom is back (user-requested).
+  assert.ok(banner.includes('const val ORIGIN_SCALE_X = 0.11f') && banner.includes('const val ORIGIN_SCALE_Y = 0.15f'), 'miniature origin scales restored');
+  assert.ok(banner.includes('card.scaleX = ORIGIN_SCALE_X') && banner.includes('card.scaleY = ORIGIN_SCALE_Y'), 'entrance starts as the miniature pill');
+  assert.ok(banner.includes('card.translationY = -dp(16f).toFloat()'), 'miniature tucks -16dp under the status bar');
+  assert.ok(banner.includes('launchSpring(card, DynamicAnimation.TRANSLATION_Y, 0f, 430f, 0.68f'), 'entrance vertical drop spring restored');
+  assert.ok(banner.includes('launchSpring(card, DynamicAnimation.SCALE_X, 1f, 225f, 0.70f'), 'entrance horizontal unroll spring restored');
+  assert.ok(banner.includes('card.pivotX = computeClockPivotX(pivotW)'), 'pivot back at the status-bar clock corner');
+  assert.ok(banner.includes('launchSpring(card, DynamicAnimation.SCALE_X, ORIGIN_SCALE_X, 390f, 0.90f)'), 'exit collapses back into the miniature pill');
+  assert.ok(!banner.includes('ENTER_SCALE') && !banner.includes('tuckedTranslationY'), 'v1.9.83 slide remnants removed');
+  // Corrected resting slot retained: >=24dp top margin leaves room for the -16dp tuck.
+  assert.ok(banner.includes('val desired = max(topInsetPx + dp(6f), dp(24f))'), 'resting slot below the status bar unchanged');
   // Watch mode: no pop over immersive fullscreen; retry, then shade only.
   assert.ok(banner.includes('internal fun isForegroundImmersive(context: Context): Boolean'), 'immersive detector exists');
   assert.ok(banner.includes("ins.isVisible(WindowInsets.Type.statusBars())") && banner.includes("ins.isVisible(WindowInsets.Type.navigationBars())"), 'both bars hidden = watch mode');
