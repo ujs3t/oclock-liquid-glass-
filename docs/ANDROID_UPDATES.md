@@ -1,3 +1,13 @@
+### 1.9.97 — the landscape home screen gets its page back (step 2 of the iOS pass)
+
+- **User report (landscape home screenshot, icons overlapping the dock):** `LauncherHomeView.onMeasure()` reserved a **fixed 236 dp** for the header/clock and another **fixed 96 dp** for the dock. On a landscape phone (~360 dp tall) that is 92 % of the height, so the page collapsed to 120 dp and every cell landed on top of the dock.
+  - the page reservation is now proportional — `min(236 dp, height × 0.34)`;
+  - the dock follows the same rule — `min(96 dp, height × 0.18)`, floored at 64 dp;
+  - the icon size comes from the shared `HomeLandscapePolicy` (portrait 62 dp / landscape 54 dp, still capped by the old 64 dp ceiling in portrait), so icons stop hugging one size in both orientations.
+- Portrait is unchanged in practice: there the proportional caps are larger than the old constants, so the values clamp to the original 236 / 96 / 64 dp.
+- **Step 3 (next):** the uniform widget cell in `layoutCells()` (every widget the same square, scaled by the user's own resize value) and the 6-column landscape grid.
+- **Verification:** Node guard `v1.9.97 …`; `npm test` = 107/107.
+
 ### 1.9.96 — landscape home screen, step 1: one widget size for every widget
 
 - **User decision:** every launcher widget must be the **same size**, and that size is chosen by the user in edit mode — the resize system already exists, so the layout must stop inflating a widget just because the screen got wider.
