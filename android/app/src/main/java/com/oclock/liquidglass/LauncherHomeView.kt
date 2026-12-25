@@ -10940,7 +10940,11 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
     private fun layoutCells(pageWidth: Int = pager.width, pageHeight: Int = pager.height, onlyPageIndex: Int = -1) {
         if (pageWidth <= 0 || pageHeight <= 0) return
         val cw = pageWidth / 4f; val ch = pageHeight / 6f; val gap = dp(6)
-        val maxIcon = dp(64); val labelH = dp(20); val minIcon = dp(24)
+        // v1.9.97: one policy decides the icon size per orientation (portrait 62 dp,
+        // landscape 54 dp) so the grid stays proportional instead of hugging 64 dp everywhere.
+        val maxIcon = (HomeLandscapePolicy.iconSizeDp(pageWidth, pageHeight) * d).toInt()
+            .coerceAtMost(dp(64))
+        val labelH = dp(20); val minIcon = dp(24)
         layoutItemsById.clear()
         val allItems = controller.layout.items
         for (k in 0 until allItems.size) {
@@ -10985,7 +10989,11 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
     override fun onMeasure(w: Int, h: Int) {
         val width = MeasureSpec.getSize(w); val height = MeasureSpec.getSize(h)
         setMeasuredDimension(width, height)
-        val pageH = (height - topSafe - bottomSafe - dp(236)).coerceAtLeast(dp(120))
+        // v1.9.97: a fixed 236 dp reservation swallowed a landscape phone's ~360 dp of height, so
+        // the page collapsed and the icons/widgets overlapped the dock. The reservation is now
+        // proportional (never more than ~a third), which keeps the grid usable in landscape.
+        val reserved = minOf(dp(236).toFloat(), height * 0.34f)
+        val pageH = (height - topSafe - bottomSafe - reserved).coerceAtLeast(dp(120))
         val pageW = (width - dp(24)).coerceAtLeast(1)
         // Assign grid geometry BEFORE the page's children are measured. Updating
         // LayoutParams after FrameLayout.onLayout otherwise leaves 1px first frames.
@@ -10996,7 +11004,9 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             pager.measure(MeasureSpec.makeMeasureSpec(pageW, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(pageH, MeasureSpec.EXACTLY))
         }
         val dockW = (width - dp(32)).coerceAtLeast(1)
-        val dockH = dp(96)
+        // v1.9.97: the dock follows the same proportional rule (96 dp is a quarter of a
+        // landscape phone's height).
+        val dockH = minOf(dp(96).toFloat(), height * 0.18f).toInt().coerceAtLeast(dp(64))
         // Persist real slot LayoutParams on every dock child BEFORE dock.measure() so
         // FrameLayout.onMeasure()/onLayout() never collapses icons to (0,0,1,1) on top-left.
         syncDockChildLayoutParams(dockW, dockH)

@@ -5,7 +5,7 @@
 | | |
 |---|---|
 | الحزمة | `com.oclock.liquidglass` |
-| إصدار الشيفرة | **1.9.96** (`versionCode = 1000 + GITHUB_RUN_NUMBER`) |
+| إصدار الشيفرة | **1.9.97** (`versionCode = 1000 + GITHUB_RUN_NUMBER`) |
 | الأندرويد | `minSdk 26` (أندرويد 8) · `compileSdk / targetSdk 35` |
 | الترخيص/النوع | توزيع تجريبي (قناة تحديث ذاتي موقّعة بمفتاح debug) |
 
