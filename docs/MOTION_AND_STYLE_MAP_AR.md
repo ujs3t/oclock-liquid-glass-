@@ -1,7 +1,7 @@
 # OClock — خريطة الحركة والأسلوب · Motion & Style Map (iOS 26/27 Liquid Glass)
 
 > **ملف مرجعي دائم (اقرأه قبل أي تعديل بصري أو حركي).**
-> كل رقم مكتوب هنا مأخوذ **حرفيًا** من الكود وتم التحقق منه على الشيفرة الحالية (إصدار `versionName '1.9.91'`، تاريخ التحقق 2026-12-25).
+> كل رقم مكتوب هنا مأخوذ **حرفيًا** من الكود وتم التحقق منه على الشيفرة الحالية (إصدار `versionName '1.9.92'`، تاريخ التحقق 2026-12-25).
 > المسار الأساسي لكل ملفات الكوتلن: `android/app/src/main/java/com/oclock/liquidglass/` — لذلك تُكتب الأسماء هنا بلا مسار.
 >
 > الغرض منه ثلاثة أشياء فقط:
@@ -13,7 +13,7 @@
 
 ## ٠) كيف تستخدم هذا الملف (الطريقة العملية)
 
-- إذا قلت: **«ثقل/بطّئ فتح مركز التحكم»** → أعدّل `ControlCenterOverlayView.kt:172` (`omega = 15.2f` فتحًا) وأتحقق أن `ControlCenterExpandedModal.kt:120` بقي متناغمًا.
+- إذا قلت: **«ثقل/بطّئ فتح مركز التحكم»** → أعدّل `ControlCenterOverlayView.kt:185` (`omega = 15.2f` فتحًا) وأتحقق أن `ControlCenterExpandedModal.kt:120` بقي متناغمًا.
 - إذا قلت: **«البانر يطلع من مكان الساعة، بدّل مكانه»** → `IosNotificationBannerPolicy.CLOCK_PIVOT_LTR/RTL` في `IosNotificationBanner.kt:80-81` + `computeClockPivotX` في `:1606`.
 - إذا قلت: **«المجلد يفتح بسرعة/بدون ارتداد»** → `LauncherHomeView.kt:6389` (`omega/zeta` للفتح) — الإغلاق في السطر التالي.
 - الجداول الكاملة في **§٦ (جدول «أريد أعدّل → المكان»)**: ابحث فيه عن الكلمة المفتاحية.
@@ -69,12 +69,12 @@
 | قفل → رئيسية | k210 / c29 | — | `UnlockTransitionDriver.kt:18` |
 | تخطيط شاشة القفل (ساعة/إشعارات) | 13.5 / 0.86 | نفسها | `MainActivity.kt:241` |
 | «مرحلة» لوحة التخصيص | 21.5 / 0.88 | نفسها | `MainActivity.kt:1860` |
-| مركز التحكم | 15.2 / 0.78 | 19.2 / 0.96 | `ControlCenterOverlayView.kt:172` |
-| مركز التحكم — تقليب الصفحات | 12.6 / 0.62 | — | `ControlCenterOverlayView.kt:206` |
+| مركز التحكم | 15.2 / 0.78 | 19.2 / 0.96 | `ControlCenterOverlayView.kt:185` |
+| مركز التحكم — تقليب الصفحات | 12.6 / 0.62 | — | `ControlCenterOverlayView.kt:219` |
 | مركز التحكم — مطاط عمودي | 13.5 / 0.62 · 13.6 / 0.62 | — | `:1191` · `:1411` |
 | البطاقة الموسّعة (CC) | 15.0 / 0.78 | 19.0 / 0.94 | `ControlCenterExpandedModal.kt:120` |
-| ستارة الإشعارات | 12.2 / 0.50 | 17.6 / 0.90 | `NotificationShadeOverlayView.kt:164` |
-| الستارة — فتح فراغ الصفوف | 15.8→11.4 / 0.42→0.35 | — | `NotificationShadeOverlayView.kt:847` |
+| ستارة الإشعارات | 12.2 / 0.50 | 17.6 / 0.90 | `NotificationShadeOverlayView.kt:177` |
+| الستارة — فتح فراغ الصفوف | 15.8→11.4 / 0.42→0.35 | — | `NotificationShadeOverlayView.kt:819` |
 | مركز إشعارات القفل — فراغ | 16.5 / 0.62 · 16.4→11.6 / 0.44→0.36 | — | `NotificationCenterView.kt:2335` · `:779` |
 | لوحة التخصيص — انزلاق | 23.5 / 0.86 | 26.0 / 0.94 | `EditorSheetView.kt:229` |
 | لوحة التخصيص — morph | 22.0 / 0.87 | نفسها | `EditorSheetView.kt:238` |
@@ -111,14 +111,14 @@
 
 | الدور | القيمة | المكان (أمثلة) |
 |---|---|---|
-| منحنى iOS الرسمي | `PathInterpolator(0.22,1,0.36,1)` | `EditorSheetView.kt:207` · `ClockLayerView.kt:117` · `DepthRevealOverlayView.kt:353` · `PasscodeOverlayView.kt:49` · `NotificationShadeOverlayView.kt:143` · `MainActivity.kt:2594,2698` |
+| منحنى iOS الرسمي | `PathInterpolator(0.22,1,0.36,1)` | `EditorSheetView.kt:207` · `ClockLayerView.kt:117` · `DepthRevealOverlayView.kt:353` · `PasscodeOverlayView.kt:49` · `NotificationShadeOverlayView.kt:158` · `MainActivity.kt:2594,2698` |
 | Spotlight (دخول/خروج) | `0.20,0.72,0.24,1` / `0.34,0.06,0.22,1` | `LauncherHomeView.kt:7856,7858` |
 | Spotlight (تلاشي) | `0.25,0.10,0.25,1` | `LauncherHomeView.kt:7860` |
 | المكتبة (drawer) | `0.22,0.85,0.32,1` (فتح/إغلاق) | `HomeAppDrawerView.kt:50-51` |
 | السحب للبحث | `0.18,0.78,0.28,1` دخول · `0.32,0.06,0.22,1` خروج | `HomeSearchPullView.kt:41-42` |
 | ضغط الإصبع | 80/85/90ms → `scale 0.92–0.97` | `EditorSheetView.kt:1214,1471,1842,1923` · `MusicLibraryOverlayView.kt:1471,1553` · `HomeMenuViews.kt:797` |
 | إفلات الزر | 180/200/260/280ms + `Overshoot 1.6–1.8` | `EditorSheetView.kt:1219-1220, 3174` · `MusicLibraryOverlayView.kt:576-577` |
-| بطاقة/صفحة تظهر | 360–500ms + `Overshoot 1.25–2.3` | `ControlCenterOverlayView.kt:3273-3329` · `EditorSheetView.kt:3084` |
+| بطاقة/صفحة تظهر | 360–500ms + `Overshoot 1.25–2.3` | `ControlCenterOverlayView.kt:3268-3324` · `EditorSheetView.kt:3084` |
 | إغلاق/تلاشي | 170–250ms + `Decelerate 1.4–2.1` | `ClockLayerView.kt:1297` · `EditorSheetView.kt:2954,3187` |
 | بانر — ظهور المحتوى | `alpha` **68ms** فقط (الجسم يتحرك بالنابض) | `IosNotificationBanner.kt:1748` |
 | مكتبة — فتح/إغلاق | 420ms محتوى · 260ms blur · 250ms إغلاق · 210ms blur | `HomeAppDrawerView.kt:210,317,342-343` |
@@ -129,10 +129,10 @@
 | تغيير ألوان/زجاج الساعة | 440ms iosEase | `MainActivity.kt:2592-2594` |
 | انزلاق «المرحلة» في التخصيص | 220ms iosEase | `MainActivity.kt:2696-2698` |
 | بطاقة التحميل (Depth) | 260ms دخول · 210ms خروج | `DepthRevealOverlayView.kt:412,439` |
-| شريط الحالة — يتبع شريط النظام: إخفاء | **220ms** + `PathInterpolator(0.22,1,0.36,1)` (alpha 1→0 و`translationY` 0→`−ارتفاع الشريط`) | `StatusBarWatchPolicy.kt:38` · `OverlayController.kt:658` |
-| شريط الحالة — يتبع شريط النظام: إظهار | **260ms** بنفس المنحنى (يعود إلى مكانه) | `StatusBarWatchPolicy.kt:41` · `OverlayController.kt:658` |
-| إظهار مؤقّت بسحبة من الأعلى فوق فيديو | يُحتجز **2600ms** (`TRANSIENT_HOLD_MS`) ثم يُخفى إن بقي التطبيق ملء الشاشة — السحب الأول يُظهر الشريط فقط، الثاني يفتح اللوحة | `StatusBarWatchPolicy.kt:49` · `OverlayController.kt:774` |
-| زمن إظهار أشرطة النظام العابرة | يحدده النظام (~3s) — والشريط يظهر معها أيضًا عبر حواف شريط اللمس | `OverlayController.kt:665` |
+| شريط الحالة — يتبع شريط النظام: إخفاء | **220ms** + `PathInterpolator(0.22,1,0.36,1)` (alpha 1→0 و`translationY` 0→`−ارتفاع الشريط`) | `StatusBarWatchPolicy.kt:38` · `OverlayController.kt:699` |
+| شريط الحالة — يتبع شريط النظام: إظهار | **260ms** بنفس المنحنى (يعود إلى مكانه) | `StatusBarWatchPolicy.kt:41` · `OverlayController.kt:699` |
+| إظهار مؤقّت بسحبة من الأعلى فوق فيديو | يُحتجز **2600ms** (`TRANSIENT_HOLD_MS`) ثم يُخفى إن بقي التطبيق ملء الشاشة — السحب الأول يُظهر الشريط فقط، الثاني يفتح اللوحة | `StatusBarWatchPolicy.kt:49` · `OverlayController.kt:815` |
+| زمن إظهار أشرطة النظام العابرة | يحدده النظام (~3s) — والشريط يظهر معها أيضًا عبر حواف شريط اللمس | `OverlayController.kt:706` |
 
 ---
 
@@ -159,7 +159,7 @@
 
 ### ٤٫٣ سلّم الزوايا (Radii)
 `18` (بلاطة CC صغيرة) · `21` (radius البانر) · `22` (شريط/ساعة) · `24` (زجاج قفل البانر) · `25` (بحث المكتبة) · `28` (قائمة) · `30` · `32` · `36` · `38` · `46` (بطاقة الرئيسية عند الفتح) · `999` (كبسولة).
-الأماكن: `ControlCenterOverlayView.kt:1090,1846,3560,3748` · `ControlCenterExpandedModal.kt:1594,1722,1824,1934` · `IosNotificationBanner.kt:90,388,450` · `UnlockPhysics.kt:95`.
+الأماكن: `ControlCenterOverlayView.kt:1085,1846,3560,3748` · `ControlCenterExpandedModal.kt:1594,1722,1824,1934` · `IosNotificationBanner.kt:90,388,450` · `UnlockPhysics.kt:95`.
 
 ### ٤٫٤ الظل (Shadow)
 - البانر المسطّح: `elevation = 3.5dp` **ثابت** لكل الحركة (`IosNotificationBanner.kt:96,505`) وoutline alpha 0.4 (`:511`).
@@ -199,12 +199,12 @@
 - تغيير الخط/اللون/الزجاج: `smartMorphAnim` 440ms iosEase (`MainActivity.kt:2592`) + `ClockGlyphRenderer` للخطوط الـ28 المضمّنة.
 
 ### ٥٫٣ مركز التحكم (Control Center)
-- فتح/إغلاق: `ControlCenterOverlayView.kt:172` — **هذا هو النابض المرجعي** الذي استُلهمت منه بقية الحركات (ω 15.2 / ζ 0.78).
+- فتح/إغلاق: `ControlCenterOverlayView.kt:185` — **هذا هو النابض المرجعي** الذي استُلهمت منه بقية الحركات (ω 15.2 / ζ 0.78).
 - تقليب الصفحات داخل المركز: ω 12.6 / ζ 0.62 (`:198`).
 - المطاط العمودي (overscroll): ω 13.5/0.62 (`:1191`) و 13.6/0.62 (`:1411`).
 - ضغط البلاطات: `scale 1.035f/1.06f` بـ110–150ms مع `Overshoot 1.5–1.75`، والإفلات 300–420ms `Overshoot 1.6–2.3` (`:1608, 1746, 1927, 2090, 2108, 2418`).
-- محتوى البطاقة الموسّعة: كاسكيد 380–480ms `Overshoot 1.55–2.0` (`ControlCenterExpandedModal.kt:316-368`) + نابض فتح/إغلاق `:120`؛ وكاسكيد المركز نفسه 380–500ms `Overshoot 1.55–2.1` (`ControlCenterOverlayView.kt:3273-3329`).
-- الزوايا: 18/32/36/46dp — `ControlCenterOverlayView.kt:1090,1846,3560,3748`.
+- محتوى البطاقة الموسّعة: كاسكيد 380–480ms `Overshoot 1.55–2.0` (`ControlCenterExpandedModal.kt:316-368`) + نابض فتح/إغلاق `:120`؛ وكاسكيد المركز نفسه 380–500ms `Overshoot 1.55–2.1` (`ControlCenterOverlayView.kt:3268-3324`).
+- الزوايا: 18/32/36/46dp — `ControlCenterOverlayView.kt:1085,1846,3560,3748`.
 
 ### ٥٫٤ الإشعارات (Banner / Shade / Lock stack)
 - **البانر (البصمة الأيقونية):**
@@ -215,7 +215,7 @@
   - الشكل عند الراحة: ارتفاع 3.5dp، radius 21dp (مسطّح) / 24dp (زجاج قفل)، مادة `#212223`.
   - ساعة/حجم البانر الأفقي في الوضع الأفقي: العرض يُعاد حسابه عند كل تغيّر مقاس (1.9.83).
 - **مركز الإشعارات (الشاشة المقفلة):** `NotificationCenterView.kt` — السحب يفتح/يغلق بـ`expandFrac` والأرضية `settleExpandProgress` (`:547-568`): شرائط ‎−105dp/s‎ للفتح، ‎+210dp/s‎ للإغلاق، 18dp سحبة خفيفة، أو عتبات 0.22/0.65. فراغ الصفوف بنابض 16.5/0.62 (`:2335`) يتدرّج لكل صف (`:779`).
-- **الستارة (over other apps):** `NotificationShadeOverlayView.kt:164` (12.2/0.50 فتح — «تفتح كأنها تسقط»، 17.6/0.90 إغلاق)، فراغ الصفوف `:792`، منحنى المسح `:135`.
+- **الستارة (over other apps):** `NotificationShadeOverlayView.kt:177` (12.2/0.50 فتح — «تفتح كأنها تسقط»، 17.6/0.90 إغلاق)، فراغ الصفوف `:792`، منحنى المسح `:135`.
 - **جسر النص/الارتفاع:** `NotificationBodyText.kt` (2 أسطر → 6 عند السحب). `ShadeScrollPhysics.kt` للمطاط عند الحدود، `ShadeViewport.kt` للنوافذ الافتراضية.
 
 ### ٥٫٥ اللانشر / الشاشة الرئيسية (Launcher) — «أسلوبي»
@@ -264,7 +264,7 @@
 
 ### ٥٫٩ كبسولة الصوت + المفتاح (Volume & Switch)
 - الكبسولة: 7 نوابض مستقلة (ظهور/توسّع/تعبئة/مطاط/سحب/ضغط/نبض) — `VolumeCapsuleView.kt:377-422`. المادة `#212223` + inner light متكيّف مع المستوى (`:808`).
-- **مكان النافذة (1.9.87):** العرض 104dp والارتفاع 276dp (`VolumeCapsuleView.kt:187-188`)، لكن المكان يُحسب من **حدود الشاشة الحقيقية** لا من `displayMetrics` العمودية: `y = clamp(0.45·H − h/2, bandTop, H − h − navBottom)` (`VolumeCapsulePlacement.kt:32`، يُستدعى من `OverlayController.kt:759` ويُعاد ترتيبه عند الدوران في `:246`). لا تُعِد أبدًا حساب المكان من `resources.displayMetrics.heightPixels`: في الوضع الأفقي تبقى عمودية فتُزيح النافذة خارج الشاشة (هذا سبب «تنقص من الأسفل»).
+- **مكان النافذة (1.9.87):** العرض 104dp والارتفاع 276dp (`VolumeCapsuleView.kt:187-188`)، لكن المكان يُحسب من **حدود الشاشة الحقيقية** لا من `displayMetrics` العمودية: `y = clamp(0.45·H − h/2, bandTop, H − h − navBottom)` (`VolumeCapsulePlacement.kt:32`، يُستدعى من `OverlayController.kt:800` ويُعاد ترتيبه عند الدوران في `:246`). لا تُعِد أبدًا حساب المكان من `resources.displayMetrics.heightPixels`: في الوضع الأفقي تبقى عمودية فتُزيح النافذة خارج الشاشة (هذا سبب «تنقص من الأسفل»).
 - **سقف ارتفاع الرسم:** إذا كانت النافذة أقصر من 276dp يُقصّ ارتفاع الحبة إلى `height − 4dp` (`VolumeCapsuleView.kt:698`)، وإن تجاوز نزيف المطاط/الإفلات الحدّ السفلي تُزح النقاط للداخل بدل القص (`:728`).
 - المفتاح: مرجع kube.io حرفيًا (`LiquidGlassSwitchView.kt:30-45`): قرص أبيض صلب في السكون، ويتحوّل إلى كبسولة زجاجية أثناء السحب مع انكسار حقيقي. لا تغيّر نسب 54/22.6125/49.275/31.05/19.54125.
 
@@ -278,9 +278,9 @@
 
 ### ٥٫١٢ شريط الحالة فوق التطبيقات — مرآة شريط نظام (1.9.88)
 - **القاعدة الوحيدة للإخفاء:** `StatusBarWatchPolicy.shouldConceal(statusBarVisible, appForeground, locked, interactive, suppressed)` — أي `!statusBarVisible ∧ !appForeground ∧ !locked ∧ interactive ∧ !suppressed` (`StatusBarWatchPolicy.kt:51`). لا يوجد مصدر حقيقة ثانٍ ولا «وضع مشاهدة» منفصل: **شريط النظام مرئي ⇒ شريطنا مرئي، مخفي ⇒ يختفي**.
-- **قراءة الإشارة (1.9.89 — مهم):** `WindowInsetsCompat.isVisible(Type.statusBars())` على نافذة الشريط **يُستخدم كدليل إيجابي فقط**: إن قال «مرئي» ⇒ أظهر. أما الإخفاء فيتطلب أن يقول مسبار البانر `IosNotificationBannerOverlay.isForegroundImmersive` إن التطبيق ملء الشاشة فعلًا (`OverlayController.kt:633`). السبب: في مسار «الرسم فوق التطبيقات» يُرسم الشريط **أسفل** شريط النظام (`y = statusBarHeight`)، فلا تتقاطع النافذتان أبدًا وتبقى `isVisible(statusBars)` كاذبة دائمًا — وهذا ما جعل 1.9.88 يخفي الشريط فوق كل التطبيقات. أي غموض ⇒ **أظهر الشريط**. التقييم يُعاد عند كل دفعة insets (`:611`) + عيّنة أمان 600ms.
-- **الحركة:** النافذة لا تُزال أبدًا: `alpha 1→0` + انزلاق كامل أعلى الشاشة بـ220ms، والعودة بـ260ms بنفس `PathInterpolator(0.22,1,0.36,1)`؛ وعند إعادة الإضافة (`animate = false`) تُتبنّى الحالة بلا وميض (`OverlayController.kt:658`).
-- **السحبة من الأعلى فوق أي تطبيق = لوحة OClock** (`OverlayController.kt:713,745`): شريط لمس يبدأ من **الحافة العليا تمامًا** (`y = 0`). ارتفاعه يتغيّر مع الحالة: **الشريط مرئي** ⇒ الشريط + شريط النظام تحته (`statusBarBandHeightPx() + bandOffset`) حتى يكسب سحبنا لا SystemUI؛ **الشريط مخفي** (فيديو) ⇒ **14dp فقط** حتى لا تبتلع لمسةً على أدوات الفيديو العلوية. يُضاف طوال جلسة التطبيق الآخر ويُزال فقط في اللانشر/شاشة القفل. النصف الأيسر = مركز التحكم، الأيمن = الإشعارات (خرائط 1.9.56). `bandInteractive` يمنع تمرير اللمس إلى شريط مخفي.
+- **قراءة الإشارة (1.9.89 — مهم):** `WindowInsetsCompat.isVisible(Type.statusBars())` على نافذة الشريط **يُستخدم كدليل إيجابي فقط**: إن قال «مرئي» ⇒ أظهر. أما الإخفاء فيتطلب أن يقول مسبار البانر `IosNotificationBannerOverlay.isForegroundImmersive` إن التطبيق ملء الشاشة فعلًا (`OverlayController.kt:674`). السبب: في مسار «الرسم فوق التطبيقات» يُرسم الشريط **أسفل** شريط النظام (`y = statusBarHeight`)، فلا تتقاطع النافذتان أبدًا وتبقى `isVisible(statusBars)` كاذبة دائمًا — وهذا ما جعل 1.9.88 يخفي الشريط فوق كل التطبيقات. أي غموض ⇒ **أظهر الشريط**. التقييم يُعاد عند كل دفعة insets (`:611`) + عيّنة أمان 600ms.
+- **الحركة:** النافذة لا تُزال أبدًا: `alpha 1→0` + انزلاق كامل أعلى الشاشة بـ220ms، والعودة بـ260ms بنفس `PathInterpolator(0.22,1,0.36,1)`؛ وعند إعادة الإضافة (`animate = false`) تُتبنّى الحالة بلا وميض (`OverlayController.kt:699`).
+- **السحبة من الأعلى فوق أي تطبيق = لوحة OClock** (`OverlayController.kt:754,745`): شريط لمس يبدأ من **الحافة العليا تمامًا** (`y = 0`). ارتفاعه يتغيّر مع الحالة: **الشريط مرئي** ⇒ الشريط + شريط النظام تحته (`statusBarBandHeightPx() + bandOffset`) حتى يكسب سحبنا لا SystemUI؛ **الشريط مخفي** (فيديو) ⇒ **14dp فقط** حتى لا تبتلع لمسةً على أدوات الفيديو العلوية. يُضاف طوال جلسة التطبيق الآخر ويُزال فقط في اللانشر/شاشة القفل. النصف الأيسر = مركز التحكم، الأيمن = الإشعارات (خرائط 1.9.56). `bandInteractive` يمنع تمرير اللمس إلى شريط مخفي.
 - **درس مهم (1.9.90):** كشف السحب **يجب أن يكون في `onTouchEvent`** لأن `TriggerStrip` عنصر بلا أبناء: بعد أن يستهلك `ACTION_DOWN` بنفسه لا يعود الإطار يستدعي `onInterceptTouchEvent` أبدًا — ولهذا لم تُفتح أي لوحة فوق التطبيقات قبل 1.9.90.
 - **لا تحويل للطلبات:** ما فعله 1.9.87 (تحويل طلب لوحة SystemUI إلى إظهار مؤقّت) أُلغي — طلب لوحة نظام فوق تطبيق يُستبدل بلوحة OClock مجددًا (`showPanelFromSystemUi`).
 
@@ -290,7 +290,7 @@
 
 | تريد أن تعدّل | المكان الدقيق |
 |---|---|
-| سرعة/ثقل فتح مركز التحكم | `ControlCenterOverlayView.kt:172` (+ `ControlCenterExpandedModal.kt:120` للبطاقة) |
+| سرعة/ثقل فتح مركز التحكم | `ControlCenterOverlayView.kt:185` (+ `ControlCenterExpandedModal.kt:120` للبطاقة) |
 | ارتداد المجلد عند الفتح (bloom) | `LauncherHomeView.kt:6389` (`omega=if(opening) 9.8f else 11.8f`) |
 | اهتزاز الأيقونات في وضع التحرير | `LauncherHomeView.kt:1771-1791` (`2.25f`, `3.55f`, `0.14f`) |
 | سرعة تثبيت الأيقونات بعد سحب ويدجت | `HomeReflowMotion.kt:26-28` |
@@ -298,7 +298,7 @@
 | شكل حركة نقاط الصفحات | `HomePageDotsView.kt:20-22` |
 | فتح/إغلاق البانر ومكان مولده | `IosNotificationBanner.kt:1751-1753` · `:1855-1857` · pivot `:80-81` · الحجم `:2127-2128` |
 | شكل/لون/زاوية البانر | `IosNotificationBanner.kt:90` (radius) · `:96` (ظل) · `:495` (مادة) · `:908-926` (inner light) |
-| سرعة ستارة الإشعارات أو فراغ صفوفها | `NotificationShadeOverlayView.kt:164` · `:792` · `:1792-1793` |
+| سرعة ستارة الإشعارات أو فراغ صفوفها | `NotificationShadeOverlayView.kt:177` · `:792` · `:1792-1793` |
 | فتح/إغلاق مركز إشعارات القفل | `NotificationCenterView.kt:2335` · عتبات `:547-568` |
 | ثقل لوحة التخصيص أو مطاطها | `EditorSheetView.kt:229-241` · `:591` · `:903` |
 | حركة أزرار التخصيص (ضغط/إفلات) | `EditorSheetView.kt:1214-1220` · `:3174` |
@@ -311,9 +311,9 @@
 | حبة السحب للبحث | `HomeSearchPullView.kt:41-42` · `:199-227` |
 | القائمة المنسدلة (فتح/إغلاق/شكل) | `HomeMenuViews.kt:951-952` · `:1742` (AGSL) · `LauncherHomeView.kt:2638` |
 | كبسولة الصوت (كل النوابض) | `VolumeCapsuleView.kt:377-422` |
-| مكان كبسولة الصوت (عمودي/أفقي/دوران) | `VolumeCapsulePlacement.kt:32,51` · `OverlayController.kt:732` · `:242` |
-| إخفاء/إظهار شريط الحالة (يتبع شريط النظام) | `StatusBarWatchPolicy.kt:38-56` · `OverlayController.kt:633,646,666` |
-| سحبة من أعلى الشاشة فوق أي تطبيق تفتح لوحة OClock | `OverlayController.kt:713,745` · `StatusBarWatchPolicy.kt:88` (`gestureStripHeightPx`) · كشف السحب `:1474` (`maybeStartGesture`) |
+| مكان كبسولة الصوت (عمودي/أفقي/دوران) | `VolumeCapsulePlacement.kt:32,51` · `OverlayController.kt:773` · `:242` |
+| إخفاء/إظهار شريط الحالة (يتبع شريط النظام) | `StatusBarWatchPolicy.kt:38-56` · `OverlayController.kt:674,646,666` |
+| سحبة من أعلى الشاشة فوق أي تطبيق تفتح لوحة OClock | `OverlayController.kt:754,745` · `StatusBarWatchPolicy.kt:88` (`gestureStripHeightPx`) · كشف السحب `:1474` (`maybeStartGesture`) |
 | مفتاح التشغيل الزجاجي | `LiquidGlassSwitchView.kt:103-118` · `LiquidGlassSwitchPainter.kt` |
 | لوحة PIN (ضغط/توهّج) | `PasscodeOverlayView.kt:1112-1120` |
 | الضوء الداخلي الأبيض (كل السطوح) | `LauncherGlassViews.kt:802-807` |
@@ -347,17 +347,16 @@
 ### ٧٫٢ اختبارات Kotlin (منطق الفيزياء)
 `UnlockPhysicsTest.kt` · `HomeEntranceTest.kt` · `HomeReflowMotionTest.kt` · `HomeResizeSpringTest.kt` · `HomePolishContractTest.kt` (فيه `HomeReflowMotion(omega=12.6f,zeta=.60f,jellyStretch=.14f,maxOvershoot=1.14f)` في `:462`) · `ShadeScrollPhysicsTest.kt` · `ShadeViewportTest.kt` · `StatusBarWatchPolicyTest.kt` · `VolumeCapsulePlacementTest.kt` · `HomeAppDrawerGestureTest.kt` · `ClockStyleMathTest.kt` · `LauncherVisualTest.kt`.
 
-### ٣٫ب سياسة الطبقة والاتساع (1.9.91) — `OverlayBackdropPolicy.kt`
+### ٣٫ب سياسة الطبقة والاتساع (1.9.92) — `OverlayBackdropPolicy.kt`
 
-- **الطبقة فوق التطبيقات:** اللوحتان (الإشعارات ومركز التحكم) كانتا تتخطى صورة الجدار المموّهة فوق أي تطبيق وترسم صبغة 32/34 اعتمادًا على `FLAG_BLUR_BEHIND` الذي يتجاهله أغلب بناءات OEM (وسطح الفيديو خصوصًا) → ظهر التطبيق كما هو بين البطاقات. الآن:
-  - `isCrossWindowBlurEnabled == true` (API 31+) → حجاب خفيف `LIVE_APP_BLUR_VEIL_ALPHA = 96` فوق ضباب حقيقي؛
-  - غير ذلك → اللوحة نفسها تحمل المادة `LIVE_APP_SCRIM_ALPHA = 152` (نمط `FrostedGlassFallback` الـ synthetic)، من `NotificationShadeOverlayView.backdropScrimView.onDraw` و`ControlCenterOverlayView.onDraw`.
-- **الوضع العرضي:** وحدة `dens` في اللوحتين صارت محسوبة: `baseDens × densityScale(w, h, baseDens, landscape)`؛ الهدف `LANDSCAPE_TARGET_HEIGHT_DP = 740f` والأرضية `LANDSCAPE_MIN_SCALE = 0.68f` (البورتريه = 1.0 بالضبط). إعادة القياس: `ControlCenterOverlayView.onSizeChanged` + `NotificationShadeOverlayView.invalidateResponsiveMetrics()`.
-- **استبدال لوحة النظام دائمًا:** `SystemUiWindowPolicy.panelForCoveringSystemWindow(pkg, coversScreen)` + `SystemUiGuardService.coversMostOfScreen()` (نافذة SystemUI تغطي ≥ 45% من الشاشة) — لأن أسماء أصناف XOS لا تطابق أي رمز معروف، فكانت لوحة الهاتف تفوز أحيانًا. تُقرأ الحدود فقط، لا المحتوى.
+- **الخلفية هي خلفية الهاتف دائمًا:** اللوحتان ترسمان `backdrop.blurredBitmap ?: backdrop.wallBitmap` مع نفس scrim شاشة القفل (118 فاتح / 104 غامق؛ ومركز التحكم يبقي `palette.scrimColor`) — **حتى فوق تطبيق آخر**. قبل ذلك كانت اللوحة تتخطى الخلفية وتعتمد `FLAG_BLUR_BEHIND` الذي يتجاهله أغلب الأجهزة، فيظهر الفيديو بين البطاقات. `scrimAlpha(wallpaperAlpha, wallpaperDrawn)` لا يستخدم المادة 152 إلا عند غياب صورة الخلفية كليًا.
+- **وحدة dp واحدة لكل لوحة مبنية:** `dens` في اللوحتين قيمة ثابتة تُحسب مرة واحدة عند البناء بـ`OverlayBackdropPolicy.panelDensity(...)` من `currentWindowMetrics` الحية، وليس من خاصية تُحسب في كل رسم (تلك الخاصية كانت تخلط مقاسين في تخطيط واحد → بلاطات ضخمة وتداخل اللوحات).
+- **إعادة بناء عند الدوران:** `OverlayController.rebuildPanelViewsForOrientation()` يعمل من `onConfigurationChanged` (ويتجاهل تغيرات uiMode/اللغة): يُزال النافذة و`removeAllViews()` ثم `ensurePanelViews()` ليُبنى التخطيط من جديد، و`showPanelFromSystemUi(wasOpen)` يعيد فتح اللوحة التي كانت مفتوحة. مقاس الوضع العرضي: هدف `LANDSCAPE_TARGET_HEIGHT_DP = 740f` وأرضية `LANDSCAPE_MIN_SCALE = 0.68f`.
+- **تبديل لوحة النظام (1.9.91):** `panelForCoveringSystemWindow(pkg, cls, coversScreen)` + `coversMostOfScreen()` (≥ 45% من الشاشة، مع استثناء recents/keyguard/volume/statusbar/dialog).
 
 ### ٧٫٣ الحالة الحالية (تم التحقق)
-- `npm test` = **101 اختبارًا، كلها خضراء** (≈2.6s) على هذه الشيفرة.
-- اختبارات Kotlin: 278 `@Test` في 39 ملفًا (تُشغَّل في CI فقط: لا JDK/Android SDK محليًا).
+- `npm test` = **102 اختبارًا، كلها خضراء** (≈2.6s) على هذه الشيفرة.
+- اختبارات Kotlin: 287 `@Test` في 40 ملفًا (تُشغَّل في CI فقط: لا JDK/Android SDK محليًا).
 
 ---
 
@@ -391,7 +390,7 @@
 ## ١٠) ملاحظات دقة (تحقّق، لا تعديل)
 
 - `AGENTS.md` و`PROJECT_GUIDE_AR.md` كانا يذكران إصدارات قديمة (1.9.68 / 1.9.72) — الصحيح الآن **1.9.86**، وقد حُدِّثا مع هذا الملف.
-- عدد ملفات الكوتلن الآن **85** (66,657 سطرًا) واختبارات Node **101** (`StatusBarWatchPolicy.kt` و`VolumeCapsulePlacement.kt` أُضيفا في 1.9.87، وقاعدة الشريط أُعيدت كتابتها في 1.9.88 ثم صُحّحت في 1.9.89: insets دليل إيجابي فقط).
+- عدد ملفات الكوتلن الآن **85** (66,672 سطرًا) واختبارات Node **102** (`StatusBarWatchPolicy.kt` و`VolumeCapsulePlacement.kt` أُضيفا في 1.9.87، وقاعدة الشريط أُعيدت كتابتها في 1.9.88 ثم صُحّحت في 1.9.89: insets دليل إيجابي فقط).
 - هذا الملف **وثائقي فقط**: لا يغيّر أي سلوك، ولا تفحصه الاختبارات.
 - `web/` (index.html) هو **النموذج المرجعي للرياضيات والسلوك** لا واجهة التطبيق؛ حركات التطبيق الحقيقية هي الموصوفة هنا (Kotlin).
 - أصول الأسلوب: 28 خط TTF في `android/app/src/main/assets/fonts/`، وخرائط زجاج المفتاح في `assets/glass/`.

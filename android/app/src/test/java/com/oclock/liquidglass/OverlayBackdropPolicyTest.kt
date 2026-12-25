@@ -5,35 +5,32 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * v1.9.91 — over-app layers and landscape proportions.
- *
- * The report had two visual halves: the notification sheet showed the raw app/video straight
- * through it, and the landscape layout kept portrait metrics on a ~360 dp tall screen.
+ * v1.9.92 — the wallpaper is the layer under both panels (over another app too), and the dp
+ * unit is decided once per orientation instead of per draw.
  */
 class OverlayBackdropPolicyTest {
 
     // ── backdrop layer ──────────────────────────────────────────────────────────
 
-    @Test fun wallpaperModeKeepsItsTunedAlpha() {
-        assertEquals(118, OverlayBackdropPolicy.scrimAlpha(liveAppBackdrop = false, wallpaperAlpha = 118))
-        assertEquals(104, OverlayBackdropPolicy.scrimAlpha(liveAppBackdrop = false, wallpaperAlpha = 104))
+    @Test fun wallpaperAlphaIsKeptWhenTheWallpaperIsDrawn() {
+        // Portrait / launcher / over an app: the lock-screen look, by user request.
+        assertEquals(118, OverlayBackdropPolicy.scrimAlpha(118, wallpaperDrawn = true))
+        assertEquals(104, OverlayBackdropPolicy.scrimAlpha(104, wallpaperDrawn = true))
+        assertEquals(30, OverlayBackdropPolicy.scrimAlpha(30, wallpaperDrawn = true))
     }
 
-    @Test fun liveAppWithoutPlatformBlurPaintsARealLayer() {
-        // The reported failure was a 32/34 alpha tint over a video surface, i.e. no layer at all.
-        val alpha = OverlayBackdropPolicy.scrimAlpha(liveAppBackdrop = true, wallpaperAlpha = 104)
-        assertTrue("live-app layer must be a material, not a veil: $alpha", alpha >= 140)
+    @Test fun missingWallpaperStillPaintsARealLayer() {
+        // The reported failure was a 32/34-alpha tint: the raw app/video showed between the cards.
+        for (base in listOf(0, 30, 104, 118)) {
+            val alpha = OverlayBackdropPolicy.scrimAlpha(base, wallpaperDrawn = false)
+            assertTrue("fallback layer must stay a material: $alpha", alpha >= 140)
+            assertEquals(OverlayBackdropPolicy.LIVE_APP_SCRIM_ALPHA, alpha)
+        }
     }
 
-    @Test fun liveAppWithPlatformBlurKeepsAVeil() {
-        val blurred = OverlayBackdropPolicy.scrimAlpha(
-            liveAppBackdrop = true,
-            wallpaperAlpha = 104,
-            platformBlurAvailable = true
-        )
-        val unblurred = OverlayBackdropPolicy.scrimAlpha(liveAppBackdrop = true, wallpaperAlpha = 104)
-        assertTrue(blurred < unblurred)
-        assertTrue("even a blurred backdrop needs a readable veil", blurred >= 40)
+    @Test fun scrimAlphaIsAlwaysAValidColorAlpha() {
+        assertEquals(0, OverlayBackdropPolicy.scrimAlpha(-20, wallpaperDrawn = true))
+        assertEquals(255, OverlayBackdropPolicy.scrimAlpha(999, wallpaperDrawn = true))
     }
 
     // ── landscape proportions ───────────────────────────────────────────────────
@@ -51,7 +48,6 @@ class OverlayBackdropPolicyTest {
     }
 
     @Test fun landscapeTabletScalesLess() {
-        // 1600 dp tall landscape still fits most of the portrait metrics.
         val tall = OverlayBackdropPolicy.densityScale(2560, 1600, 2f, true)
         val short = OverlayBackdropPolicy.densityScale(2400, 1080, 3f, true)
         assertTrue(tall > short)
@@ -69,7 +65,7 @@ class OverlayBackdropPolicyTest {
     }
 
     @Test fun orientationHintIsUsedBeforeLayout() {
-        // Views are measured after construction; a 0x0 window must still know it is landscape.
+        // A panel built before the window is measured must still know it is landscape.
         assertEquals(
             OverlayBackdropPolicy.LANDSCAPE_MIN_SCALE,
             OverlayBackdropPolicy.densityScale(0, 0, 3f, true),
@@ -78,5 +74,17 @@ class OverlayBackdropPolicyTest {
         assertEquals(1f, OverlayBackdropPolicy.densityScale(0, 0, 3f, false), 0.0001f)
         // Degenerate density never divides by zero.
         assertEquals(1f, OverlayBackdropPolicy.densityScale(2400, 1080, 0f, true), 0.0001f)
+    }
+
+    @Test fun panelDensityAppliesTheScaleOnce() {
+        assertEquals(3f, OverlayBackdropPolicy.panelDensity(3f, 1080, 2400, false), 0.0001f)
+        // 2400x1080 at 3x in landscape: 0.68 * 3.
+        assertEquals(
+            3f * OverlayBackdropPolicy.LANDSCAPE_MIN_SCALE,
+            OverlayBackdropPolicy.panelDensity(3f, 2400, 1080, true),
+            0.0001f
+        )
+        // Taller landscape fits the portrait metrics untouched.
+        assertEquals(2f, OverlayBackdropPolicy.panelDensity(2f, 2560, 1800, true), 0.0001f)
     }
 }

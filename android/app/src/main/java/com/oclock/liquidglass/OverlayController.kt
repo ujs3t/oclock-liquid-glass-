@@ -238,11 +238,52 @@ internal class OverlayController(private val service: SystemOverlayService) {
 
     fun onConfigurationChanged() {
         if (destroyed || !started) return
+        // v1.9.92: panel geometry (grid columns, paddings, text sizes, page rail) is cached when
+        // the views are built, so a rotation rebuilds them for the new orientation instead of
+        // leaving landscape metrics behind in portrait — the reported "everything is wrong after
+        // rotating back, panels overlap and the tiles are huge".
+        rebuildPanelViewsForOrientation()
         refreshWindowAvailability()
         updateStatusBarWindowLayout()
         updateVolumeWindowLayout()
         panelHost?.let(::postApplyPanelInsets)
         evaluateWatchMode(force = true)
+    }
+
+    private var lastConfigOrientation = -1
+    private var lastConfigWidthPx = 0
+    private var lastConfigHeightPx = 0
+
+    /**
+     * v1.9.92: rebuilds both panel views (and their window) with the dp unit of the orientation
+     * they are now drawn in, then re-opens the panel that was open before the rotation.
+     */
+    private fun rebuildPanelViewsForOrientation() {
+        // Only a real orientation/size change invalidates the measured panels; uiMode, locale or
+        // font-weight broadcasts must not throw a live panel away.
+        val bounds = displayBoundsPx()
+        val orientation = service.resources.configuration.orientation
+        val changed = orientation != lastConfigOrientation ||
+            bounds.width() != lastConfigWidthPx ||
+            bounds.height() != lastConfigHeightPx
+        lastConfigOrientation = orientation
+        lastConfigWidthPx = bounds.width()
+        lastConfigHeightPx = bounds.height()
+        if (!changed) return
+        val host = panelHost ?: return
+        val wasOpen = activePanel?.takeIf { panelIsOpen(it) }
+        closeActivePanelImmediately()
+        if (panelWindowAdded) {
+            removeWindow(host)
+            panelWindowAdded = false
+        }
+        host.removeAllViews()
+        panelHost = null
+        controlCenterView = null
+        notificationShadeView = null
+        ensurePanelViews()
+        // Re-open it animated: a freshly built panel starts at progress 0 (invisible).
+        if (wasOpen != null) showPanelFromSystemUi(wasOpen)
     }
 
     /** Re-places the attached volume capsule after rotation / split-screen changes. */
