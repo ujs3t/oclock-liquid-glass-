@@ -1586,9 +1586,12 @@ class ControlCenterOverlayView(
             // the tiles instead of letting rows run off the panel.
             val rows = ControlGridSolver.totalRows(ccConfig.tiles).coerceAtLeast(1)
             val heightBudget = (hostH - 96f * dens).coerceAtLeast(240f * dens)
+            // v1.9.94: never squeeze a tile below a comfortable size (the first landscape pass
+            // landed on ~50 dp — the user's "it became smaller"). The grid scrolls instead.
+            val minTile = 64f * dens
             val colWByHeight = ((heightBudget - (rows - 1) * gridGap) / (rows * heightScale))
-                .coerceAtLeast(46f * dens)
-            colW = min(colW, colWByHeight)
+                .coerceAtLeast(minTile)
+            colW = min(colW, colWByHeight).coerceAtLeast(minTile)
             gridColW = colW
             gridRowH = colW * heightScale
             val gridW = 4f * colW + 3f * gridGap
