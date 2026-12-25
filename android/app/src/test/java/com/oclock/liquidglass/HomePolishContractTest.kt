@@ -2407,7 +2407,7 @@ class HomePolishContractTest {
             val pill = field("searchButton").get(home) as? SettingsGlassPill
             assertNotNull("Home screen search button must be a Liquid Glass SettingsGlassPill", pill)
             assertEquals("homeSearchPill", pill!!.tag)
-            assertEquals("بحث", pill.tv.text.toString())
+            assertEquals("ابحث أو اسأل", pill.tv.text.toString())  // v1.9.98: iOS 27 wording
             val icon = field("searchButtonIcon").get(home) as? MenuIconTile
             assertNotNull("Search pill must carry a vector MenuGlyph.SEARCH icon", icon)
 
@@ -2960,7 +2960,7 @@ class HomePolishContractTest {
             traverse()
             val overlay = field("searchOverlay").get(home) as ViewGroup
             val pill = overlay.findViewWithTag<View>("searchBarPill")
-            val dock = overlay.findViewWithTag<View>("searchBottomDock")
+            val dock = overlay.findViewWithTag<View>("searchTopDock")  // v1.9.98: the field row is top-anchored
             assertNotNull(field("pendingSearchIme").get(home))
             val morph = method("computeSearchPillMorphDelta", View::class.java, View::class.java, Boolean::class.javaPrimitiveType!!)
             val resting = morph.invoke(home, pill, dock, true) as FloatArray
