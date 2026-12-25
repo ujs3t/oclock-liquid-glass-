@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.Color
+import android.graphics.Rect
 import android.graphics.drawable.ColorDrawable
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
@@ -15,9 +16,10 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.os.BatteryManager
 import android.os.Build
-import android.os.PowerManager
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
+import android.os.SystemClock
 import android.provider.MediaStore
 import android.view.ContextThemeWrapper
 import android.view.Gravity
@@ -27,6 +29,7 @@ import android.view.VelocityTracker
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowManager
+import android.view.animation.PathInterpolator
 import android.widget.FrameLayout
 import android.widget.Toast
 import androidx.core.content.ContextCompat
@@ -96,6 +99,26 @@ internal class OverlayController(private val service: SystemOverlayService) {
     private var pendingBlurKey: String? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var overlayBrightness = OverlayRuntimeState.controlBridgeState.sessionBrightness01
+
+    // v1.9.87 watch mode: the over-app status band steps aside while a fullscreen video
+    // is playing, and glides back in the moment the video leaves immersive mode.
+    private var watchModeActive = false
+    private var watchConcealed = false
+    private var watchRevealUntilMs = 0L
+    private var watchSampleScheduled = false
+    private val watchEase = PathInterpolator(0.22f, 1f, 0.36f, 1f)
+    private val watchSampleTask = object : Runnable {
+        override fun run() {
+            watchSampleScheduled = false
+            if (destroyed || !started) return
+            // The band is only ever concealed over another app; when OClock's own launcher
+            // is in front the sampler idles and `setAppForeground(false)` restarts it.
+            if (appForeground) return
+            evaluateWatchMode()
+            scheduleWatchSample()
+        }
+    }
+    private val watchHoldTask = Runnable { evaluateWatchMode(force = true) }
 
     val hasVisibleOverlayWindows: Boolean
         get() = !destroyed && !foreignWindowSuppressed && (statusWindowAdded || triggerStripWindowAdded || panelWindowAdded)
@@ -178,6 +201,7 @@ internal class OverlayController(private val service: SystemOverlayService) {
         bridge.applySessionWindowSettings()
         refreshWindowAvailability()
         if (!appForeground) prepareBackdrop()
+        scheduleWatchSample(StatusBarWatchPolicy.SAMPLE_MS)
     }
 
     fun setAppForeground(foreground: Boolean) {
@@ -193,6 +217,10 @@ internal class OverlayController(private val service: SystemOverlayService) {
         controlCenterView?.setLiveAppBackdrop(!foreground)
         notificationShadeView?.setLiveAppBackdrop(!foreground)
         refreshWindowAvailability()
+        // Returning to the launcher always restores the band; leaving may conceal it.
+        if (foreground) watchRevealUntilMs = 0L
+        evaluateWatchMode()
+        scheduleWatchSample(StatusBarWatchPolicy.SAMPLE_MS)
     }
 
     fun onOverlayHostAvailabilityChanged() {
@@ -209,7 +237,14 @@ internal class OverlayController(private val service: SystemOverlayService) {
         if (destroyed || !started) return
         refreshWindowAvailability()
         updateStatusBarWindowLayout()
+        updateVolumeWindowLayout()
         panelHost?.let(::postApplyPanelInsets)
+        evaluateWatchMode(force = true)
+    }
+
+    /** Re-places the attached volume capsule after rotation / split-screen changes. */
+    fun updateVolumeWindowLayout() {
+        if (!destroyed) applyVolumeWindowPlacement()
     }
 
     private fun updateStatusBarWindowLayout() {
@@ -242,6 +277,8 @@ internal class OverlayController(private val service: SystemOverlayService) {
         ensureStatusBarViews()
         if (bridge.eyeComfortOn) ensureEyeComfortWindow() else removeEyeComfortWindow()
         ensureStatusBarWindow()
+        evaluateWatchMode()
+        scheduleWatchSample(StatusBarWatchPolicy.SAMPLE_MS)
     }
 
     private fun shouldShowSystemWindows(): Boolean {
@@ -275,6 +312,10 @@ internal class OverlayController(private val service: SystemOverlayService) {
                 finishPanelGesture(kind, velocity, distance, cancelled)
             }
         )
+        ViewCompat.setOnApplyWindowInsetsListener(status) { _, insets ->
+            onStatusBarInsets(insets)
+            insets
+        }
         statusBar = status
         triggerStrip = strip
         refreshStatusBarFromSystem()
@@ -284,6 +325,11 @@ internal class OverlayController(private val service: SystemOverlayService) {
         val view = statusBar ?: return false
         if (statusWindowAdded) return true
         statusWindowAdded = addWindow(view, makeStatusBarParams())
+        if (statusWindowAdded) {
+            // Never flash the band on a re-add: adopt the current watch-mode state instantly.
+            applyWatchStatusBar(watchConcealed, animate = false)
+            if (watchConcealed) ensureWatchTouchStrip() else removeWatchTouchStrip()
+        }
         return statusWindowAdded
     }
 
@@ -418,7 +464,14 @@ internal class OverlayController(private val service: SystemOverlayService) {
     }
 
     private fun beginPanelGesture(kind: OverlayPanelKind, progress: Float): Boolean {
-        if (!shouldShowSystemWindows() || destroyed || backend == null) return false
+        if (destroyed || backend == null) return false
+        // v1.9.87: over a fullscreen video, a top-edge swipe asks for the status band —
+        // not for a glass panel that would hide the picture being watched.
+        if (watchModeActive) {
+            revealStatusBarBriefly()
+            return false
+        }
+        if (!shouldShowSystemWindows()) return false
         if (!showPanelWindow(kind)) return false
         onSystemPanelOpened()
         setPanelInteractiveProgress(kind, progress)
@@ -471,6 +524,13 @@ internal class OverlayController(private val service: SystemOverlayService) {
     /** Replaces a native SystemUI shade opened over another app with the matching OClock panel. */
     fun showPanelFromSystemUi(kind: OverlayPanelKind) {
         if (!shouldShowSystemWindows() || destroyed || backend == null) return
+        // v1.9.87: a top pull over a fullscreen video asks for the status band for a
+        // moment — never for a glass panel that would cover the picture being watched.
+        if (watchModeActive) {
+            revealStatusBarBriefly()
+            SystemUiGuardService.dismissNotificationShade()
+            return
+        }
         if (activePanel == kind && panelIsOpen(kind)) {
             SystemUiGuardService.dismissNotificationShade()
             return
@@ -559,6 +619,176 @@ internal class OverlayController(private val service: SystemOverlayService) {
         SystemUiGuardService.dismissNotificationShade()
     }
 
+    private fun scheduleWatchSample(delayMs: Long = StatusBarWatchPolicy.SAMPLE_MS) {
+        if (destroyed || !started || watchSampleScheduled) return
+        watchSampleScheduled = true
+        mainHandler.postDelayed(watchSampleTask, delayMs)
+    }
+
+    /** Inset callbacks are the fast path; they only nudge the shared evaluator. */
+    private fun onStatusBarInsets(insets: WindowInsetsCompat) {
+        if (destroyed || !started) return
+        val immersive = StatusBarWatchPolicy.isWatchMode(
+            insets.isVisible(WindowInsetsCompat.Type.statusBars()),
+            insets.isVisible(WindowInsetsCompat.Type.navigationBars())
+        )
+        if (immersive != watchModeActive) evaluateWatchMode()
+        scheduleWatchSample(StatusBarWatchPolicy.DEBOUNCE_MS)
+    }
+
+    /**
+     * Reads the same "both system bars hidden" signal the iOS banner already trusts for
+     * watch mode. Deliberately *not* affected by the temporary swipe reveal: leaving the
+     * video has to end watch mode even while the band is still being shown.
+     */
+    @Suppress("DEPRECATION")
+    private fun probeHiddenBars(): Boolean {
+        if (IosNotificationBannerOverlay.isForegroundImmersive(context)) return true
+        // Android 8–10 (minSdk 26) has no WindowInsets.Type, so the banner probe above
+        // always says "not immersive". Fall back to the legacy stable insets of our own
+        // band window, which is the closest equivalent signal the platform offers there.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) return false
+        val insets = runCatching { statusBar?.rootWindowInsets }.getOrNull() ?: return false
+        return insets.systemWindowInsetTop == 0 && insets.systemWindowInsetBottom == 0
+    }
+
+    private fun evaluateWatchMode(force: Boolean = false) {
+        if (destroyed || !started) return
+        val hiddenBars = probeHiddenBars()
+        // A swipe-driven hold ([watchRevealUntilMs]) only delays the *concealment*, so the
+        // band can be revealed on demand over a video whose bars never come back.
+        val holding = StatusBarWatchPolicy.holdActive(watchRevealUntilMs, SystemClock.uptimeMillis())
+        val immersive = hiddenBars && !holding
+        val concealed = StatusBarWatchPolicy.shouldConceal(
+            immersive = immersive,
+            appForeground = appForeground,
+            locked = runCatching { keyguardManager?.isKeyguardLocked == true }.getOrDefault(false),
+            interactive = runCatching { powerManager?.isInteractive ?: true }.getOrDefault(true),
+            suppressed = foreignWindowSuppressed
+        )
+        val modeChanged = hiddenBars != watchModeActive
+        val changed = concealed != watchConcealed
+        watchModeActive = hiddenBars
+        if (modeChanged && !hiddenBars) {
+            // Leaving watch mode: the temporary reveal means nothing any more, and the
+            // thin edge strip must go away before it can steal a normal tap.
+            watchRevealUntilMs = 0L
+            mainHandler.removeCallbacks(watchHoldTask)
+        }
+        // The strip lives for the whole watch session so a second swipe can reveal again.
+        if (hiddenBars) {
+            if (!triggerStripWindowAdded) ensureWatchTouchStrip()
+        } else {
+            removeWatchTouchStrip()
+        }
+        if (!changed && !force) return
+        watchConcealed = concealed
+        applyWatchStatusBar(concealed)
+    }
+
+    /** The band's whole watch-mode motion: alpha + a short upward glide, one ease. */
+    private fun applyWatchStatusBar(conceal: Boolean, animate: Boolean = true) {
+        val view = statusBar ?: return
+        triggerStrip?.bandInteractive = !conceal
+        view.animate().cancel()
+        val alpha = StatusBarWatchPolicy.alpha(conceal)
+        val lift = if (conceal) StatusBarWatchPolicy.concealLiftPx(statusBarBandHeightPx())
+        else StatusBarWatchPolicy.revealLiftPx()
+        if (!animate || !statusWindowAdded) {
+            view.alpha = alpha
+            view.translationY = lift
+            return
+        }
+        view.animate()
+            .alpha(alpha)
+            .translationY(lift)
+            .setDuration(StatusBarWatchPolicy.durationMs(conceal))
+            .setInterpolator(watchEase)
+            .start()
+    }
+
+    /** One top-edge swipe over a video: show the band for a few seconds, then tuck away. */
+    private fun revealStatusBarBriefly() {
+        watchRevealUntilMs = StatusBarWatchPolicy.holdUntil(SystemClock.uptimeMillis())
+        mainHandler.removeCallbacks(watchHoldTask)
+        mainHandler.postDelayed(watchHoldTask, StatusBarWatchPolicy.TRANSIENT_HOLD_MS)
+        watchConcealed = false
+        applyWatchStatusBar(conceal = false)
+    }
+
+    private fun ensureWatchTouchStrip(): Boolean {
+        val strip = triggerStrip ?: return false
+        if (triggerStripWindowAdded) return true
+        if (backend == null) return false
+        val params = makeWindowParams(
+            width = WindowManager.LayoutParams.MATCH_PARENT,
+            height = StatusBarWatchPolicy.touchStripHeightPx(service.resources.displayMetrics.density),
+            touchable = true
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            title = "OClockWatchStrip"
+        }
+        triggerStripWindowAdded = addWindow(strip, params)
+        return triggerStripWindowAdded
+    }
+
+    private fun removeWatchTouchStrip() {
+        if (!triggerStripWindowAdded) return
+        watchRevealUntilMs = 0L
+        mainHandler.removeCallbacks(watchHoldTask)
+        triggerStrip?.let(::removeWindow)
+        triggerStripWindowAdded = false
+    }
+
+    /** Live, already-oriented display bounds (portrait or landscape). */
+    private fun displayBoundsPx(): Rect {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val wm = context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
+            val bounds = runCatching { wm?.currentWindowMetrics?.bounds }.getOrNull()
+            if (bounds != null && !bounds.isEmpty) return Rect(bounds)
+        }
+        val metrics = service.resources.displayMetrics
+        return Rect(0, 0, metrics.widthPixels, metrics.heightPixels)
+    }
+
+    /**
+     * v1.9.87: derived from the live bounds instead of the portrait-only
+     * `displayMetrics.heightPixels`, so the capsule is never pushed off the bottom edge
+     * in landscape (the reported "تنقص من الأسفل" / wrong-place-in-landscape bug).
+     */
+    private fun volumeWindowParams(capsule: VolumeCapsuleView): WindowManager.LayoutParams {
+        val bounds = displayBoundsPx()
+        val height = VolumeCapsulePlacement.windowHeight(capsule.desiredHeightPx(), bounds.height())
+        return makeWindowParams(capsule.desiredWidthPx(), height, touchable = true).apply {
+            gravity = Gravity.TOP or Gravity.END
+            x = dp(12f)
+            y = VolumeCapsulePlacement.windowY(
+                visibleHeightPx = bounds.height(),
+                windowHeightPx = height,
+                topInsetPx = statusBarBandHeightPx(),
+                bottomInsetPx = navigationBarHeightPx()
+            )
+            title = "OClockVolumeCapsule"
+        }
+    }
+
+    /** Moves an already attached capsule (rotation, split screen, insets change). */
+    private fun applyVolumeWindowPlacement() {
+        val capsule = volumeCapsule ?: return
+        if (!volumeWindowAdded) return
+        try {
+            val params = volumeWindowParams(capsule)
+            val dialogWindow = volumeDialog?.window
+            if (dialogWindow != null) {
+                dialogWindow.attributes = params
+                return
+            }
+            val host = attachedHosts[capsule] ?: return
+            host.update(capsule, params)
+        } catch (_: Throwable) {
+        }
+    }
+
     private fun makeWindowParams(width: Int, height: Int, touchable: Boolean): WindowManager.LayoutParams {
         val currentBackend = backend ?: throw IllegalStateException("Overlay permission backend is unavailable")
         var flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
@@ -600,6 +830,15 @@ internal class OverlayController(private val service: SystemOverlayService) {
         statusBar?.let(::removeWindow)
         statusWindowAdded = false
         triggerStripWindowAdded = false
+        // Keep [watchConcealed] so a quick re-add stays invisible over a running video;
+        // only the view offset is parked back at the resting slot for a clean re-attach.
+        statusBar?.apply {
+            animate().cancel()
+            if (!watchConcealed) {
+                alpha = 1f
+                translationY = 0f
+            }
+        }
     }
 
     private fun removeAllWindows() {
@@ -981,14 +1220,12 @@ internal class OverlayController(private val service: SystemOverlayService) {
             capsule.applyTheme(theme.isLight, theme.uiInk)
             capsule.layoutParams = FrameLayout.LayoutParams(capsule.desiredWidthPx(), capsule.desiredHeightPx())
         }
-        if (volumeWindowAdded) return true
-        val params = makeWindowParams(capsule.desiredWidthPx(), capsule.desiredHeightPx(), touchable = true).apply {
-            gravity = Gravity.TOP or Gravity.END
-            x = dp(12f)
-            y = (service.resources.displayMetrics.heightPixels * 0.45f - capsule.desiredHeightPx() * 0.5f).roundToInt().coerceAtLeast(dp(84f))
-            title = "OClockVolumeCapsule"
+        if (volumeWindowAdded) {
+            // Re-place on every show so a rotation between two volume presses is picked up.
+            applyVolumeWindowPlacement()
+            return true
         }
-        volumeWindowAdded = showVolumeWindow(capsule, params, currentBackend)
+        volumeWindowAdded = showVolumeWindow(capsule, volumeWindowParams(capsule), currentBackend)
         return volumeWindowAdded
     }
 
@@ -1079,6 +1316,11 @@ internal class OverlayController(private val service: SystemOverlayService) {
         closeActivePanelImmediately()
         removeAllWindows()
         unregisterSystemReceivers()
+        mainHandler.removeCallbacks(watchSampleTask)
+        mainHandler.removeCallbacks(watchHoldTask)
+        watchSampleScheduled = false
+        watchConcealed = false
+        watchModeActive = false
         bridge.setTimerTickListener(null)
         bridge.shutdown()
         // Shared PerfMonitor lives process-wide (v1.9.81); not shut down here.
@@ -1118,6 +1360,12 @@ private class TriggerStrip(
     private var downLocalX = 0f
     private var downY = 0f
     private var activeKind: OverlayPanelKind? = null
+    /**
+     * v1.9.87: while the band is parked off-screen (watch mode) a tap on the thin edge
+     * strip must not reach the invisible chips underneath. The controller flips this
+     * together with the conceal animation.
+     */
+    var bandInteractive: Boolean = true
     private val velocityTracker = VelocityTracker.obtain()
 
     init {
@@ -1190,8 +1438,8 @@ private class TriggerStrip(
         velocityTracker.addMovement(event)
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                forwardingTouches = true
-                forwardTouchToStatusBar(event)
+                forwardingTouches = bandInteractive
+                if (forwardingTouches) forwardTouchToStatusBar(event)
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
