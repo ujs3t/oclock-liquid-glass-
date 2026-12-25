@@ -10992,7 +10992,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         // v1.9.97: a fixed 236 dp reservation swallowed a landscape phone's ~360 dp of height, so
         // the page collapsed and the icons/widgets overlapped the dock. The reservation is now
         // proportional (never more than ~a third), which keeps the grid usable in landscape.
-        val reserved = minOf(dp(236).toFloat(), height * 0.34f)
+        val reserved = minOf(dp(236), (height * 0.34f).toInt())
         val pageH = (height - topSafe - bottomSafe - reserved).coerceAtLeast(dp(120))
         val pageW = (width - dp(24)).coerceAtLeast(1)
         // Assign grid geometry BEFORE the page's children are measured. Updating
@@ -11006,7 +11006,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         val dockW = (width - dp(32)).coerceAtLeast(1)
         // v1.9.97: the dock follows the same proportional rule (96 dp is a quarter of a
         // landscape phone's height).
-        val dockH = minOf(dp(96).toFloat(), height * 0.18f).toInt().coerceAtLeast(dp(64))
+        val dockH = minOf(dp(96), (height * 0.18f).toInt()).coerceAtLeast(dp(64))
         // Persist real slot LayoutParams on every dock child BEFORE dock.measure() so
         // FrameLayout.onMeasure()/onLayout() never collapses icons to (0,0,1,1) on top-left.
         syncDockChildLayoutParams(dockW, dockH)

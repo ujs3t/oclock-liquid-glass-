@@ -3538,8 +3538,8 @@ test('v1.9.97 gives the landscape home screen a proportional page, dock and icon
   assert.ok(gradle.includes("versionName '1.9.97'"));
   // The fixed reservation is what collapsed a landscape page and made icons overlap the dock.
   assert.ok(!home.includes('dp(236)).coerceAtLeast(dp(120))'), 'the fixed 236 dp reservation is gone');
-  assert.ok(home.includes('val reserved = minOf(dp(236).toFloat(), height * 0.34f)'), 'the page reservation is proportional');
-  assert.ok(home.includes('val dockH = minOf(dp(96).toFloat(), height * 0.18f)'), 'the dock follows the same rule');
+  assert.ok(home.includes('val reserved = minOf(dp(236), (height * 0.34f).toInt())'), 'the page reservation is proportional');
+  assert.ok(home.includes('val dockH = minOf(dp(96), (height * 0.18f).toInt())'), 'the dock follows the same rule');
   assert.ok(home.includes('HomeLandscapePolicy.iconSizeDp(pageWidth, pageHeight)'), 'the icon size comes from the shared policy');
   assert.ok(home.includes('.coerceAtMost(dp(64))'), 'portrait keeps its 64 dp ceiling');
   assert.match(notes, /^### 1\.9\.97/m);
