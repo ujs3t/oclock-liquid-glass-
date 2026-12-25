@@ -817,7 +817,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         tools.visibility = GONE
         addView(tools)
         searchButton = SettingsGlassPill(
-            context, backdrop, perf, shell, "بحث",
+            context, backdrop, perf, shell, "ابحث أو اسأل",
             isAccent = false, minWidthDp = 98f, isCrystal = true
         ) { showSearch() }.apply {
             tag = "homeSearchPill"
@@ -8547,7 +8547,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         val sectionDivider: View,
         val resultsCard: SpotlightVirtualListView,
         val bottomFeather: View,
-        val bottomDock: LinearLayout,
+        val searchDock: LinearLayout,
         val searchPill: FrameLayout,
         val closeBtn: FrameLayout,
         val input: EditText,
@@ -8712,7 +8712,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                 clipToPadding = false
                 clipChildren = false
                 isFillViewport = true
-                setPadding(dp(18), topSafe + dp(16), dp(18), bottomSafe + dp(84))
+                setPadding(dp(18), topSafe + dp(70), dp(18), bottomSafe + dp(16))
             }
 
             val scrollInner = LinearLayout(context).apply {
@@ -9085,7 +9085,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                 }, LayoutParams(dp(11), dp(11), Gravity.CENTER))
             }
             val input = EditText(context).apply {
-                hint = "بحث"
+                hint = "ابحث أو اسأل"
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
                 typeface = tfSearchRegular
                 setSingleLine()
@@ -9157,19 +9157,24 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                 }
             }
 
-            val bottomDock = LinearLayout(context).apply {
+            val searchDock = LinearLayout(context).apply {
                 tag = "searchBottomDock"
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
                 layoutDirection = LAYOUT_DIRECTION_RTL
                 clipChildren = false
                 clipToPadding = false
-                addView(searchPill, LinearLayout.LayoutParams(0, dp(50), 1f).apply { marginEnd = dp(10) })
-                addView(closeBtn, LinearLayout.LayoutParams(dp(50), dp(50)))
+                addView(searchPill, LinearLayout.LayoutParams(0, dp(46), 1f))
             }
-            overlay.addView(bottomDock, LayoutParams(-1, LayoutParams.WRAP_CONTENT, Gravity.BOTTOM).apply {
-                setMargins(dp(16), 0, dp(16), bottomSafe + dp(14))
+            // v1.9.98 (iOS 27): the field lives at the TOP, right under the status bar, with the
+            // suggestions and the keyboard underneath — not a bottom Spotlight bar.
+            overlay.addView(searchDock, LayoutParams(-1, LayoutParams.WRAP_CONTENT, Gravity.TOP).apply {
+                setMargins(dp(12), topSafe + dp(8), dp(12), 0)
             })
+            // Dismissal is the overlay tap, the back key and the drag; iOS shows no close circle in
+            // the field row, so the old handle stays only as an invisible legacy view.
+            closeBtn.visibility = GONE
+            overlay.addView(closeBtn, LayoutParams(dp(30), dp(30)))
 
             // Pre-computed normalized search index (rebuilt only when controller.apps list changes).
             var indexedSourceRef: List<LaunchableApp>? = null
@@ -9376,7 +9381,6 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                                     val ime = insets.getInsets(android.view.WindowInsets.Type.ime()).bottom
                                     val lift = (ime - bottomSafe).coerceAtLeast(0)
                                     lastImeInset = lift
-                                    bottomDock.translationY = -lift.toFloat()
                                     bottomFeather.translationY = -lift.toFloat()
                                 }
                             }
@@ -9385,9 +9389,9 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                         override fun onEnd(animation: android.view.WindowInsetsAnimation) {
                             if ((animation.typeMask and android.view.WindowInsets.Type.ime()) != 0) {
                                 imeAnimating = false
-                                val wantPadBot = bottomSafe + dp(84) + lastImeInset
+                                val wantPadBot = bottomSafe + dp(16) + lastImeInset
                                 if (searchOverlay === overlay && scroll.paddingBottom != wantPadBot) {
-                                    scroll.setPadding(dp(18), topSafe + dp(16), dp(18), wantPadBot)
+                                    scroll.setPadding(dp(18), topSafe + dp(70), dp(18), wantPadBot)
                                 }
                             }
                         }
@@ -9404,14 +9408,15 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                 val lift = (ime - bottomSafe).coerceAtLeast(0)
                 if (lift != lastImeInset) {
                     lastImeInset = lift
-                    val wantPadBot = bottomSafe + dp(84) + lastImeInset
+                    val wantPadBot = bottomSafe + dp(16) + lastImeInset
                     if (!imeAnimating && searchOverlay === overlay) {
-                        bottomDock.animate().cancel()
-                        bottomDock.animate().translationY(-lift.toFloat())
-                            .setDuration(380L).setInterpolator(spotlightSoftEase)
+                        searchDock.animate().cancel()
+                        searchDock.translationY = 0f
+                        scroll.animate().cancel()
+                        scroll.animate().setDuration(380L).setInterpolator(spotlightSoftEase)
                             .withEndAction {
                                 if (searchOverlay === overlay && scroll.paddingBottom != wantPadBot) {
-                                    scroll.setPadding(dp(18), topSafe + dp(16), dp(18), wantPadBot)
+                                    scroll.setPadding(dp(18), topSafe + dp(70), dp(18), wantPadBot)
                                 }
                             }.start()
                         bottomFeather.animate().cancel()
@@ -9431,13 +9436,14 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                 sectionDivider = sectionDivider,
                 resultsCard = resultsCard,
                 bottomFeather = bottomFeather,
-                bottomDock = bottomDock,
+                searchDock = searchDock,
                 searchPill = searchPill,
                 closeBtn = closeBtn,
                 input = input,
                 syncInsets = {
-                    val wantTop = topSafe + dp(16)
-                    val wantBot = bottomSafe + dp(84) + lastImeInset
+                    // v1.9.98: the list starts under the top field (46 dp + 8 dp + 16 dp).
+                    val wantTop = topSafe + dp(70)
+                    val wantBot = bottomSafe + dp(16) + lastImeInset
                     if (scroll.paddingTop != wantTop || scroll.paddingBottom != wantBot) {
                         scroll.setPadding(dp(18), wantTop, dp(18), wantBot)
                     }
@@ -9447,11 +9453,12 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
                         flp.height = wantFh
                         bottomFeather.layoutParams = flp
                     }
-                    val dlp = bottomDock.layoutParams as? LayoutParams
-                    val wantDm = bottomSafe + dp(14)
-                    if (dlp != null && dlp.bottomMargin != wantDm) {
-                        dlp.bottomMargin = wantDm
-                        bottomDock.layoutParams = dlp
+                    val dlp = searchDock.layoutParams as? LayoutParams
+                    val wantDm = topSafe + dp(8)
+                    if (dlp != null && dlp.topMargin != wantDm) {
+                        dlp.topMargin = wantDm
+                        dlp.bottomMargin = 0
+                        searchDock.layoutParams = dlp
                     }
                 },
                 resetForOpen = {
@@ -9504,7 +9511,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         val sectionDivider = holder.sectionDivider
         val resultsCard = holder.resultsCard
         val bottomFeather = holder.bottomFeather
-        val bottomDock = holder.bottomDock
+        val searchDock = holder.searchDock
         val searchPill = holder.searchPill
         val closeBtn = holder.closeBtn
         val input = holder.input
@@ -9521,7 +9528,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         sectionDivider.animate().cancel()
         resultsCard.animate().cancel()
         bottomFeather.animate().cancel()
-        bottomDock.animate().cancel()
+        searchDock.animate().cancel()
         searchPill.animate().cancel()
         closeBtn.animate().cancel()
 
@@ -9543,10 +9550,12 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         }
 
         // Pure-GPU unhurried, airy spring entrance without offscreen FBO allocation.
+        // v1.9.98 (iOS 27): the sheet no longer flies up from the bottom; it settles in from the
+        // top with a whisper of scale, exactly like Spotlight on iOS 27.
         scroll.alpha = 0f
-        scroll.translationY = if (fromPull) -dp(44).toFloat() else dp(46).toFloat()
-        scroll.scaleX = if (fromPull) 0.945f else 0.935f
-        scroll.scaleY = if (fromPull) 0.945f else 0.935f
+        scroll.translationY = -dp(20).toFloat()
+        scroll.scaleX = 0.985f
+        scroll.scaleY = 0.985f
         suggestionsWrap.alpha = 1f
         suggestionsWrap.translationY = if (fromPull) -dp(14).toFloat() else dp(14).toFloat()
         val listLeadOffset = if (fromPull) -dp(26).toFloat() else dp(30).toFloat()
@@ -9556,13 +9565,13 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
 
         bottomFeather.alpha = 0f
         bottomFeather.translationY = 0f
-        bottomDock.alpha = 1f
-        bottomDock.translationY = 0f
-        searchPill.alpha = if (fromPull) 0f else 0.12f
+        searchDock.alpha = 1f
+        searchDock.translationY = 0f
+        searchPill.alpha = 0.35f
         searchPill.translationX = 0f
-        searchPill.translationY = if (fromPull) dp(52).toFloat() else -dp(56).toFloat()
-        searchPill.scaleX = if (fromPull) 0.78f else 0.54f
-        searchPill.scaleY = if (fromPull) 0.86f else 0.76f
+        searchPill.translationY = -dp(26).toFloat()
+        searchPill.scaleX = 0.94f
+        searchPill.scaleY = 0.94f
         closeBtn.alpha = 0f
         closeBtn.translationX = dp(22).toFloat()
         closeBtn.scaleX = 0.44f
@@ -9617,7 +9626,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
 
                 // 2) Continuous shared-element elastic morph from Home searchButton (tap) or dreamy upward rise (pull).
                 if (!fromPull) {
-                    val m = computeSearchPillMorphDelta(searchPill, bottomDock, includeDockTranslation = false)
+                    val m = computeSearchPillMorphDelta(searchPill, searchDock, includeDockTranslation = false)
                     val dx = m[0]; val dy = m[1]; val startSx = m[2]; val startSy = m[3]
                     searchPill.translationX = dx
                     searchPill.translationY = dy
@@ -9746,7 +9755,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         view.isClickable = false
         val holder = cachedSpotlight
         val panel = holder?.scroll ?: view.findViewWithTag<View>("searchPanel")
-        val dockRow = holder?.bottomDock ?: view.findViewWithTag<View>("searchBottomDock")
+        val dockRow = holder?.searchDock ?: view.findViewWithTag<View>("searchBottomDock")
         val pill = holder?.searchPill ?: view.findViewWithTag<View>("searchBarPill")
         val closeCircle = holder?.closeBtn ?: view.findViewWithTag<View>("searchCloseBtn")
         val blur = holder?.backdropBlur ?: view.findViewWithTag<View>("searchBlurBackdrop")
@@ -11021,7 +11030,8 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         if (dots.isLayoutRequested || dots.measuredWidth != width || dots.measuredHeight != dotsH) {
             dots.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(dotsH, MeasureSpec.EXACTLY))
         }
-        val sbW = dp(98); val sbH = dp(32)
+        // v1.9.98 (iOS 27): the idle search pill is a short capsule, not a wide button.
+        val sbW = dp(126); val sbH = dp(34)
         if (searchButton.isLayoutRequested || searchButton.measuredWidth != sbW || searchButton.measuredHeight != sbH) {
             searchButton.measure(MeasureSpec.makeMeasureSpec(sbW, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(sbH, MeasureSpec.EXACTLY))
         }
