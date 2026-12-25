@@ -1,3 +1,13 @@
+### 1.9.90 — the top pull really opens OClock's Control Center; the band's own reveal over video
+
+- **Control Center over any app (user report):** it still never appeared. Cause found: the touch strip's drag detection lived in `onInterceptTouchEvent`, but a *childless* ViewGroup that consumes `ACTION_DOWN` itself never gets that callback again — so every pull was forwarded to the band (or swallowed) and `beginPanelGesture` was never reached. Detection now lives in `onTouchEvent`, so a top pull over another app opens OClock's panel with the same interactive progress/settle springs. (This strip was dead code before 1.9.88; the flaw had simply never been exercised.)
+- **Status bar over a video (user report):** pulling after it hid showed the *phone's* status bar and OClock's only appeared once the system shade was dragged open. Two fixes:
+  - the strip stays attached for the whole over-app session (it used to be detached while the band was concealed, so the pull went to SystemUI), and it is thin (14 dp) while the band is parked away and full height (band + system bar) while it is on screen — so video taps near the top controls are not swallowed;
+  - a pull over an immersive app asks for the band and keeps it **2.6 s** (`TRANSIENT_HOLD_MS`) without opening a panel; a second pull, with the band back, opens the panel as usual. The hold is OR-ed with the system-bar signal and can only ever *reveal* — it never hides.
+- The gesture strip's own window insets are now a third positive reveal source, because the strip starts at the real top edge (`y = 0`) even on the draw-over-apps host where the band sits below the system bar.
+- Unchanged: the mirror rule, 220/260 ms eased conceal/reveal, `bandInteractive`, the 1.9.87 volume capsule and every spring/material value.
+- **Verification:** `StatusBarWatchPolicyTest` (8 tests incl. the hold deadline) + Node guards `v1.9.88/89/90`; `npm test` = 100/100.
+
 ### 1.9.89 — the band is back over every app; a top pull now really reaches OClock's panel
 
 - **Regression fixed (user report):** after 1.9.88 the band — and with it the top-pull gesture — only worked on OClock's home screen and vanished the moment any app opened. Cause: 1.9.88 took the *band's own* window insets as the whole answer. On the draw-over-apps host the band is drawn **below** the real status bar (`y = statusBarHeight`), so the status bar never overlaps its window, `statusBars()` visibility is permanently false, and the band concealed itself over every app (the launcher escaped only because it is never concealed). The same false signal detached the gesture strip, which is why Control Center "did not respond" over apps.
