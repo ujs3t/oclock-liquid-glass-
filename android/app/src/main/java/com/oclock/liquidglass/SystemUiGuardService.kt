@@ -3,6 +3,7 @@ package com.oclock.liquidglass
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.content.Context
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -17,7 +18,8 @@ import java.lang.ref.WeakReference
  * recognizable SystemUI window metadata, replaces the native shade with the matching OClock panel.
  *
  * The user must enable this service manually in Android Accessibility settings. It reads only
- * package/class metadata and never requests or retrieves another app's window content.
+ * package/class metadata and SystemUI window bounds (v1.9.91), and never requests or retrieves
+ * another app's window content.
  */
 class SystemUiGuardService : AccessibilityService() {
     private val capturedVolumeKeys = HashSet<Int>()
@@ -28,7 +30,8 @@ class SystemUiGuardService : AccessibilityService() {
         val info = serviceInfo ?: AccessibilityServiceInfo()
         info.eventTypes = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or AccessibilityEvent.TYPE_WINDOWS_CHANGED
         info.feedbackType = AccessibilityServiceInfo.FEEDBACK_GENERIC
-        info.flags = info.flags or AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS
+        info.flags = info.flags or AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS or
+            AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
         info.notificationTimeout = 100L
         serviceInfo = info
         SystemOverlayService.onOverlayHostAvailabilityChanged()
@@ -49,14 +52,39 @@ class SystemUiGuardService : AccessibilityService() {
         }
         if (!SystemUiWindowPolicy.isSystemUiPackage(pkg)) return
         if (!OClockNotificationListenerService.isAppForeground && !overlayWasActive) return
-        if (!SystemUiWindowPolicy.isRecognizedSystemPanel(pkg, cls)) return
 
         // When another app is foreground, replace Android's shade / QS with OClock's existing panel.
+        // v1.9.91: class-name matching alone is not deterministic across OEM SystemUI builds, so a
+        // full-screen SystemUI window is also treated as a panel instead of falling through to the
+        // phone's own Control Center.
         val panel = SystemUiWindowPolicy.panelForSystemUiWindow(pkg, cls)
+            ?: SystemUiWindowPolicy.panelForCoveringSystemWindow(pkg, cls, coversMostOfScreen())
         if (panel != null && !OClockNotificationListenerService.isAppForeground && overlayWasActive) {
             SystemOverlayService.onSystemPanelRequested(panel)
         }
         dismissNotificationShade()
+    }
+
+    /** True when a SystemUI window covers most of the display (a shade / quick-settings panel). */
+    private fun coversMostOfScreen(): Boolean {
+        val metricsArea = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val wm = getSystemService(Context.WINDOW_SERVICE) as? WindowManager
+            val bounds = wm?.currentWindowMetrics?.bounds
+            if (bounds != null) bounds.width().toLong() * bounds.height().toLong() else 0L
+        } else 0L
+        val displayArea = resources.displayMetrics.run {
+            widthPixels.toLong() * heightPixels.toLong()
+        }
+        val screenArea = if (metricsArea > 0L) metricsArea else displayArea
+        if (screenArea <= 0L) return false
+        val open = try { windows } catch (_: Throwable) { null } ?: return false
+        // Only bounds are inspected (window metadata, never content): the event already told us
+        // this package is SystemUI, so a full-screen window proves a shade/QS panel is showing.
+        val rect = android.graphics.Rect()
+        return open.any { window ->
+            window.getBoundsInScreen(rect)
+            rect.width().toLong() * rect.height().toLong() * 100L >= screenArea * 45L
+        }
     }
 
     override fun onKeyEvent(event: KeyEvent): Boolean {

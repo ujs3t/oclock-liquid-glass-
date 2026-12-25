@@ -64,6 +64,27 @@ internal object SystemUiWindowPolicy {
         }
     }
 
+    /**
+     * v1.9.91: some OEM SystemUI builds report a panel whose class name matches nothing above,
+     * so the native shade kept winning the pull. A SystemUI window that covers most of the
+     * display proves it is a panel (heads-up notices and volume dialogs are small), so it is
+     * mapped to OClock's Control Center instead of being ignored.
+     */
+    fun panelForCoveringSystemWindow(
+        packageName: String,
+        className: String,
+        coversScreen: Boolean
+    ): OverlayPanelKind? {
+        if (!coversScreen || packageName !in systemUiPackages) return null
+        val cls = className.lowercase(Locale.ROOT)
+        // Full-screen SystemUI windows that are *not* a panel must keep their own behaviour.
+        if (cls.contains("recents") || cls.contains("overview") || cls.contains("quickstep") ||
+            cls.contains("keyguard") || cls.contains("lockscreen") || cls.contains("volume") ||
+            cls.contains("statusbar") || cls.contains("dialog")
+        ) return null
+        return OverlayPanelKind.CONTROL_CENTER
+    }
+
     fun isRecognizedSystemPanel(packageName: String, className: String): Boolean =
         packageName in systemUiPackages && panelForSystemUiWindow(packageName, className) != null
 }
