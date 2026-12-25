@@ -68,7 +68,15 @@ class ControlCenterOverlayView(
     private val onHaptic: (String) -> Unit
 ) : FrameLayout(context) {
 
-    private val dens = resources.displayMetrics.density
+    private val baseDens = resources.displayMetrics.density
+    /** v1.9.91: portrait base, shrunk in landscape so the tiles stay proportional. */
+    private val dens: Float
+        get() = baseDens * OverlayBackdropPolicy.densityScale(
+            width,
+            height,
+            baseDens,
+            resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+        )
     private val iconDrawer = ControlIconDrawer(dens)
     private var palette = ControlCenterTheme.fromBitmap(null)
     private val handler = Handler(Looper.getMainLooper())
@@ -460,6 +468,9 @@ class ControlCenterOverlayView(
         if (w > 0 && h > 0 && (w != oldw || h != oldh)) {
             lastShellW = w
             lastShellH = h
+            // v1.9.91: the dp unit follows the available height, so a rotation has to
+            // re-measure the shell as well as the grid.
+            updateLayoutMargins()
             gridCanvas.relayoutGrid(animated = false)
         }
     }
@@ -901,10 +912,25 @@ class ControlCenterOverlayView(
         gridCanvas.setEditModeVisuals(enable)
     }
 
+    /** True only when the OS actually frosts the pixels behind this window. */
+    private var liveAppBlurAvailable = false
+
     fun setLiveAppBackdrop(enabled: Boolean) {
         if (liveAppBackdrop == enabled) return
         liveAppBackdrop = enabled
+        liveAppBlurAvailable = enabled && systemBlurBehindEnabled()
         invalidate()
+    }
+
+    /** `FLAG_BLUR_BEHIND` is silently ignored on most OEM builds — never trust it blindly. */
+    private fun systemBlurBehindEnabled(): Boolean {
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.S) return false
+        return try {
+            val wm = context.getSystemService(Context.WINDOW_SERVICE) as? android.view.WindowManager
+            wm?.isCrossWindowBlurEnabled == true
+        } catch (_: Throwable) {
+            false
+        }
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -922,7 +948,12 @@ class ControlCenterOverlayView(
             canvas.drawBitmap(blurBmp, wallMatrix, bgPaint)
             bgPaint.alpha = 255
         }
-        val baseScrimA = if (liveAppBackdrop) 34 else Color.alpha(palette.scrimColor)
+        // v1.9.91: a real layer over another app (see OverlayBackdropPolicy).
+        val baseScrimA = OverlayBackdropPolicy.scrimAlpha(
+            liveAppBackdrop,
+            Color.alpha(palette.scrimColor),
+            liveAppBlurAvailable
+        )
         val effA = (baseScrimA * ease).roundToInt().coerceIn(0, 220)
         scrimPaint.color = Color.argb(
             effA,

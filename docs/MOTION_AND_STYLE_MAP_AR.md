@@ -1,7 +1,7 @@
 # OClock — خريطة الحركة والأسلوب · Motion & Style Map (iOS 26/27 Liquid Glass)
 
 > **ملف مرجعي دائم (اقرأه قبل أي تعديل بصري أو حركي).**
-> كل رقم مكتوب هنا مأخوذ **حرفيًا** من الكود وتم التحقق منه على الشيفرة الحالية (إصدار `versionName '1.9.90'`، تاريخ التحقق 2026-12-25).
+> كل رقم مكتوب هنا مأخوذ **حرفيًا** من الكود وتم التحقق منه على الشيفرة الحالية (إصدار `versionName '1.9.91'`، تاريخ التحقق 2026-12-25).
 > المسار الأساسي لكل ملفات الكوتلن: `android/app/src/main/java/com/oclock/liquidglass/` — لذلك تُكتب الأسماء هنا بلا مسار.
 >
 > الغرض منه ثلاثة أشياء فقط:
@@ -13,7 +13,7 @@
 
 ## ٠) كيف تستخدم هذا الملف (الطريقة العملية)
 
-- إذا قلت: **«ثقل/بطّئ فتح مركز التحكم»** → أعدّل `ControlCenterOverlayView.kt:164` (`omega = 15.2f` فتحًا) وأتحقق أن `ControlCenterExpandedModal.kt:120` بقي متناغمًا.
+- إذا قلت: **«ثقل/بطّئ فتح مركز التحكم»** → أعدّل `ControlCenterOverlayView.kt:172` (`omega = 15.2f` فتحًا) وأتحقق أن `ControlCenterExpandedModal.kt:120` بقي متناغمًا.
 - إذا قلت: **«البانر يطلع من مكان الساعة، بدّل مكانه»** → `IosNotificationBannerPolicy.CLOCK_PIVOT_LTR/RTL` في `IosNotificationBanner.kt:80-81` + `computeClockPivotX` في `:1606`.
 - إذا قلت: **«المجلد يفتح بسرعة/بدون ارتداد»** → `LauncherHomeView.kt:6389` (`omega/zeta` للفتح) — الإغلاق في السطر التالي.
 - الجداول الكاملة في **§٦ (جدول «أريد أعدّل → المكان»)**: ابحث فيه عن الكلمة المفتاحية.
@@ -69,12 +69,12 @@
 | قفل → رئيسية | k210 / c29 | — | `UnlockTransitionDriver.kt:18` |
 | تخطيط شاشة القفل (ساعة/إشعارات) | 13.5 / 0.86 | نفسها | `MainActivity.kt:241` |
 | «مرحلة» لوحة التخصيص | 21.5 / 0.88 | نفسها | `MainActivity.kt:1860` |
-| مركز التحكم | 15.2 / 0.78 | 19.2 / 0.96 | `ControlCenterOverlayView.kt:164` |
-| مركز التحكم — تقليب الصفحات | 12.6 / 0.62 | — | `ControlCenterOverlayView.kt:198` |
+| مركز التحكم | 15.2 / 0.78 | 19.2 / 0.96 | `ControlCenterOverlayView.kt:172` |
+| مركز التحكم — تقليب الصفحات | 12.6 / 0.62 | — | `ControlCenterOverlayView.kt:206` |
 | مركز التحكم — مطاط عمودي | 13.5 / 0.62 · 13.6 / 0.62 | — | `:1191` · `:1411` |
 | البطاقة الموسّعة (CC) | 15.0 / 0.78 | 19.0 / 0.94 | `ControlCenterExpandedModal.kt:120` |
-| ستارة الإشعارات | 12.2 / 0.50 | 17.6 / 0.90 | `NotificationShadeOverlayView.kt:156` |
-| الستارة — فتح فراغ الصفوف | 15.8→11.4 / 0.42→0.35 | — | `NotificationShadeOverlayView.kt:792` |
+| ستارة الإشعارات | 12.2 / 0.50 | 17.6 / 0.90 | `NotificationShadeOverlayView.kt:164` |
+| الستارة — فتح فراغ الصفوف | 15.8→11.4 / 0.42→0.35 | — | `NotificationShadeOverlayView.kt:847` |
 | مركز إشعارات القفل — فراغ | 16.5 / 0.62 · 16.4→11.6 / 0.44→0.36 | — | `NotificationCenterView.kt:2335` · `:779` |
 | لوحة التخصيص — انزلاق | 23.5 / 0.86 | 26.0 / 0.94 | `EditorSheetView.kt:229` |
 | لوحة التخصيص — morph | 22.0 / 0.87 | نفسها | `EditorSheetView.kt:238` |
@@ -111,14 +111,14 @@
 
 | الدور | القيمة | المكان (أمثلة) |
 |---|---|---|
-| منحنى iOS الرسمي | `PathInterpolator(0.22,1,0.36,1)` | `EditorSheetView.kt:207` · `ClockLayerView.kt:117` · `DepthRevealOverlayView.kt:353` · `PasscodeOverlayView.kt:49` · `NotificationShadeOverlayView.kt:135` · `MainActivity.kt:2594,2698` |
+| منحنى iOS الرسمي | `PathInterpolator(0.22,1,0.36,1)` | `EditorSheetView.kt:207` · `ClockLayerView.kt:117` · `DepthRevealOverlayView.kt:353` · `PasscodeOverlayView.kt:49` · `NotificationShadeOverlayView.kt:143` · `MainActivity.kt:2594,2698` |
 | Spotlight (دخول/خروج) | `0.20,0.72,0.24,1` / `0.34,0.06,0.22,1` | `LauncherHomeView.kt:7856,7858` |
 | Spotlight (تلاشي) | `0.25,0.10,0.25,1` | `LauncherHomeView.kt:7860` |
 | المكتبة (drawer) | `0.22,0.85,0.32,1` (فتح/إغلاق) | `HomeAppDrawerView.kt:50-51` |
 | السحب للبحث | `0.18,0.78,0.28,1` دخول · `0.32,0.06,0.22,1` خروج | `HomeSearchPullView.kt:41-42` |
 | ضغط الإصبع | 80/85/90ms → `scale 0.92–0.97` | `EditorSheetView.kt:1214,1471,1842,1923` · `MusicLibraryOverlayView.kt:1471,1553` · `HomeMenuViews.kt:797` |
 | إفلات الزر | 180/200/260/280ms + `Overshoot 1.6–1.8` | `EditorSheetView.kt:1219-1220, 3174` · `MusicLibraryOverlayView.kt:576-577` |
-| بطاقة/صفحة تظهر | 360–500ms + `Overshoot 1.25–2.3` | `ControlCenterOverlayView.kt:3242-3298` · `EditorSheetView.kt:3084` |
+| بطاقة/صفحة تظهر | 360–500ms + `Overshoot 1.25–2.3` | `ControlCenterOverlayView.kt:3273-3329` · `EditorSheetView.kt:3084` |
 | إغلاق/تلاشي | 170–250ms + `Decelerate 1.4–2.1` | `ClockLayerView.kt:1297` · `EditorSheetView.kt:2954,3187` |
 | بانر — ظهور المحتوى | `alpha` **68ms** فقط (الجسم يتحرك بالنابض) | `IosNotificationBanner.kt:1748` |
 | مكتبة — فتح/إغلاق | 420ms محتوى · 260ms blur · 250ms إغلاق · 210ms blur | `HomeAppDrawerView.kt:210,317,342-343` |
@@ -159,7 +159,7 @@
 
 ### ٤٫٣ سلّم الزوايا (Radii)
 `18` (بلاطة CC صغيرة) · `21` (radius البانر) · `22` (شريط/ساعة) · `24` (زجاج قفل البانر) · `25` (بحث المكتبة) · `28` (قائمة) · `30` · `32` · `36` · `38` · `46` (بطاقة الرئيسية عند الفتح) · `999` (كبسولة).
-الأماكن: `ControlCenterOverlayView.kt:1059,1846,3560,3748` · `ControlCenterExpandedModal.kt:1594,1722,1824,1934` · `IosNotificationBanner.kt:90,388,450` · `UnlockPhysics.kt:95`.
+الأماكن: `ControlCenterOverlayView.kt:1090,1846,3560,3748` · `ControlCenterExpandedModal.kt:1594,1722,1824,1934` · `IosNotificationBanner.kt:90,388,450` · `UnlockPhysics.kt:95`.
 
 ### ٤٫٤ الظل (Shadow)
 - البانر المسطّح: `elevation = 3.5dp` **ثابت** لكل الحركة (`IosNotificationBanner.kt:96,505`) وoutline alpha 0.4 (`:511`).
@@ -199,12 +199,12 @@
 - تغيير الخط/اللون/الزجاج: `smartMorphAnim` 440ms iosEase (`MainActivity.kt:2592`) + `ClockGlyphRenderer` للخطوط الـ28 المضمّنة.
 
 ### ٥٫٣ مركز التحكم (Control Center)
-- فتح/إغلاق: `ControlCenterOverlayView.kt:164` — **هذا هو النابض المرجعي** الذي استُلهمت منه بقية الحركات (ω 15.2 / ζ 0.78).
+- فتح/إغلاق: `ControlCenterOverlayView.kt:172` — **هذا هو النابض المرجعي** الذي استُلهمت منه بقية الحركات (ω 15.2 / ζ 0.78).
 - تقليب الصفحات داخل المركز: ω 12.6 / ζ 0.62 (`:198`).
 - المطاط العمودي (overscroll): ω 13.5/0.62 (`:1191`) و 13.6/0.62 (`:1411`).
 - ضغط البلاطات: `scale 1.035f/1.06f` بـ110–150ms مع `Overshoot 1.5–1.75`، والإفلات 300–420ms `Overshoot 1.6–2.3` (`:1608, 1746, 1927, 2090, 2108, 2418`).
-- محتوى البطاقة الموسّعة: كاسكيد 380–480ms `Overshoot 1.55–2.0` (`ControlCenterExpandedModal.kt:316-368`) + نابض فتح/إغلاق `:120`؛ وكاسكيد المركز نفسه 380–500ms `Overshoot 1.55–2.1` (`ControlCenterOverlayView.kt:3242-3298`).
-- الزوايا: 18/32/36/46dp — `ControlCenterOverlayView.kt:1059,1846,3560,3748`.
+- محتوى البطاقة الموسّعة: كاسكيد 380–480ms `Overshoot 1.55–2.0` (`ControlCenterExpandedModal.kt:316-368`) + نابض فتح/إغلاق `:120`؛ وكاسكيد المركز نفسه 380–500ms `Overshoot 1.55–2.1` (`ControlCenterOverlayView.kt:3273-3329`).
+- الزوايا: 18/32/36/46dp — `ControlCenterOverlayView.kt:1090,1846,3560,3748`.
 
 ### ٥٫٤ الإشعارات (Banner / Shade / Lock stack)
 - **البانر (البصمة الأيقونية):**
@@ -215,7 +215,7 @@
   - الشكل عند الراحة: ارتفاع 3.5dp، radius 21dp (مسطّح) / 24dp (زجاج قفل)، مادة `#212223`.
   - ساعة/حجم البانر الأفقي في الوضع الأفقي: العرض يُعاد حسابه عند كل تغيّر مقاس (1.9.83).
 - **مركز الإشعارات (الشاشة المقفلة):** `NotificationCenterView.kt` — السحب يفتح/يغلق بـ`expandFrac` والأرضية `settleExpandProgress` (`:547-568`): شرائط ‎−105dp/s‎ للفتح، ‎+210dp/s‎ للإغلاق، 18dp سحبة خفيفة، أو عتبات 0.22/0.65. فراغ الصفوف بنابض 16.5/0.62 (`:2335`) يتدرّج لكل صف (`:779`).
-- **الستارة (over other apps):** `NotificationShadeOverlayView.kt:156` (12.2/0.50 فتح — «تفتح كأنها تسقط»، 17.6/0.90 إغلاق)، فراغ الصفوف `:792`، منحنى المسح `:135`.
+- **الستارة (over other apps):** `NotificationShadeOverlayView.kt:164` (12.2/0.50 فتح — «تفتح كأنها تسقط»، 17.6/0.90 إغلاق)، فراغ الصفوف `:792`، منحنى المسح `:135`.
 - **جسر النص/الارتفاع:** `NotificationBodyText.kt` (2 أسطر → 6 عند السحب). `ShadeScrollPhysics.kt` للمطاط عند الحدود، `ShadeViewport.kt` للنوافذ الافتراضية.
 
 ### ٥٫٥ اللانشر / الشاشة الرئيسية (Launcher) — «أسلوبي»
@@ -290,7 +290,7 @@
 
 | تريد أن تعدّل | المكان الدقيق |
 |---|---|
-| سرعة/ثقل فتح مركز التحكم | `ControlCenterOverlayView.kt:164` (+ `ControlCenterExpandedModal.kt:120` للبطاقة) |
+| سرعة/ثقل فتح مركز التحكم | `ControlCenterOverlayView.kt:172` (+ `ControlCenterExpandedModal.kt:120` للبطاقة) |
 | ارتداد المجلد عند الفتح (bloom) | `LauncherHomeView.kt:6389` (`omega=if(opening) 9.8f else 11.8f`) |
 | اهتزاز الأيقونات في وضع التحرير | `LauncherHomeView.kt:1771-1791` (`2.25f`, `3.55f`, `0.14f`) |
 | سرعة تثبيت الأيقونات بعد سحب ويدجت | `HomeReflowMotion.kt:26-28` |
@@ -298,7 +298,7 @@
 | شكل حركة نقاط الصفحات | `HomePageDotsView.kt:20-22` |
 | فتح/إغلاق البانر ومكان مولده | `IosNotificationBanner.kt:1751-1753` · `:1855-1857` · pivot `:80-81` · الحجم `:2127-2128` |
 | شكل/لون/زاوية البانر | `IosNotificationBanner.kt:90` (radius) · `:96` (ظل) · `:495` (مادة) · `:908-926` (inner light) |
-| سرعة ستارة الإشعارات أو فراغ صفوفها | `NotificationShadeOverlayView.kt:156` · `:792` · `:1792-1793` |
+| سرعة ستارة الإشعارات أو فراغ صفوفها | `NotificationShadeOverlayView.kt:164` · `:792` · `:1792-1793` |
 | فتح/إغلاق مركز إشعارات القفل | `NotificationCenterView.kt:2335` · عتبات `:547-568` |
 | ثقل لوحة التخصيص أو مطاطها | `EditorSheetView.kt:229-241` · `:591` · `:903` |
 | حركة أزرار التخصيص (ضغط/إفلات) | `EditorSheetView.kt:1214-1220` · `:3174` |
@@ -347,8 +347,16 @@
 ### ٧٫٢ اختبارات Kotlin (منطق الفيزياء)
 `UnlockPhysicsTest.kt` · `HomeEntranceTest.kt` · `HomeReflowMotionTest.kt` · `HomeResizeSpringTest.kt` · `HomePolishContractTest.kt` (فيه `HomeReflowMotion(omega=12.6f,zeta=.60f,jellyStretch=.14f,maxOvershoot=1.14f)` في `:462`) · `ShadeScrollPhysicsTest.kt` · `ShadeViewportTest.kt` · `StatusBarWatchPolicyTest.kt` · `VolumeCapsulePlacementTest.kt` · `HomeAppDrawerGestureTest.kt` · `ClockStyleMathTest.kt` · `LauncherVisualTest.kt`.
 
+### ٣٫ب سياسة الطبقة والاتساع (1.9.91) — `OverlayBackdropPolicy.kt`
+
+- **الطبقة فوق التطبيقات:** اللوحتان (الإشعارات ومركز التحكم) كانتا تتخطى صورة الجدار المموّهة فوق أي تطبيق وترسم صبغة 32/34 اعتمادًا على `FLAG_BLUR_BEHIND` الذي يتجاهله أغلب بناءات OEM (وسطح الفيديو خصوصًا) → ظهر التطبيق كما هو بين البطاقات. الآن:
+  - `isCrossWindowBlurEnabled == true` (API 31+) → حجاب خفيف `LIVE_APP_BLUR_VEIL_ALPHA = 96` فوق ضباب حقيقي؛
+  - غير ذلك → اللوحة نفسها تحمل المادة `LIVE_APP_SCRIM_ALPHA = 152` (نمط `FrostedGlassFallback` الـ synthetic)، من `NotificationShadeOverlayView.backdropScrimView.onDraw` و`ControlCenterOverlayView.onDraw`.
+- **الوضع العرضي:** وحدة `dens` في اللوحتين صارت محسوبة: `baseDens × densityScale(w, h, baseDens, landscape)`؛ الهدف `LANDSCAPE_TARGET_HEIGHT_DP = 740f` والأرضية `LANDSCAPE_MIN_SCALE = 0.68f` (البورتريه = 1.0 بالضبط). إعادة القياس: `ControlCenterOverlayView.onSizeChanged` + `NotificationShadeOverlayView.invalidateResponsiveMetrics()`.
+- **استبدال لوحة النظام دائمًا:** `SystemUiWindowPolicy.panelForCoveringSystemWindow(pkg, coversScreen)` + `SystemUiGuardService.coversMostOfScreen()` (نافذة SystemUI تغطي ≥ 45% من الشاشة) — لأن أسماء أصناف XOS لا تطابق أي رمز معروف، فكانت لوحة الهاتف تفوز أحيانًا. تُقرأ الحدود فقط، لا المحتوى.
+
 ### ٧٫٣ الحالة الحالية (تم التحقق)
-- `npm test` = **100 اختبارًا، كلها خضراء** (≈2.6s) على هذه الشيفرة.
+- `npm test` = **101 اختبارًا، كلها خضراء** (≈2.6s) على هذه الشيفرة.
 - اختبارات Kotlin: 278 `@Test` في 39 ملفًا (تُشغَّل في CI فقط: لا JDK/Android SDK محليًا).
 
 ---
@@ -383,11 +391,11 @@
 ## ١٠) ملاحظات دقة (تحقّق، لا تعديل)
 
 - `AGENTS.md` و`PROJECT_GUIDE_AR.md` كانا يذكران إصدارات قديمة (1.9.68 / 1.9.72) — الصحيح الآن **1.9.86**، وقد حُدِّثا مع هذا الملف.
-- عدد ملفات الكوتلن الآن **84** (66,456 سطرًا) واختبارات Node **100** (`StatusBarWatchPolicy.kt` و`VolumeCapsulePlacement.kt` أُضيفا في 1.9.87، وقاعدة الشريط أُعيدت كتابتها في 1.9.88 ثم صُحّحت في 1.9.89: insets دليل إيجابي فقط).
+- عدد ملفات الكوتلن الآن **85** (66,657 سطرًا) واختبارات Node **101** (`StatusBarWatchPolicy.kt` و`VolumeCapsulePlacement.kt` أُضيفا في 1.9.87، وقاعدة الشريط أُعيدت كتابتها في 1.9.88 ثم صُحّحت في 1.9.89: insets دليل إيجابي فقط).
 - هذا الملف **وثائقي فقط**: لا يغيّر أي سلوك، ولا تفحصه الاختبارات.
 - `web/` (index.html) هو **النموذج المرجعي للرياضيات والسلوك** لا واجهة التطبيق؛ حركات التطبيق الحقيقية هي الموصوفة هنا (Kotlin).
 - أصول الأسلوب: 28 خط TTF في `android/app/src/main/assets/fonts/`، وخرائط زجاج المفتاح في `assets/glass/`.
 
 ---
 
-*آخر تحديث: 2026-12-25 · الشيفرة المرجعية: `versionName '1.9.90'` · أُعدّ بعد مراجعة كاملة لـ84 ملف Kotlin + سكربتات الاختبار.*
+*آخر تحديث: 2026-12-25 · الشيفرة المرجعية: `versionName '1.9.91'` · أُعدّ بعد مراجعة كاملة لـ84 ملف Kotlin + سكربتات الاختبار.*

@@ -58,7 +58,15 @@ class NotificationShadeOverlayView(
     var onRequestAccess: () -> Unit = {}
     var onHaptic: (String) -> Unit = {}
 
-    private val dens = resources.displayMetrics.density
+    private val baseDens = resources.displayMetrics.density
+    /** v1.9.91: portrait base, shrunk in landscape so the sheet stays proportional. */
+    private val dens: Float
+        get() = baseDens * OverlayBackdropPolicy.densityScale(
+            width,
+            height,
+            baseDens,
+            resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+        )
     private var safeTopPx = 0
     private var safeBottomPx = 0
     private var palette = ControlCenterTheme.fromBitmap(null)
@@ -250,7 +258,13 @@ class NotificationShadeOverlayView(
                     canvas.drawBitmap(blurBmp, wallMatrix, bgPaint)
                     bgPaint.alpha = 255
                 }
-                val scrimA = if (liveAppBackdrop) 32 else if (palette.isLightWall) 118 else 104
+                // v1.9.91: over another app the sheet keeps a real layer (window blur is
+                // unavailable on most devices, so a 32-alpha tint left the raw app visible).
+                val scrimA = OverlayBackdropPolicy.scrimAlpha(
+                    liveAppBackdrop,
+                    if (palette.isLightWall) 118 else 104,
+                    liveAppBlurAvailable
+                )
                 scrimPaint.color = Color.argb(
                     scrimA,
                     Color.red(palette.scrimColor),
@@ -468,6 +482,32 @@ class NotificationShadeOverlayView(
         safeBottomPx = bottomPx
         updateLayoutMargins()
         expandedModal.applySafeInsets(topPx, bottomPx)
+        // v1.9.91: rotation changes the responsive dp unit, so the already-built rows have
+        // to be re-measured instead of keeping portrait metrics in landscape.
+        invalidateResponsiveMetrics()
+    }
+
+    /**
+     * v1.9.91: re-builds every dp-based child after an orientation change, because the
+     * responsive dp unit changes and the reconciled card views keep their old metrics.
+     */
+    fun invalidateResponsiveMetrics() {
+        val items = ArrayList(currentItems)
+        for (card in ArrayList(cardViews)) {
+            card.animate().cancel()
+            card.animate().setUpdateListener(null)
+            card.setLayerType(LAYER_TYPE_NONE, null)
+            cardList.removeView(card)
+        }
+        cardViews.clear()
+        gapCards.clear()
+        layeredCards.clear()
+        nextLayeredCards.clear()
+        currentItems = emptyList()
+        updateLayoutMargins()
+        requestLayout()
+        invalidate()
+        if (items.isNotEmpty()) setNotifications(items)
     }
 
     fun applyWallpaperPalette(bmp: Bitmap?) {
@@ -477,10 +517,25 @@ class NotificationShadeOverlayView(
         refreshGlass()
     }
 
+    /** True only when the OS actually frosts the pixels behind this window. */
+    private var liveAppBlurAvailable = false
+
     fun setLiveAppBackdrop(enabled: Boolean) {
         if (liveAppBackdrop == enabled) return
         liveAppBackdrop = enabled
+        liveAppBlurAvailable = enabled && systemBlurBehindEnabled()
         backdropScrimView.invalidate()
+    }
+
+    /** `FLAG_BLUR_BEHIND` is silently ignored on most OEM builds — never trust it blindly. */
+    private fun systemBlurBehindEnabled(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return false
+        return try {
+            val wm = context.getSystemService(Context.WINDOW_SERVICE) as? android.view.WindowManager
+            wm?.isCrossWindowBlurEnabled == true
+        } catch (_: Throwable) {
+            false
+        }
     }
 
     fun applyTheme(ink: Int, dim: Int, gBg: Int) {
