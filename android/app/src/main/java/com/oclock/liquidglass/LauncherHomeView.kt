@@ -9160,7 +9160,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
             }
 
             val searchDock = LinearLayout(context).apply {
-                tag = "searchBottomDock"
+                tag = "searchTopDock"
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
                 layoutDirection = LAYOUT_DIRECTION_RTL
@@ -9757,7 +9757,7 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         view.isClickable = false
         val holder = cachedSpotlight
         val panel = holder?.scroll ?: view.findViewWithTag<View>("searchPanel")
-        val dockRow = holder?.searchDock ?: view.findViewWithTag<View>("searchBottomDock")
+        val dockRow = holder?.searchDock ?: view.findViewWithTag<View>("searchTopDock")
         val pill = holder?.searchPill ?: view.findViewWithTag<View>("searchBarPill")
         val closeCircle = holder?.closeBtn ?: view.findViewWithTag<View>("searchCloseBtn")
         val blur = holder?.backdropBlur ?: view.findViewWithTag<View>("searchBlurBackdrop")
