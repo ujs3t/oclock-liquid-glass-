@@ -19,6 +19,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import android.provider.MediaStore
 import android.view.ContextThemeWrapper
 import android.view.Gravity
@@ -103,6 +104,7 @@ internal class OverlayController(private val service: SystemOverlayService) {
     // bar (fullscreen video) → the band glides away; any visible system bar, including
     // Android's transient top-swipe reveal → the band glides back in.
     private var watchConcealed = false
+    private var watchRevealUntilMs = 0L
     private var watchSampleScheduled = false
     private val watchEase = PathInterpolator(0.22f, 1f, 0.36f, 1f)
     private val watchSampleTask = object : Runnable {
@@ -116,6 +118,7 @@ internal class OverlayController(private val service: SystemOverlayService) {
             scheduleWatchSample()
         }
     }
+    private val watchHoldTask = Runnable { evaluateWatchMode(force = true) }
 
     val hasVisibleOverlayWindows: Boolean
         get() = !destroyed && !foreignWindowSuppressed && (statusWindowAdded || triggerStripWindowAdded || panelWindowAdded)
@@ -214,6 +217,10 @@ internal class OverlayController(private val service: SystemOverlayService) {
         controlCenterView?.setLiveAppBackdrop(!foreground)
         notificationShadeView?.setLiveAppBackdrop(!foreground)
         // Returning to the launcher always restores the band; leaving may conceal it.
+        if (foreground) {
+            watchRevealUntilMs = 0L
+            mainHandler.removeCallbacks(watchHoldTask)
+        }
         refreshWindowAvailability()
         evaluateWatchMode(force = true)
         scheduleWatchSample(StatusBarWatchPolicy.SAMPLE_MS)
@@ -460,6 +467,13 @@ internal class OverlayController(private val service: SystemOverlayService) {
 
     private fun beginPanelGesture(kind: OverlayPanelKind, progress: Float): Boolean {
         if (destroyed || backend == null) return false
+        // v1.9.90: over a fullscreen video the first pull asks for the status band (for a
+        // few seconds) instead of covering the picture with a panel; a second pull, once
+        // the band is back, opens the panel as usual.
+        if (watchConcealed) {
+            revealStatusBarBriefly()
+            return false
+        }
         if (!shouldShowSystemWindows()) return false
         if (!showPanelWindow(kind)) return false
         onSystemPanelOpened()
@@ -634,6 +648,11 @@ internal class OverlayController(private val service: SystemOverlayService) {
         val view = statusBar
         val insets = if (view != null) runCatching { ViewCompat.getRootWindowInsets(view) }.getOrNull() else null
         if (insets != null && insets.isVisible(WindowInsetsCompat.Type.statusBars())) return true
+        // The gesture strip starts at the real top edge (y = 0), so *its* insets overlap the
+        // system status bar even on the draw-over-apps host where the band sits below it.
+        // This is what makes Android's transient top-pull reveal visible to us.
+        val stripInsets = triggerStrip?.let { runCatching { ViewCompat.getRootWindowInsets(it) }.getOrNull() }
+        if (stripInsets != null && stripInsets.isVisible(WindowInsetsCompat.Type.statusBars())) return true
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
             val legacy = runCatching { view?.rootWindowInsets }.getOrNull()
             if (legacy != null && legacy.systemWindowInsetTop > 0) return true
@@ -645,7 +664,10 @@ internal class OverlayController(private val service: SystemOverlayService) {
 
     private fun evaluateWatchMode(force: Boolean = false) {
         if (destroyed || !started) return
-        val statusBarVisible = systemStatusBarVisible()
+        // Two independent reveal sources, OR-ed: the system status bar being on screen,
+        // and our own post-pull hold. Neither can ever force a hide.
+        val holding = StatusBarWatchPolicy.holdActive(watchRevealUntilMs, SystemClock.uptimeMillis())
+        val statusBarVisible = systemStatusBarVisible() || holding
         val concealed = StatusBarWatchPolicy.shouldConceal(
             statusBarVisible = statusBarVisible,
             appForeground = appForeground,
@@ -690,27 +712,46 @@ internal class OverlayController(private val service: SystemOverlayService) {
      */
     private fun updateGestureStrip() {
         if (destroyed) return
-        val shouldAttach = !appForeground && !watchConcealed && !foreignWindowSuppressed &&
+        // v1.9.90: the strip stays attached for the whole over-app session, also while the
+        // band is concealed — otherwise a top pull over a video went to SystemUI (its own
+        // status bar appeared) and OClock's band only came back when the system shade was
+        // dragged open.
+        val shouldAttach = !appForeground && !foreignWindowSuppressed &&
             shouldShowSystemWindows() && backend != null && statusBar != null
-        if (shouldAttach) ensureGestureStrip() else removeGestureStrip()
+        if (!shouldAttach) {
+            removeGestureStrip()
+            return
+        }
+        if (!ensureGestureStrip()) return
+        val strip = triggerStrip ?: return
+        strip.bandInteractive = !watchConcealed
+        // Keep the window in sync with the band: full height (band + status bar) while the
+        // band is on screen so panel pulls win, a thin edge target while it is parked away
+        // so a tap on the video's own top controls is not swallowed.
+        val desired = desiredGestureStripHeightPx()
+        val params = strip.layoutParams as? WindowManager.LayoutParams ?: return
+        if (params.height == desired) return
+        params.height = desired
+        attachedHosts[strip]?.let { host -> runCatching { host.update(strip, params) } }
+    }
+
+    private fun desiredGestureStripHeightPx(): Int {
+        val density = service.resources.displayMetrics.density
+        if (watchConcealed) return StatusBarWatchPolicy.gestureStripHeightPx(0, density)
+        val bandOffset = if (backend?.isAccessibility != true) systemStatusBarHeightPx() else 0
+        return StatusBarWatchPolicy.gestureStripHeightPx(statusBarBandHeightPx() + bandOffset, density)
     }
 
     private fun ensureGestureStrip(): Boolean {
         val strip = triggerStrip ?: return false
         strip.bandInteractive = !watchConcealed
         if (triggerStripWindowAdded) return true
-        // v1.9.89: the strip starts at the very top edge and spans the band *plus* the
-        // real status bar underneath it. On the draw-over-apps host the band is drawn
-        // below the system bar (y = statusBarHeight), so a strip that only covered the
-        // band left the top 30 dp to SystemUI — a top pull there still opened the system
-        // Control Center instead of OClock's panel.
-        val bandOffset = if (backend?.isAccessibility != true) systemStatusBarHeightPx() else 0
+        // The strip starts at the very top edge, so a pull that begins on the platform's
+        // own status bar is ours: full height while the band is shown, thin while it is
+        // parked away (see [desiredGestureStripHeightPx]).
         val params = makeWindowParams(
             width = WindowManager.LayoutParams.MATCH_PARENT,
-            height = StatusBarWatchPolicy.gestureStripHeightPx(
-                statusBarBandHeightPx() + bandOffset,
-                service.resources.displayMetrics.density
-            ),
+            height = desiredGestureStripHeightPx(),
             touchable = true
         ).apply {
             gravity = Gravity.TOP or Gravity.START
@@ -725,6 +766,20 @@ internal class OverlayController(private val service: SystemOverlayService) {
         if (!triggerStripWindowAdded) return
         triggerStrip?.let(::removeWindow)
         triggerStripWindowAdded = false
+        watchRevealUntilMs = 0L
+        mainHandler.removeCallbacks(watchHoldTask)
+    }
+
+    /** One top pull over an immersive app: show the band for a few seconds, then tuck away. */
+    private fun revealStatusBarBriefly() {
+        watchRevealUntilMs = StatusBarWatchPolicy.holdUntil(SystemClock.uptimeMillis())
+        mainHandler.removeCallbacks(watchHoldTask)
+        mainHandler.postDelayed(watchHoldTask, StatusBarWatchPolicy.TRANSIENT_HOLD_MS)
+        if (watchConcealed) {
+            watchConcealed = false
+            triggerStrip?.bandInteractive = true
+            applyWatchStatusBar(conceal = false)
+        }
     }
 
     /** Live, already-oriented display bounds (portrait or landscape). */
@@ -1305,8 +1360,10 @@ internal class OverlayController(private val service: SystemOverlayService) {
         removeAllWindows()
         unregisterSystemReceivers()
         mainHandler.removeCallbacks(watchSampleTask)
+        mainHandler.removeCallbacks(watchHoldTask)
         watchSampleScheduled = false
         watchConcealed = false
+        watchRevealUntilMs = 0L
         bridge.setTimerTickListener(null)
         bridge.shutdown()
         // Shared PerfMonitor lives process-wide (v1.9.81); not shut down here.
@@ -1363,110 +1420,102 @@ private class TriggerStrip(
         layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, (30f * density).roundToInt())
     }
 
-    override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
+    /**
+     * v1.9.90: all gesture detection happens here, not in [onInterceptTouchEvent].
+     *
+     * The strip is a childless ViewGroup, so once it consumes ACTION_DOWN itself the
+     * framework stops calling `onInterceptTouchEvent` (there is no child touch target to
+     * intercept for) — which is why every top pull over an app was forwarded to the
+     * (invisible) band and OClock's Control Center never opened. Detecting the drag in
+     * `onTouchEvent` is what makes the over-app pull work.
+     */
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        velocityTracker.addMovement(event)
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                clearVelocityTracker()
+                clearGestureState()
                 activePointerId = event.getPointerId(0)
                 downX = event.rawX
                 downLocalX = event.x
                 downY = event.rawY
                 tracking = true
-                intercepted = false
-                horizontalGesture = false
-                gestureSuppressed = false
-                activeKind = null
-                return false
-            }
-            MotionEvent.ACTION_MOVE -> {
-                if (!tracking) return intercepted
-                if (intercepted) return true
-                if (horizontalGesture || gestureSuppressed) return false
-                val index = event.findPointerIndex(activePointerId)
-                if (index < 0) return false
-                val dx = event.getX(index) - downLocalX
-                val dy = event.rawY - downY
-                if (abs(dx) > slop && abs(dx) > abs(dy) * 1.05f) {
-                    horizontalGesture = true
-                    return false
-                }
-                if (dy > slop * 0.85f && dy > abs(dx) * 1.05f) {
-                    // Unchanged v1.9.56 side mapping, now actually reachable over other
-                    // apps: top-left pull = control center, top-right = notifications.
-                    val panel = if (downX < resources.displayMetrics.widthPixels * 0.5f) {
-                        OverlayPanelKind.CONTROL_CENTER
-                    } else {
-                        OverlayPanelKind.NOTIFICATIONS
-                    }
-                    val travel = max(200f * density, resources.displayMetrics.heightPixels * 0.34f)
-                    val initialProgress = ((dy - slop * 0.35f) / travel).coerceIn(0.01f, 1.04f)
-                    cancelForwardedStatusTouch(event)
-                    forwardingTouches = false
-                    if (onSwipeStart(panel, initialProgress)) {
-                        activeKind = panel
-                        intercepted = true
-                        return true
-                    }
-                    gestureSuppressed = true
-                }
-            }
-            MotionEvent.ACTION_POINTER_UP -> {
-                if (event.getPointerId(event.actionIndex) == activePointerId && intercepted) return true
-            }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                // Let onTouchEvent forward the terminal event to StatusBarView before releasing state.
-                return intercepted
-            }
-        }
-        return intercepted
-    }
-
-    override fun onTouchEvent(event: MotionEvent): Boolean {
-        if (!tracking && !intercepted) return false
-        velocityTracker.addMovement(event)
-        when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN -> {
                 forwardingTouches = bandInteractive
                 if (forwardingTouches) forwardTouchToStatusBar(event)
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
-                val kind = activeKind
-                if (intercepted && kind != null) {
-                    val dy = event.rawY - downY
-                    val travel = max(200f * density, resources.displayMetrics.heightPixels * 0.34f)
-                    val progress = ((dy - slop * 0.35f) / travel).coerceIn(0f, 1.04f)
-                    onSwipeProgress(kind, progress)
-                } else if (forwardingTouches) {
-                    forwardTouchToStatusBar(event)
+                val started = activeKind
+                if (started != null) {
+                    onSwipeProgress(started, progressFor(event))
+                } else if (!maybeStartGesture(event)) {
+                    if (forwardingTouches) forwardTouchToStatusBar(event)
+                } else {
+                    activeKind?.let { onSwipeProgress(it, progressFor(event)) }
                 }
                 return true
             }
             MotionEvent.ACTION_POINTER_UP -> {
                 if (event.getPointerId(event.actionIndex) == activePointerId) {
-                    activeKind?.let { onSwipeEnd(it, 0f, 0f, true) }
-                    cancelForwardedStatusTouch(event)
-                    clearGestureState()
-                } else if (!intercepted && forwardingTouches) {
+                    finishGesture(event, cancelled = true)
+                } else if (forwardingTouches) {
                     forwardTouchToStatusBar(event)
                 }
                 return true
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                val kind = activeKind
-                if (kind != null && intercepted) {
-                    velocityTracker.computeCurrentVelocity(1000)
-                    val velocity = velocityTracker.yVelocity
-                    val distance = max(0f, event.rawY - downY)
-                    onSwipeEnd(kind, velocity, distance, event.actionMasked == MotionEvent.ACTION_CANCEL)
-                } else if (forwardingTouches) {
-                    forwardTouchToStatusBar(event)
-                }
-                clearGestureState()
+                finishGesture(event, cancelled = event.actionMasked == MotionEvent.ACTION_CANCEL)
                 return true
             }
         }
-        return intercepted || forwardingTouches
+        return true
+    }
+
+    /** Converts a downward drag on the strip into an OClock panel drag (or suppresses it). */
+    private fun maybeStartGesture(event: MotionEvent): Boolean {
+        if (!tracking || horizontalGesture || gestureSuppressed || activeKind != null) return false
+        val index = event.findPointerIndex(activePointerId)
+        if (index < 0) return false
+        val dx = event.getX(index) - downLocalX
+        val dy = event.rawY - downY
+        if (abs(dx) > slop && abs(dx) > abs(dy) * 1.05f) {
+            horizontalGesture = true
+            return false
+        }
+        if (dy < slop * 0.85f || dy <= abs(dx) * 1.05f) return false
+        // Unchanged v1.9.56 side mapping: top-left pull = control center,
+        // top-right pull = notifications.
+        val panel = if (downX < resources.displayMetrics.widthPixels * 0.5f) {
+            OverlayPanelKind.CONTROL_CENTER
+        } else {
+            OverlayPanelKind.NOTIFICATIONS
+        }
+        cancelForwardedStatusTouch(event)
+        forwardingTouches = false
+        return if (onSwipeStart(panel, progressFor(event))) {
+            activeKind = panel
+            true
+        } else {
+            // The controller asked for the band instead (watch mode) or refused: swallow
+            // the rest of this drag so nothing else reacts to it.
+            gestureSuppressed = true
+            false
+        }
+    }
+
+    private fun progressFor(event: MotionEvent): Float =
+        ((event.rawY - downY - slop * 0.35f) / travelPx()).coerceIn(0f, 1.04f)
+
+    private fun travelPx(): Float = max(200f * density, resources.displayMetrics.heightPixels * 0.34f)
+
+    private fun finishGesture(event: MotionEvent, cancelled: Boolean) {
+        val kind = activeKind
+        if (kind != null) {
+            velocityTracker.computeCurrentVelocity(1000)
+            onSwipeEnd(kind, if (cancelled) 0f else velocityTracker.yVelocity, max(0f, event.rawY - downY), cancelled)
+        } else if (forwardingTouches) {
+            forwardTouchToStatusBar(event)
+        }
+        clearGestureState()
     }
 
     private fun forwardTouchToStatusBar(event: MotionEvent) {

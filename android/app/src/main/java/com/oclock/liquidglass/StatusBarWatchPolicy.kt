@@ -40,6 +40,14 @@ internal object StatusBarWatchPolicy {
     /** Reveal animation — belongs to the open family (240–300 ms). */
     const val SHOW_MS = 260L
 
+    /**
+     * How long one top pull keeps the band on screen while the foreground app stays
+     * immersive. v1.9.90: our own strip catches that pull (see [gestureStripHeightPx]),
+     * so the band cannot wait for the platform's transient bars — and the two signals
+     * are OR-ed, never mixed into a hide decision.
+     */
+    const val TRANSIENT_HOLD_MS = 2_600L
+
     /** Never attach a gesture target thinner than this, whatever the band height is. */
     const val MIN_GESTURE_STRIP_DP = 14f
 
@@ -65,6 +73,12 @@ internal object StatusBarWatchPolicy {
     fun alpha(conceal: Boolean): Float = if (conceal) 0f else 1f
 
     fun durationMs(conceal: Boolean): Long = if (conceal) HIDE_MS else SHOW_MS
+
+    /** Deadline handed back to the controller so one pull reveals for a few seconds. */
+    fun holdUntil(nowMs: Long): Long = nowMs + TRANSIENT_HOLD_MS
+
+    /** True while that deadline is still in the future. */
+    fun holdActive(revealUntilMs: Long, nowMs: Long): Boolean = nowMs < revealUntilMs
 
     /**
      * Height of the touch strip that turns a top pull into OClock's panel: the whole

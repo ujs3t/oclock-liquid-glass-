@@ -79,6 +79,21 @@ class StatusBarWatchPolicyTest {
     }
 
     @Test
+    fun onePullRevealsForAFewSecondsThenExpires() {
+        val now = 1_000_000L
+        val until = StatusBarWatchPolicy.holdUntil(now)
+        assertEquals(now + StatusBarWatchPolicy.TRANSIENT_HOLD_MS, until)
+        assertTrue(StatusBarWatchPolicy.holdActive(until, now))
+        assertTrue(StatusBarWatchPolicy.holdActive(until, until - 1))
+        assertFalse(StatusBarWatchPolicy.holdActive(until, until))
+        assertFalse(StatusBarWatchPolicy.holdActive(until, until + 1))
+        // A few seconds, not a flicker and not a permanent reveal.
+        assertTrue(StatusBarWatchPolicy.TRANSIENT_HOLD_MS in 1_500L..5_000L)
+        // Nothing is held before the first pull.
+        assertFalse(StatusBarWatchPolicy.holdActive(0L, 5L))
+    }
+
+    @Test
     fun gestureStripCoversTheWholeBandSoSystemUiNeverWinsTheDrag() {
         // The platform's shade gesture starts inside the status-bar area, so the strip is
         // the band height (30 dp at xxhdpi = 90 px), never thinner than 14 dp.
