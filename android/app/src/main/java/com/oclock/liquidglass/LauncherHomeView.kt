@@ -7900,7 +7900,9 @@ internal class LauncherHomeView(context: Context, private val controller: Launch
         val pCx = dockRow.left + (pill.left + pill.right) * 0.5f
         val pCy = dockRow.top + dockTy + (pill.top + pill.bottom) * 0.5f
         val dx = (sbCx - pCx).coerceIn(-dp(220).toFloat(), dp(220).toFloat())
-        val dy = (sbCy - pCy).coerceIn(-dp(280).toFloat(), dp(480).toFloat())
+        // v1.9.98: the field row now sits ABOVE the idle pill, so the vertical morph is
+        // positive and much longer — the old 480 dp ceiling flattened it to a constant.
+        val dy = (sbCy - pCy).coerceIn(-dp(280).toFloat(), dp(820).toFloat())
         val sx = (sbW / pW).coerceIn(0.32f, 0.88f)
         val sy = (sbH / pH).coerceIn(0.60f, 0.96f)
         return floatArrayOf(dx, dy, sx, sy)
