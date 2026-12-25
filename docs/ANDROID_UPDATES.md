@@ -1,3 +1,10 @@
+### 1.9.94 — landscape tiles keep a usable size (the "everything became smaller" follow-up)
+
+- **User report after 1.9.93:** the landscape Control Center was finally inside the panel, but the tiles came out ~50 dp — "it became smaller; I want it to take a proper shape". The height cap is now floored at `64 dp` per tile: four columns of comfortable tiles stay visible and the remaining rows scroll inside the existing grid scroller, exactly like iOS shows partial rows in landscape.
+- Portrait is untouched (there the height cap never binds), and the 1.9.93 short-side panel width plus the centred grid are unchanged.
+- **Next (explicitly requested):** the iOS-style landscape pass — launcher widgets/app grid/dock, and the expanded Control Center pages (Connectivity / Media), whose rows still stretch across the full width in landscape.
+- **Verification:** Node guard extended for the 64 dp floor; `npm test` = 104/104.
+
 ### 1.9.93 — the Control Center is proportional in landscape, and the wallpaper backdrop is rebuilt on rotation
 
 - **"The Control Center is still wrong in landscape" (user report, screenshot):** the four tiles grew into giant circles. `computeGridMetrics()` sized the panel as a percentage of the **screen width**, and `gridColW = (panelW - 3·gap) / 4` — in landscape the width is twice the portrait width, so each tile came out at ~176 dp and the rows ran off the panel (the huge white shapes under them). The panel width is now a percentage of the **short side**, and the tile size is additionally capped so all rows fit the visible height (`heightBudget = hostH - 96 dp`, solved for the row count). The grid is centred instead of hugging the right rail. Portrait is untouched: `min(width, height) == width` there, and the height cap never binds.
