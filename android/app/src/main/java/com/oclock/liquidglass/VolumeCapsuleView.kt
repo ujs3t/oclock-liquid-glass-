@@ -692,7 +692,11 @@ class VolumeCapsuleView(
         val scaleX = exitScale * (1f - 0.025f * pressFrac - bumpScale * 0.45f - stretchAmt * 0.045f + swCompress * 0.35f)
 
         val curW = max(20f * dens, baseW * scaleX)
-        val curH = max(72f * dens, baseH * scaleY)
+        // v1.9.87: the window can be shorter than the ideal 276 dp on a short/landscape
+        // display, so the elastic height is capped to what the window can actually hold.
+        val edgePad = 2f * dens
+        val fitH = (height - edgePad * 2f).coerceAtLeast(48f * dens)
+        val curH = max(72f * dens, baseH * scaleY).coerceAtMost(fitH)
         val curR = min(curW * 0.5f, ((16f + 18f * e).coerceAtLeast(10f)) * dens * scaleX)
 
         val pillCenterX = width - rightInset - baseW * 0.5f + slideRightPx
@@ -701,8 +705,8 @@ class VolumeCapsuleView(
 
         val naturalTop = height * 0.5f - baseH * 0.5f
         val naturalBot = height * 0.5f + baseH * 0.5f
-        val pillTop: Float
-        val pillBot: Float
+        var pillTop: Float
+        var pillBot: Float
         when {
             rubberFrac > 0.001f -> {
                 pillBot = naturalBot - rubberFrac * (3.5f * dens)
@@ -716,6 +720,21 @@ class VolumeCapsuleView(
                 pillTop = height * 0.5f - curH * 0.5f
                 pillBot = height * 0.5f + curH * 0.5f
             }
+        }
+
+        // v1.9.87: the release/edge overshoot and the rubber band may push the pill past
+        // the window edge; shift it back inside so nothing is ever cut off at the bottom.
+        val bottomEdge = height - edgePad
+        if (pillBot > bottomEdge) {
+            val shift = pillBot - bottomEdge
+            pillTop -= shift
+            pillBot -= shift
+        }
+        val topEdge = edgePad
+        if (pillTop < topEdge) {
+            val shift = topEdge - pillTop
+            pillTop += shift
+            pillBot += shift
         }
 
         curPillLeft = pillLeft
