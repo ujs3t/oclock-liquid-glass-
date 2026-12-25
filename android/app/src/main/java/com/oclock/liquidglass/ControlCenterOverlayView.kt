@@ -1570,15 +1570,30 @@ class ControlCenterOverlayView(
 
         fun computeGridMetrics() {
             val hostW = (lastShellW.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels).toFloat()
+            val hostH = (lastShellH.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels).toFloat()
             val rightRailReserve = 42f * dens
             val sideInset = 24f * dens
             val maxAvailW = max(210f * dens, hostW - sideInset - rightRailReserve)
-            val desiredW = (hostW * (ccConfig.panelWidthPct / 100f)).coerceIn(210f * dens, maxAvailW)
+            // v1.9.93: the panel is a percentage of the *short* side, not of the width. In
+            // landscape the old rule made four tiles ~176 dp wide each (the reported giant
+            // circles) because the width alone was twice the portrait width.
+            val shortSide = min(hostW, hostH)
+            val desiredW = (shortSide * (ccConfig.panelWidthPct / 100f)).coerceIn(210f * dens, maxAvailW)
             gridGap = ccConfig.tileGapDp * dens
-            gridColW = ((desiredW - gridGap * 3f) / 4f).coerceAtLeast(46f * dens)
-            gridRowH = gridColW * (ccConfig.tileHeightScalePct / 100f)
-            gridStartX = sideInset + (maxAvailW - desiredW) * 0.5f
-            gridRightEdge = min(hostW - rightRailReserve, gridStartX + 4f * gridColW + 3f * gridGap)
+            val heightScale = (ccConfig.tileHeightScalePct / 100f).coerceAtLeast(0.1f)
+            var colW = ((desiredW - gridGap * 3f) / 4f).coerceAtLeast(46f * dens)
+            // …and the whole grid has to fit the visible height: landscape is short, so shrink
+            // the tiles instead of letting rows run off the panel.
+            val rows = ControlGridSolver.totalRows(ccConfig.tiles).coerceAtLeast(1)
+            val heightBudget = (hostH - 96f * dens).coerceAtLeast(240f * dens)
+            val colWByHeight = ((heightBudget - (rows - 1) * gridGap) / (rows * heightScale))
+                .coerceAtLeast(46f * dens)
+            colW = min(colW, colWByHeight)
+            gridColW = colW
+            gridRowH = colW * heightScale
+            val gridW = 4f * colW + 3f * gridGap
+            gridStartX = ((hostW - gridW) * 0.5f).coerceAtLeast(sideInset)
+            gridRightEdge = min(hostW - rightRailReserve, gridStartX + gridW)
         }
 
         fun relayoutGrid(animated: Boolean, skipBoundsId: String? = null) {

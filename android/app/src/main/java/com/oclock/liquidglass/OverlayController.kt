@@ -247,7 +247,51 @@ internal class OverlayController(private val service: SystemOverlayService) {
         updateStatusBarWindowLayout()
         updateVolumeWindowLayout()
         panelHost?.let(::postApplyPanelInsets)
+        refreshPanelBackdropForOrientation()
         evaluateWatchMode(force = true)
+    }
+
+    /**
+     * v1.9.93: the blurred wallpaper is generated for the bounds it was captured at, so after a
+     * rotation the panels kept stretching the previous orientation's blur — the reported
+     * "the refraction does not update when I switch from landscape to portrait".
+     */
+    private fun refreshPanelBackdropForOrientation() {
+        val wall = backdrop.wallBitmap?.takeIf { !it.isRecycled } ?: return
+        val bounds = displayBoundsPx()
+        val w = max(1, bounds.width())
+        val h = max(1, bounds.height())
+        val current = backdrop.blurredBitmap
+        if (current != null && !current.isRecycled) {
+            val landNow = w > h
+            val landBlur = current.width > current.height
+            if (landNow == landBlur) {
+                // Same orientation: only the matrix needs to know the new bounds.
+                backdrop.updateBlurredBackdrop(current, w, h, 1f)
+                controlCenterView?.refreshGlass()
+                notificationShadeView?.refreshGlass()
+                return
+            }
+        }
+        // Orientation flipped: a fresh blur for the new bounds (cached by size, ~240 px wide).
+        backdropRefreshExecutor.execute {
+            val blurred = try {
+                LiquidGlassShaders.createSoftBlurredBackdrop(wall, null, false, w, h)
+            } catch (_: Throwable) {
+                null
+            } ?: return@execute
+            mainHandler.post {
+                if (destroyed) return@post
+                backdrop.updateBlurredBackdrop(blurred, w, h, 1f)
+                controlCenterView?.refreshGlass()
+                notificationShadeView?.refreshGlass()
+                panelHost?.invalidate()
+            }
+        }
+    }
+
+    private val backdropRefreshExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "OClockBackdropRefresh").apply { isDaemon = true }
     }
 
     private var lastConfigOrientation = -1
