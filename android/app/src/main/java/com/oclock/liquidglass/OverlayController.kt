@@ -615,23 +615,31 @@ internal class OverlayController(private val service: SystemOverlayService) {
     }
 
     /**
-     * v1.9.88: "is the *system* status bar on screen?" — read from the band's own window
-     * insets, which are authoritative and already oriented. v1.9.87 asked the banner's
-     * "both bars hidden" probe on the service context's window metrics; a transient
-     * top-swipe reveal (and some OEM hosts) never flipped it, so the band stayed hidden
-     * until a rotation forced a re-evaluation.
+     * v1.9.89: "is the system status bar on screen?" — answered by evidence, never by the
+     * absence of evidence.
+     *
+     * v1.9.88 trusted the band's own window insets and made *them* the whole answer. That
+     * is wrong on the draw-over-apps host: the band is placed **below** the real status bar
+     * (`y = systemStatusBarHeightPx()`), so the status bar never overlaps its window, its
+     * `statusBars()` visibility is always false, and the band hid over every app while the
+     * launcher (which always keeps it) looked fine.
+     *
+     * So: our insets may only ever **prove the bar is visible**; hiding requires the same
+     * "both system bars hidden" probe the iOS banner already trusts (which is exactly what
+     * fires during fullscreen video and stops firing while Android shows its transient
+     * bars after a top pull).
      */
     @Suppress("DEPRECATION")
     private fun systemStatusBarVisible(): Boolean {
         val view = statusBar
         val insets = if (view != null) runCatching { ViewCompat.getRootWindowInsets(view) }.getOrNull() else null
-        if (insets != null) return insets.isVisible(WindowInsetsCompat.Type.statusBars())
-        // Android 8–10 hosts, or before the band is attached: mirror the immersive probe
-        // the iOS banner already trusts, inverted (immersive = both bars hidden).
+        if (insets != null && insets.isVisible(WindowInsetsCompat.Type.statusBars())) return true
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
             val legacy = runCatching { view?.rootWindowInsets }.getOrNull()
-            if (legacy != null) return legacy.systemWindowInsetTop > 0
+            if (legacy != null && legacy.systemWindowInsetTop > 0) return true
         }
+        // Anything ambiguous keeps the band: only a genuinely immersive foreground app
+        // (both system bars hidden) may conceal it.
         return !IosNotificationBannerOverlay.isForegroundImmersive(context)
     }
 
@@ -691,16 +699,22 @@ internal class OverlayController(private val service: SystemOverlayService) {
         val strip = triggerStrip ?: return false
         strip.bandInteractive = !watchConcealed
         if (triggerStripWindowAdded) return true
+        // v1.9.89: the strip starts at the very top edge and spans the band *plus* the
+        // real status bar underneath it. On the draw-over-apps host the band is drawn
+        // below the system bar (y = statusBarHeight), so a strip that only covered the
+        // band left the top 30 dp to SystemUI — a top pull there still opened the system
+        // Control Center instead of OClock's panel.
+        val bandOffset = if (backend?.isAccessibility != true) systemStatusBarHeightPx() else 0
         val params = makeWindowParams(
             width = WindowManager.LayoutParams.MATCH_PARENT,
             height = StatusBarWatchPolicy.gestureStripHeightPx(
-                statusBarBandHeightPx(),
+                statusBarBandHeightPx() + bandOffset,
                 service.resources.displayMetrics.density
             ),
             touchable = true
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            if (backend?.isAccessibility != true) y = systemStatusBarHeightPx()
+            y = 0
             title = "OClockGestureStrip"
         }
         triggerStripWindowAdded = addWindow(strip, params)

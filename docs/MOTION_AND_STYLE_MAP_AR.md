@@ -1,7 +1,7 @@
 # OClock — خريطة الحركة والأسلوب · Motion & Style Map (iOS 26/27 Liquid Glass)
 
 > **ملف مرجعي دائم (اقرأه قبل أي تعديل بصري أو حركي).**
-> كل رقم مكتوب هنا مأخوذ **حرفيًا** من الكود وتم التحقق منه على الشيفرة الحالية (إصدار `versionName '1.9.88'`، تاريخ التحقق 2026-12-25).
+> كل رقم مكتوب هنا مأخوذ **حرفيًا** من الكود وتم التحقق منه على الشيفرة الحالية (إصدار `versionName '1.9.89'`، تاريخ التحقق 2026-12-25).
 > المسار الأساسي لكل ملفات الكوتلن: `android/app/src/main/java/com/oclock/liquidglass/` — لذلك تُكتب الأسماء هنا بلا مسار.
 >
 > الغرض منه ثلاثة أشياء فقط:
@@ -131,7 +131,7 @@
 | بطاقة التحميل (Depth) | 260ms دخول · 210ms خروج | `DepthRevealOverlayView.kt:412,439` |
 | شريط الحالة — يتبع شريط النظام: إخفاء | **220ms** + `PathInterpolator(0.22,1,0.36,1)` (alpha 1→0 و`translationY` 0→`−ارتفاع الشريط`) | `StatusBarWatchPolicy.kt:38` · `OverlayController.kt:658` |
 | شريط الحالة — يتبع شريط النظام: إظهار | **260ms** بنفس المنحنى (يعود إلى مكانه) | `StatusBarWatchPolicy.kt:41` · `OverlayController.kt:658` |
-| زمن إظهار أشرطة النظام العابرة (سحبة من الأعلى) | يحدده النظام (~3s) — شريطنا يظهر ويختفي معه، بلا مؤقّت خاص بنا | `OverlayController.kt:638` |
+| زمن إظهار أشرطة النظام العابرة (سحبة من الأعلى) | يحدده النظام (~3s) — شريطنا يظهر ويختفي معه، بلا مؤقّت خاص بنا | `OverlayController.kt:646` |
 
 ---
 
@@ -277,9 +277,9 @@
 
 ### ٥٫١٢ شريط الحالة فوق التطبيقات — مرآة شريط نظام (1.9.88)
 - **القاعدة الوحيدة للإخفاء:** `StatusBarWatchPolicy.shouldConceal(statusBarVisible, appForeground, locked, interactive, suppressed)` — أي `!statusBarVisible ∧ !appForeground ∧ !locked ∧ interactive ∧ !suppressed` (`StatusBarWatchPolicy.kt:51`). لا يوجد مصدر حقيقة ثانٍ ولا «وضع مشاهدة» منفصل: **شريط النظام مرئي ⇒ شريطنا مرئي، مخفي ⇒ يختفي**.
-- **قراءة الإشارة:** من `WindowInsetsCompat.isVisible(Type.statusBars())` على نافذة الشريط نفسها (`OverlayController.kt:625`)، وتُعاد التقييمات عند **كل** دفعة insets (`:611`) بدل مقارنة «الشريطين» كما في 1.9.87 — لذلك سحبة النظام العابرة تُظهر شريطنا فورًا وتختفي معه بعد ثوانٍ. المسار الاحتياطي: `IosNotificationBannerOverlay.isForegroundImmersive` مقلوبًا، وعلى أندرويد 8–10 `systemWindowInsetTop`.
+- **قراءة الإشارة (1.9.89 — مهم):** `WindowInsetsCompat.isVisible(Type.statusBars())` على نافذة الشريط **يُستخدم كدليل إيجابي فقط**: إن قال «مرئي» ⇒ أظهر. أما الإخفاء فيتطلب أن يقول مسبار البانر `IosNotificationBannerOverlay.isForegroundImmersive` إن التطبيق ملء الشاشة فعلًا (`OverlayController.kt:633`). السبب: في مسار «الرسم فوق التطبيقات» يُرسم الشريط **أسفل** شريط النظام (`y = statusBarHeight`)، فلا تتقاطع النافذتان أبدًا وتبقى `isVisible(statusBars)` كاذبة دائمًا — وهذا ما جعل 1.9.88 يخفي الشريط فوق كل التطبيقات. أي غموض ⇒ **أظهر الشريط**. التقييم يُعاد عند كل دفعة insets (`:611`) + عيّنة أمان 600ms.
 - **الحركة:** النافذة لا تُزال أبدًا: `alpha 1→0` + انزلاق كامل أعلى الشاشة بـ220ms، والعودة بـ260ms بنفس `PathInterpolator(0.22,1,0.36,1)`؛ وعند إعادة الإضافة (`animate = false`) تُتبنّى الحالة بلا وميض (`OverlayController.kt:658`).
-- **السحبة من الأعلى فوق أي تطبيق = لوحة OClock** (`OverlayController.kt:683`): شريط لمس بارتفاع **الشريط نفسه** (لا 14dp) حتى لا يسرق النظام بداية السحبة، يُضاف فقط عندما يكون الشريط مرئيًا وتطبيق آخر في المقدمة، ويُزال وهو مخفي ليظل «اسحب لتُظهر» الخاص بالنظام يعمل. النصف الأيسر = مركز التحكم، الأيمن = الإشعارات (خرائط 1.9.56 كما هي). الشريط يحمل `bandInteractive` فلا تُمرَّر لمسة إلى أزرار غير مرئية.
+- **السحبة من الأعلى فوق أي تطبيق = لوحة OClock** (`OverlayController.kt:691,698`): شريط لمس يبدأ من **الحافة العليا تمامًا** (`y = 0`) ويمتد على الشريط **+ شريط النظام تحته** (`statusBarBandHeightPx() + bandOffset`)، لأن السحب يبدأ داخل منطقة شريط النظام؛ ارتفاعه لا يقل عن 14dp أبدًا. يُضاف فقط عندما يكون الشريط مرئيًا وتطبيق آخر في المقدمة، ويُزال وهو مخفي ليظل «اسحب لتُظهر» الخاص بالنظام يعمل. النصف الأيسر = مركز التحكم، الأيمن = الإشعارات (خرائط 1.9.56 كما هي). الشريط يحمل `bandInteractive` فلا تُمرَّر لمسة إلى أزرار غير مرئية.
 - **لا تحويل للطلبات:** ما فعله 1.9.87 (تحويل طلب لوحة SystemUI إلى إظهار مؤقّت) أُلغي — طلب لوحة نظام فوق تطبيق يُستبدل بلوحة OClock مجددًا (`showPanelFromSystemUi`).
 
 ---
@@ -310,8 +310,8 @@
 | القائمة المنسدلة (فتح/إغلاق/شكل) | `HomeMenuViews.kt:951-952` · `:1742` (AGSL) · `LauncherHomeView.kt:2638` |
 | كبسولة الصوت (كل النوابض) | `VolumeCapsuleView.kt:377-422` |
 | مكان كبسولة الصوت (عمودي/أفقي/دوران) | `VolumeCapsulePlacement.kt:32,51` · `OverlayController.kt:732` · `:242` |
-| إخفاء/إظهار شريط الحالة (يتبع شريط النظام) | `StatusBarWatchPolicy.kt:38-56` · `OverlayController.kt:625,638,658` |
-| سحبة من أعلى الشاشة فوق أي تطبيق تفتح لوحة OClock | `OverlayController.kt:683,690` · `StatusBarWatchPolicy.kt:74` (`gestureStripHeightPx`) |
+| إخفاء/إظهار شريط الحالة (يتبع شريط النظام) | `StatusBarWatchPolicy.kt:38-56` · `OverlayController.kt:633,646,666` |
+| سحبة من أعلى الشاشة فوق أي تطبيق تفتح لوحة OClock | `OverlayController.kt:691,698` · `StatusBarWatchPolicy.kt:74` (`gestureStripHeightPx`) |
 | مفتاح التشغيل الزجاجي | `LiquidGlassSwitchView.kt:103-118` · `LiquidGlassSwitchPainter.kt` |
 | لوحة PIN (ضغط/توهّج) | `PasscodeOverlayView.kt:1112-1120` |
 | الضوء الداخلي الأبيض (كل السطوح) | `LauncherGlassViews.kt:802-807` |
@@ -346,7 +346,7 @@
 `UnlockPhysicsTest.kt` · `HomeEntranceTest.kt` · `HomeReflowMotionTest.kt` · `HomeResizeSpringTest.kt` · `HomePolishContractTest.kt` (فيه `HomeReflowMotion(omega=12.6f,zeta=.60f,jellyStretch=.14f,maxOvershoot=1.14f)` في `:462`) · `ShadeScrollPhysicsTest.kt` · `ShadeViewportTest.kt` · `StatusBarWatchPolicyTest.kt` · `VolumeCapsulePlacementTest.kt` · `HomeAppDrawerGestureTest.kt` · `ClockStyleMathTest.kt` · `LauncherVisualTest.kt`.
 
 ### ٧٫٣ الحالة الحالية (تم التحقق)
-- `npm test` = **98 اختبارًا، كلها خضراء** (≈2.0s) على هذه الشيفرة.
+- `npm test` = **99 اختبارًا، كلها خضراء** (≈2.0s) على هذه الشيفرة.
 - اختبارات Kotlin: 277 `@Test` في 39 ملفًا (تُشغَّل في CI فقط: لا JDK/Android SDK محليًا).
 
 ---
@@ -381,11 +381,11 @@
 ## ١٠) ملاحظات دقة (تحقّق، لا تعديل)
 
 - `AGENTS.md` و`PROJECT_GUIDE_AR.md` كانا يذكران إصدارات قديمة (1.9.68 / 1.9.72) — الصحيح الآن **1.9.86**، وقد حُدِّثا مع هذا الملف.
-- عدد ملفات الكوتلن الآن **84** (66,379 سطرًا) واختبارات Node **98** (`StatusBarWatchPolicy.kt` و`VolumeCapsulePlacement.kt` أُضيفا في 1.9.87، وقاعدة الشريط أُعيدت كتابتها في 1.9.88).
+- عدد ملفات الكوتلن الآن **84** (66,393 سطرًا) واختبارات Node **99** (`StatusBarWatchPolicy.kt` و`VolumeCapsulePlacement.kt` أُضيفا في 1.9.87، وقاعدة الشريط أُعيدت كتابتها في 1.9.88 ثم صُحّحت في 1.9.89: insets دليل إيجابي فقط).
 - هذا الملف **وثائقي فقط**: لا يغيّر أي سلوك، ولا تفحصه الاختبارات.
 - `web/` (index.html) هو **النموذج المرجعي للرياضيات والسلوك** لا واجهة التطبيق؛ حركات التطبيق الحقيقية هي الموصوفة هنا (Kotlin).
 - أصول الأسلوب: 28 خط TTF في `android/app/src/main/assets/fonts/`، وخرائط زجاج المفتاح في `assets/glass/`.
 
 ---
 
-*آخر تحديث: 2026-12-25 · الشيفرة المرجعية: `versionName '1.9.88'` · أُعدّ بعد مراجعة كاملة لـ84 ملف Kotlin + سكربتات الاختبار.*
+*آخر تحديث: 2026-12-25 · الشيفرة المرجعية: `versionName '1.9.89'` · أُعدّ بعد مراجعة كاملة لـ84 ملف Kotlin + سكربتات الاختبار.*
