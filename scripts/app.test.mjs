@@ -2261,7 +2261,7 @@ test('v1.9.0 reliable folder Liquid Glass & frameless normal-blur iPhone iOS 26/
   assert.ok(home.includes('private val pullBlurScrim = SearchBlurBackdropView'));
   const builderSlice = home.slice(home.indexOf('private fun buildSpotlightOverlay()'), openIdx);
   assert.ok(builderSlice.includes('tag = "searchBlurBackdrop"'));
-  assert.ok(builderSlice.includes('tag = "searchBottomDock"'));
+  assert.ok(builderSlice.includes('tag = "searchTopDock"'), "v1.9.98: the field row is top-anchored");
   assert.ok(builderSlice.includes('tag = "searchBarPill"'));
   assert.ok(builderSlice.includes('tag = "searchCloseBtn"'));
   assert.ok(builderSlice.includes('tag = "searchSuggestionsCard"'));
