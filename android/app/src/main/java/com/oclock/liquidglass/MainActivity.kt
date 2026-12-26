@@ -3082,6 +3082,35 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         unlockDriver.snapTo(if (unlocked) 1f else 0f)
     }
 
+    // v1.9.99: the app lock is verified by Android's keyguard, not by our own boolean.
+    private val lockKeyguard by lazy {
+        getSystemService(android.content.Context.KEYGUARD_SERVICE) as? android.app.KeyguardManager
+    }
+
+    private fun lockMode(): DeviceCredentialGate.Mode =
+        DeviceCredentialGate.mode(cfg.passcodeEnabled, DeviceCredentialGate.isDeviceSecure(lockKeyguard))
+
+    /** Launches the SYSTEM credential window; returns false when it cannot be shown. */
+    private fun startDeviceCredentialPrompt(): Boolean {
+        val km = lockKeyguard ?: return false
+        if (!DeviceCredentialGate.isDeviceSecure(km)) {
+            showToast("قفل OClock يحتاج قفل شاشة حقيقي — اضبط PIN أو بصمة للجهاز أولًا")
+            return false
+        }
+        val intent = DeviceCredentialGate.confirmIntent(
+            km,
+            "فتح OClock",
+            "أكّد هويتك لقفل شاشة الجهاز لفتح التطبيقات"
+        ) ?: return false
+        return try {
+            @Suppress("DEPRECATION")
+            startActivityForResult(intent, DeviceCredentialGate.REQUEST_CODE)
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
     private fun setUnlocked(unlocked: Boolean) {
         if (isUnlocked == unlocked && !unlockDriver.isRunning && !unlockDriver.isDragging) {
             unlockDriver.snapTo(if (unlocked) 1f else 0f)
@@ -3094,6 +3123,12 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
     }
 
     private fun previewUnlockGate(progress: Float) {
+        if (lockMode() == DeviceCredentialGate.Mode.SYSTEM_CREDENTIAL) {
+            // v1.9.99: the credential window is a system surface, so the drag only previews the
+            // reveal; nothing is unlocked until Android returns RESULT_OK.
+            unlockDriver.preview(progress.coerceIn(0f, 0.32f))
+            return
+        }
         if (cfg.passcodeEnabled) {
             passcodeOverlay.setInteractiveProgress(progress)
             return
@@ -3108,12 +3143,29 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         }
     }
     private fun openUnlockGate(velocity: Float) {
-        if (cfg.passcodeEnabled) passcodeOverlay.openAnimated(velocity) else setUnlocked(true)
+        // v1.9.99: a swipe alone can never unlock while the app lock is on — Android itself has
+        // to verify the device credential (PIN / pattern / password / fingerprint).
+        when (lockMode()) {
+            DeviceCredentialGate.Mode.SYSTEM_CREDENTIAL -> {
+                if (!startDeviceCredentialPrompt()) {
+                    unlockDriver.snapTo(0f)
+                }
+            }
+            DeviceCredentialGate.Mode.APP_PIN -> passcodeOverlay.openAnimated(velocity)
+            DeviceCredentialGate.Mode.NONE -> setUnlocked(true)
+        }
     }
     private fun settleUnlockGate(velocity: Float, distance: Float) {
-        if (cfg.passcodeEnabled) {
-            passcodeOverlay.settleInteractive(velocity, distance)
-            return
+        when (lockMode()) {
+            DeviceCredentialGate.Mode.SYSTEM_CREDENTIAL -> {
+                startDeviceCredentialPrompt()
+                return
+            }
+            DeviceCredentialGate.Mode.APP_PIN -> {
+                passcodeOverlay.settleInteractive(velocity, distance)
+                return
+            }
+            DeviceCredentialGate.Mode.NONE -> Unit
         }
         // Release keeps the gesture's momentum, so a flick from 5% still unlocks.
         unlockDriver.release(velocity, distance, resources.displayMetrics.density)
@@ -3824,6 +3876,18 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
     @Suppress("DEPRECATION")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == DeviceCredentialGate.REQUEST_CODE) {
+            // v1.9.99: only Android's RESULT_OK unlocks the app; anything else keeps it locked.
+            if (resultCode == RESULT_OK) {
+                passcodeProgress = 1f
+                if (::homeView.isInitialized) homeView.prepareUnlockReveal()
+                setUnlocked(true)
+            } else {
+                showToast("لم يتم التحقق — بقي القفل مغلقًا")
+                unlockDriver.snapTo(0f)
+            }
+            return
+        }
         if (::homeController.isInitialized && homeController.handleResult(requestCode, resultCode, data)) return
         if (resultCode != RESULT_OK || data?.data == null) return
         val uri = data.data!!
