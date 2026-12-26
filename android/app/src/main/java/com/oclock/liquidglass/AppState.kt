@@ -119,8 +119,7 @@ data class LockConfig(
     var music: Boolean = true,
     var notifications: Boolean = true,
     var dnd: Boolean = false,
-    var passcodeEnabled: Boolean = true,
-    var passcodePin: String = "000000"
+    var passcodeEnabled: Boolean = true
 ) {
     fun clamp() {
         size = size.coerceIn(56f, 420f)
@@ -140,9 +139,6 @@ data class LockConfig(
         clockGlass = clockGlass.coerceIn(0, 100)
         clockRefraction = clockRefraction.coerceIn(0, 150)
         clockBevel = clockBevel.coerceIn(0, 220)
-        if ((passcodePin.length != 4 && passcodePin.length != 6) || !passcodePin.all { it in '0'..'9' }) {
-            passcodePin = "000000"
-        }
     }
 
     fun snapshotForUndo() = UndoSnapshot(size, sx, sy)
@@ -237,6 +233,12 @@ class StateStore(private val context: Context) {
 
     fun hasSavedConfig(): Boolean = prefs.contains("config")
 
+    /**
+     * v1.9.101: the raw config JSON, read once by PinVault's migration so the
+     * retired cleartext `passcodePin` key never has to return to LockConfig.
+     */
+    internal fun rawConfigJson(): String? = prefs.getString("config", null)
+
     fun load(): LockConfig {
         val cfg = LockConfig()
         val raw = prefs.getString("config", null) ?: return cfg
@@ -287,7 +289,9 @@ class StateStore(private val context: Context) {
             java.io.File(context.filesDir, "wallpaper_video.mp4").delete()
             java.io.File(context.filesDir, "wallpaper_video.jpg").delete()
             cfg.passcodeEnabled = j.optBoolean("passcodeEnabled", cfg.passcodeEnabled)
-            cfg.passcodePin = j.optString("passcodePin", cfg.passcodePin)
+            // v1.9.101: the code is no longer part of the config JSON. It lives as a
+            // salted digest in PinVault ("oclock_lock"); any 1.9.100 cleartext value
+            // is migrated once by PinVault.migrateLegacyIfNeeded() and never parsed here.
             cfg.clamp()
             if (j.optString("wall") == "video") save(cfg)
             cfg
@@ -336,7 +340,6 @@ class StateStore(private val context: Context) {
             put("notifications", cfg.notifications)
             put("dnd", cfg.dnd)
             put("passcodeEnabled", cfg.passcodeEnabled)
-            put("passcodePin", cfg.passcodePin)
         }
         prefs.edit().putString("config", j.toString()).apply()
     }

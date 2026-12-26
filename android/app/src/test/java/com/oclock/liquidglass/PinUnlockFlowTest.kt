@@ -23,8 +23,10 @@ class PinUnlockFlowTest {
         val perf = PerfMonitor(activity)
         var unlocked = 0
         val view = PasscodeOverlayView(activity, LiquidGlassShaders.BackdropState(), perf,
-            getRootShell = { shell }, getExpectedPin = { "1234" }, onUnlocked = { unlocked++ },
-            onNewPinSaved = { fail("Unlock must not save a PIN") }, onProgressChanged = {}, onClosed = {}, onHaptic = {})
+            getRootShell = { shell }, verifyPin = { it == "1234" }, pinLength = { 4 }, hasPin = { true },
+            onUnlocked = { unlocked++ },
+            onNewPinSaved = { fail("Unlock must not save a PIN") }, onProgressChanged = {}, onClosed = {},
+            onHaptic = {}, runVerification = { task -> task() })
         try {
             shell.addView(view, FrameLayout.LayoutParams(-1,-1)); view.openAnimated()
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(2))
@@ -43,8 +45,10 @@ class PinUnlockFlowTest {
         val perf = PerfMonitor(activity)
         var unlocked = 0
         val view = PasscodeOverlayView(activity, LiquidGlassShaders.BackdropState(), perf,
-            getRootShell = { shell }, getExpectedPin = { "1234" }, onUnlocked = { unlocked++ },
-            onNewPinSaved = {}, onProgressChanged = {}, onClosed = {}, onHaptic = {})
+            getRootShell = { shell }, verifyPin = { it == "1234" }, pinLength = { 4 }, hasPin = { true },
+            onUnlocked = { unlocked++ },
+            onNewPinSaved = {}, onProgressChanged = {}, onClosed = {}, onHaptic = {},
+            runVerification = { task -> task() })
         try {
             shell.addView(view,FrameLayout.LayoutParams(-1,-1)); view.openAnimated()
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(2))

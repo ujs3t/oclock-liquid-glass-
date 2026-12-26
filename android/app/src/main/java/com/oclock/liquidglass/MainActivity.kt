@@ -100,6 +100,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
     private val wallpaperSyncExecutor = Executors.newSingleThreadExecutor()
 
     private lateinit var store: StateStore
+    private lateinit var pinVault: PinVault
     private lateinit var homeController: LauncherController
     private lateinit var homeView: LauncherHomeView
     private lateinit var cfg: LockConfig
@@ -505,6 +506,10 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         pendingWallpaperPreset = savedInstanceState?.getString("pending_wallpaper_preset")
         store = StateStore(this)
         cfg = OverlayRuntimeState.lockConfig(store)
+        pinVault = PinVault(this)
+        // v1.9.101: move any 1.9.100 cleartext code into the salted digest, then
+        // rewrite the config so the retired key disappears from disk. Idempotent.
+        if (pinVault.migrateLegacyIfNeeded(store.rawConfigJson())) store.save(cfg)
         controlCenterConfig = OverlayRuntimeState.controlCenterConfig(store)
 
         perf = PerfMonitor.shared(this)
@@ -1098,7 +1103,9 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
             backdrop = backdrop,
             perf = perf,
             getRootShell = { phoneShell },
-            getExpectedPin = { cfg.passcodePin },
+            verifyPin = { code -> pinVault.verify(code) },
+            pinLength = { pinVault.pinLength() },
+            hasPin = { pinVault.hasPin() },
             onWrongEntry = { onWrongPasscode() },
             onUnlocked = {
                 // Sequence the close with the reveal: home starts becoming visible
@@ -1120,11 +1127,13 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
                 }, 620L)
             },
             onNewPinSaved = { newPin ->
-                cfg.passcodePin = newPin
-                cfg.passcodeEnabled = true
-                store.save(cfg)
-                if (editorSheet.isOpen) editorSheet.syncFromConfig()
-                showToast("تم تحديث رمز PIN ✓")
+                // The KDF runs off the UI thread so saving cannot stall the close animation.
+                pinVault.setPinAsync(newPin) {
+                    cfg.passcodeEnabled = true
+                    store.save(cfg)
+                    if (editorSheet.isOpen) editorSheet.syncFromConfig()
+                    showToast("تم تحديث رمز PIN ✓")
+                }
             },
             onProgressChanged = { p ->
                 passcodeProgress = p
@@ -4500,7 +4509,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
     override fun onChooseDefaultHome() { homeController.requestDefaultHome() }
 
     private fun requireUnlockedForSecurityChange(): Boolean {
-        if (isUnlocked || cfg.passcodePin == "000000" || !cfg.passcodeEnabled) return true
+        if (isUnlocked || !pinVault.hasPin() || !cfg.passcodeEnabled) return true
         showToast("افتح القفل أولًا لتغيير رمز الدخول")
         editorSheet.close(afterClose = { passcodeOverlay.openAnimated() })
         return false
@@ -4523,7 +4532,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         haptic("pop")
         editorSheet.close(afterClose = {
             if (!isDestroyed && lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) {
-                passcodeOverlay.openForSetup(cfg.passcodePin.length)
+                passcodeOverlay.openForSetup(pinVault.pinLength())
             }
         })
     }
