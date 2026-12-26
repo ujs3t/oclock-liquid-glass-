@@ -1099,14 +1099,25 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
             perf = perf,
             getRootShell = { phoneShell },
             getExpectedPin = { cfg.passcodePin },
+            onWrongEntry = { onWrongPasscode() },
             onUnlocked = {
                 // Sequence the close with the reveal: home starts becoming visible
                 // immediately (via setUnlocked), while the PIN overlay keeps
                 // owning passcodeProgress until its 520ms exit finishes. Resetting
                 // progress here would pop the lock chrome back for one frame.
+                saveAttempts(0, 0L)
                 passcodeProgress = 1f
                 homeView.prepareUnlockReveal()
                 setUnlocked(true)
+                // v1.9.100: the reported "frozen wallpaper" screen — the home must end up active,
+                // interactive and at rest even if a frame was dropped while the keyboard was open.
+                if (::homeView.isInitialized) homeView.setActive(true)
+                mainHandler.postDelayed({
+                    if (isUnlocked && ::homeView.isInitialized) {
+                        homeView.setActive(true)
+                        unlockDriver.snapTo(1f)
+                    }
+                }, 620L)
             },
             onNewPinSaved = { newPin ->
                 cfg.passcodePin = newPin
@@ -3082,33 +3093,41 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         unlockDriver.snapTo(if (unlocked) 1f else 0f)
     }
 
-    // v1.9.99: the app lock is verified by Android's keyguard, not by our own boolean.
-    private val lockKeyguard by lazy {
-        getSystemService(android.content.Context.KEYGUARD_SERVICE) as? android.app.KeyguardManager
+    // v1.9.100: the user's own password again — no fingerprint, no system prompt — but with a
+    // real attempt budget (4 wrong entries → 30 s), persisted so a restart does not reset it.
+    private val lockPrefs by lazy { getSharedPreferences("oclock_lock", android.content.Context.MODE_PRIVATE) }
+
+    private fun attemptsNow(): Int = lockPrefs.getInt("fails", 0)
+    private fun lockedUntilNow(): Long = lockPrefs.getLong("until", 0L)
+
+    private fun saveAttempts(failures: Int, lockedUntil: Long) {
+        lockPrefs.edit().putInt("fails", failures).putLong("until", lockedUntil).apply()
     }
 
-    private fun lockMode(): DeviceCredentialGate.Mode =
-        DeviceCredentialGate.mode(cfg.passcodeEnabled, DeviceCredentialGate.isDeviceSecure(lockKeyguard))
+    /** ms left in the cooldown, 0 when the entry is allowed. */
+    private fun cooldownLeftMs(): Long {
+        val left = lockedUntilNow() - android.os.SystemClock.elapsedRealtime()
+        return left.coerceAtLeast(0L)
+    }
 
-    /** Launches the SYSTEM credential window; returns false when it cannot be shown. */
-    private fun startDeviceCredentialPrompt(): Boolean {
-        val km = lockKeyguard ?: return false
-        if (!DeviceCredentialGate.isDeviceSecure(km)) {
-            showToast("قفل OClock يحتاج قفل شاشة حقيقي — اضبط PIN أو بصمة للجهاز أولًا")
-            return false
+    private fun announceCooldownIfNeeded(): Boolean {
+        val left = cooldownLeftMs()
+        if (left <= 0L) return false
+        val secs = PasscodeAttemptPolicy.remainingSeconds(android.os.SystemClock.elapsedRealtime(), lockedUntilNow())
+        showToast("محاولات كثيرة — انتظر $secs ثانية")
+        return true
+    }
+
+    private fun onWrongPasscode() {
+        val st = PasscodeAttemptPolicy.afterFailure(attemptsNow(), android.os.SystemClock.elapsedRealtime())
+        saveAttempts(st.failures, st.lockedUntil)
+        if (st.lockedUntil > 0L) {
+            showToast("4 محاولات خاطئة — القفل متوقف 30 ثانية")
+            passcodeOverlay.closeAnimated()
+            return
         }
-        val intent = DeviceCredentialGate.confirmIntent(
-            km,
-            "فتح OClock",
-            "أكّد هويتك لقفل شاشة الجهاز لفتح التطبيقات"
-        ) ?: return false
-        return try {
-            @Suppress("DEPRECATION")
-            startActivityForResult(intent, DeviceCredentialGate.REQUEST_CODE)
-            true
-        } catch (_: Throwable) {
-            false
-        }
+        val left = PasscodeAttemptPolicy.attemptsLeft(st.failures)
+        showToast("كلمة المرور غير صحيحة — متبقي $left محاولات")
     }
 
     private fun setUnlocked(unlocked: Boolean) {
@@ -3123,12 +3142,6 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
     }
 
     private fun previewUnlockGate(progress: Float) {
-        if (lockMode() == DeviceCredentialGate.Mode.SYSTEM_CREDENTIAL) {
-            // v1.9.99: the credential window is a system surface, so the drag only previews the
-            // reveal; nothing is unlocked until Android returns RESULT_OK.
-            unlockDriver.preview(progress.coerceIn(0f, 0.32f))
-            return
-        }
         if (cfg.passcodeEnabled) {
             passcodeOverlay.setInteractiveProgress(progress)
             return
@@ -3143,29 +3156,26 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
         }
     }
     private fun openUnlockGate(velocity: Float) {
-        // v1.9.99: a swipe alone can never unlock while the app lock is on — Android itself has
-        // to verify the device credential (PIN / pattern / password / fingerprint).
-        when (lockMode()) {
-            DeviceCredentialGate.Mode.SYSTEM_CREDENTIAL -> {
-                if (!startDeviceCredentialPrompt()) {
-                    unlockDriver.snapTo(0f)
-                }
-            }
-            DeviceCredentialGate.Mode.APP_PIN -> passcodeOverlay.openAnimated(velocity)
-            DeviceCredentialGate.Mode.NONE -> setUnlocked(true)
+        // v1.9.100: the user's password sheet, never a bare swipe; 4 wrong entries stop the entry
+        // for 30 seconds before the sheet is even shown again.
+        if (!cfg.passcodeEnabled) {
+            setUnlocked(true)
+            return
         }
+        if (announceCooldownIfNeeded()) {
+            unlockDriver.snapTo(0f)
+            return
+        }
+        passcodeOverlay.openAnimated(velocity)
     }
     private fun settleUnlockGate(velocity: Float, distance: Float) {
-        when (lockMode()) {
-            DeviceCredentialGate.Mode.SYSTEM_CREDENTIAL -> {
-                startDeviceCredentialPrompt()
+        if (cfg.passcodeEnabled) {
+            if (announceCooldownIfNeeded()) {
+                unlockDriver.snapTo(0f)
                 return
             }
-            DeviceCredentialGate.Mode.APP_PIN -> {
-                passcodeOverlay.settleInteractive(velocity, distance)
-                return
-            }
-            DeviceCredentialGate.Mode.NONE -> Unit
+            passcodeOverlay.settleInteractive(velocity, distance)
+            return
         }
         // Release keeps the gesture's momentum, so a flick from 5% still unlocks.
         unlockDriver.release(velocity, distance, resources.displayMetrics.density)
@@ -3876,18 +3886,6 @@ class MainActivity : androidx.fragment.app.FragmentActivity(), EditorSheetView.E
     @Suppress("DEPRECATION")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == DeviceCredentialGate.REQUEST_CODE) {
-            // v1.9.99: only Android's RESULT_OK unlocks the app; anything else keeps it locked.
-            if (resultCode == RESULT_OK) {
-                passcodeProgress = 1f
-                if (::homeView.isInitialized) homeView.prepareUnlockReveal()
-                setUnlocked(true)
-            } else {
-                showToast("لم يتم التحقق — بقي القفل مغلقًا")
-                unlockDriver.snapTo(0f)
-            }
-            return
-        }
         if (::homeController.isInitialized && homeController.handleResult(requestCode, resultCode, data)) return
         if (resultCode != RESULT_OK || data?.data == null) return
         val uri = data.data!!
