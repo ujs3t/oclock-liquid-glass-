@@ -31,19 +31,35 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
+/**
+ * v1.9.101: one shared worker for the PBKDF2 check. The code is verified against a
+ * salted digest now, and that must never run on the UI thread.
+ */
+private val PIN_VERIFY_WORKER: java.util.concurrent.Executor =
+    java.util.concurrent.Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "oclock-pin-verify").apply { isDaemon = true }
+    }
+
 class PasscodeOverlayView(
     context: Context,
     private val backdrop: LiquidGlassShaders.BackdropState,
     private val perf: PerfMonitor,
     private val getRootShell: () -> View?,
-    private val getExpectedPin: () -> String,
+    /** Blocking check. This view never runs it on the main thread. */
+    private val verifyPin: (String) -> Boolean,
+    /** 4 or 6. The code itself is never handed to the view any more. */
+    private val pinLength: () -> Int,
+    /** false => no code has been chosen yet (shows the "set a code" hint). */
+    private val hasPin: () -> Boolean,
     private val onUnlocked: () -> Unit,
     private val onNewPinSaved: (String) -> Unit,
     private val onProgressChanged: (Float) -> Unit,
     private val onClosed: () -> Unit,
     private val onHaptic: (String) -> Unit,
     /** v1.9.100: fired on every wrong password so the host can run the 4-attempt budget. */
-    private val onWrongEntry: () -> Unit = {}
+    private val onWrongEntry: () -> Unit = {},
+    /** Where the expensive check runs; unit tests inject an inline runner. */
+    private val runVerification: (() -> Unit) -> Unit = { task -> PIN_VERIFY_WORKER.execute(task) }
 ) : FrameLayout(context) {
 
     enum class Mode { UNLOCK, SETUP_NEW, SETUP_CONFIRM }
@@ -86,6 +102,7 @@ class PasscodeOverlayView(
 
     private var anim: ValueAnimator? = null
     private var verifyRunnable: Runnable? = null
+    private var verifyGen = 0
     private var elasticCascade = false
     private var safeTopPx = 0
     private var safeBottomPx = 0
@@ -377,6 +394,9 @@ class PasscodeOverlayView(
     }
 
     private fun cancelPendingVerification() {
+        // Invalidate any check that is already running off-thread: its result must
+        // not unlock (or shake) a session that has been reset in the meantime.
+        verifyGen++
         verifyRunnable?.let { removeCallbacks(it) }
         verifyRunnable = null
         dotsView.cancelAnimations()
@@ -419,15 +439,14 @@ class PasscodeOverlayView(
     fun prepareUnlockSession() {
         cancelPendingVerification()
         mode = Mode.UNLOCK
-        val pin = getExpectedPin()
-        targetLen = if (pin.length == 4) 4 else 6
+        targetLen = if (pinLength() == 4) 4 else 6
         entered.clear()
         contentCol.alpha = 1f
         contentCol.scaleX = 1f
         contentCol.scaleY = 1f
         lenSwitchRow.visibility = GONE
         titleLabel.text = "أدخل رمز الدخول"
-        hintLabel.visibility = if (pin == "000000") VISIBLE else GONE
+        hintLabel.visibility = if (!hasPin()) VISIBLE else GONE
         dotsView.configure(targetLen, 0, animateLast = false)
         updateDeleteVisibility(immediate = true)
         for (btn in keypadButtons) btn.resetToRest()
@@ -699,15 +718,38 @@ class PasscodeOverlayView(
         anim?.start()
     }
 
-    private fun handleCompleteEntry(code: String) {
-        when (mode) {
-            Mode.UNLOCK -> {
-                if (code == getExpectedPin()) {
+    /**
+     * v1.9.101: the code is checked against a salted PBKDF2 digest instead of being
+     * compared with a plain string, and the KDF runs off the UI thread. The session
+     * generation is captured first so a late result cannot act on a reset overlay.
+     */
+    private fun startVerification(code: String) {
+        val gen = ++verifyGen
+        isVerifying = true
+        runVerification {
+            val verified = try {
+                verifyPin(code)
+            } catch (_: Throwable) {
+                false
+            }
+            post {
+                if (gen != verifyGen) return@post
+                isVerifying = false
+                if (isClosing || visibility != VISIBLE) return@post
+                if (verified) {
                     finishVerifiedUnlock()
                 } else {
                     onWrongEntry()
                     triggerWrongCodeShake()
                 }
+            }
+        }
+    }
+
+    private fun handleCompleteEntry(code: String) {
+        when (mode) {
+            Mode.UNLOCK -> {
+                startVerification(code)
             }
             Mode.SETUP_NEW -> {
                 if (setupSession.submit(code) != PinSetupSession.Outcome.CONFIRM) {
