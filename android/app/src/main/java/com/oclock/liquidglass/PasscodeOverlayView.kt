@@ -41,7 +41,9 @@ class PasscodeOverlayView(
     private val onNewPinSaved: (String) -> Unit,
     private val onProgressChanged: (Float) -> Unit,
     private val onClosed: () -> Unit,
-    private val onHaptic: (String) -> Unit
+    private val onHaptic: (String) -> Unit,
+    /** v1.9.100: fired on every wrong password so the host can run the 4-attempt budget. */
+    private val onWrongEntry: () -> Unit = {}
 ) : FrameLayout(context) {
 
     enum class Mode { UNLOCK, SETUP_NEW, SETUP_CONFIRM }
@@ -703,6 +705,7 @@ class PasscodeOverlayView(
                 if (code == getExpectedPin()) {
                     finishVerifiedUnlock()
                 } else {
+                    onWrongEntry()
                     triggerWrongCodeShake()
                 }
             }
